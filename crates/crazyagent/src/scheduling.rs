@@ -3,6 +3,8 @@ use crate::engine::EngineError;
 use crate::protocol::{CredentialRef, Outcome};
 use crate::storage::versioned;
 use crate::usage::AccountLimits;
+#[cfg(test)]
+use crate::usage::LimitWindow;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1261,5 +1263,7 @@ impl Choice {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod order_perf_tests;
 #[cfg(test)]
 pub(crate) mod tests;
