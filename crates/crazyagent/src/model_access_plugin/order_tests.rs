@@ -1,7 +1,7 @@
 use super::{SortKey, reference_window_at};
 use crate::model_access_plugin::order as adapter;
 use crate::protocol::CredentialRef;
-use crate::scheduling::{AccountEntry, AccountPlan, Candidate, Choice, Pin, Strategy};
+use crate::scheduling::{AccountEntry, AccountPlan, Candidate, Choice, Excluded, Pin, Strategy};
 use crate::usage::{AccountLimits, LimitWindow};
 use crazyagent_plugin_model_access::number::{floored_percent, rounded};
 use crazyagent_plugin_model_access::order::{self as plugin, Key, Window};
@@ -113,12 +113,142 @@ impl Draw {
     }
 }
 
-/// Every drawn choice of the grid: each strategy, each size, `TRIALS` times.
-/// Output: the choices with their candidates.
+/// One account's limits with no reading kind left out: the 5-hour window, polled and
+/// newest alike, the newest and polled weekly windows and the weekly manual reset.
+/// Output: the limits.
+fn limits_of(
+    account: &CredentialRef,
+    five_hour: Option<LimitWindow>,
+    (weekly, polled_weekly): (Option<LimitWindow>, Option<LimitWindow>),
+    weekly_reset_override_ms: Option<i64>,
+) -> AccountLimits {
+    AccountLimits {
+        account: account.clone(),
+        plan: None,
+        five_hour,
+        weekly,
+        polled_five_hour: five_hour,
+        polled_weekly,
+        five_hour_reset_override_ms: None,
+        weekly_reset_override_ms,
+        source: None,
+        observed_ms: None,
+        checked_ms: None,
+        failure: None,
+        five_hour_left_out: None,
+        weekly_left_out: None,
+        five_hour_left_out_label: None,
+        weekly_left_out_label: None,
+    }
+}
+
+/// One window used `used_percent` that resets at `resets_at_ms`. Output: the window.
+fn window(used_percent: f64, resets_at_ms: Option<i64>) -> Option<LimitWindow> {
+    Some(LimitWindow {
+        used_percent,
+        resets_at_ms,
+    })
+}
+
+/// The pins the enumerated grid gives each account.
+const PIN_KINDS: [Option<Pin>; 3] = [None, Some(Pin::UseLast), Some(Pin::NeverUse)];
+/// The limit kinds the enumerated grid gives each account: none, under, at 100, at the
+/// reserve ceiling, past reset, manual reset before, at and after now, and a newer reading
+/// at a limit the last poll did not reach.
+const LIMIT_KINDS: usize = 9;
+/// Every pin with every limit kind.
+const VARIANTS: usize = PIN_KINDS.len() * LIMIT_KINDS;
+
+/// The plan and limits of enumerated variant `variant`, with a rank that moves with the
+/// limit kind. Inputs: the variant and the account. Output: the plan and limits.
+fn variant(variant: usize, account: &CredentialRef) -> (AccountPlan, Option<AccountLimits>) {
+    let kind = variant / PIN_KINDS.len() % LIMIT_KINDS;
+    let later = Some(NOW + 3_600_000);
+    let plan = AccountPlan {
+        rank: [None, Some(1), Some(2)][kind % 3],
+        reserve_percent: if kind == 3 { 20 } else { 0 },
+        pin: PIN_KINDS[variant % PIN_KINDS.len()],
+    };
+    let full_week = window(100.0, later);
+    let limits = match kind {
+        0 => return (plan, None),
+        1 => limits_of(
+            account,
+            window(15.0, later),
+            (window(12.25, later), window(12.25, later)),
+            None,
+        ),
+        2 => limits_of(
+            account,
+            window(100.0, later),
+            (window(50.0, later), window(50.0, later)),
+            None,
+        ),
+        3 => limits_of(
+            account,
+            None,
+            (window(80.0, later), window(80.0, later)),
+            None,
+        ),
+        4 => {
+            let past = window(100.0, Some(NOW - 1));
+            limits_of(account, None, (past, past), None)
+        }
+        5 => limits_of(account, None, (full_week, full_week), Some(NOW - 1)),
+        6 => limits_of(account, None, (full_week, full_week), Some(NOW)),
+        7 => limits_of(account, None, (full_week, full_week), Some(NOW + 1)),
+        _ => limits_of(account, None, (full_week, window(50.0, later)), None),
+    };
+    (plan, Some(limits))
+}
+
+/// One choice under `strategy` whose candidates take the listed variants in order, the
+/// first one current. Output: the choice and its candidates.
+fn enumerated(strategy: Strategy, variants: &[usize]) -> (Choice, Vec<Candidate>) {
+    let mut choice = Choice {
+        strategy,
+        now_ms: NOW,
+        ..Choice::default()
+    };
+    let mut candidates = Vec::with_capacity(variants.len());
+    for (at, &chosen) in variants.iter().enumerate() {
+        let connection = CredentialRef::new(format!("account-{at}")).unwrap();
+        let (plan, limits) = variant(chosen, &connection);
+        if plan != AccountPlan::default() {
+            choice.schedule.accounts.push(AccountEntry {
+                connection: connection.clone(),
+                plan,
+            });
+        }
+        if let Some(limits) = limits {
+            choice.limits.insert(connection.clone(), limits);
+        }
+        candidates.push(Candidate {
+            connection,
+            load: at % 2,
+            current: at == 0,
+        });
+    }
+    (choice, candidates)
+}
+
+/// Every choice of the grid: under each strategy, every variant alone, every ordered pair
+/// of variants and 15 candidates from each starting variant, then `TRIALS` drawn choices
+/// per strategy and size. Output: the choices with their candidates.
 fn grid() -> Vec<(Choice, Vec<Candidate>)> {
+    let mut lists: Vec<Vec<usize>> = (0..VARIANTS).map(|first| vec![first]).collect();
+    for first in 0..VARIANTS {
+        for second in 0..VARIANTS {
+            lists.push(vec![first, second]);
+        }
+    }
+    for first in 0..VARIANTS {
+        lists.push((0..15).map(|at| (first + at * 2) % VARIANTS).collect());
+    }
     let mut draw = Draw(0x5eed);
     let mut out = Vec::new();
     for strategy in Strategy::ALL {
+        out.extend(lists.iter().map(|list| enumerated(strategy, list)));
         for size in SIZES {
             for _ in 0..TRIALS {
                 out.push(draw.choice(strategy, size));
@@ -203,9 +333,9 @@ fn the_reference_copies_are_byte_equal_to_the_base() {
     }
 }
 
-/// The plugin order equals the reference order on every drawn choice: each strategy,
-/// pins, reserves, ranks, limits and manual resets, with 1, 2 and 15 candidates.
-/// Output: none.
+/// The plugin order equals the reference order on every choice of the grid: each
+/// strategy, every pin with every limit kind, 1, 2 and 15 candidates, and the drawn
+/// choices. Output: none.
 #[test]
 fn the_plugin_order_equals_the_reference_for_every_strategy() {
     for (choice, candidates) in grid() {
@@ -216,8 +346,8 @@ fn the_plugin_order_equals_the_reference_for_every_strategy() {
     }
 }
 
-/// The plugin's move test equals the reference on every (top, held) pair of every drawn
-/// choice, which covers Balanced weekly gaps below, at and above the margin. Output: none.
+/// The plugin's move test equals the reference on every (top, held) pair of every choice
+/// of the grid. Output: none.
 #[test]
 fn the_plugin_clearly_before_equals_the_reference() {
     for (choice, candidates) in grid() {
@@ -233,7 +363,7 @@ fn the_plugin_clearly_before_equals_the_reference() {
 }
 
 /// The plugin's key, why, next and held equal the reference for every account of every
-/// drawn choice, walked in the reference order as the ranking walks it. Output: none.
+/// choice of the grid, walked in the reference order as the ranking walks it. Output: none.
 #[test]
 fn the_plugin_ranking_equals_the_reference_ranking() {
     for (choice, candidates) in grid() {
@@ -263,6 +393,113 @@ fn the_plugin_ranking_equals_the_reference_ranking() {
                 choice.reference_held(&candidates[at], why)
             );
         }
+    }
+}
+
+/// One named edge: the account's plan, how to build its limits and why the order leaves
+/// it out, none when it stays ready.
+type EdgeCase = (
+    AccountPlan,
+    fn(&CredentialRef) -> AccountLimits,
+    Option<Excluded>,
+);
+
+/// The named edges hold in the plugin and in the reference alike: under Balanced a held
+/// account 49 permille more used keeps its work and one 50 or 51 more used loses it; a full
+/// 5-hour window, weekly use at the reserve ceiling and a manual reset after now leave an
+/// account out; just under the ceiling, a manual reset before or at now keep it. Output: none.
+#[test]
+fn the_plugin_matches_the_reference_on_the_named_edges() {
+    let later = Some(NOW + 3_600_000);
+    let one = |plan: AccountPlan, limits: fn(&CredentialRef) -> AccountLimits| {
+        let (mut choice, candidates) = enumerated(Strategy::Balanced, &[0]);
+        choice.schedule.accounts = vec![AccountEntry {
+            connection: candidates[0].connection.clone(),
+            plan,
+        }];
+        let found = limits(&candidates[0].connection);
+        choice
+            .limits
+            .insert(candidates[0].connection.clone(), found);
+        (choice, candidates)
+    };
+    for (held_used, moves) in [(14.9, false), (15.0, true), (15.1, true)] {
+        let (mut choice, candidates) = enumerated(Strategy::Balanced, &[0, 0]);
+        for (candidate, used) in candidates.iter().zip([10.0, held_used]) {
+            let weekly = window(used, later);
+            let limits = limits_of(&candidate.connection, None, (weekly, weekly), None);
+            choice.limits.insert(candidate.connection.clone(), limits);
+        }
+        let (top, held) = (&candidates[0], &candidates[1]);
+        assert_eq!(choice.clearly_before(top, held), moves, "held {held_used}");
+        assert_eq!(choice.reference_clearly_before(top, held), moves);
+    }
+    let reserve = AccountPlan {
+        reserve_percent: 20,
+        ..AccountPlan::default()
+    };
+    let cases: [EdgeCase; 6] = [
+        (
+            AccountPlan::default(),
+            |at| limits_of(at, window(100.0, Some(NOW + 1)), (None, None), None),
+            Some(Excluded::FiveHourCap {
+                resets_ms: Some(NOW + 1),
+            }),
+        ),
+        (
+            reserve,
+            |at| {
+                let weekly = window(80.0, Some(NOW + 3_600_000));
+                limits_of(at, None, (weekly, weekly), None)
+            },
+            Some(Excluded::WeeklyReserve {
+                resets_ms: Some(NOW + 3_600_000),
+            }),
+        ),
+        (
+            reserve,
+            |at| {
+                let weekly = window(79.99, Some(NOW + 3_600_000));
+                limits_of(at, None, (weekly, weekly), None)
+            },
+            None,
+        ),
+        (
+            AccountPlan::default(),
+            |at| {
+                let weekly = window(100.0, Some(NOW + 3_600_000));
+                limits_of(at, None, (weekly, weekly), Some(NOW - 1))
+            },
+            None,
+        ),
+        (
+            AccountPlan::default(),
+            |at| {
+                let weekly = window(100.0, Some(NOW + 3_600_000));
+                limits_of(at, None, (weekly, weekly), Some(NOW))
+            },
+            None,
+        ),
+        (
+            AccountPlan::default(),
+            |at| {
+                let weekly = window(100.0, Some(NOW + 3_600_000));
+                limits_of(at, None, (weekly, weekly), Some(NOW + 1))
+            },
+            Some(Excluded::WeeklyReserve {
+                resets_ms: Some(NOW + 1),
+            }),
+        ),
+    ];
+    for (at, (plan, limits, left_out)) in cases.into_iter().enumerate() {
+        let (choice, candidates) = one(plan, limits);
+        let order = choice.order(&candidates);
+        assert_eq!(order, choice.reference_order(&candidates), "case {at}");
+        assert_eq!(
+            order.excluded.first().map(|&(_, why)| why),
+            left_out,
+            "case {at}"
+        );
     }
 }
 
