@@ -69,6 +69,7 @@ pub mod master_sessions;
 pub mod master_step_limit;
 pub mod master_time_limit;
 pub mod memory;
+mod model_access_plugin;
 pub mod model_gateway;
 /// `net.request` egress through the system curl and today's GitHub exchange, with the
 /// static host and capture tables of the bundled plugins.

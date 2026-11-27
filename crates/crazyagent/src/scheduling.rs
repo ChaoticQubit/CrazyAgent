@@ -2,7 +2,7 @@ use crate::config::{ModelAccess, ModelAuthentication};
 use crate::engine::EngineError;
 use crate::protocol::{CredentialRef, Outcome};
 use crate::storage::versioned;
-use crate::usage::{AccountLimits, LimitWindow};
+use crate::usage::AccountLimits;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +60,7 @@ impl Strategy {
 /// How much less weekly use, in tenths of a percent, a Balanced pool's top account needs
 /// before work that already runs on another account moves to it. Readings closer than
 /// this pass each other with every turn, so they move nothing.
-pub const MOVE_MARGIN_PERMILLE: i64 = 50;
+pub const MOVE_MARGIN_PERMILLE: i64 = crazyagent_plugin_model_access::order::MOVE_MARGIN_PERMILLE;
 
 /// The least time, in seconds, between two moves of one project's live master.
 pub const MOVE_DWELL_SECS: u64 = 15 * 60;
@@ -922,78 +922,20 @@ impl Choice {
     /// current account, then fewer live agents, then the caller's order. Takes the
     /// candidates in pool order. Returns the order.
     pub fn order(&self, candidates: &[Candidate]) -> Order {
-        let mut ready = Vec::new();
-        let mut excluded = Vec::new();
-        for (index, candidate) in candidates.iter().enumerate() {
-            match self.exclusion(candidate) {
-                Some(why) => excluded.push((index, why)),
-                None => ready.push(index),
-            }
-        }
-        ready.sort_by_key(|index| self.key(&candidates[*index], *index));
-        assert_eq!(ready.len() + excluded.len(), candidates.len());
-        assert!(
-            ready
-                .iter()
-                .chain(excluded.iter().map(|(index, _)| index))
-                .collect::<BTreeSet<_>>()
-                .len()
-                == candidates.len()
-        );
-        Order { ready, excluded }
-    }
-
-    fn windows(&self, candidate: &Candidate) -> (Option<LimitWindow>, Option<LimitWindow>) {
-        let limits = self.limits.get(&candidate.connection);
-        (
-            limits.and_then(|limits| limits.five_hour_at(self.now_ms)),
-            limits.and_then(|limits| limits.weekly_at(self.now_ms)),
-        )
-    }
-
-    fn polled(&self, candidate: &Candidate) -> (Option<LimitWindow>, Option<LimitWindow>) {
-        let limits = self.limits.get(&candidate.connection);
-        (
-            limits.and_then(|limits| limits.polled_five_hour_at(self.now_ms)),
-            limits.and_then(|limits| limits.polled_weekly_at(self.now_ms)),
-        )
-    }
-
-    fn exclusion(&self, candidate: &Candidate) -> Option<Excluded> {
-        let plan = self.schedule.plan(&candidate.connection);
-        if plan.pin == Some(Pin::NeverUse) {
-            return Some(Excluded::NeverUse);
-        }
-        limit_reached(plan, self.polled(candidate))
+        crate::model_access_plugin::order::order(self, candidates)
     }
 
     fn key(&self, candidate: &Candidate, index: usize) -> SortKey {
-        let plan = self.schedule.plan(&candidate.connection);
-        let (five_hour, weekly) = self.windows(candidate);
-        let doubtful = limit_reached(plan, (five_hour, weekly)).is_some();
-        let permille = |window: Option<LimitWindow>| {
-            window.map_or(0, |window| (window.used_percent * 10.0).round() as i64)
-        };
-        let primary = match self.strategy {
-            Strategy::UseItOrLoseIt => match weekly.and_then(|window| window.resets_at_ms) {
-                Some(resets_ms) => (false, resets_ms, 0),
-                None => (true, 0, 0),
-            },
-            Strategy::ManualRank => (false, 0, 0),
-            Strategy::Balanced => match weekly {
-                Some(window) => (false, permille(Some(window)), permille(five_hour)),
-                None => (true, 0, 0),
-            },
-        };
-        (
-            plan.pin == Some(Pin::UseLast),
+        let crazyagent_plugin_model_access::order::Key(
+            use_last,
             doubtful,
             primary,
-            plan.rank.unwrap_or(u16::MAX),
-            !candidate.current,
-            candidate.load,
-            index,
-        )
+            rank,
+            other,
+            load,
+            at,
+        ) = crate::model_access_plugin::order::key(self, candidate, index);
+        (use_last, doubtful, primary, rank, other, load, at)
     }
 
     /// Tells whether `top` is clearly ahead of `held`, the account work already runs on, so
@@ -1003,42 +945,8 @@ impl Choice {
     /// 5-hour use alone; or the owner's rank does once the strategy sees them level. Fewer
     /// live agents and pool order never count. Takes the two candidates. Returns the answer.
     pub fn clearly_before(&self, top: &Candidate, held: &Candidate) -> bool {
-        if self.exclusion(held).is_some() {
-            return true;
-        }
-        let (top, held) = (self.key(top, 0), self.key(held, 0));
-        if (top.0, top.1) != (held.0, held.1) {
-            return (top.0, top.1) < (held.0, held.1);
-        }
-        let ((top_unknown, top_use, _), (held_unknown, held_use, _)) = (top.2, held.2);
-        match self.strategy {
-            Strategy::Balanced if (top_unknown, top_use) != (held_unknown, held_use) => {
-                !top_unknown && !held_unknown && held_use - top_use >= MOVE_MARGIN_PERMILLE
-            }
-            Strategy::UseItOrLoseIt if top.2 != held.2 => top.2 < held.2,
-            _ => top.3 < held.3,
-        }
+        crate::model_access_plugin::order::clearly_before(self, top, held)
     }
-}
-
-/// The limit 5-hour and weekly windows reach under an account's plan: a full 5-hour
-/// window, else weekly use at or above 100 minus the reserve. Takes the plan and the
-/// windows as they stand now. Returns why they would leave the account out, if they would.
-fn limit_reached(
-    plan: AccountPlan,
-    (five_hour, weekly): (Option<LimitWindow>, Option<LimitWindow>),
-) -> Option<Excluded> {
-    if let Some(window) = five_hour.filter(|window| window.used_percent >= 100.0) {
-        return Some(Excluded::FiveHourCap {
-            resets_ms: window.resets_at_ms,
-        });
-    }
-    let ceiling = f64::from(100 - plan.reserve_percent);
-    weekly
-        .filter(|window| window.used_percent >= ceiling)
-        .map(|window| Excluded::WeeklyReserve {
-            resets_ms: window.resets_at_ms,
-        })
 }
 
 /// Why a ready account stands where it does: the first field of the real sort key that
@@ -1332,73 +1240,24 @@ impl Choice {
     /// Says why a ready account follows the one above it: the first field of its sort key
     /// that sets it apart. Takes its sort key and the key above it, if any. Returns the reason.
     fn why(&self, key: &SortKey, above: Option<&SortKey>) -> OrderWhy {
-        assert!(
-            above.is_none_or(|row| row < key),
-            "the order sorted by these keys"
-        );
-        let (use_last, doubtful, primary, rank, ..) = *key;
-        if use_last {
-            return OrderWhy::UseLast;
-        }
-        if doubtful {
-            return OrderWhy::LimitReported;
-        }
-        if primary.0 {
-            return OrderWhy::NoReading;
-        }
-        let tie = || match above {
-            Some(row) if row.3 != rank => OrderWhy::TiedRank {
-                rank: (rank != u16::MAX).then_some(rank),
-            },
-            _ => OrderWhy::TiedOrder,
+        let plugin_key = |key: &SortKey| {
+            crazyagent_plugin_model_access::order::Key(
+                key.0, key.1, key.2, key.3, key.4, key.5, key.6,
+            )
         };
-        match self.strategy {
-            Strategy::ManualRank if rank == u16::MAX => OrderWhy::Unranked,
-            Strategy::ManualRank => OrderWhy::Ranked { rank },
-            Strategy::UseItOrLoseIt => match above {
-                None => OrderWhy::ResetsSoonest {
-                    resets_ms: primary.1,
-                },
-                Some(row) if row.2.1 < primary.1 => OrderWhy::ResetsLater {
-                    resets_ms: primary.1,
-                },
-                Some(_) => tie(),
-            },
-            Strategy::Balanced => match above {
-                None => OrderWhy::LeastUsed,
-                Some(row) if row.2.1 < primary.1 => OrderWhy::MoreUsed,
-                Some(row) if row.2.2 < primary.2 => OrderWhy::MoreFiveHourUsed,
-                Some(_) => tie(),
-            },
-        }
+        crate::model_access_plugin::order::why(
+            self.strategy,
+            &plugin_key(key),
+            above.map(plugin_key).as_ref(),
+        )
     }
 
     fn next(&self, candidate: &Candidate, why: OrderWhy) -> Standing {
-        let plan = self.schedule.plan(&candidate.connection);
-        let (_, weekly) = self.windows(candidate);
-        Standing::Next {
-            weekly_resets_ms: weekly.and_then(|window| window.resets_at_ms),
-            weekly_left_percent: weekly.map(|window| {
-                let room = (f64::from(100 - plan.reserve_percent) - window.used_percent).max(0.0);
-                assert!(room <= 100.0);
-                room.floor() as u8
-            }),
-            use_last: plan.pin == Some(Pin::UseLast),
-            why,
-        }
+        crate::model_access_plugin::order::next(self, candidate, why)
     }
 
     fn held(&self, candidate: &Candidate, why: Excluded) -> Standing {
-        match why {
-            Excluded::NeverUse => Standing::NeverUse,
-            Excluded::FiveHourCap { resets_ms } => Standing::FiveHourCap {
-                until_ms: resets_ms,
-            },
-            Excluded::WeeklyReserve { resets_ms } => Standing::ReserveReached {
-                reserve_percent: self.schedule.plan(&candidate.connection).reserve_percent,
-                until_ms: resets_ms,
-            },
-        }
+        crate::model_access_plugin::order::held(self, candidate, why)
     }
 }
 
