@@ -2,6 +2,7 @@ use super::*;
 use crate::config::{
     AccountPool, ModelAuthentication, ModelConnection, ModelEndpoint, ModelReference,
 };
+use crate::usage::LimitWindow;
 
 const HOUR_MS: i64 = 3_600_000;
 const NOW_MS: i64 = 1_800_000_000_000;
