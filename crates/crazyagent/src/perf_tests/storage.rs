@@ -141,11 +141,10 @@ fn engine_root(temp: &Path) -> (PathBuf, PathBuf) {
     (root, newest)
 }
 
-/// Times the 2.4.4 code that did the job of each engine-root file call. `backups_in` is
+/// Times the 2.4.4 code that did the job of each engine-root file read. `backups_in` is
 /// stood in by `prune` with the newest backup made, so it lists, reads each time, checks
-/// each folder and sorts, and deletes nothing; `write_restore_record` by `recorded` on its
-/// failure arm, which replaces the failure record; `read_restore_record` by
-/// `backup_failure`, the private one-line record read. Prints one PERF line per call.
+/// each folder and sorts, and deletes nothing. 2.4.4 kept no restore record, so the record
+/// rows have no twin. Prints one PERF line per call.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn storage_root_file_calls() {
@@ -172,23 +171,6 @@ fn storage_root_file_calls() {
     time(&row("migrations.backups_in", READ_BATCH), SAMPLES, || {
         let _ = black_box(prune(black_box(&backups), black_box(&newest)));
     });
-    time(
-        &row("restore.write_restore_record", WRITE_BATCH),
-        SAMPLES,
-        || {
-            let _ = black_box(recorded(
-                black_box(&path),
-                Err(backup_failed("copy changed")),
-            ));
-        },
-    );
-    time(
-        &row("restore.read_restore_record", READ_BATCH),
-        SAMPLES,
-        || {
-            black_box(backup_failure(black_box(&root)));
-        },
-    );
 }
 
 /// One 2.4.4 event body. Input: its cursor. Output: the JSON body.
@@ -351,15 +333,44 @@ fn reset(template: &Path, root: &Path) {
     copy_tree(template, root);
 }
 
-/// Times the 2.4.4 code that did the job of each sized engine.db call, over the same
-/// 4,096 rows of 256 bytes, about 1.1 MiB, with no settings sources, as the 2.5 rows keep
-/// no settings texts. `restore_pinned` and `put_back` are stood in by 2.4.4's online-backup
-/// `restore` of a backup over engine.db, opening engine.db inside the timed span as the 2.5
-/// calls do; 2.4.4 had no pin, record, lock or copy check. Rows that change the root reset
-/// it from a template before each call outside the span. Prints one PERF line per call.
+/// Times the 2.4.4 reading calls over one sized engine.db of 4,096 rows of 256 bytes, about
+/// 1.1 MiB, with no settings sources: the upgrade check and an upgrade at the newest
+/// version. Every fixture is built before the first timed call. Prints one PERF line per
+/// call.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
-fn storage_sized_database_calls() {
+fn storage_sized_control_calls() {
+    let steps = steps();
+
+    let (_backup_temp, _backup_root, backup_path) = sized(NEWEST);
+    let (_upgrade_temp, _upgrade_root, upgrade_path) = sized(NEWEST);
+
+    let read_only = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("read only");
+    check(&read_only, &steps).expect("check");
+    time(&row("upgrade.check", READ_BATCH), SAMPLES, || {
+        check(black_box(&read_only), black_box(&steps)).expect("check");
+    });
+    drop(read_only);
+
+    let mut upgrade_db = Connection::open(&upgrade_path).expect("db");
+    time(&row("upgrade.upgrade.newest", READ_BATCH), SAMPLES, || {
+        upgrade(&mut upgrade_db, &upgrade_path, None, &steps).expect("newest");
+    });
+    let found: i64 = upgrade_db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(found, NEWEST);
+}
+
+/// Times the 2.4.4 flushing calls over one sized engine.db of 4,096 rows of 256 bytes, about
+/// 1.1 MiB, with no settings sources, in a process of their own: backup, an upgrade by one
+/// step, and 2.4.4's online-backup `restore` standing in for `restore_pinned` and
+/// `put_back`. Rows that change the root reset it from a template before each call outside
+/// the span. Prints one PERF line per call.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn storage_sized_flush_calls() {
     let steps = steps();
 
     let (_backup_temp, backup_root, backup_path) = sized(NEWEST);
@@ -377,19 +388,8 @@ fn storage_sized_database_calls() {
     });
     drop(backup_db);
 
-    let read_only = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .expect("read only");
-    check(&read_only, &steps).expect("check");
-    time(&row("upgrade.check", READ_BATCH), SAMPLES, || {
-        check(black_box(&read_only), black_box(&steps)).expect("check");
-    });
-    drop(read_only);
-
     let (_upgrade_temp, upgrade_root, upgrade_path) = sized(NEWEST);
     let mut upgrade_db = Connection::open(&upgrade_path).expect("db");
-    time(&row("upgrade.upgrade.newest", READ_BATCH), SAMPLES, || {
-        upgrade(&mut upgrade_db, &upgrade_path, None, &steps).expect("newest");
-    });
     sampled(&row("upgrade.upgrade.one_step", 1), HEAVY_SAMPLES, || {
         upgrade_db
             .pragma_update(None, "user_version", NEWEST - 1)
