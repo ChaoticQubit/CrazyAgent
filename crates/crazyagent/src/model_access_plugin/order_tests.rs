@@ -29,7 +29,7 @@ const OVERRIDES: [Option<i64>; 6] = [
 const RANKS: [Option<u16>; 4] = [None, Some(1), Some(2), Some(999)];
 const RESERVES: [u8; 5] = [0, 1, 20, 50, 99];
 const PINS: [Option<Pin>; 4] = [None, None, Some(Pin::UseLast), Some(Pin::NeverUse)];
-const SIZES: [usize; 3] = [1, 2, 15];
+const SIZES: [usize; 4] = [1, 2, 4, 15];
 const TRIALS: usize = 200;
 
 /// A fixed-seed draw over the grid values, so every run sees the same accounts.
@@ -334,7 +334,7 @@ fn the_reference_copies_are_byte_equal_to_the_base() {
 }
 
 /// The plugin order equals the reference order on every choice of the grid: each
-/// strategy, every pin with every limit kind, 1, 2 and 15 candidates, and the drawn
+/// strategy, every pin with every limit kind, 1, 2, 4 and 15 candidates, and the drawn
 /// choices. Output: none.
 #[test]
 fn the_plugin_order_equals_the_reference_for_every_strategy() {
@@ -562,4 +562,39 @@ fn a_window_above_a_whole_window_is_refused() {
         None,
         NOW,
     );
+}
+
+/// The early returns for no candidate and for one equal the reference: no candidate gives
+/// the empty order, and one candidate under every strategy, pin and limit kind is placed
+/// or left out with the same reason, each exclusion kind seen at least once; 4 candidates
+/// from each starting variant take the general path and equal it too. Output: none.
+#[test]
+fn the_plugin_early_returns_equal_the_reference_for_zero_one_and_four() {
+    let mut kinds = [false; 3];
+    for strategy in Strategy::ALL {
+        let (choice, none) = enumerated(strategy, &[]);
+        assert_eq!(choice.order(&none), choice.reference_order(&none));
+        assert!(choice.order(&none).ready.is_empty() && choice.order(&none).excluded.is_empty());
+        for chosen in 0..VARIANTS {
+            let (choice, one) = enumerated(strategy, &[chosen]);
+            let order = choice.order(&one);
+            assert_eq!(order, choice.reference_order(&one));
+            assert_eq!(order.ready.len() + order.excluded.len(), 1);
+            if let Some((index, why)) = order.excluded.first() {
+                assert_eq!(*index, 0);
+                kinds[match why {
+                    Excluded::NeverUse => 0,
+                    Excluded::FiveHourCap { .. } => 1,
+                    Excluded::WeeklyReserve { .. } => 2,
+                }] = true;
+            }
+            let four: Vec<usize> = (0..4).map(|at| (chosen + at * 5) % VARIANTS).collect();
+            let (choice, candidates) = enumerated(strategy, &four);
+            assert_eq!(
+                choice.order(&candidates),
+                choice.reference_order(&candidates)
+            );
+        }
+    }
+    assert_eq!(kinds, [true; 3]);
 }

@@ -207,6 +207,27 @@ fn limit_reached(
 /// the rest sort by `key`. Inputs: the strategy, the clock and the accounts in pool
 /// order. Output: the order, every account exactly once.
 pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
+    match accounts {
+        [] => {
+            return Order {
+                ready: Vec::new(),
+                excluded: Vec::new(),
+            };
+        }
+        [only] => {
+            return match exclusion(only, now_ms) {
+                Some(why) => Order {
+                    ready: Vec::new(),
+                    excluded: alloc::vec![(0, why)],
+                },
+                None => Order {
+                    ready: alloc::vec![0],
+                    excluded: Vec::new(),
+                },
+            };
+        }
+        _ => {}
+    }
     let mut ready = Vec::new();
     let mut excluded = Vec::new();
     for (index, account) in accounts.iter().enumerate() {
