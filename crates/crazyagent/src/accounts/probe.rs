@@ -15,7 +15,7 @@ fn failure(code: &str) -> EngineError {
     EngineError(code.into())
 }
 
-fn authority(url: &url::Url) -> Option<String> {
+pub(crate) fn authority(url: &url::Url) -> Option<String> {
     let port = url.port_or_known_default()?;
     let host = match url.host()? {
         url::Host::Ipv6(address) => format!("[{address}]"),
@@ -29,7 +29,7 @@ fn authority(url: &url::Url) -> Option<String> {
 /// cannot steer the engine there. This machine and private networks stay, for local models
 /// and servers on the owner's network (ACCOUNTS-PROBE-MAY-DIAL). Input: the resolved
 /// addresses. Output: the addresses to dial.
-fn dialed(resolved: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+pub(crate) fn dialed(resolved: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
     resolved
         .into_iter()
         .filter(|address| !crate::sandbox::metadata_address(address.ip()))
