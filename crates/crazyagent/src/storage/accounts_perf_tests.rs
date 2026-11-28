@@ -16,10 +16,14 @@ fn connection(at: usize) -> ModelConnection {
     ModelConnection {
         id: id(&format!("account-{at}")),
         provider: id("openai-compatible"),
-        harness: id(if at % 2 == 0 { "rcli" } else { "codex" }),
+        harness: id(if at.is_multiple_of(2) {
+            "rcli"
+        } else {
+            "codex"
+        }),
         protocol: id("openai-chat"),
         account_ref: id(&format!("ref-{at}")),
-        endpoint: if at % 2 == 0 {
+        endpoint: if at.is_multiple_of(2) {
             ModelEndpoint::Http {
                 url: "http://127.0.0.1:11434/v1".into(),
             }
@@ -30,7 +34,7 @@ fn connection(at: usize) -> ModelConnection {
             id: format!("model-{at}"),
             author: id("openai-compatible"),
         },
-        auth: if at % 2 == 0 {
+        auth: if at.is_multiple_of(2) {
             ModelAuthentication::None {}
         } else {
             ModelAuthentication::NativeManaged {
