@@ -43,9 +43,9 @@ pub fn rank(sorted: &[u64], percentile: usize) -> u64 {
     sorted[index]
 }
 
-/// The PERF line of one row from its per-call times in ns, ascending: whole microseconds
-/// for a median of 10 us or more, else nanoseconds with the batch. Inputs: the row and
-/// the samples. Output: the line; a row out of shape panics.
+/// The PERF line of one row from its per-call times in ns, ascending: nanoseconds with the
+/// batch at any median, so no row floors to whole microseconds. Inputs: the row and the
+/// samples. Output: the line; a row out of shape panics.
 pub fn line(row: &Row, sorted: &[u64]) -> String {
     assert!((1..=3).contains(&row.layer), "perf row layer {}", row.layer);
     assert!(
@@ -67,18 +67,23 @@ pub fn line(row: &Row, sorted: &[u64]) -> String {
     let (p50, p95) = (rank(sorted, 50), rank(sorted, 95));
     let head = format!("PERF {} {} {}", row.layer, row.module, row.name);
     let n = sorted.len();
-    if p50 < 10_000 {
-        format!("{head} p50_ns={p50} p95_ns={p95} n={n} batch={}", row.batch)
-    } else if row.batch == 1 {
-        format!("{head} p50={} p95={} n={n}", p50 / 1000, p95 / 1000)
-    } else {
-        format!(
-            "{head} p50={} p95={} n={n} batch={}",
-            p50 / 1000,
-            p95 / 1000,
-            row.batch
-        )
-    }
+    format!("{head} p50_ns={p50} p95_ns={p95} n={n} batch={}", row.batch)
+}
+
+/// Checks that a median of 25431 ns, above the old 10 us switch to whole microseconds,
+/// prints as 25431 ns with the batch. Output: none; a floored line fails the row.
+#[test]
+fn a_median_of_25431_ns_prints_25431_ns() {
+    let row = Row {
+        layer: 1,
+        module: "common",
+        name: "hash",
+        batch: 1,
+    };
+    assert_eq!(
+        line(&row, &[25_431_u64; SAMPLES_MIN]),
+        format!("PERF 1 common hash p50_ns=25431 p95_ns=25431 n={SAMPLES_MIN} batch=1")
+    );
 }
 
 /// Times one row: a warm-up of a tenth of the samples, then each sample runs the step
