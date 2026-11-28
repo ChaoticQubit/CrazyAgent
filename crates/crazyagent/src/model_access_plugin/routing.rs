@@ -33,7 +33,7 @@ fn scheduling(policy: &SchedulingPolicy) -> plugin::Scheduling {
 /// The engine error for a plugin refusal, with the same text. Input: the refusal.
 /// Output: the error.
 fn error(failure: plugin::RouteFailure) -> RouteError {
-    RouteError(failure.to_string())
+    RouteError(failure.text().into())
 }
 
 /// Runs a pool check over the catalog's borrowed views, built once for the call.

@@ -286,7 +286,7 @@ fn the_plugin_pool_scope_check_equals_the_reference() {
     }
 }
 
-/// Every route refusal reads the text 2.4.4 returned, and each text is in the base
+/// Every route refusal's `text()` reads the text 2.4.4 returned, and each text is in the base
 /// bodies. Adding a refusal fails to compile here until it is listed. Output: none.
 #[test]
 fn every_route_failure_text_equals_the_2_4_4_text() {
@@ -326,7 +326,7 @@ fn every_route_failure_text_equals_the_2_4_4_text() {
             RouteFailure::NoEligibleTarget => 9,
         };
         assert_eq!(position, at);
-        assert_eq!(failure.to_string(), *text);
+        assert_eq!(failure.text(), *text);
         assert!(base.contains(&format!("\"{text}\"")), "{text}");
     }
 }
