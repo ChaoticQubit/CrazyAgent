@@ -136,6 +136,7 @@ pub enum Standing {
 /// manual reset replaces the observed reset time, and a window whose reset has passed
 /// counts as unused with its next reset unknown. Inputs: the window, the manual reset and
 /// the clock. Output: the window, or none when none was observed.
+#[inline]
 pub fn window_at(
     observed: Option<Window>,
     override_ms: Option<i64>,
@@ -206,6 +207,7 @@ fn limit_reached(
 /// Orders accounts: a `never_use` pin or a limit the last poll reached leaves one out,
 /// the rest sort by `key`. Inputs: the strategy, the clock and the accounts in pool
 /// order. Output: the order, every account exactly once.
+#[inline]
 pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
     let mut ready = Vec::new();
     let mut excluded = Vec::new();
@@ -230,6 +232,7 @@ pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
 
 /// The sort key of one ready account. Inputs: the strategy, the clock, the account and
 /// its place in the caller's list. Output: the key.
+#[inline]
 pub fn key(strategy: Strategy, now_ms: i64, account: &Account, index: usize) -> Key {
     let plan = account.plan;
     let (five_hour, weekly) = windows(account, false, now_ms);
@@ -262,6 +265,7 @@ pub fn key(strategy: Strategy, now_ms: i64, account: &Account, index: usize) -> 
 /// held account is left out; a Use last pin or a reached limit puts it behind; the
 /// strategy's order does, which under Balanced needs weekly use lower by
 /// `MOVE_MARGIN_PERMILLE`; or rank does once the strategy sees them level. Output: the answer.
+#[inline]
 pub fn clearly_before(strategy: Strategy, now_ms: i64, top: &Account, held: &Account) -> bool {
     if exclusion(held, now_ms).is_some() {
         return true;
@@ -286,6 +290,7 @@ pub fn clearly_before(strategy: Strategy, now_ms: i64, top: &Account, held: &Acc
 /// Says why a ready account follows the one above it: the first field of its sort key
 /// that sets it apart. Inputs: the strategy, its key and the key above it, if any.
 /// Output: the reason.
+#[inline]
 pub fn why(strategy: Strategy, key: &Key, above: Option<&Key>) -> Why {
     assert!(
         above.is_none_or(|row| row < key),
@@ -331,6 +336,7 @@ pub fn why(strategy: Strategy, key: &Key, above: Option<&Key>) -> Why {
 /// Where a ready account stands: next, with its weekly reset, the weekly percent left
 /// before its reserve and its pin. Inputs: the clock, the account and why it stands
 /// there. Output: the standing.
+#[inline]
 pub fn next(now_ms: i64, account: &Account, why: Why) -> Standing {
     let plan = account.plan;
     let (_, weekly) = windows(account, false, now_ms);
@@ -349,6 +355,7 @@ pub fn next(now_ms: i64, account: &Account, why: Why) -> Standing {
 /// Where a left-out account stands: held by its pin, its 5-hour window or its weekly
 /// reserve, until the reset when known. Inputs: the account and why it is left out.
 /// Output: the standing.
+#[inline]
 pub fn held(account: &Account, why: Excluded) -> Standing {
     match why {
         Excluded::NeverUse => Standing::NeverUse,
