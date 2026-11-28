@@ -226,6 +226,23 @@ pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
                 },
             };
         }
+        [first, second] => {
+            let mut ready = Vec::with_capacity(2);
+            let mut excluded = Vec::new();
+            for (index, account) in [first, second].into_iter().enumerate() {
+                match exclusion(account, now_ms) {
+                    Some(why) => excluded.push((index, why)),
+                    None => ready.push(index),
+                }
+            }
+            if ready.len() == 2
+                && key(strategy, now_ms, second, 1) < key(strategy, now_ms, first, 0)
+            {
+                ready.swap(0, 1);
+            }
+            assert_eq!(ready.len() + excluded.len(), 2);
+            return Order { ready, excluded };
+        }
         _ => {}
     }
     let mut ready = Vec::new();
