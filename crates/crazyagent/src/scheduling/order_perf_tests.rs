@@ -122,6 +122,15 @@ fn ranked_store(pools: usize) -> (tempfile::TempDir, Connection, ModelAccess) {
 /// over 1, 4, 15 and 64 candidates under Balanced and Use it or lose it, and `ranking` over 1
 /// and 64 pools of 15 members. The same file runs at the base for the other side. Prints
 /// one PERF line per row and asserts no time.
+/// Whether this run times `size`: every size, or only the one `PERF_ORDER_SIZE` names, so a
+/// flame can sample one size alone. Input: the size. Output: true when it is timed.
+fn timed(size: usize) -> bool {
+    match std::env::var("PERF_ORDER_SIZE") {
+        Ok(only) => only == size.to_string(),
+        Err(_) => true,
+    }
+}
+
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn order_p95_by_size() {
@@ -184,6 +193,9 @@ fn order_p95_by_size() {
         ),
     ];
     for (strategy, size, order_name, move_name, batch) in rows {
+        if !timed(size) {
+            continue;
+        }
         let (choice, candidates) = choice(strategy, size);
         let order = choice.order(&candidates);
         assert_eq!(order.ready.len() + order.excluded.len(), size);
@@ -202,6 +214,9 @@ fn order_p95_by_size() {
         });
     }
     for (pools, name, batch) in [(1, "ranking.pools.1", 10), (64, "ranking.pools.64", 1)] {
+        if !timed(pools) {
+            continue;
+        }
         let (_folder, connection, model) = ranked_store(pools);
         let tx = connection.unchecked_transaction().unwrap();
         assert_eq!(ranking(&tx, &model, NOW_MS).unwrap().len(), pools);
