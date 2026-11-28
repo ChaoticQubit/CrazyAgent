@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::path::Path;
 
 use crate::config::{ModelAccess, ModelAuthentication};
@@ -138,8 +137,8 @@ fn clock(now_ms: i64) -> u64 {
 }
 
 /// The `model_rows.*` provider for one read: it answers only the model access plugin,
-/// runs every read in the caller's transaction against stored state and counts each call
-/// it serves. It never reads a key, a live worker or the in-memory sign-in check.
+/// runs every read in the caller's transaction against stored state. It never reads a
+/// key, a live worker or the in-memory sign-in check.
 /// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
 #[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct RowsProvider<'t, 'c, 'a> {
@@ -148,14 +147,13 @@ pub(crate) struct RowsProvider<'t, 'c, 'a> {
     admission: &'a Admission,
     root: &'a Path,
     now_ms: i64,
-    calls: Cell<u32>,
 }
 
 /// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
 #[cfg_attr(not(test), expect(dead_code))]
 impl<'t, 'c, 'a> RowsProvider<'t, 'c, 'a> {
-    /// A provider that has served no call. Inputs: the read transaction, the model access
-    /// catalog, the admitted owner, the engine root and the clock. Output: it.
+    /// A provider over one read transaction. Inputs: the read transaction, the model access
+    /// catalog, the owner's admission, the engine root and the clock. Output: it.
     pub(crate) fn new(
         tx: &'t Transaction<'c>,
         access: &'a ModelAccess,
@@ -170,22 +168,15 @@ impl<'t, 'c, 'a> RowsProvider<'t, 'c, 'a> {
             admission,
             root,
             now_ms,
-            calls: Cell::new(0),
         }
     }
 
-    /// How many calls this provider served. Output: the count.
-    pub(crate) fn calls(&self) -> u32 {
-        self.calls.get()
-    }
-
-    /// Refuses any caller but model access and counts the call. Input: the caller.
+    /// Refuses any caller but model access. Input: the caller.
     /// Output: nothing, or `model_rows_caller`.
     fn admit(&self, caller: &'static str) -> Result<(), Refusal> {
         if caller != MODEL_ACCESS_PLUGIN {
             return Err(rejected("model_rows_caller"));
         }
-        self.calls.set(self.calls.get().saturating_add(1));
         Ok(())
     }
 
@@ -390,7 +381,7 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
 /// Runs one call of a bundled plugin through the bus with the served `model.*` stem
 /// reachable, its `model_rows` reading this transaction's stored state and its refusals
 /// in the shipped sink. Its caller is a T2 plugin's `model.*` call (phase 4). Inputs: the
-/// transaction, the catalog, the admitted owner, the engine root, the clock, the calling
+/// transaction, the catalog, the owner's admission, the engine root, the clock, the calling
 /// plugin and its call. Output: the call's.
 #[expect(dead_code)]
 pub(crate) fn serving<T>(
@@ -419,7 +410,7 @@ pub(crate) fn serving<T>(
 #[cfg_attr(not(test), expect(dead_code))]
 fn serving_with<T>(
     tx: &Transaction<'_>,
-    rows: &RowsProvider<'_, '_, '_>,
+    rows: &dyn model_rows::Provide,
     refusals: &crate::sdk_slice::EngineRefusals,
     caller: &'static str,
     call: impl FnOnce(&dyn sdk::Host) -> T,
