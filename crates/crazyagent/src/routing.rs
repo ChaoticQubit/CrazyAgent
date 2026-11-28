@@ -467,6 +467,9 @@ pub fn order_queue(entries: &mut [QueueEntry], policy: &SchedulingPolicy) {
     });
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod routing_perf_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
