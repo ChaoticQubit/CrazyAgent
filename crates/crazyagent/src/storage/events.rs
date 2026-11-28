@@ -101,7 +101,7 @@ pub(super) fn persist_event(
 /// Logs the event of a change made with no command to name its subject, as `Unknown`.
 /// Inputs: the transaction, the config, the request and client ids and the revision. Output:
 /// as [`persist_event`].
-pub(super) fn persist_event_ids(
+pub(crate) fn persist_event_ids(
     tx: &Transaction<'_>,
     config: &EffectiveConfig,
     request_id: &RequestId,
