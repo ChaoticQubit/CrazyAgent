@@ -109,13 +109,11 @@ fn strategy(strategy: Strategy) -> model_rows::Strategy {
     }
 }
 
-/// Whether a listed account can take work as stored state reads it. A managed or OAuth
-/// account counts when its sign-in passes the launch check. An API-key account counts
-/// when a key file exists under the account keys and the provider has not rejected it;
-/// the file is checked by a stat and never opened, so this does not say the key is
-/// readable or valid. A keyless account counts unless rejected. Inputs: the engine root
-/// and the listed account. Output: the answer.
-/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+/// Whether a listed account can take work as stored state reads it: managed or OAuth
+/// when its sign-in passes the launch check, API key when not rejected and its key file
+/// exists (a stat, never an open, so not that the key is valid), keyless unless rejected.
+/// Only a T2 plugin's `model.*` call (phase 4) reaches it outside the tests. Inputs: the
+/// engine root and the listed account. Output: the answer.
 #[cfg_attr(not(test), expect(dead_code))]
 fn signed_in(root: &Path, listed: &Listed) -> Result<bool, EngineError> {
     Ok(match &listed.connection.auth {
