@@ -329,9 +329,6 @@ fn service_calls() {
     time(&row("service.transient_refused", FAST), SAMPLES, || {
         black_box(transient_refused(black_box(Path::new(ON_IMAGE))));
     });
-    time(&row("service.persistable", FILES), SAMPLES, || {
-        black_box(persistable(&service.executable, &service.root, None, &HOOKS).unwrap());
-    });
     let mut kept = roots[..ONE_SHOT].iter();
     time(&row("service.retire_old_copies", ONE), SAMPLES, || {
         let (root, installed) = kept.next().unwrap();
@@ -344,9 +341,6 @@ fn service_calls() {
         retire_old_copies_with(root, installed, Some(&bin), &HOOKS);
     });
     assert!(kept.next().is_none() && !roots[ONE_SHOT].0.join("bin").exists());
-    time(&row("service.write_definition", ONE), SAMPLES, || {
-        write_definition(&service.definition, &text, Platform::MacOs).unwrap();
-    });
     time(
         &row("service.changeable.changeable_by_others", FILES),
         SAMPLES,
@@ -387,6 +381,25 @@ fn service_calls() {
             black_box(link_cli(named, &bin).unwrap());
         },
     );
+}
+
+/// Times the service calls that can reach a full disk flush on some branch: the persistable
+/// check of the executable (its copy step syncs) and a definition write. They run in their
+/// own process, after every `service_calls` pass, so a flush never lands inside the other
+/// rows. Prints one PERF line per call and asserts no time.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn service_flush_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(home.path()).unwrap();
+    let service = stand_in(&home, "perf.plist");
+    let text = service.definition_text().unwrap();
+    time(&row("service.persistable", FILES), SAMPLES, || {
+        black_box(persistable(&service.executable, &service.root, None, &HOOKS).unwrap());
+    });
+    time(&row("service.write_definition", ONE), SAMPLES, || {
+        write_definition(&service.definition, &text, Platform::MacOs).unwrap();
+    });
 }
 
 /// Asserts the wall clock is in a later second than the last change of every entry given,
