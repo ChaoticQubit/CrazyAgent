@@ -389,20 +389,16 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
 
 /// Runs one call of a bundled plugin through the bus with the served `model.*` stem
 /// reachable: the shipped grants, plugin switches and refusal sink, every kernel provider
-/// absent but `model_rows`, which reads this transaction's stored state. The caller is a T2
-/// plugin calling `model.*` (phase 4). Inputs: the transaction, the catalog, the admitted
-/// owner, the engine root, the clock, the calling plugin and its call. Output: the call's.
+/// absent but `model_rows`, the given reader of this transaction's stored state. Only a
+/// T2 plugin's `model.*` call (phase 4) reaches it outside the tests. Inputs: the
+/// transaction, the provider, the calling plugin and its call. Output: the call's.
 #[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn serving<T>(
     tx: &Transaction<'_>,
-    access: &ModelAccess,
-    admission: &Admission,
-    root: &Path,
-    now_ms: i64,
+    rows: &RowsProvider<'_, '_, '_>,
     caller: &'static str,
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
-    let provider = RowsProvider::new(tx, access, admission, root, now_ms);
     let gateway = bus_gateway::Gateway::new(
         crate::sdk_slice::bundled_grants(),
         crate::sdk_slice::engine_refusals(),
@@ -411,7 +407,7 @@ pub(crate) fn serving<T>(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = sdk_host::generated::Providers {
         editor: &editor,
-        model_rows: &provider,
+        model_rows: rows,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &crate::security_caps::Absent,
