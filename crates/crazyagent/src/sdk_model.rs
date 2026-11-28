@@ -388,12 +388,29 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
 }
 
 /// Runs one call of a bundled plugin through the bus with the served `model.*` stem
-/// reachable: the shipped grants, plugin switches and refusal sink, every kernel provider
-/// absent but `model_rows`, the given reader of this transaction's stored state. Only a
-/// T2 plugin's `model.*` call (phase 4) reaches it outside the tests. Inputs: the
-/// transaction, the provider, the calling plugin and its call. Output: the call's.
+/// reachable, its `model_rows` reading this transaction's stored state. Only a T2
+/// plugin's `model.*` call (phase 4) reaches it outside the tests. Inputs: the
+/// transaction, the catalog, the admitted owner, the engine root, the clock, the calling
+/// plugin and its call. Output: the call's.
 #[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn serving<T>(
+    tx: &Transaction<'_>,
+    access: &ModelAccess,
+    admission: &Admission,
+    root: &Path,
+    now_ms: i64,
+    caller: &'static str,
+    call: impl FnOnce(&dyn sdk::Host) -> T,
+) -> T {
+    let provider = RowsProvider::new(tx, access, admission, root, now_ms);
+    serving_with(tx, &provider, caller, call)
+}
+
+/// The bus behind `serving`: the shipped grants, plugin switches and refusal sink, every
+/// kernel provider absent but `model_rows`, the given reader. Inputs: the transaction,
+/// the reader, the calling plugin and its call. Output: the call's.
+#[cfg_attr(not(test), expect(dead_code))]
+fn serving_with<T>(
     tx: &Transaction<'_>,
     rows: &RowsProvider<'_, '_, '_>,
     caller: &'static str,

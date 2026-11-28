@@ -188,17 +188,30 @@ fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
     assert!(BUNDLED_GRANTS.iter().any(
         |grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read")
     ));
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
     let sink = crate::sdk_slice::engine_refusals();
     let before = sink.count("agent-quit");
-    let refused = super::serving(&tx, &provider, "agent-quit", |host| {
-        model::accounts(host, None, 8)
-    });
+    let refused = super::serving(
+        &tx,
+        &catalog,
+        &owner,
+        root.path(),
+        NOW_MS,
+        "agent-quit",
+        |host| model::accounts(host, None, 8),
+    );
     assert!(
         matches!(refused, Err(Refusal::NotGranted { .. })),
         "{refused:?}"
     );
     assert!(sink.count("agent-quit") > before);
+    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let again = super::serving_with(&tx, &provider, "agent-quit", |host| {
+        model::accounts(host, None, 8)
+    });
+    assert!(
+        matches!(again, Err(Refusal::NotGranted { .. })),
+        "{again:?}"
+    );
     assert_eq!(provider.calls(), 0);
 }
 
