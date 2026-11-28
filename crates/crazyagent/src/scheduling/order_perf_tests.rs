@@ -119,19 +119,26 @@ fn ranked_store(pools: usize) -> (tempfile::TempDir, Connection, ModelAccess) {
 }
 
 /// Times the account order the engine picks with: `Choice::order` and `clearly_before`
-/// over 1, 15 and 64 candidates under Balanced and Use it or lose it, and `ranking` over 1
+/// over 1, 4, 15 and 64 candidates under Balanced and Use it or lose it, and `ranking` over 1
 /// and 64 pools of 15 members. The same file runs at the base for the other side. Prints
 /// one PERF line per row and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn order_p95_by_size() {
-    let rows: [(Strategy, usize, &str, &str, usize); 6] = [
+    let rows: [(Strategy, usize, &str, &str, usize); 8] = [
         (
             Strategy::Balanced,
             1,
             "order.balanced.1",
             "move.balanced.1",
             1000,
+        ),
+        (
+            Strategy::Balanced,
+            4,
+            "order.balanced.4",
+            "move.balanced.4",
+            250,
         ),
         (
             Strategy::Balanced,
@@ -153,6 +160,13 @@ fn order_p95_by_size() {
             "order.reset.1",
             "move.reset.1",
             1000,
+        ),
+        (
+            Strategy::UseItOrLoseIt,
+            4,
+            "order.reset.4",
+            "move.reset.4",
+            250,
         ),
         (
             Strategy::UseItOrLoseIt,
