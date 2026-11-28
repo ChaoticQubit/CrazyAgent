@@ -6,8 +6,8 @@ use std::time::Duration;
 /// where a thread-local hook would not reach.
 pub(crate) mod hooks {
     use std::cell::Cell;
-    #[cfg(unix)]
     use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
     #[cfg(unix)]
     use std::sync::Arc;
     #[cfg(unix)]
@@ -19,6 +19,7 @@ pub(crate) mod hooks {
         static HEARD: Cell<Option<super::super::HeardAnswer>> = const { Cell::new(None) };
         static WATCH_ERROR: Cell<Option<u32>> = const { Cell::new(None) };
         static WATCH_FORCED: Cell<bool> = const { Cell::new(false) };
+        static RELEASE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
         #[cfg(unix)]
         static HOLD: Cell<bool> = const { Cell::new(false) };
         #[cfg(unix)]
@@ -30,6 +31,52 @@ pub(crate) mod hooks {
     /// Counts one arm on this thread. Output: none.
     pub(crate) fn armed() {
         ARMS.with(|arms| arms.set(arms.get() + 1));
+    }
+
+    /// Makes this thread's next arm create `release`, so a child held on that file cannot
+    /// exit before its watch arms. Input: the file, or none to stop. Output: none.
+    pub(crate) fn release_on_arm(release: Option<PathBuf>) {
+        RELEASE.with(|kept| *kept.borrow_mut() = release);
+    }
+
+    /// A command whose child waits until `release` exists, then runs `unix_then` (Unix
+    /// shell) or `windows_then` (PowerShell). Inputs: the file and the two scripts. Output:
+    /// the command, not yet started.
+    pub(crate) fn held_until(
+        release: &Path,
+        unix_then: &str,
+        windows_then: &str,
+    ) -> std::process::Command {
+        let path = release.to_str().expect("a release path is UTF-8");
+        #[cfg(unix)]
+        {
+            let _ = windows_then;
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg(format!("while [ ! -e \"$1\" ]; do :; done; {unix_then}"))
+                .arg("sh")
+                .arg(path);
+            command
+        }
+        #[cfg(windows)]
+        {
+            let _ = unix_then;
+            let root = std::env::var_os("SystemRoot").expect("the SystemRoot variable is set");
+            let shell = PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            let quoted = path.replace('\'', "''");
+            let mut command = std::process::Command::new(shell);
+            command.args([
+                "-NoProfile",
+                "-Command",
+                &format!("while (-not (Test-Path -LiteralPath '{quoted}')) {{}}; {windows_then}"),
+            ]);
+            command
+        }
     }
 
     /// How many watches this thread armed. Output: the count.
@@ -354,19 +401,31 @@ fn a_kept_watch_never_starts_a_second_waiter() {
 }
 
 /// A watch dropped without a reap returns at once, reaps nothing, and its waiter thread
-/// ends when the child exits, before anyone reaps it.
+/// ends when the child exits, before anyone reaps it. The child waits on a file this row
+/// makes only after the drop, so it is alive through the arm and the drop.
 #[cfg(unix)]
 #[test]
 fn a_dropped_watch_blocks_nobody_and_its_waiter_ends_at_the_exit() {
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("dropped");
     let token = std::sync::Arc::new(());
     waiter_hooks(false, Some(token.clone()));
-    let mut child = lasting("0.2");
+    let before = hooks::arms();
+    let mut child = crate::spawn_gate::spawn(
+        hooks::held_until(&release, ":", "")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .unwrap();
     let watch = watch(&mut child).unwrap();
     waiter_hooks(false, None);
+    assert_eq!(hooks::arms() - before, 1);
     let start = Instant::now();
     drop(watch);
     assert!(start.elapsed() < Duration::from_millis(50));
     assert!(child.try_wait().unwrap().is_none());
+    std::fs::write(&release, b"").unwrap();
     let gone = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(10), || {
         std::sync::Arc::strong_count(&token) == 1
     });

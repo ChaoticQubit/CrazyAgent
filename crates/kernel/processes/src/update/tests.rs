@@ -537,26 +537,27 @@ fn executables_inside_an_installed_app_are_not_replaced() -> TestResult {
 }
 
 /// An update command that exits is heard through one watch armed on the calling thread, not
-/// found by a poll, and its output is kept.
+/// found by a poll, and its output is kept. The command waits for the arm, so it cannot exit
+/// before its watch arms.
 #[test]
 fn an_update_command_that_exits_is_heard_through_one_watch() {
-    let before = crate::exit_wait::tests::hooks::arms();
-    #[cfg(unix)]
-    let mut command = std::process::Command::new("/bin/echo");
-    #[cfg(windows)]
-    let mut command = std::process::Command::new(windows_tool("cmd.exe"));
-    #[cfg(windows)]
-    command.args(["/C", "echo"]);
-    command.arg("x");
+    use crate::exit_wait::tests::hooks;
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("armed");
+    let mut command = hooks::held_until(&release, "echo x", "'x'");
+    let before = hooks::arms();
+    hooks::release_on_arm(Some(release.clone()));
     let output = run_bounded(
         &mut command,
         Duration::from_secs(30),
         "update_service_failed",
-    )
-    .unwrap();
+    );
+    hooks::release_on_arm(None);
+    assert!(release.exists());
+    let output = output.unwrap();
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "x");
-    assert_eq!(crate::exit_wait::tests::hooks::arms() - before, 1);
+    assert_eq!(hooks::arms() - before, 1);
 }
 
 /// An update command past its limit is killed, then reaped once through its watch after its

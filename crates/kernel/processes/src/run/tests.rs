@@ -95,21 +95,21 @@ fn a_setup_command_keeps_its_report_fails_plainly_and_stops_at_its_limit() {
 }
 
 /// A setup command that exits is heard through one watch armed on the calling thread, not
-/// found by a poll, and its report is kept.
+/// found by a poll, and its report is kept. The command waits for the arm, so it cannot
+/// exit before its watch arms.
 #[test]
 fn a_setup_command_that_exits_is_heard_through_one_watch() {
-    let before = crate::exit_wait::tests::hooks::arms();
-    #[cfg(unix)]
-    let mut command = Command::new("/bin/echo");
-    #[cfg(unix)]
-    command.arg("tmux 3.4");
-    #[cfg(windows)]
-    let mut command = Command::new(powershell());
-    #[cfg(windows)]
-    command.args(["-NoProfile", "-Command", "'tmux 3.4'"]);
-    let report = run_bounded(&mut command, Duration::from_secs(30), true).unwrap();
-    assert!(report.starts_with(b"tmux 3.4"));
-    assert_eq!(crate::exit_wait::tests::hooks::arms() - before, 1);
+    use crate::exit_wait::tests::hooks;
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("armed");
+    let mut command = hooks::held_until(&release, "echo 'tmux 3.4'", "'tmux 3.4'");
+    let before = hooks::arms();
+    hooks::release_on_arm(Some(release.clone()));
+    let report = run_bounded(&mut command, Duration::from_secs(30), true);
+    hooks::release_on_arm(None);
+    assert!(report.unwrap().starts_with(b"tmux 3.4"));
+    assert_eq!(hooks::arms() - before, 1);
+    assert!(release.exists());
 }
 
 /// A setup command past its limit is killed, then reaped once through its watch, after its
@@ -138,18 +138,21 @@ fn a_setup_command_past_its_limit_is_received_then_reaped_once() {
 }
 
 /// With process descriptors refused, a setup command's exit is still heard, through the
-/// waiter thread, and the command succeeds.
+/// waiter thread, and the command succeeds. The command waits for the arm, so it cannot
+/// exit before its watch arms.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_pidfd_still_hears_the_exit() {
     use crate::exit_wait::{Heard, tests::hooks};
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("armed");
+    let mut command = hooks::held_until(&release, ":", "");
     hooks::refuse_pidfd(Some(rustix::io::Errno::NOSYS));
-    let ran = run_bounded(
-        &mut Command::new("/bin/true"),
-        Duration::from_secs(30),
-        false,
-    );
+    hooks::release_on_arm(Some(release.clone()));
+    let ran = run_bounded(&mut command, Duration::from_secs(30), false);
+    hooks::release_on_arm(None);
     hooks::refuse_pidfd(None);
+    assert!(release.exists());
     assert_eq!(ran, Ok(Vec::new()));
     assert_eq!(hooks::reaps().1, Some(Heard::Exited));
 }
