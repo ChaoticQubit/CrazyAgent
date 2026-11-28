@@ -54,8 +54,8 @@ fn connection(at: usize) -> ModelConnection {
 /// order, and the catalog holding them. Input: the count. Output: the store and catalog.
 fn store(count: usize) -> (Connection, ModelAccess) {
     let db = Connection::open_in_memory().unwrap();
+    crate::storage::initialize_authority_schemas(&db).unwrap();
     crate::state_log::fence::seed(&db);
-    initialize(&db).unwrap();
     let connections: Vec<ModelConnection> = (0..count).map(connection).collect();
     for connection in &connections {
         let body = serde_json::to_vec(&Record {

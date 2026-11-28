@@ -69,8 +69,8 @@ fn reference(value: &str) -> CredentialRef {
     CredentialRef::new(value).unwrap()
 }
 
-/// A keyless local endpoint connection the `rcli` harness runs on. Input: the id. Output:
-/// the connection.
+/// A keyless local OpenAI-compatible endpoint connection, which a `codex` agent reaches.
+/// Input: the id. Output: the connection.
 fn endpoint(id: &str) -> ModelConnection {
     ModelConnection {
         id: reference(id),
@@ -231,7 +231,7 @@ fn a_t2_plugin_may_call_model_pick_and_a_plugin_without_the_grant_is_refused() {
     let ask = |host: &dyn sdk::Host| {
         model::pick(
             host,
-            "rcli".into(),
+            "codex".into(),
             None,
             Some(PROJECT.into()),
             "task".into(),
@@ -400,7 +400,7 @@ fn the_bus_pick_never_claims_live_workers() {
     let rows = model_rows::Provide::choice(
         &provider,
         MODEL_ACCESS_PLUGIN,
-        "rcli".into(),
+        "codex".into(),
         Some(PROJECT.into()),
     )
     .unwrap();
