@@ -49,6 +49,7 @@ pub enum Harness {
 
 /// The `-c` settings a Codex run takes for an option. Inputs: the option and the provider
 /// table the run uses. Output: the settings, in order; none under Harness default.
+#[inline]
 pub fn codex_settings(retry: Retry, provider: CodexProvider<'_>) -> Vec<String> {
     let mut settings = Vec::new();
     if retry == Retry::HarnessDefault {
@@ -73,12 +74,14 @@ pub fn codex_settings(retry: Retry, provider: CodexProvider<'_>) -> Vec<String> 
 
 /// The variable a Claude Code run takes for an option. Input: the option. Output: its name
 /// and value, or none, which leaves Claude Code's own retries.
+#[inline]
 pub fn claude_env(retry: Retry) -> Option<(&'static str, &'static str)> {
     (retry == Retry::StopAtOnce).then_some((CLAUDE_MAX_RETRIES, "0"))
 }
 
 /// The line the setting shows for an option and a harness. Inputs: the option and the
 /// harness. Output: the line.
+#[inline]
 pub fn harness_line(retry: Retry, harness: Harness) -> &'static str {
     match (retry, harness) {
         (Retry::StopAtOnce, Harness::ClaudeCode) => "Claude Code: no retries.",

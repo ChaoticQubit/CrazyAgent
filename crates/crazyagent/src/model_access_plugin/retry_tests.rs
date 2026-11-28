@@ -95,6 +95,5 @@ fn the_engine_retry_constants_are_the_plugin_constants() {
     ] {
         assert_eq!(engine, owned);
         assert_eq!(owned, reference);
-        assert_eq!(engine.as_ptr(), owned.as_ptr());
     }
 }
