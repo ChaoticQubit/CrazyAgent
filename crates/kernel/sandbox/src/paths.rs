@@ -834,7 +834,7 @@ thread_local! {
 
 /// The number of [`Path`] equality passes [`holds_path`] made on this thread so far.
 /// Takes nothing. Returns the count.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn path_fallbacks() -> usize {
     PATH_FALLBACKS.with(std::cell::Cell::get)
 }
