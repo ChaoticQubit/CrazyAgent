@@ -127,11 +127,16 @@ fn list(entries: &[&Path]) -> Vec<Option<bool>> {
         return vec![None; entries.len()];
     }
     #[cfg(test)]
-    LISTINGS.with(|listings| {
-        listings
-            .borrow_mut()
-            .push(operands.iter().map(std::path::PathBuf::from).collect())
-    });
+    if RECORD_LISTINGS.with(std::cell::Cell::get) {
+        LISTINGS.with(|listings| {
+            let mut listings = listings.borrow_mut();
+            assert!(
+                listings.len() < LISTINGS_MAX,
+                "a row kept {LISTINGS_MAX} listings"
+            );
+            listings.push(operands.iter().map(std::path::PathBuf::from).collect())
+        });
+    }
     let mut command = std::process::Command::new("/bin/ls");
     command
         .env_clear()
@@ -157,9 +162,25 @@ fn list(entries: &[&Path]) -> Vec<Option<bool>> {
 
 #[cfg(all(test, target_os = "macos"))]
 thread_local! {
-    /// The entries of each access listing this test thread ran, in order.
+    /// The entries of each access listing this test thread ran since it asked to record
+    /// them, in order.
     static LISTINGS: std::cell::RefCell<Vec<Vec<std::path::PathBuf>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether this test thread asked to record its access listings; off until it does.
+    static RECORD_LISTINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The most access listings one test thread records, so a row that would keep more fails.
+#[cfg(all(test, target_os = "macos"))]
+const LISTINGS_MAX: usize = 4096;
+#[cfg(all(test, target_os = "macos"))]
+const _: () = assert!(LISTINGS_MAX >= 64 && LISTINGS_MAX <= 65_536);
+
+/// Makes this test thread record the entries of each access listing from now on, for a row
+/// that reads them back ([`take_listings`]). Output: none.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn record_listings() {
+    RECORD_LISTINGS.with(|record| record.set(true));
 }
 
 /// Takes the entries of each access listing this test thread ran since the last take.

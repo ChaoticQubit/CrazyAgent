@@ -2718,6 +2718,7 @@ fn one_access_listing_reads_a_whole_path_and_a_repeat_lists_only_changed_parts()
             .cloned()
             .collect()
     };
+    acl::record_listings();
     acl::take_listings();
     assert_eq!(changeable_by_others(&tool), None);
     let first = acl::take_listings();
