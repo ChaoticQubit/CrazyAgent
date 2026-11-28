@@ -200,19 +200,27 @@ fn engine_store() -> rusqlite::Connection {
     db
 }
 
-/// Times the quit save the engine runs: the bundled agent-quit plugin through the
-/// generated host, the gateway and the settings provider, writing one event in the
-/// request's transaction on an in-memory store with the engine's full schema, committed after
-/// each call.
+/// Times the quit save the engine runs and the request's event write after it: the bundled
+/// agent-quit plugin through the generated host, the gateway and the settings provider,
+/// writing one event in the request's transaction, then the revision's `events` row, on an
+/// in-memory store with the engine's full schema, committed after each call.
 fn settings_save_quit() {
     let mut db = engine_store();
+    let config = crate::config::resolve_config_bytes("", "").expect("config");
+    let request = crate::protocol::RequestId::new("perf-request-0001").expect("request");
+    let client = crate::protocol::ClientId::new("perf-client").expect("client");
     let mut saved = 0_usize;
     let mut step = || {
         let tx = db.transaction().unwrap();
         let revision = u64::try_from(moved(&tx).0).unwrap();
         let settings = QUIT[saved % QUIT.len()];
         saved += 1;
-        let (outcome, ns) = timed(|| crate::sdk_slice::save_quit(&tx, revision, &settings));
+        let (outcome, ns) = timed(|| {
+            let outcome = crate::sdk_slice::save_quit(&tx, revision, &settings);
+            crate::storage::persist_event_ids(&tx, &config, &request, &client, revision + 1)
+                .expect("persist");
+            outcome
+        });
         assert!(matches!(outcome, Ok(Outcome::Applied)));
         tx.commit().unwrap();
         ns
