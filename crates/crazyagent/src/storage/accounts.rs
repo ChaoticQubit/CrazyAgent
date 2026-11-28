@@ -511,6 +511,14 @@ mod account_key_tests;
 #[path = "account_key_windows_tests.rs"]
 mod account_key_windows_tests;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "accounts_perf_tests.rs"]
+mod accounts_perf_tests;
+
+#[cfg(test)]
+#[path = "accounts_list_tests.rs"]
+mod accounts_list_tests;
+
 fn encode(record: &Record) -> Result<Vec<u8>, EngineError> {
     let body = serde_json::to_vec(record).map_err(error)?;
     if body.len() > 16384 {
@@ -577,7 +585,10 @@ fn registry_exists(db: &Connection) -> Result<bool, EngineError> {
     .map_err(error)
 }
 
-fn registered(db: &Connection, id: &CredentialRef) -> Result<Option<(i64, Record)>, EngineError> {
+pub(crate) fn registered(
+    db: &Connection,
+    id: &CredentialRef,
+) -> Result<Option<(i64, Record)>, EngineError> {
     if !registry_exists(db)? {
         return Ok(None);
     }
@@ -1076,18 +1087,10 @@ fn list(
         )?);
     }
     let wanted = limit - items.len();
-    let rows = registered_after(&tx, after_seq, wanted + 1)?;
-    let more = skip + items.len() < unregistered.len() || rows.len() > wanted;
-    for (_, id, body) in rows.into_iter().take(wanted) {
-        let record = decode(&id, &body)?;
-        let connection = catalog
-            .connections
-            .iter()
-            .find(|c| c.id == record.connection.id)
-            .cloned()
-            .unwrap_or(record.connection);
-        items.push(listed(&tx, admission, connection, record.details)?);
-    }
+    assert!(wanted <= crate::accounts::ACCOUNTS_PAGE_MAX);
+    let (page, registered_more) = registered_page(&tx, admission, &catalog, after_seq, wanted)?;
+    let more = skip + items.len() < unregistered.len() || registered_more;
+    items.extend(page.into_iter().map(|(_, listed)| listed));
     let next = if more {
         items.last().map(|item| item.connection.id.clone())
     } else {
@@ -1124,11 +1127,11 @@ fn registered_after(
     Ok(rows)
 }
 
-/// One page of registered accounts for the bus, in `seq` order past `after_seq`, each
-/// listed as the desktop list lists it, with the catalog's copy of its connection when the
-/// catalog holds one. Inputs: the transaction, the admitted owner, the catalog, the seq to
-/// read past (0 for the first) and the page size, 1 to 32. Output: (seq, listed) per
-/// account and whether more follow.
+/// One page of registered accounts in `seq` order past `after_seq`, each listed with the
+/// catalog's copy of its connection when the catalog holds one: the read the desktop list
+/// and the bus account page both take. Inputs: the transaction, the admitted owner, the
+/// catalog, the seq to read past (0 for the first) and the page size, at most the list's
+/// page cap. Output: (seq, listed) per account and whether more follow.
 pub(crate) fn registered_page(
     tx: &Transaction<'_>,
     admission: &Admission,
@@ -1136,7 +1139,7 @@ pub(crate) fn registered_page(
     after_seq: i64,
     limit: usize,
 ) -> Result<(Vec<(u64, Listed)>, bool), EngineError> {
-    assert!((1..=32).contains(&limit) && after_seq >= 0);
+    assert!(limit <= crate::accounts::ACCOUNTS_PAGE_MAX && after_seq >= 0);
     let rows = registered_after(tx, after_seq, limit + 1)?;
     let more = rows.len() > limit;
     let mut page = Vec::with_capacity(limit);
@@ -1155,16 +1158,10 @@ pub(crate) fn registered_page(
     Ok((page, more))
 }
 
-/// The seq of a registered account. Inputs: the transaction and the account. Output: the
-/// seq, or none when it is not registered.
-pub(crate) fn seq_of(tx: &Transaction<'_>, id: &CredentialRef) -> Result<Option<u64>, EngineError> {
-    registered(tx, id)?
-        .map(|(seq, _)| u64::try_from(seq).map_err(|_| error("accounts_seq")))
-        .transpose()
-}
-
 /// The connection id of a registered account seq. Inputs: the transaction and the seq.
-/// Output: the id, or none for a seq no row holds.
+/// Output: the id, or none for a seq no row holds. Its first caller outside the tests is
+/// the bus usage read a T2 plugin's `model.usage` reaches (phase 4).
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn id_of(tx: &Transaction<'_>, seq: u64) -> Result<Option<String>, EngineError> {
     let Ok(seq) = i64::try_from(seq) else {
         return Ok(None);
@@ -1187,16 +1184,11 @@ fn listed(
     connection: ModelConnection,
     details: AccountDetails,
 ) -> Result<Listed, EngineError> {
-    let sign_in = match &connection.auth {
-        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
-        _ => None,
-    };
-    let rejected = crate::model_gateway::sign_in_rejected(tx, &connection)?;
+    let (sign_in, rejected, launchable) = launch_state(tx, admission, &connection)?;
     let host = HostStamp {
         db_instance: admission.db_instance.clone(),
         engine_epoch: admission.engine_epoch.clone(),
     };
-    let launchable = launch_passes(tx, &host, &connection, sign_in, rejected);
     assert!(!launchable || sign_in == Some(NativeAuthPhase::AuthenticatedObserved));
     let rechecking = sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
         && !launchable
@@ -1240,25 +1232,28 @@ fn launch_passes(
         && crate::storage::native_sign_in(tx, host, connection, None).is_ok()
 }
 
-/// Whether a managed connection can take work now as the launch check reads it from
-/// stored state, the same test the account list's `launchable` runs. Inputs: the
-/// transaction, the admitted owner and the connection. Output: the answer; false for a
-/// connection that is not managed.
-pub(crate) fn managed_launchable(
+/// A connection's launch state as the launch check reads it from stored state: its latest
+/// sign-in phase (none unless managed), whether the provider rejected it and whether it
+/// passes the check every turn uses on this run. The account list and the bus choice both
+/// read it. Inputs: the transaction, the admitted owner and the connection. Output: the
+/// three values.
+pub(crate) fn launch_state(
     tx: &Transaction<'_>,
     admission: &Admission,
     connection: &ModelConnection,
-) -> Result<bool, EngineError> {
-    let ModelAuthentication::NativeManaged { profile_ref } = &connection.auth else {
-        return Ok(false);
+) -> Result<(Option<NativeAuthPhase>, bool, bool), EngineError> {
+    let sign_in = match &connection.auth {
+        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
+        _ => None,
     };
-    let sign_in = latest_sign_in(tx, profile_ref)?;
     let rejected = crate::model_gateway::sign_in_rejected(tx, connection)?;
     let host = HostStamp {
         db_instance: admission.db_instance.clone(),
         engine_epoch: admission.engine_epoch.clone(),
     };
-    Ok(launch_passes(tx, &host, connection, sign_in, rejected))
+    let launchable = launch_passes(tx, &host, connection, sign_in, rejected);
+    assert!(!launchable || sign_in.is_some());
+    Ok((sign_in, rejected, launchable))
 }
 
 fn latest_sign_in(
