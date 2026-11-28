@@ -1385,32 +1385,6 @@ pub fn eligible_accounts(access: &ModelAccess, project: &ProjectId, harness: &st
     Accounts::Usable(usable)
 }
 
-/// The accounts `project`'s picks skip at `now_ms`: those paused for every project and those
-/// the project holds itself after a limit its own agents reported. The runtime's pick and
-/// the bus account choice both read it. Inputs: the connection, the project and the clock.
-/// Output: the connections.
-pub(crate) fn paused_accounts(
-    connection: &Connection,
-    project: &ProjectId,
-    now_ms: i64,
-) -> Result<BTreeSet<CredentialRef>, EngineError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT connection FROM team_paused_accounts WHERE until_ms > ?1
-             UNION SELECT connection FROM team_project_pauses
-             WHERE project = ?2 AND until_ms > ?1",
-        )
-        .map_err(error)?;
-    let paused = statement
-        .query_map(params![now_ms, project.as_str()], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(error)?
-        .filter_map(|row| row.ok().and_then(|c| CredentialRef::new(c).ok()))
-        .collect();
-    Ok(paused)
-}
-
 /// Picks the usable account the owner's schedule puts first among those not paused for a
 /// rate limit; with no limits or ranks that is the least loaded, then pool order.
 /// Takes the usable accounts in pool order, live agents per connection, paused connections
