@@ -52,7 +52,6 @@ pub(crate) mod hooks {
         unix_then: &str,
         windows_then: &str,
     ) -> std::process::Command {
-        let path = release.to_str().expect("a release path is UTF-8");
         #[cfg(unix)]
         {
             let _ = windows_then;
@@ -61,7 +60,7 @@ pub(crate) mod hooks {
                 .arg("-c")
                 .arg(format!("while [ ! -e \"$1\" ]; do :; done; {unix_then}"))
                 .arg("sh")
-                .arg(path);
+                .arg(release);
             command
         }
         #[cfg(windows)]
@@ -73,6 +72,7 @@ pub(crate) mod hooks {
                 .join("WindowsPowerShell")
                 .join("v1.0")
                 .join("powershell.exe");
+            let path = release.to_str().expect("a release path is UTF-8");
             let quoted = path.replace('\'', "''");
             let mut command = std::process::Command::new(shell);
             command.args([
@@ -427,31 +427,82 @@ fn a_kept_watch_never_starts_a_second_waiter() {
 #[cfg(unix)]
 #[test]
 fn a_dropped_watch_blocks_nobody_and_its_waiter_ends_at_the_exit() {
+    /// Owns the held child so a failed assert before the release kills and reaps it, not
+    /// leaving it to spin on a file that never comes. Input: the child. Output: none.
+    struct Ended(Child);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
     let folder = tempfile::tempdir().unwrap();
     let release = folder.path().join("dropped");
     let token = std::sync::Arc::new(());
     waiter_hooks(false, Some(token.clone()));
     let before = hooks::arms();
-    let mut child = crate::spawn_gate::spawn(
-        hooks::held_until(&release, ":", "")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    )
-    .unwrap();
-    let watch = watch(&mut child).unwrap();
+    let mut held = Ended(
+        crate::spawn_gate::spawn(
+            hooks::held_until(&release, ":", "")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .unwrap(),
+    );
+    let watch = watch(&mut held.0).unwrap();
     waiter_hooks(false, None);
     assert_eq!(hooks::arms() - before, 1);
     let start = Instant::now();
     drop(watch);
     assert!(start.elapsed() < Duration::from_millis(50));
-    assert!(child.try_wait().unwrap().is_none());
+    assert!(held.0.try_wait().unwrap().is_none());
     std::fs::write(&release, b"").unwrap();
     let gone = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(10), || {
         std::sync::Arc::strong_count(&token) == 1
     });
     assert!(gone);
-    assert!(child.wait().unwrap().success());
+    assert!(held.0.wait().unwrap().success());
+}
+
+/// A release path that is not UTF-8 reaches the held child as its own bytes, so a temp
+/// directory with such a name holds and then frees the child like any other. On Linux,
+/// whose file systems take such names, the child also runs there and exits once released.
+#[cfg(unix)]
+#[test]
+fn held_until_keeps_a_non_utf8_release_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let named = std::path::Path::new("/nowhere").join(OsStr::from_bytes(b"r\xff"));
+    let command = hooks::held_until(&named, ":", "");
+    assert_eq!(command.get_args().last(), Some(named.as_os_str()));
+    #[cfg(target_os = "linux")]
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join(OsStr::from_bytes(b"d\xff"));
+        std::fs::create_dir(&dir).unwrap();
+        let release = dir.join("release");
+        let mut child = crate::spawn_gate::spawn(
+            hooks::held_until(&release, ":", "")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
+        std::fs::write(&release, b"").unwrap();
+        let ended =
+            crate::poll_support::poll_until(Instant::now() + Duration::from_secs(10), || {
+                child.try_wait().unwrap().is_some()
+            });
+        if !ended {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(ended, "the held child never left its non-UTF-8 directory");
+        assert!(child.wait().unwrap().success());
+    }
 }
 
 /// A wait that also watches a descriptor wakes when it is readable, the child still
