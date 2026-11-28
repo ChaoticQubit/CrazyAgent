@@ -86,10 +86,29 @@ fn catalog(pools: usize, strangers: usize) -> ModelAccess {
     }
 }
 
+/// Whether this run times `pools` pools: every count, or only the one `PERF_POOLS_SIZE`
+/// names, so a flame can sample one count alone. Input: the count. Output: true when it
+/// is timed.
+fn timed(pools: usize) -> bool {
+    match std::env::var("PERF_POOLS_SIZE") {
+        Ok(only) => only == pools.to_string(),
+        Err(_) => true,
+    }
+}
+
+/// How many times each timed row runs: 1, or the count `PERF_REPEAT` names, so a sample
+/// flame of one small size runs long enough to see. Output: the count, at least 1.
+fn repeat() -> usize {
+    std::env::var("PERF_REPEAT")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .map_or(1, |count| count.clamp(1, 100_000))
+}
+
 /// Times the pool list: `summarize` over 1, 15 and 64 pools of 15 members in a catalog of
 /// 64 connections, and over 1 pool of 15 members in a catalog of 64 members plus 64
-/// keyless HTTP connections no pool lists. The same file runs at the base for the other
-/// side. Prints one PERF line per row and asserts no time.
+/// keyless HTTP connections no pool lists, each row `repeat()` times. The same file runs
+/// at the base for the other side. Prints one PERF line per row and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn summarize_p95_by_size() {
@@ -105,6 +124,9 @@ fn summarize_p95_by_size() {
         ),
     ];
     for (pools, strangers, name, batch) in rows {
+        if !timed(pools) {
+            continue;
+        }
         let catalog = catalog(pools, strangers);
         let signed_in =
             |connection: &ModelConnection| connection.id.as_str().len().is_multiple_of(2);
@@ -117,8 +139,10 @@ fn summarize_p95_by_size() {
             name,
             batch,
         };
-        time(&row, SAMPLES, || {
-            black_box(summarize(black_box(&catalog), signed_in));
-        });
+        for _ in 0..repeat() {
+            time(&row, SAMPLES, || {
+                black_box(summarize(black_box(&catalog), signed_in));
+            });
+        }
     }
 }

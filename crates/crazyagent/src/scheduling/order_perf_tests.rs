@@ -118,10 +118,6 @@ fn ranked_store(pools: usize) -> (tempfile::TempDir, Connection, ModelAccess) {
     (folder, connection, model)
 }
 
-/// Times the account order the engine picks with: `Choice::order` and `clearly_before`
-/// over 1, 4, 15 and 64 candidates under Balanced and Use it or lose it, and `ranking` over 1
-/// and 64 pools of 15 members. The same file runs at the base for the other side. Prints
-/// one PERF line per row and asserts no time.
 /// Whether this run times `size`: every size, or only the one `PERF_ORDER_SIZE` names, so a
 /// flame can sample one size alone. Input: the size. Output: true when it is timed.
 fn timed(size: usize) -> bool {
@@ -131,16 +127,36 @@ fn timed(size: usize) -> bool {
     }
 }
 
+/// How many times each timed row runs: 1, or the count `PERF_REPEAT` names, so a sample
+/// flame of one small size runs long enough to see. Output: the count, at least 1.
+fn repeat() -> usize {
+    std::env::var("PERF_REPEAT")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .map_or(1, |count| count.clamp(1, 100_000))
+}
+
+/// Times the account order the engine picks with: `Choice::order` and `clearly_before`
+/// over 1, 2, 4, 15 and 64 candidates under Balanced and Use it or lose it, and `ranking`
+/// over 1 and 64 pools of 15 members, each row `repeat()` times. The same file runs at the
+/// base for the other side. Prints one PERF line per row and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn order_p95_by_size() {
-    let rows: [(Strategy, usize, &str, &str, usize); 8] = [
+    let rows: [(Strategy, usize, &str, &str, usize); 10] = [
         (
             Strategy::Balanced,
             1,
             "order.balanced.1",
             "move.balanced.1",
             1000,
+        ),
+        (
+            Strategy::Balanced,
+            2,
+            "order.balanced.2",
+            "move.balanced.2",
+            500,
         ),
         (
             Strategy::Balanced,
@@ -169,6 +185,13 @@ fn order_p95_by_size() {
             "order.reset.1",
             "move.reset.1",
             1000,
+        ),
+        (
+            Strategy::UseItOrLoseIt,
+            2,
+            "order.reset.2",
+            "move.reset.2",
+            500,
         ),
         (
             Strategy::UseItOrLoseIt,
@@ -205,13 +228,15 @@ fn order_p95_by_size() {
             name,
             batch,
         };
-        time(&row(order_name), SAMPLES, || {
-            black_box(choice.order(black_box(&candidates)));
-        });
         let (top, held) = (&candidates[0], &candidates[size - 1]);
-        time(&row(move_name), SAMPLES, || {
-            black_box(choice.clearly_before(black_box(top), black_box(held)));
-        });
+        for _ in 0..repeat() {
+            time(&row(order_name), SAMPLES, || {
+                black_box(choice.order(black_box(&candidates)));
+            });
+            time(&row(move_name), SAMPLES, || {
+                black_box(choice.clearly_before(black_box(top), black_box(held)));
+            });
+        }
     }
     for (pools, name, batch) in [(1, "ranking.pools.1", 10), (64, "ranking.pools.64", 1)] {
         if !timed(pools) {
