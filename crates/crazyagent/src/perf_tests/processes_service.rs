@@ -288,7 +288,7 @@ fn service_calls() {
         &row("service.changeable.changeable_above_socket", FILES),
         SAMPLES,
         || {
-            black_box(socket_fit(black_box(&socket)).unwrap());
+            black_box(socket_fit(black_box(&socket))).unwrap();
         },
     );
     time(&row("service.cli_link.link_cli", ONE), SAMPLES, || {
