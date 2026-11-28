@@ -102,17 +102,27 @@ fn engine_store() -> Connection {
     db
 }
 
-/// Times the engine's quit save of an owner command: one write of the quit settings row
-/// in the request's transaction on an in-memory store with the engine's full schema, committed
-/// after each call.
+/// Times the engine's quit save of an owner command and the request's event write after it:
+/// one write of the quit settings row, then the revision move and its `events` row, in the
+/// request's transaction on an in-memory store with the engine's full schema, committed after
+/// each call.
 fn settings_save_quit() {
     let mut db = engine_store();
+    let config = crate::config::resolve_config_bytes("", "").expect("config");
+    let request = crate::protocol::RequestId::new("perf-request-0001").expect("request");
+    let client = crate::protocol::ClientId::new("perf-client").expect("client");
     let mut saved = 0_usize;
     let mut step = || {
         let tx = db.transaction().unwrap();
         let settings = QUIT[saved % QUIT.len()];
         saved += 1;
-        let (outcome, ns) = timed(|| crate::quit_settings::save(&tx, &settings));
+        let revision = u64::try_from(saved).unwrap();
+        let (outcome, ns) = timed(|| {
+            let outcome = crate::quit_settings::save(&tx, &settings);
+            crate::storage::persist_event_ids(&tx, &config, &request, &client, revision)
+                .expect("persist");
+            outcome
+        });
         assert!(matches!(outcome, Ok(Outcome::Applied)));
         tx.commit().unwrap();
         ns

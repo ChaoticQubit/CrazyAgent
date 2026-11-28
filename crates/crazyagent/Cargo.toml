@@ -60,6 +60,7 @@ crazyagent-macos-fs = { path = "../crazyagent-macos-fs" }
 sha2 = { version = "=0.10.9", features = ["asm"] }
 
 [dev-dependencies]
+rusqlite = { version = "=0.40.2", default-features = false, features = ["trace"] }
 tempfile = "=3.27.0"
 minisign = "=0.10.0"
 
