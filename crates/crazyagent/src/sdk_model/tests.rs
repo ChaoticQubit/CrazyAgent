@@ -176,33 +176,30 @@ fn call<T>(
     run(&host)
 }
 
-/// The serving host the engine builds runs a call under the shipped grants: a bundled
-/// plugin that holds no `model.*` permission is refused `model.accounts`, and the
-/// `model_rows` provider inside it reads nothing for that call.
+/// The serving host the engine builds runs a call under the shipped grants and sink: a
+/// bundled plugin that holds no `model.*` permission is refused `model.accounts`, the
+/// shipped sink records the refusal, and the `model_rows` provider reads nothing.
 #[test]
 fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
     let catalog = access(2);
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    assert!(
-        BUNDLED_GRANTS
-            .iter()
-            .any(|grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read"))
-    );
-    let refused = super::serving(
-        &tx,
-        &catalog,
-        &owner,
-        root.path(),
-        NOW_MS,
-        "agent-quit",
-        |host| model::accounts(host, None, 8),
-    );
+    assert!(BUNDLED_GRANTS.iter().any(
+        |grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read")
+    ));
+    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let sink = crate::sdk_slice::engine_refusals();
+    let before = sink.count("agent-quit");
+    let refused = super::serving(&tx, &provider, "agent-quit", |host| {
+        model::accounts(host, None, 8)
+    });
     assert!(
         matches!(refused, Err(Refusal::NotGranted { .. })),
         "{refused:?}"
     );
+    assert!(sink.count("agent-quit") > before);
+    assert_eq!(provider.calls(), 0);
 }
 
 /// A plugin without `model.read` is refused `model.accounts` by the gateway, and no
