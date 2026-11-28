@@ -142,6 +142,7 @@ fn providers<'p>(
         editor: &Absent,
         net,
         process: &Absent,
+        model_rows: &Absent,
         project_rows: &Absent,
         sandbox,
         secrets,
