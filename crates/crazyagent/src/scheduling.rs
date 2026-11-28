@@ -1402,5 +1402,7 @@ impl Choice {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod order_perf_tests;
 #[cfg(test)]
 pub(crate) mod tests;
