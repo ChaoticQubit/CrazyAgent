@@ -86,10 +86,6 @@ pub(crate) fn rows(tx: &Transaction<'_>, after: &str, limit: u16) -> Result<Kept
     if !(1..=LIMIT_MAX).contains(&limit) {
         return Err(error("owner_page_limit"));
     }
-    assert!(
-        limit < 33,
-        "a page read and its probe row stay inside the SQL cap"
-    );
     let mut stmt = tx.prepare_cached(SQL).map_err(error)?;
     let mut found = stmt.query(params![after]).map_err(error)?;
     let mut items = Vec::new();
