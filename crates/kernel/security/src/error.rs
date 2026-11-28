@@ -9,9 +9,18 @@ impl StoreError {
     pub fn code(code: &str) -> Self {
         Self(code.to_owned())
     }
+
+    /// The code as an owned string, cloned straight from the field rather than through the
+    /// `Display` formatter. Input: the error. Output: the same text `Display` writes.
+    #[allow(clippy::inherent_to_string_shadow_display)]
+    #[inline]
+    pub fn to_string(&self) -> String {
+        self.0.clone()
+    }
 }
 
 impl fmt::Display for StoreError {
+    #[inline]
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         output.write_str(&self.0)
     }
