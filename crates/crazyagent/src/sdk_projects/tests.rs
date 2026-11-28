@@ -396,11 +396,15 @@ fn a_plugin_that_reads_another_page_is_invalid() {
     assert_eq!(provider.calls.get(), 0);
 }
 
+/// The page read with its limit bound per call, as the engine read it before the limit
+/// became a fixed cap: the reference the capped read must equal.
+const BOUND_SQL: &str = "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM projects WHERE id>?1 ORDER BY id LIMIT ?2";
+
 /// The page a fresh, uncached statement gives for the same arguments: the rows past
 /// `after`, at most `limit`, and whether one more exists. Inputs: the transaction, the id
 /// to read past and the limit. Output: the expected engine items and SDK page.
 fn fresh(tx: &rusqlite::Transaction<'_>, after: &str, limit: u16) -> (Vec<OwnerSummary>, RowsPage) {
-    let mut stmt = tx.prepare(super::SQL).unwrap();
+    let mut stmt = tx.prepare(BOUND_SQL).unwrap();
     let found: Vec<(String, String)> = stmt
         .query_map(rusqlite::params![after, i64::from(limit) + 1], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -495,5 +499,48 @@ fn the_page_read_walks_the_id_index() {
     assert_eq!(
         plan,
         ["SEARCH projects USING INDEX sqlite_autoindex_projects_1 (id>?)"]
+    );
+}
+
+/// Over 200 projects, a capped page read at limits 1, 16 and 32 gives exactly the rows and
+/// `more` a read with the limit bound gives, and SQLite never scans the table: no full
+/// scan step, and the statement's VM steps grow by the same amount for every extra row.
+#[test]
+fn the_capped_page_read_equals_a_bound_limit_read() {
+    let mut db = engine_store();
+    for n in 0..200 {
+        let id = format!("p{n:03}");
+        put(&db, &id, &body(&id, &format!("Project {n}"), n % 3));
+    }
+    let tx = db.transaction().unwrap();
+    let counters = |tx: &rusqlite::Transaction<'_>| {
+        let stmt = tx.prepare_cached(super::SQL).unwrap();
+        (
+            stmt.get_status(rusqlite::StatementStatus::FullscanStep),
+            stmt.get_status(rusqlite::StatementStatus::VmStep),
+        )
+    };
+    rows(&tx, "", 1).unwrap();
+    let mut steps = Vec::new();
+    for limit in [1_u16, 16, 32] {
+        for after in ["", "p100", "p190"] {
+            let (scan0, vm0) = counters(&tx);
+            let got = rows(&tx, after, limit).unwrap();
+            let (scan1, vm1) = counters(&tx);
+            let (items, page) = fresh(&tx, after, limit);
+            assert_eq!(got.items, items, "items after {after:?} limit {limit}");
+            assert_eq!(got.page, page, "page after {after:?} limit {limit}");
+            assert_eq!(scan1, scan0, "full scan after {after:?} limit {limit}");
+            if after.is_empty() {
+                steps.push(vm1 - vm0);
+            }
+        }
+    }
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0] < steps[1] && steps[1] < steps[2], "{steps:?}");
+    assert_eq!(
+        (steps[1] - steps[0]) * 16,
+        (steps[2] - steps[1]) * 15,
+        "{steps:?}"
     );
 }
