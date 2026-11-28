@@ -114,6 +114,8 @@ mod sdk_editor;
 mod sdk_install;
 /// The `model_rows.*` reads: registered accounts, the account choice and one account's
 /// usage, read from stored state in the caller's transaction for the model access plugin.
+/// Its first caller outside the tests is a T2 plugin calling `model.*` (phase 4).
+#[cfg_attr(not(test), expect(dead_code))]
 mod sdk_model;
 /// The capability SDK slice: the owner's quit save runs through the generated SDK, the bus
 /// gateway's grant check and the bundled agent-quit plugin.

@@ -193,6 +193,7 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
             return Err(rejected("model_rows_limit"));
         }
         let after = i64::try_from(after.unwrap_or(0)).map_err(|_| rejected("model_rows_cursor"))?;
+        assert!(LIMITS.contains(&limit));
         let (page, more) = accounts::registered_page(
             self.tx,
             self.admission,
@@ -283,13 +284,17 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
             let passes = match account.reach {
                 TeamReach::Endpoint { .. } => true,
                 TeamReach::Managed { .. } => {
-                    accounts::managed_launchable(self.tx, self.admission, connection)
+                    accounts::launch_state(self.tx, self.admission, connection)
                         .map_err(failed)?
+                        .2
                 }
             };
-            let Some(seq) = accounts::seq_of(self.tx, &account.connection).map_err(failed)? else {
+            let Some((seq, _)) =
+                accounts::registered(self.tx, &account.connection).map_err(failed)?
+            else {
                 continue;
             };
+            let seq = u64::try_from(seq).map_err(|_| rejected("model_rows_reading"))?;
             if !passes {
                 continue;
             }
@@ -354,6 +359,44 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
             },
         ))
     }
+}
+
+/// Runs one call of a bundled plugin through the bus with the served `model.*` stem
+/// reachable: the shipped grants, plugin switches and refusal sink, every kernel provider
+/// absent but `model_rows`, which reads this transaction's stored state. The caller is a T2
+/// plugin calling `model.*` (phase 4). Inputs: the transaction, the catalog, the admitted
+/// owner, the engine root, the clock, the calling plugin and its call. Output: the call's.
+pub(crate) fn serving<T>(
+    tx: &Transaction<'_>,
+    access: &ModelAccess,
+    admission: &Admission,
+    root: &Path,
+    now_ms: i64,
+    caller: &'static str,
+    call: impl FnOnce(&dyn sdk::Host) -> T,
+) -> T {
+    let provider = RowsProvider::new(tx, access, admission, root, now_ms);
+    let gateway = bus_gateway::Gateway::new(
+        crate::sdk_slice::bundled_grants(),
+        crate::sdk_slice::engine_refusals(),
+        crate::app_plugins::switches(),
+    );
+    let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
+    let providers = sdk_host::generated::Providers {
+        editor: &editor,
+        model_rows: &provider,
+        net: &crate::security_caps::Absent,
+        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &crate::security_caps::Absent,
+        sandbox: &crate::security_caps::Absent,
+        secrets: &crate::security_caps::Absent,
+        settings: &crate::security_caps::Absent,
+        service: &crate::security_caps::Absent,
+        update: &crate::security_caps::Absent,
+    };
+    let served = crate::generated_served::served::served();
+    let host = sdk_host::generated::Bound::serving(gateway.bind(caller), &providers, &served);
+    call(&host)
 }
 
 #[cfg(test)]
