@@ -144,3 +144,27 @@ fn owner_projects_page() {
         black_box(walk(&tx, &config, &a));
     });
 }
+
+/// The 2.4.4 side of the served projects rows: 2.4.4 has no served list, so each row times
+/// the same read its 2.5 row serves, the owner page read. One 16-row page from the start
+/// with 200 projects, and the 13-page walk over 200. Each answer is checked once before
+/// its row is timed. Prints one PERF line per row and asserts no time.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn served_projects_page() {
+    let root = tempfile::tempdir().unwrap();
+    let config =
+        crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
+    let a = admission();
+    let mut db = store(LISTED);
+    let tx = db.transaction().unwrap();
+    let (rows, next) = page(&tx, &config, &a, None);
+    assert_eq!((rows, next.is_some()), (usize::from(PAGE), true));
+    timed("served.page.projects.n200", || {
+        black_box(page(&tx, &config, &a, None));
+    });
+    assert_eq!(walk(&tx, &config, &a), (LISTED, LIST_PAGES));
+    timed("served.list.projects.n200", || {
+        black_box(walk(&tx, &config, &a));
+    });
+}
