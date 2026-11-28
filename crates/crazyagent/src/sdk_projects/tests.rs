@@ -442,3 +442,58 @@ fn the_cached_page_read_rebinds_each_call() {
         assert_eq!(got.page, page, "page after {after:?} limit {limit}");
     }
 }
+
+/// The cached page read compiles once: across calls at limits 1, 2, 16 and 32 on one
+/// transaction, SQLite never re-prepares the statement, so each call pays no SQL compile.
+#[test]
+fn the_cached_page_read_never_recompiles() {
+    let mut db = engine_store();
+    for n in 0..40 {
+        let id = format!("p{n:02}");
+        put(&db, &id, &body(&id, &format!("Project {n}"), 1));
+    }
+    let tx = db.transaction().unwrap();
+    rows(&tx, "", 1).unwrap();
+    let recompiles = |tx: &rusqlite::Transaction<'_>| {
+        tx.prepare_cached(super::SQL)
+            .unwrap()
+            .get_status(rusqlite::StatementStatus::RePrepare)
+    };
+    let start = recompiles(&tx);
+    for (call, limit) in [1, 2, 16, 32].into_iter().cycle().take(10).enumerate() {
+        assert_eq!(
+            rows(&tx, "", limit).unwrap().items.len(),
+            usize::from(limit)
+        );
+        let now = recompiles(&tx);
+        assert_eq!(
+            now,
+            start,
+            "call {call} limit {limit}: {} re-prepares",
+            now - start
+        );
+    }
+}
+
+/// The page read walks the `id` primary key index on the engine's own schema and never
+/// sorts, so a page reads at most one row past its limit.
+#[test]
+fn the_page_read_walks_the_id_index() {
+    let db = engine_store();
+    let mut stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", super::SQL))
+        .unwrap();
+    let mut found = stmt.raw_query();
+    let mut plan = Vec::new();
+    while let Some(row) = found.next().unwrap() {
+        plan.push(row.get::<_, String>(3).unwrap());
+    }
+    assert!(
+        plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+    assert_eq!(
+        plan,
+        ["SEARCH projects USING INDEX sqlite_autoindex_projects_1 (id>?)"]
+    );
+}
