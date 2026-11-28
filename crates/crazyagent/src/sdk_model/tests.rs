@@ -13,8 +13,9 @@ use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model::{self, AccountPage, Pick, Usage};
-use sdk::generated::model_rows::{self, AccountRow};
+use sdk::generated::model_rows::{self, AccountRow, AccountRowPage, ChoiceRows, UsageSums};
 use sdk_host::{Bound, Providers};
+use std::cell::Cell;
 
 /// The test plugin that holds `model.read` and `model.pick`.
 const READER: &str = "ctx";
@@ -145,6 +146,104 @@ fn admission() -> Admission {
     }
 }
 
+/// The engine's `model_rows` provider seen through a counter: each call the provider
+/// would admit, the model access plugin's, is counted before it is handed on, so a row can
+/// prove a refused call read nothing. The count lives in this row file alone.
+struct Counted<'p, 't, 'c, 'a> {
+    inner: &'p RowsProvider<'t, 'c, 'a>,
+    admitted: Cell<u32>,
+}
+
+impl<'p, 't, 'c, 'a> Counted<'p, 't, 'c, 'a> {
+    /// A counter that has seen no call. Input: the provider. Output: it.
+    fn new(inner: &'p RowsProvider<'t, 'c, 'a>) -> Self {
+        Self {
+            inner,
+            admitted: Cell::new(0),
+        }
+    }
+
+    /// How many admitted calls reached the provider. Output: the count.
+    fn calls(&self) -> u32 {
+        self.admitted.get()
+    }
+
+    /// Counts a call the provider admits, the model access plugin's. Input: the caller.
+    /// Output: none.
+    fn count(&self, caller: &'static str) {
+        if caller == MODEL_ACCESS_PLUGIN {
+            self.admitted.set(self.admitted.get() + 1);
+        }
+    }
+}
+
+impl model_rows::Provide for Counted<'_, '_, '_, '_> {
+    /// Counts, then reads the account page. Inputs: as the provider. Output: its answer.
+    fn accounts(
+        &self,
+        caller: &'static str,
+        after: Option<u64>,
+        limit: u16,
+    ) -> Result<AccountRowPage, Refusal> {
+        self.count(caller);
+        model_rows::Provide::accounts(self.inner, caller, after, limit)
+    }
+
+    /// Counts, then reads the account choice. Inputs: as the provider. Output: its answer.
+    fn choice(
+        &self,
+        caller: &'static str,
+        harness: String,
+        project: Option<String>,
+    ) -> Result<ChoiceRows, Refusal> {
+        self.count(caller);
+        model_rows::Provide::choice(self.inner, caller, harness, project)
+    }
+
+    /// Counts, then reads one account's usage. Inputs: as the provider. Output: its answer.
+    fn usage(
+        &self,
+        caller: &'static str,
+        account: u64,
+        since_ms: u64,
+    ) -> Result<UsageSums, Refusal> {
+        self.count(caller);
+        model_rows::Provide::usage(self.inner, caller, account, since_ms)
+    }
+}
+
+/// The counter counts exactly the calls the provider admits: a refused caller is never
+/// counted and gets the provider's own refusal, an admitted one is counted once and gets
+/// the provider's answer. Output: none.
+#[test]
+fn a_refused_caller_is_never_counted_and_an_admitted_one_is() {
+    let catalog = access(2);
+    let mut db = store(&catalog);
+    let tx = db.transaction().unwrap();
+    let (owner, root) = (admission(), tempfile::tempdir().unwrap());
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let counted = Counted::new(&inner);
+    let refused = model_rows::Provide::accounts(&counted, READER, None, 8);
+    assert_eq!(
+        refused,
+        model_rows::Provide::accounts(&inner, READER, None, 8)
+    );
+    assert_eq!(
+        refused,
+        Err(Refusal::Rejected {
+            code: "model_rows_caller".into()
+        })
+    );
+    assert_eq!(counted.calls(), 0);
+    let page = model_rows::Provide::accounts(&counted, MODEL_ACCESS_PLUGIN, None, 8);
+    assert_eq!(
+        page,
+        model_rows::Provide::accounts(&inner, MODEL_ACCESS_PLUGIN, None, 8)
+    );
+    assert!(page.is_ok(), "{page:?}");
+    assert_eq!(counted.calls(), 1);
+}
+
 /// The serving host one test plugin calls the SDK with: the real gateway over
 /// [`TABLE`], the generated serving host and the engine's `served()`. Inputs: the
 /// transaction, the `model_rows` provider and the calling plugin, then the call to make.
@@ -189,7 +288,8 @@ fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
         |grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read")
     ));
     let sink = crate::sdk_slice::EngineRefusals::new();
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     let refused = super::serving_with(&tx, &provider, &sink, "agent-quit", |host| {
         model::accounts(host, None, 8)
     });
@@ -210,7 +310,8 @@ fn a_plugin_without_model_read_is_refused_model_accounts() {
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     let refused = call(&tx, &provider, BARE, |host| model::accounts(host, None, 8));
     assert!(
         matches!(refused, Err(Refusal::NotGranted { .. })),
@@ -227,7 +328,8 @@ fn a_t2_plugin_may_call_model_pick_and_a_plugin_without_the_grant_is_refused() {
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     let ask = |host: &dyn sdk::Host| {
         model::pick(
             host,
@@ -269,7 +371,8 @@ fn model_rows_is_granted_to_model_access_only() {
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     let direct = call(&tx, &provider, READER, |host| {
         model_rows::accounts(host, None, 8)
     });
@@ -296,7 +399,8 @@ fn the_bus_accounts_page_every_registered_account_in_seq_order() {
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     for limit in [0, 33] {
         let refused = call(&tx, &provider, READER, |host| {
             model::accounts(host, None, limit)
@@ -367,7 +471,8 @@ fn a_pick_with_no_project_reads_nothing() {
     let mut db = store(&catalog);
     let tx = db.transaction().unwrap();
     let (owner, root) = (admission(), tempfile::tempdir().unwrap());
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let provider = Counted::new(&inner);
     let refused = call(&tx, &provider, READER, |host| {
         model::pick(host, "rcli".into(), None, None, "task".into())
     });
