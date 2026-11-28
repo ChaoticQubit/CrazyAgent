@@ -3,7 +3,6 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
-use core::fmt;
 
 /// The text of an id the caller owns, so the views borrow the caller's ids as they are.
 pub trait Text {
@@ -69,12 +68,6 @@ impl RouteFailure {
             Self::RequiredTargetUnavailable => "required_target_unavailable",
             Self::NoEligibleTarget => "no_eligible_target",
         }
-    }
-}
-
-impl fmt::Display for RouteFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.text())
     }
 }
 
