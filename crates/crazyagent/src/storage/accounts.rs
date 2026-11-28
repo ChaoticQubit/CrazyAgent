@@ -47,7 +47,7 @@ pub(crate) enum ResultValue {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+pub(crate) struct Record {
     connection: ModelConnection,
     details: AccountDetails,
 }
