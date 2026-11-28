@@ -176,9 +176,9 @@ fn call<T>(
     run(&host)
 }
 
-/// The serving host the engine builds runs a call under the shipped grants and sink: a
-/// bundled plugin that holds no `model.*` permission is refused `model.accounts`, the
-/// shipped sink records the refusal, and the `model_rows` provider reads nothing.
+/// The serving bus runs a call under the shipped grants: a bundled plugin that holds no
+/// `model.*` permission is refused `model.accounts`, the refusal lands in the sink given,
+/// never the shipped one, and the `model_rows` provider reads nothing.
 #[test]
 fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
     let catalog = access(2);
@@ -188,30 +188,17 @@ fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
     assert!(BUNDLED_GRANTS.iter().any(
         |grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read")
     ));
-    let sink = crate::sdk_slice::engine_refusals();
-    let before = sink.count("agent-quit");
-    let refused = super::serving(
-        &tx,
-        &catalog,
-        &owner,
-        root.path(),
-        NOW_MS,
-        "agent-quit",
-        |host| model::accounts(host, None, 8),
-    );
+    let sink = crate::sdk_slice::EngineRefusals::new();
+    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
+    let refused = super::serving_with(&tx, &provider, &sink, "agent-quit", |host| {
+        model::accounts(host, None, 8)
+    });
     assert!(
         matches!(refused, Err(Refusal::NotGranted { .. })),
         "{refused:?}"
     );
-    assert!(sink.count("agent-quit") > before);
-    let provider = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
-    let again = super::serving_with(&tx, &provider, "agent-quit", |host| {
-        model::accounts(host, None, 8)
-    });
-    assert!(
-        matches!(again, Err(Refusal::NotGranted { .. })),
-        "{again:?}"
-    );
+    assert_eq!(sink.count("agent-quit"), 1);
+    assert_eq!(sink.pending_len(), 1);
     assert_eq!(provider.calls(), 0);
 }
 
