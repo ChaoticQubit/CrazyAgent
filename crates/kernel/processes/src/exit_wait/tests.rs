@@ -31,6 +31,9 @@ pub(crate) mod hooks {
     /// Counts one arm on this thread. Output: none.
     pub(crate) fn armed() {
         ARMS.with(|arms| arms.set(arms.get() + 1));
+        if let Some(release) = RELEASE.with(|kept| kept.borrow_mut().take()) {
+            std::fs::write(&release, b"").expect("the release file is written");
+        }
     }
 
     /// Makes this thread's next arm create `release`, so a child held on that file cannot
