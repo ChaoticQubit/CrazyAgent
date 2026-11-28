@@ -269,7 +269,7 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
         )
         .map_err(failed)?;
         let paused =
-            crate::team::paused_accounts(self.tx, &project, self.now_ms).map_err(failed)?;
+            crate::scheduling::paused_accounts(self.tx, &project, self.now_ms).map_err(failed)?;
         let mut candidates = Vec::new();
         for account in usable {
             let Some(connection) = self

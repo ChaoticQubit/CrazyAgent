@@ -3473,7 +3473,7 @@ impl TeamRuntime {
     /// project holds itself after a limit its own agents reported (SECAUDIT-RATELIMIT-FORGE).
     /// Takes the project. Returns the connections.
     fn paused(&self, project: &ProjectId) -> Result<BTreeSet<CredentialRef>, EngineError> {
-        super::paused_accounts(&self.connection, project, now_ms())
+        crate::scheduling::paused_accounts(&self.connection, project, now_ms())
     }
 
     fn step(&mut self, project: &ProjectId, access: &ModelAccess) -> Result<(), EngineError> {
