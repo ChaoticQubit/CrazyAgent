@@ -1,7 +1,7 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, project_rows, sandbox, service, update};
+use sdk::generated::{editor, model_rows, project_rows, sandbox, service, update};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -236,6 +236,30 @@ impl project_rows::Provide for Absent {
         _: Option<String>,
         _: u16,
     ) -> Result<project_rows::RowsPage, Refusal> {
+        Err(absent())
+    }
+}
+
+impl model_rows::Provide for Absent {
+    fn accounts(
+        &self,
+        _: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<model_rows::AccountRowPage, Refusal> {
+        Err(absent())
+    }
+
+    fn choice(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<model_rows::ChoiceRows, Refusal> {
+        Err(absent())
+    }
+
+    fn usage(&self, _: &'static str, _: u64, _: u64) -> Result<model_rows::UsageSums, Refusal> {
         Err(absent())
     }
 }

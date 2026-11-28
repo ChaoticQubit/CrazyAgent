@@ -28,6 +28,128 @@ interface editor {
   spawn: func(launch: editor-launch) -> result<u32, refusal>;
 }
 
+interface model-types {
+  record account {
+    id: u64,
+    provider: string,
+    label: string,
+    limited: bool,
+    signed-in: bool,
+  }
+
+  record account-page {
+    items: list<account>,
+    more: bool,
+  }
+
+  record pick {
+    account: u64,
+    model: string,
+  }
+
+  record usage {
+    account: u64,
+    input-tokens: u64,
+    output-tokens: u64,
+    cents: u64,
+  }
+}
+
+interface model {
+  use sdk-types.{refusal};
+  use model-types.{account-page, pick as model-pick, usage as model-usage};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
+
+  pick: func(
+    harness: string,
+    role: option<string>,
+    project: option<string>,
+    task: string,
+  ) -> result<model-pick, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<model-usage, refusal>;
+}
+
+interface model-rows-types {
+  enum strategy {
+    use-it-or-lose-it,
+    manual-rank,
+    balanced,
+  }
+
+  enum pin {
+    use-last,
+    never-use,
+  }
+
+  record window {
+    used-percent-bits: u64,
+    resets-at-ms: option<u64>,
+  }
+
+  record limits {
+    five-hour: option<window>,
+    weekly: option<window>,
+    polled-five-hour: option<window>,
+    polled-weekly: option<window>,
+    five-hour-reset-override-ms: option<u64>,
+    weekly-reset-override-ms: option<u64>,
+  }
+
+  record account-row {
+    seq: u64,
+    id: string,
+    provider: string,
+    name: string,
+    signed-in: bool,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+  }
+
+  record account-row-page {
+    rows: list<account-row>,
+    more: bool,
+    now-ms: u64,
+  }
+
+  record candidate-row {
+    seq: u64,
+    model: string,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+    paused: bool,
+  }
+
+  record choice-rows {
+    strategy: strategy,
+    now-ms: u64,
+    candidates: list<candidate-row>,
+  }
+
+  record usage-sums {
+    input: u64,
+    output: u64,
+    cache-read: u64,
+    cache-write: u64,
+    cost-nanos: u64,
+  }
+}
+
+interface model-rows {
+  use sdk-types.{refusal};
+  use model-rows-types.{account-row-page, choice-rows, usage-sums};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-row-page, refusal>;
+
+  choice: func(harness: string, project: option<string>) -> result<choice-rows, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<usage-sums, refusal>;
+}
+
 interface net-types {
   use secrets-types.{secret};
 
@@ -279,6 +401,8 @@ interface update {
 
 world plugin {
   import editor;
+  import model;
+  import model-rows;
   import net;
   import process;
   import project-rows;
