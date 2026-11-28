@@ -177,11 +177,12 @@ fn preferred_states() -> Vec<(&'static str, Vec<Stored>)> {
 }
 
 /// The attempt start and stored row one begin gives, rolled back after. Inputs: the
-/// database, the config, the request, the clock and whether the reference runs.
+/// database, the pinned and current configs, the request, the clock and whether the
+/// reference runs.
 /// Output: the start or the refusal text, and the stored row.
 fn begin_once(
     database: &mut Connection,
-    config: &EffectiveConfig,
+    (pinned, current): (&EffectiveConfig, &EffectiveConfig),
     request: &AttemptRequest,
     now_ms: u64,
     reference: bool,
@@ -190,14 +191,14 @@ fn begin_once(
     let started = if reference {
         reference_begin_attempt_for(
             &tx,
-            config,
-            config,
+            pinned,
+            current,
             request,
             now_ms,
             AttemptPurpose::Ordinary,
         )
     } else {
-        begin_attempt(&tx, config, config, request, now_ms)
+        begin_attempt(&tx, pinned, current, request, now_ms)
     };
     let row = read_attempt(&tx, &request.id).unwrap();
     (
@@ -246,8 +247,10 @@ fn the_plugin_attempt_choice_equals_the_reference() {
                                 );
                             }
                             let ask = request("attempt", preferred, required, None);
-                            let plugin = begin_once(&mut database, &config, &ask, now_ms, false);
-                            let reference = begin_once(&mut database, &config, &ask, now_ms, true);
+                            let plugin =
+                                begin_once(&mut database, (&config, &config), &ask, now_ms, false);
+                            let reference =
+                                begin_once(&mut database, (&config, &config), &ask, now_ms, true);
                             assert_eq!(
                                 plugin, reference,
                                 "{size} {other_model:?} {fallback} {policy} {label} {required:?} {now_ms}"
@@ -264,8 +267,8 @@ fn the_plugin_attempt_choice_equals_the_reference() {
 
 /// The plugin choice after an earlier attempt equals the reference: the earlier one
 /// still active, finished with no effects or with effects, or finished on another
-/// failure, over pools of 1 and 15 members, fallback on and off and both quota
-/// policies. Output: none.
+/// failure, over pools of 1 and 15 members and fallback on and off. The earlier attempt
+/// begins under a bounded pool; the live pool is bounded or strict. Output: none.
 #[test]
 fn the_plugin_failover_equals_the_reference() {
     let finishes: [Option<(FailureKind, Effects)>; 4] = [
@@ -276,15 +279,17 @@ fn the_plugin_failover_equals_the_reference() {
     ];
     for size in [1, 15] {
         for fallback in [true, false] {
+            let pinned = config(size, None, fallback, "bounded_attempt");
             for policy in ["bounded_attempt", "strict"] {
-                let config = config(size, None, fallback, policy);
+                let current = config(size, None, fallback, policy);
+                let configs = (&pinned, &current);
                 for finish in &finishes {
                     let mut database = Connection::open_in_memory().unwrap();
                     initialize(&database).unwrap();
                     for at in 0..size {
                         record(
                             &mut database,
-                            &config,
+                            &pinned,
                             at,
                             1,
                             (40, 30_000),
@@ -293,7 +298,7 @@ fn the_plugin_failover_equals_the_reference() {
                     }
                     let prior = request("prior", 0, &["coding"], None);
                     let tx = database.transaction().unwrap();
-                    begin_attempt(&tx, &config, &config, &prior, NOW_MS).unwrap();
+                    begin_attempt(&tx, &pinned, &pinned, &prior, NOW_MS).unwrap();
                     if let Some((failure, effects)) = finish {
                         finish_attempt(
                             &tx,
@@ -309,11 +314,11 @@ fn the_plugin_failover_equals_the_reference() {
                     }
                     tx.commit().unwrap();
                     let next = request("next", 0, &["coding"], Some("prior"));
-                    let plugin = begin_once(&mut database, &config, &next, 2_000, false);
-                    let reference = begin_once(&mut database, &config, &next, 2_000, true);
+                    let plugin = begin_once(&mut database, configs, &next, 2_000, false);
+                    let reference = begin_once(&mut database, configs, &next, 2_000, true);
                     assert_eq!(plugin, reference, "{size} {fallback} {policy} {finish:?}");
-                    let replay = begin_once(&mut database, &config, &prior, NOW_MS, false);
-                    let replay_reference = begin_once(&mut database, &config, &prior, NOW_MS, true);
+                    let replay = begin_once(&mut database, configs, &prior, NOW_MS, false);
+                    let replay_reference = begin_once(&mut database, configs, &prior, NOW_MS, true);
                     assert_eq!(
                         replay, replay_reference,
                         "{size} {fallback} {policy} {finish:?}"
