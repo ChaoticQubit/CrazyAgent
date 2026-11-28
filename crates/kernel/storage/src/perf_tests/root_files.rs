@@ -56,10 +56,11 @@ pub(crate) fn engine_root(temp: &Path) -> PathBuf {
     root
 }
 
-/// Times the storage calls that read or write the engine root's own files without an
-/// engine: the backup failure record, a backup's prune with the pinned one just made, the
-/// backup listing and pin, how long a restore stays possible, and the restore record.
-/// Checks each answer once first; the prune removes nothing. Prints one PERF line per call.
+/// Times the storage calls that read the engine root's own files without an engine, the
+/// flushed record write aside: the backup failure record, a backup's prune with the pinned
+/// one just made, the backup listing and pin, how long a restore stays possible, and the
+/// restore record. Checks each answer once first; the prune removes nothing. Prints one
+/// PERF line per call.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn storage_root_file_calls() {
@@ -84,7 +85,7 @@ fn storage_root_file_calls() {
             black_box(backup_failure(black_box(&root)));
         },
     );
-    time(&row("migrations.backups_in", READ_BATCH), SAMPLES, || {
+    time(&row("migrations.backups_in", READ_BATCH * 4), SAMPLES, || {
         let _ = black_box(prune(
             black_box(&backups),
             black_box(&made),
@@ -113,17 +114,28 @@ fn storage_root_file_calls() {
         },
     );
     time(
-        &row("restore.write_restore_record", WRITE_BATCH),
-        SAMPLES,
-        || {
-            let _ = black_box(write_restore_record(black_box(&root), black_box(RECORD)));
-        },
-    );
-    time(
         &row("restore.read_restore_record", READ_BATCH),
         SAMPLES,
         || {
             black_box(read_restore_record(black_box(&root)));
+        },
+    );
+}
+
+/// Times the restore record write, which fully flushes the record file, in a process of its
+/// own so its flushes never run beside the read rows. Checks the record once first. Prints
+/// one PERF line.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn storage_root_file_flush_calls() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = engine_root(temp.path());
+    assert_eq!(read_restore_record(&root).as_deref(), Some(RECORD));
+    time(
+        &row("restore.write_restore_record", WRITE_BATCH),
+        SAMPLES,
+        || {
+            let _ = black_box(write_restore_record(black_box(&root), black_box(RECORD)));
         },
     );
 }
