@@ -151,7 +151,8 @@ fn old_copies(folder: &Path) -> (PathBuf, PathBuf) {
 /// Two control rows copy and format a fixed text the same way in both twins, so a gap they
 /// show is the test binary, not the service code; a NOTE line says whether the runner's own
 /// `~/.local/bin/crazyagent`, which `retire_old_copies` reads, is there.
-/// Prints one PERF line per call and asserts no time.
+/// `link_cli_repoint` names the other of two executables each call, so every call swaps
+/// the link. Prints one PERF line per call and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn service_calls() {
@@ -163,6 +164,7 @@ fn service_calls() {
     write_definition(&service.definition, &text, Platform::MacOs).unwrap();
     let other = executable(&home.join("other").join("crazyagent"));
     let bin = home.join("local-bin");
+    let repointed = executable(&home.join("app-other").join("crazyagent"));
     std::fs::create_dir_all(home.join("socket-folder")).unwrap();
     let socket = home.join("socket-folder").join("engine.sock");
     let _listener = crate::spawn_gate::bind_unix_std(&socket).unwrap();
@@ -370,4 +372,37 @@ fn service_calls() {
     time(&row("service.cli_link.link_cli", ONE), SAMPLES, || {
         black_box(link_cli(&service.executable, &bin).unwrap());
     });
+    settle_past(&[repointed.as_path(), repointed.parent().unwrap()]);
+    let mut flip = false;
+    time(
+        &row("service.cli_link.link_cli_repoint", ONE),
+        SAMPLES,
+        || {
+            flip = !flip;
+            let named = if flip {
+                &repointed
+            } else {
+                &service.executable
+            };
+            black_box(link_cli(named, &bin).unwrap());
+        },
+    );
+}
+
+/// Asserts the wall clock is in a later second than the last change of every entry given,
+/// so a reader that keeps answers only for settled entries keeps them for the row that
+/// follows. Input: the entries. Panics when any entry changed in the current second.
+fn settle_past(entries: &[&Path]) {
+    use std::os::unix::fs::MetadataExt;
+    let changed = entries
+        .iter()
+        .map(|entry| std::fs::symlink_metadata(entry).unwrap().ctime())
+        .max()
+        .unwrap();
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = i64::try_from(since.unwrap().as_secs()).unwrap();
+    assert!(
+        changed < now,
+        "the repoint executable changed at {changed}, now {now}"
+    );
 }
