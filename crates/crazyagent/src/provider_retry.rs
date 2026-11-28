@@ -210,5 +210,8 @@ pub fn view(choice: ProviderRetry) -> ProviderRetryView {
     ProviderRetryView { choice, notes }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod retry_perf_tests;
+
 #[cfg(test)]
 mod tests;
