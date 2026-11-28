@@ -61,6 +61,35 @@ impl editor::Provide for Noop {
     }
 }
 
+impl sdk::generated::model_rows::Provide for Noop {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
+    }
+}
+
 impl project_rows::Provide for Noop {
     fn page(
         &self,
@@ -240,6 +269,7 @@ fn capability_calls() {
         editor: &Noop,
         net: &Noop,
         process: &Noop,
+        model_rows: &Noop,
         project_rows: &Noop,
         sandbox: &Noop,
         secrets: &Noop,
