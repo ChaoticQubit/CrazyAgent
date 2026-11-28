@@ -2,8 +2,8 @@ use super::*;
 use crate::perf_kit::{Row, SAMPLES, time};
 use std::hint::black_box;
 
-/// Calls one step 1000 times, so a row's whole-ns figure is ns per 1000 calls.
-/// Input: the step. Output: none.
+/// Calls one step 1000 times. A row's figure is then per 1000 calls: whole ns under a
+/// 10 us median, else whole us, which is ns per call. Input: the step. Output: none.
 fn thousand(mut step: impl FnMut()) {
     for _ in 0..1000 {
         step();
