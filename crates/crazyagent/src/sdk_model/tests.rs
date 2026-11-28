@@ -176,6 +176,35 @@ fn call<T>(
     run(&host)
 }
 
+/// The serving host the engine builds runs a call under the shipped grants: a bundled
+/// plugin that holds no `model.*` permission is refused `model.accounts`, and the
+/// `model_rows` provider inside it reads nothing for that call.
+#[test]
+fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
+    let catalog = access(2);
+    let mut db = store(&catalog);
+    let tx = db.transaction().unwrap();
+    let (owner, root) = (admission(), tempfile::tempdir().unwrap());
+    assert!(
+        BUNDLED_GRANTS
+            .iter()
+            .any(|grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read"))
+    );
+    let refused = super::serving(
+        &tx,
+        &catalog,
+        &owner,
+        root.path(),
+        NOW_MS,
+        "agent-quit",
+        |host| model::accounts(host, None, 8),
+    );
+    assert!(
+        matches!(refused, Err(Refusal::NotGranted { .. })),
+        "{refused:?}"
+    );
+}
+
 /// A plugin without `model.read` is refused `model.accounts` by the gateway, and no
 /// stored row is read for it.
 #[test]
