@@ -96,14 +96,26 @@ pub(crate) fn status_label(member: MemberStatus) -> &'static str {
     plugin::status_label(plugin_status(member))
 }
 
-/// The pool list through the plugin, each connection and pool converted once, with each
-/// pool's id, project count and quota policy taken from the catalog. Inputs: the catalog
-/// and the sign-in check. Output: one summary per pool, in catalog order.
+/// The pool list through the plugin, each pool converted once and each URL parsed once,
+/// only for a connection some pool lists, with each pool's id, project count and quota
+/// policy taken from the catalog. Inputs: the catalog and the sign-in check. Output: one
+/// summary per pool, in catalog order.
 pub(crate) fn summarize(
     catalog: &ModelAccess,
     signed_in: impl Fn(&ModelConnection) -> bool,
 ) -> Vec<PoolSummary> {
-    let urls: Vec<Option<url::Url>> = catalog.connections.iter().map(parsed).collect();
+    let mut listed = vec![false; catalog.connections.len()];
+    for id in catalog.pools.iter().flat_map(|pool| &pool.members) {
+        if let Some(at) = catalog.connections.iter().position(|c| &c.id == id) {
+            listed[at] = true;
+        }
+    }
+    let urls: Vec<Option<url::Url>> = catalog
+        .connections
+        .iter()
+        .zip(&listed)
+        .map(|(model, listed)| if *listed { parsed(model) } else { None })
+        .collect();
     let connections: Vec<plugin::Connection<'_>> = catalog
         .connections
         .iter()
