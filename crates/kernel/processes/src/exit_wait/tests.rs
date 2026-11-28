@@ -21,6 +21,8 @@ pub(crate) mod hooks {
         static WATCH_FORCED: Cell<bool> = const { Cell::new(false) };
         static RELEASE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
         #[cfg(unix)]
+        static FAIL_WHEN: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        #[cfg(unix)]
         static HOLD: Cell<bool> = const { Cell::new(false) };
         #[cfg(unix)]
         static ALIVE: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
@@ -108,8 +110,24 @@ pub(crate) mod hooks {
         let forced = WATCH_FORCED.with(Cell::get);
         if forced {
             WATCH_ERROR.with(|failed| failed.set(Some(pid)));
+            #[cfg(unix)]
+            if let Some(ready) = FAIL_WHEN.with(|when| when.borrow().clone()) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                assert!(
+                    crate::poll_support::poll_until(deadline, || ready.exists()),
+                    "the child never wrote {}",
+                    ready.display()
+                );
+            }
         }
         forced
+    }
+
+    /// Makes this thread's forced watch failures wait until `ready` exists, so the child has
+    /// done its first steps before the failure. Input: the file, or none. Output: none.
+    #[cfg(unix)]
+    pub(crate) fn fail_watch_when(ready: Option<PathBuf>) {
+        FAIL_WHEN.with(|when| *when.borrow_mut() = ready);
     }
 
     /// The process number of the child the last forced watch failure was given. Output: it,

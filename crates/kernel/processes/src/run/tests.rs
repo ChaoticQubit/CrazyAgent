@@ -137,6 +137,59 @@ fn a_setup_command_past_its_limit_is_received_then_reaped_once() {
     assert_eq!(heard, Some(Heard::Exited));
 }
 
+/// A setup command whose watch fails returns `setup_install_failed` at once, with the
+/// command killed and reaped and the process it left in its group stopped, not left to run
+/// out their sleeps: neither process number is found when the call returns.
+#[cfg(unix)]
+#[test]
+fn a_setup_command_whose_watch_fails_is_killed_and_reaped() {
+    use crate::exit_wait::tests::hooks;
+    let folder = tempfile::tempdir().unwrap();
+    let holder = folder.path().join("holder");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("sleep 30 & echo $! > \"$1.part\" && mv \"$1.part\" \"$1\"; sleep 5")
+        .arg("sh")
+        .arg(&holder);
+    hooks::force_watch_error(true);
+    hooks::fail_watch_when(Some(holder.clone()));
+    let started = Instant::now();
+    let result = run_bounded(&mut command, Duration::from_secs(30), false);
+    let child = hooks::failed_watch_child();
+    hooks::fail_watch_when(None);
+    hooks::force_watch_error(false);
+    assert_eq!(result, Err(InstallError("setup_install_failed")));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    let child = child.expect("the watch was forced to fail");
+    let held: u32 = std::fs::read_to_string(&holder)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!found(child), "the command {child} is still found");
+    let gone =
+        crate::poll_support::poll_until(Instant::now() + Duration::from_secs(2), || !found(held));
+    assert!(gone, "the process {held} the command left is still found");
+}
+
+/// Whether `kill -0` still finds a process number, a zombie included. Input: the number.
+/// Output: true when found.
+#[cfg(unix)]
+fn found(pid: u32) -> bool {
+    crate::spawn_gate::status(
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null()),
+    )
+    .unwrap()
+    .success()
+}
+
 /// With process descriptors refused, a setup command's exit is still heard, through the
 /// waiter thread, and the command succeeds. The command waits for the arm, so it cannot
 /// exit before its watch arms.
