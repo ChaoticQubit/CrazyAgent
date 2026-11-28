@@ -81,14 +81,21 @@ fn pure_calls() {
     time(&row("error.StoreError.fmt", FAST), SAMPLES, || {
         black_box(black_box(&refused).to_string());
     });
-    assert_eq!(StoreError::to_string(&refused), ToString::to_string(&refused));
+    assert_eq!(
+        StoreError::to_string(&refused),
+        ToString::to_string(&refused)
+    );
     assert_eq!(refused.as_str(), ToString::to_string(&refused));
     time(&row("error.StoreError.fmt.a_shadow", FAST), SAMPLES, || {
         black_box(StoreError::to_string(black_box(&refused)));
     });
-    time(&row("error.StoreError.fmt.b_display", FAST), SAMPLES, || {
-        black_box(ToString::to_string(black_box(&refused)));
-    });
+    time(
+        &row("error.StoreError.fmt.b_display", FAST),
+        SAMPLES,
+        || {
+            black_box(ToString::to_string(black_box(&refused)));
+        },
+    );
     time(&row("error.StoreError.fmt.c_as_str", FAST), SAMPLES, || {
         black_box(black_box(&refused).as_str().to_owned());
     });
