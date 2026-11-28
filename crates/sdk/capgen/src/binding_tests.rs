@@ -219,7 +219,7 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
         prod.contains("pubstructServed<'p>{pubmodel:&'pdynmodel::Serve,}"),
         "{prod}"
     );
-    assert!(prod.contains("pubconstNONE:Served<'static>=Served{model:&Unserved,};"));
+    assert!(prod.contains("pubconstNONE:Served<'static>=Served{model:&Unserved};"));
     for capability in ["ACCOUNTS", "PICK", "USAGE"] {
         assert_eq!(
             prod.matches(&format!("self.caller.serve(&model::{capability},"))
