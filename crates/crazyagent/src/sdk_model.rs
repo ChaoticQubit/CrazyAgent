@@ -388,11 +388,11 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
 }
 
 /// Runs one call of a bundled plugin through the bus with the served `model.*` stem
-/// reachable, its `model_rows` reading this transaction's stored state. Only a T2
-/// plugin's `model.*` call (phase 4) reaches it outside the tests. Inputs: the
+/// reachable, its `model_rows` reading this transaction's stored state and its refusals
+/// in the shipped sink. Its caller is a T2 plugin's `model.*` call (phase 4). Inputs: the
 /// transaction, the catalog, the admitted owner, the engine root, the clock, the calling
 /// plugin and its call. Output: the call's.
-#[cfg_attr(not(test), expect(dead_code))]
+#[expect(dead_code)]
 pub(crate) fn serving<T>(
     tx: &Transaction<'_>,
     access: &ModelAccess,
@@ -403,22 +403,30 @@ pub(crate) fn serving<T>(
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
     let provider = RowsProvider::new(tx, access, admission, root, now_ms);
-    serving_with(tx, &provider, caller, call)
+    serving_with(
+        tx,
+        &provider,
+        crate::sdk_slice::engine_refusals(),
+        caller,
+        call,
+    )
 }
 
-/// The bus behind `serving`: the shipped grants, plugin switches and refusal sink, every
-/// kernel provider absent but `model_rows`, the given reader. Inputs: the transaction,
-/// the reader, the calling plugin and its call. Output: the call's.
+/// The bus behind `serving`, reached outside the tests only through it: the shipped
+/// grants and switches, the given refusal sink, every kernel provider absent but
+/// `model_rows`, the given reader. Inputs: the transaction, the reader, the sink, the
+/// calling plugin and its call. Output: the call's.
 #[cfg_attr(not(test), expect(dead_code))]
 fn serving_with<T>(
     tx: &Transaction<'_>,
     rows: &RowsProvider<'_, '_, '_>,
+    refusals: &crate::sdk_slice::EngineRefusals,
     caller: &'static str,
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
     let gateway = bus_gateway::Gateway::new(
         crate::sdk_slice::bundled_grants(),
-        crate::sdk_slice::engine_refusals(),
+        refusals,
         crate::app_plugins::switches(),
     );
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
