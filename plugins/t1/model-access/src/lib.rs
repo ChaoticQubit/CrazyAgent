@@ -7,4 +7,4 @@ pub mod number;
 pub mod order;
 pub mod serve;
 
-pub use serve::MODEL;
+pub use crate::serve::MODEL;
