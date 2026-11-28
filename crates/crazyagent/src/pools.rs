@@ -73,6 +73,9 @@ pub fn summarize(
     crate::model_access_plugin::pools::summarize(catalog, signed_in)
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod pools_perf_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
