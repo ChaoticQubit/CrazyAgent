@@ -1,0 +1,6 @@
+plugin = "model-access"
+tier = "t1"
+kind = "model"
+version = 1
+permissions = []
+essential = true
