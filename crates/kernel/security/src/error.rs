@@ -17,6 +17,13 @@ impl StoreError {
     pub fn to_string(&self) -> String {
         self.0.clone()
     }
+
+    /// The stable code borrowed from the error, for callers that need the text, not a copy.
+    /// Input: the error. Output: the code as a `&str`.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Display for StoreError {
