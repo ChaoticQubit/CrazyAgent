@@ -564,12 +564,12 @@ fn a_window_above_a_whole_window_is_refused() {
     );
 }
 
-/// The early returns for no candidate and for one equal the reference: no candidate gives
-/// the empty order, and one candidate under every strategy, pin and limit kind is placed
-/// or left out with the same reason, each exclusion kind seen at least once; 4 candidates
-/// from each starting variant take the general path and equal it too. Output: none.
+/// The early returns for no, one and two candidates equal the reference: no candidate
+/// gives the empty order, one candidate under every strategy, pin and limit kind is placed
+/// or left out with the same reason, each exclusion kind seen at least once, and every
+/// ordered pair is ordered alike; 4 candidates take the general path. Output: none.
 #[test]
-fn the_plugin_early_returns_equal_the_reference_for_zero_one_and_four() {
+fn the_plugin_early_returns_equal_the_reference_for_zero_one_two_and_four() {
     let mut kinds = [false; 3];
     for strategy in Strategy::ALL {
         let (choice, none) = enumerated(strategy, &[]);
@@ -587,6 +587,12 @@ fn the_plugin_early_returns_equal_the_reference_for_zero_one_and_four() {
                     Excluded::FiveHourCap { .. } => 1,
                     Excluded::WeeklyReserve { .. } => 2,
                 }] = true;
+            }
+            for second in 0..VARIANTS {
+                let (choice, two) = enumerated(strategy, &[chosen, second]);
+                let order = choice.order(&two);
+                assert_eq!(order, choice.reference_order(&two));
+                assert_eq!(order.ready.len() + order.excluded.len(), 2);
             }
             let four: Vec<usize> = (0..4).map(|at| (chosen + at * 5) % VARIANTS).collect();
             let (choice, candidates) = enumerated(strategy, &four);
