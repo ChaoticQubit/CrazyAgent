@@ -16,24 +16,36 @@ use sdk::generated::model_rows::{
 };
 
 /// The plugin the `model_rows.*` reads answer; every other caller is refused.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) const MODEL_ACCESS_PLUGIN: &str = "model-access";
 
 /// The page sizes `model_rows.accounts` takes, the bound of the bus account page.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 const LIMITS: std::ops::RangeInclusive<u16> = 1..=32;
 
 /// The most candidates one choice hands the plugin, the SDK's list bound.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 const CANDIDATES_MAX: usize = sdk::LIST_ITEMS_MAX;
 
 /// The length of one usage hour, the step a usage read rounds its start down to.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 const HOUR_MS: u64 = 3_600_000;
 
 /// A refusal of the call itself with `code`. Input: the code. Output: the refusal.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
 /// An engine error as the bus failure it crosses as. Input: the error. Output: the
 /// refusal carrying its code.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn failed(error: EngineError) -> Refusal {
     Refusal::Failed { code: error.0 }
 }
@@ -42,6 +54,8 @@ fn failed(error: EngineError) -> Refusal {
 /// reset time as two's complement, both read back losslessly by the plugin. Input: the
 /// window. Output: the row window, or `model_rows_reading` for a used percent that is not
 /// a finite number.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn window(window: LimitWindow) -> Result<model_rows::Window, Refusal> {
     if !window.used_percent.is_finite() {
         return Err(rejected("model_rows_reading"));
@@ -60,6 +74,8 @@ fn window(window: LimitWindow) -> Result<model_rows::Window, Refusal> {
 
 /// One account's limits as they cross the bus. Input: the limits. Output: the row limits,
 /// or the window refusal.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn limits(limits: &AccountLimits) -> Result<model_rows::Limits, Refusal> {
     let at = |value: Option<i64>| value.map(|at| at as u64);
     Ok(model_rows::Limits {
@@ -73,6 +89,8 @@ fn limits(limits: &AccountLimits) -> Result<model_rows::Limits, Refusal> {
 }
 
 /// The owner's pin as it crosses the bus. Input: the pin. Output: its mirror.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn pin(pin: Pin) -> model_rows::Pin {
     match pin {
         Pin::UseLast => model_rows::Pin::UseLast,
@@ -81,6 +99,8 @@ fn pin(pin: Pin) -> model_rows::Pin {
 }
 
 /// The strategy as it crosses the bus. Input: the strategy. Output: its mirror.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn strategy(strategy: Strategy) -> model_rows::Strategy {
     match strategy {
         Strategy::UseItOrLoseIt => model_rows::Strategy::UseItOrLoseIt,
@@ -95,6 +115,8 @@ fn strategy(strategy: Strategy) -> model_rows::Strategy {
 /// the file is checked by a stat and never opened, so this does not say the key is
 /// readable or valid. A keyless account counts unless rejected. Inputs: the engine root
 /// and the listed account. Output: the answer.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn signed_in(root: &Path, listed: &Listed) -> Result<bool, EngineError> {
     Ok(match &listed.connection.auth {
         ModelAuthentication::NativeManaged { .. } | ModelAuthentication::Oauth { .. } => {
@@ -109,6 +131,8 @@ fn signed_in(root: &Path, listed: &Listed) -> Result<bool, EngineError> {
 }
 
 /// The clock as it crosses the bus. Input: the clock. Output: its bits as `u64`.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 fn clock(now_ms: i64) -> u64 {
     let bits = now_ms as u64;
     assert_eq!(bits as i64, now_ms);
@@ -118,6 +142,8 @@ fn clock(now_ms: i64) -> u64 {
 /// The `model_rows.*` provider for one read: it answers only the model access plugin,
 /// runs every read in the caller's transaction against stored state and counts each call
 /// it serves. It never reads a key, a live worker or the in-memory sign-in check.
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct RowsProvider<'t, 'c, 'a> {
     tx: &'t Transaction<'c>,
     access: &'a ModelAccess,
@@ -127,6 +153,8 @@ pub(crate) struct RowsProvider<'t, 'c, 'a> {
     calls: Cell<u32>,
 }
 
+/// Outside the tests only a T2 plugin's `model.*` call (phase 4) reaches it.
+#[cfg_attr(not(test), expect(dead_code))]
 impl<'t, 'c, 'a> RowsProvider<'t, 'c, 'a> {
     /// A provider that has served no call. Inputs: the read transaction, the model access
     /// catalog, the admitted owner, the engine root and the clock. Output: it.
@@ -366,6 +394,7 @@ impl model_rows::Provide for RowsProvider<'_, '_, '_> {
 /// absent but `model_rows`, which reads this transaction's stored state. The caller is a T2
 /// plugin calling `model.*` (phase 4). Inputs: the transaction, the catalog, the admitted
 /// owner, the engine root, the clock, the calling plugin and its call. Output: the call's.
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn serving<T>(
     tx: &Transaction<'_>,
     access: &ModelAccess,
