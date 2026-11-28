@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{AccountPool, ModelAccess, ModelAuthentication, ModelEndpoint, ModelReference};
 use crate::perf_kit::{Row, SAMPLES, time};
 use std::hint::black_box;
 
@@ -88,3 +89,121 @@ fn routing_p95_by_size() {
     }
 }
 
+/// A config whose catalog holds `size` connections, connection `i` on account `ai`, in
+/// pools of 15 members taken in turn, every account approved and every pool open to one
+/// project and the worker role. Output: the folder guard, the config and the last pool.
+fn catalog(size: usize) -> (tempfile::TempDir, EffectiveConfig, CredentialRef) {
+    let (root, mut config) = config(1);
+    let connections: Vec<ModelConnection> = (0..size)
+        .map(|at| ModelConnection {
+            id: id(&format!("c{at}")),
+            provider: id("provider"),
+            harness: id("codex"),
+            protocol: id("native"),
+            account_ref: id(&format!("a{at}")),
+            endpoint: ModelEndpoint::Native {},
+            model: ModelReference {
+                id: "model".into(),
+                author: id("author"),
+            },
+            auth: ModelAuthentication::NativeManaged {
+                profile_ref: id("profile"),
+            },
+        })
+        .collect();
+    let pools: Vec<AccountPool> = (0..size.div_ceil(15))
+        .map(|pool| AccountPool {
+            id: id(&format!("pool-{pool}")),
+            name: None,
+            members: (0..15)
+                .map(|step| connections[(pool * 15 + step) % size].id.clone())
+                .collect(),
+            projects: vec![id("project-1")],
+            roles: vec![id("worker")],
+            fallback_allowed: false,
+            provider_quota_policy: Default::default(),
+        })
+        .collect();
+    let last = pools.last().unwrap().id.clone();
+    config.settings.routing.approved_accounts =
+        connections.iter().map(|c| c.account_ref.clone()).collect();
+    config.settings.model_access = Some(ModelAccess {
+        accounts: connections.iter().map(|c| c.account_ref.clone()).collect(),
+        connections,
+        pools,
+    });
+    (root, config, last)
+}
+
+/// Times the pool account checks the gateway runs per call: `validate_pool_scope` and
+/// `select_pool_connection` over catalogs of 1, 16 and 64 connections in pools of 15,
+/// asking the last pool for its first member's account. The same file runs at the base
+/// for the other side. Prints one PERF line per row and asserts no time.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn pool_checks_p95_by_size() {
+    for (size, scope_name, select_name) in [
+        (
+            1,
+            "pool_scope.connections_1",
+            "select_pool_connection.connections_1",
+        ),
+        (
+            16,
+            "pool_scope.connections_16",
+            "select_pool_connection.connections_16",
+        ),
+        (
+            64,
+            "pool_scope.connections_64",
+            "select_pool_connection.connections_64",
+        ),
+    ] {
+        let (_root, config, pool) = catalog(size);
+        let access = config.settings.model_access.as_ref().unwrap();
+        let first = &access.pools.last().unwrap().members[0];
+        let account = access
+            .connections
+            .iter()
+            .find(|c| &c.id == first)
+            .unwrap()
+            .account_ref
+            .clone();
+        let project = ProjectId::new("project-1").unwrap();
+        validate_pool_scope(&config, &pool, &project, &Role::Worker, &account).unwrap();
+        assert_eq!(
+            &select_pool_connection(&config, &pool, &project, &Role::Worker, &account)
+                .unwrap()
+                .id,
+            first
+        );
+        let row = |name| Row {
+            layer: 3,
+            module: "app",
+            name,
+            batch: 1000,
+        };
+        time(&row(scope_name), SAMPLES, || {
+            black_box(validate_pool_scope(
+                black_box(&config),
+                &pool,
+                &project,
+                &Role::Worker,
+                &account,
+            ))
+            .unwrap();
+        });
+        time(&row(select_name), SAMPLES, || {
+            black_box(
+                select_pool_connection(
+                    black_box(&config),
+                    &pool,
+                    &project,
+                    &Role::Worker,
+                    &account,
+                )
+                .unwrap(),
+            );
+        });
+    }
+}
