@@ -253,6 +253,7 @@ fn one_access_listing_reads_a_whole_path_and_a_grant_reads_changeable_on_the_nex
             .filter(|listing| listing.iter().any(|listed| listed.starts_with(temp.path())))
             .collect()
     };
+    acl::record_listings();
     acl::take_listings();
     assert_eq!(changeable_by_lstat(&tool), None);
     let first = touching(acl::take_listings());
@@ -387,6 +388,7 @@ fn a_shared_folder_gaining_files_through_every_listing_reads_changeable() {
     .unwrap_or_else(|error| panic!("chmod +a on {folder:?}: {error}"));
     assert!(status.success(), "chmod +a on {folder:?}");
     settle(&[&folder, &tool]);
+    acl::record_listings();
     acl::take_listings();
     let busy = folder.clone();
     acl::after_next_listing(move || churn(busy, 0));
@@ -413,6 +415,7 @@ fn an_access_list_added_after_the_relistings_of_a_busy_folder_still_reads_change
     let tool = folder.join("tmux");
     write_mode(&tool, "#!/bin/sh\n", 0o755);
     settle(&[&folder, &tool]);
+    acl::record_listings();
     acl::take_listings();
     let busy = folder.clone();
     acl::after_next_listing(move || churn_then_open(busy, 0, 0));
