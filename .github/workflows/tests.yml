@@ -3,8 +3,6 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
   workflow_dispatch:
 
@@ -17,794 +15,519 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.12.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  CLAUDE_CODE_VERSION: "2.1.309"
-  CODEX_VERSION: "0.164.0"
-  UV_VERSION: "0.13.5"
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
-  CHROME_VERSION: "151.0.7922.34"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  FARM_ENGINE_EXCLUDE: >-
-    agents_live codex_app_server_live codex_bridge_live launch_context_live
-    acceptance_v2_rcli_usage accounts_binary harness_catalog_bundled_rcli
-    worker_engine_boundary qualification_boundary/boundary_denies_escape_and_trusted_writes
-    accounts/local_model_discovery_reads_the_real_ollama accounts/an_openai_compatible_account_check_lists_the_real_ollama_models
-    harness_launch/live_codex_and_claude_reply_from_the_local_model_and_stop_their_process_groups
-    harness_launch/live_keyed_codex_and_claude_reach_the_model_through_the_relay_with_their_key_file
-    harness_launch/live_tools_on_turn_completes_inside_the_project_sandbox
-    github::tests::signed_in_gh_cli_token_is_reused_through_the_real_gh
-    project_sandbox/an_agent_cannot_exec_an_app_bundle_binary_in_any_case_but_bundle_tools_still_run
-    snapshot_v242/every_model_server_scenario_matches_its_2_4_2_capture
-  FARM_DESKTOP_EXCLUDE: accounts_bridge/desktop_accounts_commands_reach_the_real_engine
-  NODE_TESTS_EXCLUDE: apps/desktop/test/native/zero-retry-tauri-service.test.mjs apps/desktop/test/native/zero-retry-tauri-service-constructor.test.mjs
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3 macos-model-servers
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  NEW: 63fefad1aa6dc643ba9482778b463d35af551270
+  NEW_PROBE: 13e3d4b810fb7e20cbc1cc1d41360dd42c763329
+  NEW_BASE: eaa76c624a17560b4ea4badbd527d341aebdc5ec
+  OTHER: 6036223972d523dc164d42ea27fdd3e655956006
+  OTHER_PROBE: faccc581d42242f73d37a93ea97683b2df2f5a07
+  OTHER_BASE: e20c8fba4f30126d5e8dd1fe57225a7dfff949e7
+  OTHER_NAME: "before"
+  NEW_NS_SHA256: 767d74080206a330c034990064ef4b442e57c49d79a94f49847e96d5e7f870e0
+  OTHER_NS_SHA256: 767d74080206a330c034990064ef4b442e57c49d79a94f49847e96d5e7f870e0
+  TRACE_LINE: 'rusqlite = { version = "=0.40.2", default-features = false, features = ["trace"] }'
+  NEW_CRATE: crazyagent-kernel-storage
+  NEW_PKG_DIR: crates/kernel/storage
+  OTHER_CRATE: crazyagent-kernel-storage
+  OTHER_PKG_DIR: crates/kernel/storage
+  NEW_FILTER: perf_tests::sized::storage_diag_calls
+  OTHER_FILTER: perf_tests::sized::storage_diag_calls
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
+  diag:
+    name: TICKET-2100 flame and counts pod B, migrations.backup and backups_in, 2.5 fix eaa76c624a vs before chore e20c8fba4f in one sitting, quiet, sample flame, statements, fsync per call, sha256h count per bin, no GATE lines
+    runs-on: macos-15
+    timeout-minutes: 75
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          fetch-depth: 0
+      - name: Check the two parents, their bases and the probe changes, lay out the trees
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
+          for c in "$NEW" "$NEW_PROBE" "$NEW_BASE" "$OTHER" "$OTHER_PROBE" "$OTHER_BASE" "$NEW_NS_SHA256" "$OTHER_NS_SHA256"; do [[ "$c" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "::error::$c is not a full hex id"; exit 1; }; done
+          git log -1 --format='farm %H %s'
+          [ "$(git rev-parse HEAD^1)" = "$NEW" ] || { echo "::error::the first parent is not the 2.5 diag probe"; exit 1; }
+          [ "$(git rev-parse HEAD^2)" = "$OTHER" ] || { echo "::error::the second parent is not the $OTHER_NAME diag probe"; exit 1; }
+          [ "$(git rev-parse --verify -q 'HEAD^3' || true)" = "" ] || { echo "::error::more than two parents"; exit 1; }
+          [ "$(git diff --name-only HEAD^1 HEAD)" = .github/workflows/tests.yml ] || { echo "::error::the farm commit changes more than tests.yml"; exit 1; }
+          git checkout HEAD^1 -- .github/workflows/tests.yml
+          git diff --quiet HEAD^1 || { echo "::error::the tree is not the 2.5 diag probe"; exit 1; }
+          [ "$(git rev-parse "$NEW^")" = "$NEW_PROBE" ] || { echo "::error::the 2.5 diag probe is not on $NEW_PROBE"; exit 1; }
+          [ "$(git rev-parse "$NEW_PROBE^")" = "$NEW_BASE" ] || { echo "::error::the 2.5 ns probe is not on $NEW_BASE"; exit 1; }
+          [ "$(git rev-parse "$OTHER^")" = "$OTHER_PROBE" ] || { echo "::error::the $OTHER_NAME diag probe is not on $OTHER_PROBE"; exit 1; }
+          [ "$(git rev-parse "$OTHER_PROBE^")" = "$OTHER_BASE" ] || { echo "::error::the $OTHER_NAME ns probe is not on $OTHER_BASE"; exit 1; }
+          [ "$(git diff --name-only "$NEW_PROBE" "$NEW" | tr '\n' ' ')" = "crates/kernel/storage/Cargo.toml crates/kernel/storage/src/perf_tests/sized.rs " ] || { echo "::error::the 2.5 diag probe changes more than its Cargo.toml and perf file"; exit 1; }
+          [ "$(git diff --name-only "$OTHER_PROBE" "$OTHER" | tr '\n' ' ')" = "crates/kernel/storage/Cargo.toml crates/kernel/storage/src/perf_tests/sized.rs " ] || { echo "::error::the $OTHER_NAME diag probe changes more than its Cargo.toml and perf file"; exit 1; }
+          for pair in "$NEW_PROBE $NEW $NEW_PKG_DIR" "$OTHER_PROBE $OTHER $OTHER_PKG_DIR"; do
+            read -r from to pkg <<< "$pair"
+            [ "$(git diff "$from" "$to" -- "$pkg/Cargo.toml" | grep -E '^[+-][^+-]' || true)" = "+$TRACE_LINE" ] || { echo "::error::$to does not add exactly the trace dev-dep line to $pkg/Cargo.toml"; exit 1; }
+            git diff --quiet "$from" "$to" -- Cargo.lock || { echo "::error::$to changes Cargo.lock"; exit 1; }
+          done
+          got=$(git -c core.abbrev=10 diff "$NEW_BASE" "$NEW_PROBE" -- crates/kernel/common/src/perf_kit.rs crates/kernel/common/src/perf_kit_tests.rs | shasum -a 256 | cut -d' ' -f1)
+          [ "$got" = "$NEW_NS_SHA256" ] || { echo "::error::the 2.5 perf_kit change is not the ns patch: $got"; exit 1; }
+          git diff --quiet "$NEW_PROBE" "$NEW" -- crates/kernel/common || { echo "::error::the 2.5 diag probe changes kernel/common"; exit 1; }
+          echo "PERF-NS $NEW_PROBE diff sha256 $got"
+          got=$(git -c core.abbrev=10 diff "$OTHER_BASE" "$OTHER_PROBE" -- crates/kernel/common/src/perf_kit.rs crates/kernel/common/src/perf_kit_tests.rs | shasum -a 256 | cut -d' ' -f1)
+          [ "$got" = "$OTHER_NS_SHA256" ] || { echo "::error::the $OTHER_NAME perf_kit change is not the ns patch: $got"; exit 1; }
+          git diff --quiet "$OTHER_PROBE" "$OTHER" -- crates/kernel/common || { echo "::error::the $OTHER_NAME diag probe changes kernel/common"; exit 1; }
+          echo "PERF-NS $OTHER_PROBE diff sha256 $got"
+          probe_files="crates/kernel/common/src/perf_kit.rs crates/kernel/common/src/perf_kit_tests.rs crates/kernel/storage/src/migrations.rs crates/kernel/storage/src/perf_tests/root_files.rs crates/kernel/storage/src/perf_tests/sized.rs "
+          [ "$(git diff --name-only "$NEW_BASE" "$NEW_PROBE" | tr '\n' ' ')" = "$probe_files" ] || { echo "::error::the 2.5 ns probe changes other files than the probe files"; exit 1; }
+          [ "$(git diff --name-only "$OTHER_BASE" "$OTHER_PROBE" | tr '\n' ' ')" = "$probe_files" ] || { echo "::error::the $OTHER_NAME ns probe changes other files than the probe files"; exit 1; }
+          [ "$(git diff --name-only "$OTHER_BASE" "$NEW_BASE" | tr '\n' ' ')" = "crates/kernel/storage/Cargo.toml crates/kernel/storage/src/migrations.rs crates/kernel/storage/src/restore/recovery/tests.rs crates/kernel/storage/src/restore/tests.rs " ] || { echo "::error::the fix changes other files than the ticket's four"; exit 1; }
+          [ "$(git diff --name-only "$OTHER" "$NEW" | tr '\n' ' ')" = "crates/kernel/storage/Cargo.toml crates/kernel/storage/src/migrations.rs crates/kernel/storage/src/restore/recovery/tests.rs crates/kernel/storage/src/restore/tests.rs " ] || { echo "::error::the two diag probes differ in more than the fix's four files"; exit 1; }
+          git merge-base --is-ancestor "$OTHER_BASE" "$NEW_BASE" || { echo "::error::the fix is not on the before tree"; exit 1; }
+          git worktree add --detach "$RUNNER_TEMP/other" "$OTHER"
+          [ "$(git -C "$RUNNER_TEMP/other" rev-parse HEAD)" = "$OTHER" ] || { echo "::error::the $OTHER_NAME tree is not the $OTHER_NAME diag probe"; exit 1; }
           {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+            echo "NEW_DIR=$PWD"
+            echo "OTHER_DIR=$RUNNER_TEMP/other"
           } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Record the runner, SIP and the system SQLite (read only)
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  windows-standard-user:
-    name: Windows standard-user harness rows
-    runs-on: windows-2022
-    timeout-minutes: 150
-    env:
-      GATE_USER: cagate
-      ROW_ONE: a_standard_user_is_not_elevated_and_owns_what_it_makes
-      ROW_TWO: a_standard_user_installs_checks_and_updates_an_npm_harness_into_the_engine_prefix
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Create the gate standard user and prove it before any build
-        shell: pwsh
-        env:
-          GATE_STAGE: create
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bytes = [byte[]]::new(24)
-          [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-          $plain = 'Ca' + [Convert]::ToHexString($bytes) + 'z1!'
-          Write-Output "::add-mask::$plain"
-          $machine = "WinNT://$env:COMPUTERNAME"
-          try {
-            if ($env:GATE_STAGE -eq 'create') {
-              $account = ([ADSI]$machine).Create('User', $env:GATE_USER)
-              $account.SetPassword($plain)
-              $account.SetInfo()
-              ([ADSI]"$machine/Users,group").Add("$machine/$($env:GATE_USER),user")
-            } else {
-              ([ADSI]"$machine/$($env:GATE_USER),user").SetPassword($plain)
-            }
-          } catch {
-            throw "the gate user's $($env:GATE_STAGE) step failed: $($_.Exception.InnerException.Message) $($_.Exception.Message)"
-          }
-          if ($env:GATE_STAGE -eq 'create') {
-            New-Item -ItemType Directory -Force C:\gate | Out-Null
-            icacls C:\gate /grant "$($env:GATE_USER):(OI)(CI)M" | Out-Null
-          }
-          $admins = (net localgroup Administrators) -join ' '
-          Write-Output "CASE administrators $admins"
-          if ($admins -match "(^|\s|\\)$($env:GATE_USER)(\s|$)") { throw "$env:GATE_USER is an administrator" }
-          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
-          $cred = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$env:GATE_USER", $secure)
-          function Invoke-AsGateUser([string]$program, [string[]]$arguments, [string]$name) {
-            $out = "C:\gate\$name.out"
-            $err = "C:\gate\$name.err"
-            $started = Get-Date
-            $run = Start-Process -FilePath $program -ArgumentList $arguments -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory C:\gate -RedirectStandardOutput $out -RedirectStandardError $err -Wait -PassThru
-            foreach ($file in @($out, $err)) {
-              if (Test-Path $file) { Get-Content $file | ForEach-Object { Write-Host "CASE $name $_" } }
-            }
-            Write-Host "ROW $name rc=$($run.ExitCode) seconds=$([int]((Get-Date) - $started).TotalSeconds)"
-            $run.ExitCode
-          }
-          $code = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'exit 7') 'exit-code'
-          if ($code -ne 7) { throw "an exit code read back from the gate user is $code, not 7" }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\whoami.exe' @('/groups') 'whoami'
-          $groups = Get-Content C:\gate\whoami.out -Raw
-          if ($groups -notmatch 'Medium Mandatory Level') { throw 'the gate user does not run at medium integrity' }
-          if ($groups -match 'S-1-5-32-544') { throw 'the gate user holds the Administrators group' }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'set') 'environment'
-          $lines = Get-Content C:\gate\environment.out
-          $userHome = ($lines | Where-Object { $_ -like 'USERPROFILE=*' }) -replace '^USERPROFILE=', ''
-          $temp = ($lines | Where-Object { $_ -like 'TEMP=*' }) -replace '^TEMP=', ''
-          $local = ($lines | Where-Object { $_ -like 'LOCALAPPDATA=*' }) -replace '^LOCALAPPDATA=', ''
-          Write-Host "CASE gate profile=$userHome temp=$temp localappdata=$local"
-          if (-not $userHome -or $userHome -notmatch "\\$($env:GATE_USER)") { throw 'the gate user runs with another account''s profile' }
-          foreach ($folder in @($temp, $local)) {
-            if (-not $folder.StartsWith($userHome, [StringComparison]::OrdinalIgnoreCase)) { throw "the gate user's $folder lies outside its profile" }
-          }
-          if ($env:GATE_STAGE -eq 'create') { exit 0 }
-          $failed = $false
-          foreach ($row in @($env:ROW_ONE, $env:ROW_TWO)) {
-            $rc = Invoke-AsGateUser 'C:\gate\rows.exe' @('--ignored', '--exact', $row, '--test-threads=1', '--nocapture') $row
-            $ran = Select-String -Path "C:\gate\$row.out" -Pattern '^test result: ok\. 1 passed' -Quiet
-            if ($rc -ne 0 -or -not $ran) { Write-Host "::error::$row failed as the gate user (rc $rc)"; $failed = $true }
-          }
-          & C:\gate\rows.exe --ignored --exact $env:ROW_ONE --test-threads=1 *> C:\gate\control.log
-          $control = $LASTEXITCODE
-          Get-Content C:\gate\control.log | ForEach-Object { Write-Host "CASE control $_" }
-          $refused = Select-String -Path C:\gate\control.log -Pattern 'this row runs only as a standard user' -Quiet
-          Write-Host "ROW elevated-control $($env:ROW_ONE) rc=$control refused=$refused (must fail with the refusal)"
-          if ($control -eq 0 -or -not $refused) { Write-Host '::error::the elevated control did not fail with its refusal, so the gate cannot read red'; $failed = $true }
-          if ($failed) { exit 1 }
-          exit 0
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
+          echo "RUNNER image=${ImageOS:-unknown} version=${ImageVersion:-unknown} run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT new=$NEW other=$OTHER ($OTHER_NAME)"
+          echo "RUNNER $(sw_vers -productVersion) $(sw_vers -buildVersion) $(uname -m) cpu=$(sysctl -n machdep.cpu.brand_string) ncpu=$(sysctl -n hw.ncpu) mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )) load=$(sysctl -n vm.loadavg)"
+          echo "CSRUTIL $(csrutil status 2>&1 | tr '\n' ' ')"
+          echo "SQLITE-CLI $(/usr/bin/sqlite3 :memory: 'select sqlite_version(), sqlite_source_id()' 2>&1)"
+          df -h "$RUNNER_TEMP" | tail -n 1
       - name: Install Rust toolchain
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          for attempt in 1 2 3; do
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 20
+          done
+          [ "$(rustup run "$RUST_TOOLCHAIN" rustc -V | cut -d' ' -f2)" = "$RUST_TOOLCHAIN" ] || { echo "::error::rustc is not $RUST_TOOLCHAIN"; exit 1; }
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Build the rows into a folder the gate user can read
+      - name: Write the interpose library, the dtrace script and the readers
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/diag" "$RUNNER_TEMP/count" "$RUNNER_TEMP/dtrace" "$RUNNER_TEMP/flame"
+          cat > "$RUNNER_TEMP/diag/interpose.c" <<'EOF'
+          #include <fcntl.h>
+          #include <stdarg.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+
+          typedef struct sqlite3 sqlite3;
+          typedef struct sqlite3_stmt sqlite3_stmt;
+          int sqlite3_prepare_v2(sqlite3 *, const char *, int, sqlite3_stmt **, const char **);
+          int sqlite3_prepare_v3(sqlite3 *, const char *, int, unsigned int, sqlite3_stmt **, const char **);
+
+          static unsigned long seen_fsync;
+          static unsigned long seen_fullfsync;
+          static unsigned long seen_barrierfsync;
+          static unsigned long seen_prepare;
+
+          static void log_sql(const char *sql, const char *end) {
+            const char *path = getenv("DIAG_SQL_LOG");
+            if (path == NULL || sql == NULL || end == NULL || end < sql) {
+              return;
+            }
+            size_t length = (size_t)(end - sql);
+            if (length > 400) {
+              length = 400;
+            }
+            char line[402];
+            for (size_t i = 0; i < length; i++) {
+              char c = sql[i];
+              line[i] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+            }
+            line[length] = '\n';
+            int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+            if (fd < 0) {
+              return;
+            }
+            ssize_t wrote = write(fd, line, length + 1);
+            (void)wrote;
+            close(fd);
+          }
+
+          static int counted_fsync(int fd) {
+            __atomic_add_fetch(&seen_fsync, 1, __ATOMIC_RELAXED);
+            return fsync(fd);
+          }
+
+          static int counted_fcntl(int fd, int cmd, ...) {
+            va_list args;
+            va_start(args, cmd);
+            void *arg = va_arg(args, void *);
+            va_end(args);
+            if (cmd == F_FULLFSYNC) {
+              __atomic_add_fetch(&seen_fullfsync, 1, __ATOMIC_RELAXED);
+            } else if (cmd == F_BARRIERFSYNC) {
+              __atomic_add_fetch(&seen_barrierfsync, 1, __ATOMIC_RELAXED);
+            }
+            return fcntl(fd, cmd, arg);
+          }
+
+          static int counted_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) {
+            const char *end = NULL;
+            int rc = sqlite3_prepare_v2(db, sql, bytes, stmt, &end);
+            if (tail != NULL) {
+              *tail = end;
+            }
+            if (stmt != NULL && *stmt != NULL) {
+              __atomic_add_fetch(&seen_prepare, 1, __ATOMIC_RELAXED);
+              log_sql(sql, end);
+            }
+            return rc;
+          }
+
+          static int counted_prepare_v3(sqlite3 *db, const char *sql, int bytes, unsigned int flags, sqlite3_stmt **stmt, const char **tail) {
+            const char *end = NULL;
+            int rc = sqlite3_prepare_v3(db, sql, bytes, flags, stmt, &end);
+            if (tail != NULL) {
+              *tail = end;
+            }
+            if (stmt != NULL && *stmt != NULL) {
+              __atomic_add_fetch(&seen_prepare, 1, __ATOMIC_RELAXED);
+              log_sql(sql, end);
+            }
+            return rc;
+          }
+
+          __attribute__((destructor)) static void report(void) {
+            char line[256];
+            int length = snprintf(line, sizeof line, "INTERPOSE pid=%d fsync=%lu f_fullfsync=%lu f_barrierfsync=%lu prepare=%lu\n",
+                                  (int)getpid(), seen_fsync, seen_fullfsync, seen_barrierfsync, seen_prepare);
+            const char *path = getenv("DIAG_COUNT_OUT");
+            int fd = path != NULL ? open(path, O_WRONLY | O_APPEND | O_CREAT, 0600) : 2;
+            if (fd >= 0 && length > 0) {
+              ssize_t wrote = write(fd, line, (size_t)length);
+              (void)wrote;
+            }
+            if (fd > 2) {
+              close(fd);
+            }
+          }
+
+          #define INTERPOSE(replacement, replacee) \
+            __attribute__((used)) static struct { const void *replacement; const void *replacee; } interpose_##replacee \
+            __attribute__((section("__DATA,__interpose"))) = {(const void *)(unsigned long)&replacement, (const void *)(unsigned long)&replacee}
+
+          INTERPOSE(counted_fsync, fsync);
+          INTERPOSE(counted_fcntl, fcntl);
+          INTERPOSE(counted_prepare_v2, sqlite3_prepare_v2);
+          INTERPOSE(counted_prepare_v3, sqlite3_prepare_v3);
+          EOF
+          cat > "$RUNNER_TEMP/diag/fsync.d" <<'EOF'
+          syscall::fsync:entry, syscall::fsync_nocancel:entry
+          /pid == $target/
+          {
+            @calls[probefunc] = count();
+          }
+
+          syscall::fcntl:entry, syscall::fcntl_nocancel:entry
+          /pid == $target && arg1 == 51/
+          {
+            @calls["F_FULLFSYNC"] = count();
+          }
+
+          syscall::fcntl:entry, syscall::fcntl_nocancel:entry
+          /pid == $target && arg1 == 85/
+          {
+            @calls["F_BARRIERFSYNC"] = count();
+          }
+
+          END
+          {
+            printa("DTRACE %s %@d\n", @calls);
+          }
+          EOF
+          cat > "$RUNNER_TEMP/diag/collapse.py" <<'EOF'
+          """Turns one macOS `sample` file into collapsed stacks and top-20 self and inclusive lists
+          over the threads whose line holds a given word. Inputs: the sample file, the collapsed and
+          top output paths and the thread word. Outputs: the two files; it exits 1 when the file has
+          no call graph or no thread holds the word."""
+          import re
+          import sys
+
+          LINE = re.compile(r"^(?P<lead>[ +!:|]*?)(?P<count>\d+) (?P<name>.+)$")
+          FRAME = re.compile(r"^(?P<fn>.+?)\s+\(in (?P<lib>[^)]+)\)")
+
+
+          def frame(text):
+              found = FRAME.match(text.strip())
+              if found:
+                  return f"{found.group('fn')} [{found.group('lib')}]"
+              return text.strip().split("  ")[0]
+
+
+          def main(source, collapsed_out, top_out, word):
+              lines = open(source, encoding="utf-8", errors="replace").read().splitlines()
+              start = next((i for i, l in enumerate(lines) if l.startswith("Call graph:")), None)
+              if start is None:
+                  sys.exit(1)
+              stack = []
+              nodes = []
+              for raw in lines[start + 1:]:
+                  if not raw.strip():
+                      break
+                  found = LINE.match(raw)
+                  if not found:
+                      continue
+                  depth = len(found.group("lead"))
+                  count = int(found.group("count"))
+                  while stack and stack[-1][0] >= depth:
+                      stack.pop()
+                  path = [n for _, n in stack] + [frame(found.group("name"))]
+                  nodes.append((tuple(path), count))
+                  stack.append((depth, path[-1]))
+              child = {}
+              for path, count in nodes:
+                  if len(path) > 1:
+                      child[path[:-1]] = child.get(path[:-1], 0) + count
+              folded = {}
+              for path, count in nodes:
+                  own = count - child.get(path, 0)
+                  if own > 0:
+                      key = ";".join(path)
+                      folded[key] = folded.get(key, 0) + own
+              assert folded, "no stacks"
+              with open(collapsed_out, "w", encoding="utf-8") as out:
+                  for key, count in sorted(folded.items(), key=lambda item: -item[1]):
+                      out.write(f"{key} {count}\n")
+              picked = {k: v for k, v in folded.items() if word in k.split(";")[0]}
+              if not picked:
+                  sys.exit(1)
+              total = sum(picked.values())
+              own = {}
+              inclusive = {}
+              for key, count in picked.items():
+                  frames = key.split(";")
+                  own[frames[-1]] = own.get(frames[-1], 0) + count
+                  for name in set(frames[1:]):
+                      inclusive[name] = inclusive.get(name, 0) + count
+              with open(top_out, "w", encoding="utf-8") as out:
+                  out.write(f"TOTAL-SAMPLES {total} threads-with {word}\n")
+                  for title, table in (("SELF", own), ("INCLUSIVE", inclusive)):
+                      for name, count in sorted(table.items(), key=lambda item: -item[1])[:20]:
+                          out.write(f"{title} {count} {100 * count / total:.1f}% {name}\n")
+
+          if __name__ == "__main__":
+              main(*sys.argv[1:5])
+          EOF
+          cat > "$RUNNER_TEMP/diag/counts.py" <<'EOF'
+          """Prints the per-call counts of one diag row from its setup-only run and its counted run:
+          the interposed fsync, F_FULLFSYNC, F_BARRIERFSYNC and prepare counts, the traced
+          statements, and each prepared statement text with its literals stripped. Inputs: the side,
+          the row, the calls and the two run prefixes. Output: COUNT and STMT lines on stdout."""
+          import collections
+          import re
+          import sys
+
+          KEYS = ("fsync", "f_fullfsync", "f_barrierfsync", "prepare")
+
+
+          def counts(prefix):
+              lines = open(prefix + ".counts", encoding="utf-8").read().split()
+              found = dict(part.split("=", 1) for part in lines if "=" in part)
+              assert all(key in found for key in KEYS), prefix
+              return {key: int(found[key]) for key in KEYS}
+
+
+          def traced(prefix):
+              text = open(prefix + ".out", encoding="utf-8", errors="replace").read()
+              found = re.findall(r"DIAG-CALLS-END \S+ calls=(\d+) traced=(\d+)", text)
+              assert len(found) == 1, prefix
+              return int(found[0][1])
+
+
+          def statements(prefix):
+              try:
+                  lines = open(prefix + ".sql", encoding="utf-8", errors="replace").read().splitlines()
+              except FileNotFoundError:
+                  lines = []
+              plain = []
+              for line in lines:
+                  line = re.sub(r"'[^']*'", "'?'", line)
+                  line = re.sub(r"\b\d+\b", "?", line)
+                  plain.append(" ".join(line.split()))
+              return collections.Counter(plain)
+
+
+          def main(side, row, calls, setup, counted):
+              calls = int(calls)
+              assert calls > 0
+              before, after = counts(setup), counts(counted)
+              per = {key: (after[key] - before[key]) / calls for key in KEYS}
+              print(
+                  f"COUNT {side} {row} calls={calls} "
+                  + " ".join(f"{key}_per_call={per[key]:.2f}" for key in KEYS)
+                  + f" traced_per_call={traced(counted) / calls:.2f}"
+              )
+              gap = statements(counted) - statements(setup)
+              for text, count in sorted(gap.items(), key=lambda item: -item[1]):
+                  print(f"STMT {side} {row} per_call={count / calls:.2f} {text}")
+
+
+          if __name__ == "__main__":
+              main(*sys.argv[1:6])
+          EOF
+          cc -dynamiclib -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/diag/interpose.dylib" "$RUNNER_TEMP/diag/interpose.c" -lsqlite3
+          nm -gU "$RUNNER_TEMP/diag/interpose.dylib" | head -n 5 || true
+          otool -l "$RUNNER_TEMP/diag/interpose.dylib" | grep -c __interpose
+          shasum -a 256 "$RUNNER_TEMP/diag/"*
+      - name: Fetch the locked crates for both trees
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          (cd "$OTHER_DIR" && cargo fetch --locked)
+      - name: Build both diag binaries, the feature trees and the SQLite each loads
+        timeout-minutes: 45
         run: |
           set +e
           set -uo pipefail
-          started=$(date +%s)
-          cargo test --locked -p crazyagent --test windows_standard_user --no-run --message-format=json > build.json 2> build.log
-          rc=$?
-          tail -20 build.log
-          jq -r 'select(.reason == "compiler-message") | .message.rendered' build.json | head -200
-          built=$(grep -c -E "^ *Compiling crazyagent v" build.log)
-          echo "CASE build rc=$rc built=$built seconds=$(( $(date +%s) - started ))"
-          [ "$rc" = 0 ] || exit 1
-          exe=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "windows_standard_user" and .executable != null) | .executable' build.json | tail -1)
-          [ -n "$exe" ] || { echo "::error::no rows executable in the build output"; exit 1; }
-          mkdir -p /c/gate
-          cp "$(cygpath -u "$exe")" /c/gate/rows.exe
-          listed=$(/c/gate/rows.exe --list --ignored 2>/dev/null | grep -c -E ': test$')
-          /c/gate/rows.exe --list --ignored
-          echo "CASE listed ignored rows=$listed"
-          [ "$listed" = 2 ] || { echo "::error::expected 2 ignored rows, listed $listed"; exit 1; }
-      - name: Run the rows as the gate standard user, with an elevated control
-        shell: pwsh
-        env:
-          GATE_STAGE: run
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bytes = [byte[]]::new(24)
-          [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-          $plain = 'Ca' + [Convert]::ToHexString($bytes) + 'z1!'
-          Write-Output "::add-mask::$plain"
-          $machine = "WinNT://$env:COMPUTERNAME"
-          try {
-            if ($env:GATE_STAGE -eq 'create') {
-              $account = ([ADSI]$machine).Create('User', $env:GATE_USER)
-              $account.SetPassword($plain)
-              $account.SetInfo()
-              ([ADSI]"$machine/Users,group").Add("$machine/$($env:GATE_USER),user")
-            } else {
-              ([ADSI]"$machine/$($env:GATE_USER),user").SetPassword($plain)
-            }
-          } catch {
-            throw "the gate user's $($env:GATE_STAGE) step failed: $($_.Exception.InnerException.Message) $($_.Exception.Message)"
-          }
-          if ($env:GATE_STAGE -eq 'create') {
-            New-Item -ItemType Directory -Force C:\gate | Out-Null
-            icacls C:\gate /grant "$($env:GATE_USER):(OI)(CI)M" | Out-Null
-          }
-          $admins = (net localgroup Administrators) -join ' '
-          Write-Output "CASE administrators $admins"
-          if ($admins -match "(^|\s|\\)$($env:GATE_USER)(\s|$)") { throw "$env:GATE_USER is an administrator" }
-          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
-          $cred = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$env:GATE_USER", $secure)
-          function Invoke-AsGateUser([string]$program, [string[]]$arguments, [string]$name) {
-            $out = "C:\gate\$name.out"
-            $err = "C:\gate\$name.err"
-            $started = Get-Date
-            $run = Start-Process -FilePath $program -ArgumentList $arguments -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory C:\gate -RedirectStandardOutput $out -RedirectStandardError $err -Wait -PassThru
-            foreach ($file in @($out, $err)) {
-              if (Test-Path $file) { Get-Content $file | ForEach-Object { Write-Host "CASE $name $_" } }
-            }
-            Write-Host "ROW $name rc=$($run.ExitCode) seconds=$([int]((Get-Date) - $started).TotalSeconds)"
-            $run.ExitCode
-          }
-          $code = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'exit 7') 'exit-code'
-          if ($code -ne 7) { throw "an exit code read back from the gate user is $code, not 7" }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\whoami.exe' @('/groups') 'whoami'
-          $groups = Get-Content C:\gate\whoami.out -Raw
-          if ($groups -notmatch 'Medium Mandatory Level') { throw 'the gate user does not run at medium integrity' }
-          if ($groups -match 'S-1-5-32-544') { throw 'the gate user holds the Administrators group' }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'set') 'environment'
-          $lines = Get-Content C:\gate\environment.out
-          $userHome = ($lines | Where-Object { $_ -like 'USERPROFILE=*' }) -replace '^USERPROFILE=', ''
-          $temp = ($lines | Where-Object { $_ -like 'TEMP=*' }) -replace '^TEMP=', ''
-          $local = ($lines | Where-Object { $_ -like 'LOCALAPPDATA=*' }) -replace '^LOCALAPPDATA=', ''
-          Write-Host "CASE gate profile=$userHome temp=$temp localappdata=$local"
-          if (-not $userHome -or $userHome -notmatch "\\$($env:GATE_USER)") { throw 'the gate user runs with another account''s profile' }
-          foreach ($folder in @($temp, $local)) {
-            if (-not $folder.StartsWith($userHome, [StringComparison]::OrdinalIgnoreCase)) { throw "the gate user's $folder lies outside its profile" }
-          }
-          if ($env:GATE_STAGE -eq 'create') { exit 0 }
-          $failed = $false
-          foreach ($row in @($env:ROW_ONE, $env:ROW_TWO)) {
-            $rc = Invoke-AsGateUser 'C:\gate\rows.exe' @('--ignored', '--exact', $row, '--test-threads=1', '--nocapture') $row
-            $ran = Select-String -Path "C:\gate\$row.out" -Pattern '^test result: ok\. 1 passed' -Quiet
-            if ($rc -ne 0 -or -not $ran) { Write-Host "::error::$row failed as the gate user (rc $rc)"; $failed = $true }
-          }
-          & C:\gate\rows.exe --ignored --exact $env:ROW_ONE --test-threads=1 *> C:\gate\control.log
-          $control = $LASTEXITCODE
-          Get-Content C:\gate\control.log | ForEach-Object { Write-Host "CASE control $_" }
-          $refused = Select-String -Path C:\gate\control.log -Pattern 'this row runs only as a standard user' -Quiet
-          Write-Host "ROW elevated-control $($env:ROW_ONE) rc=$control refused=$refused (must fail with the refusal)"
-          if ($control -eq 0 -or -not $refused) { Write-Host '::error::the elevated control did not fail with its refusal, so the gate cannot read red'; $failed = $true }
-          if ($failed) { exit 1 }
+          for build in 2.5 "$OTHER_NAME"; do
+            case $build in 2.5) dir=$NEW_DIR crate=$NEW_CRATE pkg=$NEW_PKG_DIR filter=$NEW_FILTER;; *) dir=$OTHER_DIR crate=$OTHER_CRATE pkg=$OTHER_PKG_DIR filter=$OTHER_FILTER;; esac
+            (cd "$dir" && cargo tree --locked --offline -p "$crate" -e features -i libsqlite3-sys) > "$RUNNER_TEMP/diag/tree-$build.txt" 2>&1
+            echo "TREE $build rc $? $(grep -c 'rusqlite feature' "$RUNNER_TEMP/diag/tree-$build.txt") rusqlite feature lines, trace $(grep -c 'rusqlite feature "trace"' "$RUNNER_TEMP/diag/tree-$build.txt")"
+            (cd "$dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$build" cargo test --release --locked -p "$crate" --lib --no-run) > "$RUNNER_TEMP/build-$build.log" 2>&1
+            rc=$?
+            grep -E '^(error|warning)(\[|:)|^ +--> ' "$RUNNER_TEMP/build-$build.log" | head -n 60 || true
+            tail -n 5 "$RUNNER_TEMP/build-$build.log"
+            echo "BUILD $build $crate rc $rc"
+            [ "$rc" = 0 ] || { echo "::error::the $build diag binary did not build"; exit 1; }
+            bin="$(grep -oE 'Executable unittests src/lib\.rs \([^)]+\)' "$RUNNER_TEMP/build-$build.log" | sed -E 's/.*\(//; s/\)$//' | tail -n 1)"
+            case $bin in /*) ;; *) bin="$dir/$bin";; esac
+            [ -n "$bin" ] && [ -x "$bin" ] || { echo "::error::no lib test binary for $build: $bin"; exit 1; }
+            listed=$(cd "$dir/$pkg" && "$bin" "$filter" --exact --ignored --list 2>/dev/null | grep -c ': test$')
+            [ "$listed" = 1 ] || { echo "::error::$build lists $listed diag rows, not 1"; exit 1; }
+            (cd "$dir/$pkg" && DIAG_ROW=control DIAG_MODE=count DIAG_CALLS=1 DYLD_PRINT_LIBRARIES=1 "$bin" "$filter" --exact --ignored --nocapture --test-threads=1) > "$RUNNER_TEMP/diag/libs-$build.txt" 2>&1
+            lib=$(grep -oE '/[^ ]*libsqlite3[^ ]*\.dylib' "$RUNNER_TEMP/diag/libs-$build.txt" | sort -u | tr '\n' ' ')
+            echo "SQLITE-LIB $build $lib"
+            [ "$lib" = "/usr/lib/libsqlite3.dylib " ] || { echo "::error::the $build bin does not load only the system SQLite: $lib"; exit 1; }
+            echo "SHA $build $(shasum -a 256 "$bin" | cut -d' ' -f1) $bin"
+            case $build in 2.5) echo "NEW_BIN=$bin" >> "$GITHUB_ENV";; *) echo "OTHER_BIN=$bin" >> "$GITHUB_ENV";; esac
+            n=$(otool -tv "$bin" | grep -c 'sha256h')
+            case $build in 2.5) sha_new=$n;; *) sha_before=$n;; esac
+          done
+          echo "SHA256H new=${sha_new:-none} before=${sha_before:-none}"
+          [ "${sha_before:-x}" = 0 ] && [[ "${sha_new:-0}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the sha256h counts are not before 0 and new above 0"; exit 1; }
+          diff <(sed -E 's#\(/[^)]*\)##g' "$RUNNER_TEMP/diag/tree-2.5.txt") <(sed -E 's#\(/[^)]*\)##g' "$RUNNER_TEMP/diag/tree-$OTHER_NAME.txt") > "$RUNNER_TEMP/diag/tree.diff"
+          echo "TREE-DIFF lines $(wc -l < "$RUNNER_TEMP/diag/tree.diff" | tr -d ' ')"
+          cat "$RUNNER_TEMP/diag/tree.diff"
           exit 0
-
-  rust-model-servers:
-    name: Rust macos model-server rows
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
-        run: bash scripts/ci/install-nextest.sh
-      - uses: ./.github/actions/model-servers
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        continue-on-error: true
-        with:
-          name: farm-archive-macos
-          path: ${{ runner.temp }}/archive
-      - name: Run the model-server rows
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/archive/farm-macos.tar.zst"
-          [ -f "$archive" ] || { echo "::error::no test archive at $archive; the build job for this platform failed"; exit 1; }
-          cargo nextest run --archive-file "$archive" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-tests=fail \
-            -E 'binary_id(=crazyagent::snapshot_v242) & test(=every_model_server_scenario_matches_its_2_4_2_capture)'
-      - name: Keep a JUnit report for the model-server rows
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="macos model-server rows wrote no JUnit report"><failure/></testcase></testsuites>\n' > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-macos-model-servers
-          path: target/nextest/farm/junit.xml
-          if-no-files-found: error
-          retention-days: 14
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-            chrome: mac-arm64
-            chrome_sha256: 01a23ef9501b2745e0c2944c2e583207e6f6132d8d91c3a87ff65b5079e438ef
-            headless_sha256: cb46a336dbe3d6f1339c5039c3083e4e5dd8e4379710790e34f8f4a865e2452d
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build desktop frontend
-        working-directory: apps/desktop
-        run: npm run build
-      - name: Install the pinned Chrome for Testing
-        env:
-          CHROME_PLATFORM: ${{ matrix.chrome }}
-          CHROME_SHA256: ${{ matrix.chrome_sha256 }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$CHROME_PLATFORM/chrome-$CHROME_PLATFORM.zip"
-          echo "$CHROME_SHA256  $work/chrome.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then
-            ditto -x -k "$work/chrome.zip" "$work"
-            chrome="$work/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-          else
-            unzip -q "$work/chrome.zip" -d "$work"
-            chrome="$work/chrome-linux64/chrome"
-          fi
-          "$chrome" --version
-          echo "CRAZYAGENT_CHROME=$chrome" >> "$GITHUB_ENV"
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
+      - name: Statements, pragmas and interposed syncs per call
         timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
         run: |
           set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
+          run_count() {
+            local side=$1 row=$2 calls=$3 out bin dir filter
+            case $side in 2.5) bin=$NEW_BIN dir=$NEW_DIR/$NEW_PKG_DIR filter=$NEW_FILTER;; *) bin=$OTHER_BIN dir=$OTHER_DIR/$OTHER_PKG_DIR filter=$OTHER_FILTER;; esac
+            out="$RUNNER_TEMP/count/$side-$row-$calls"
+            rm -f "$out.counts" "$out.sql" "$out.out"
+            (cd "$dir" && DIAG_ROW=$row DIAG_MODE=count DIAG_CALLS=$calls DIAG_SQL_LOG="$out.sql" DIAG_COUNT_OUT="$out.counts" DYLD_INSERT_LIBRARIES="$RUNNER_TEMP/diag/interpose.dylib" "$bin" "$filter" --exact --ignored --nocapture --test-threads=1) > "$out.out" 2>&1
+            echo "COUNT-RUN $side $row calls=$calls $(grep -oE 'DIAG-PRAGMA .*' "$out.out" | head -n 1) $(cat "$out.counts")"
+            [ "$(wc -l < "$out.counts" | tr -d ' ')" = 1 ] || { echo "::error::$side $row calls=$calls has no single interpose count"; exit 1; }
+          }
+          for side in 2.5 "$OTHER_NAME"; do
+            for spec in control:10 backups_in:40 backup:10; do
+              row=${spec%%:*} calls=${spec#*:}
+              run_count "$side" "$row" 0
+              run_count "$side" "$row" "$calls"
+              python3 -I "$RUNNER_TEMP/diag/counts.py" "$side" "$row" "$calls" "$RUNNER_TEMP/count/$side-$row-0" "$RUNNER_TEMP/count/$side-$row-$calls" | tee -a "$RUNNER_TEMP/count/summary.txt"
+            done
+          done
+          for side in 2.5 "$OTHER_NAME"; do
+            awk -v s="$side" '$1 == "COUNT" && $2 == s && $3 == "control"' "$RUNNER_TEMP/count/summary.txt" | grep -qE 'f_fullfsync_per_call=1\.00' || echo "::warning::the $side control does not show the one Rust F_FULLFSYNC per call; the interposed counts of $side are not trusted"
+          done
+      - name: Kernel sync calls per call through dtrace, only where the runner allows it
+        timeout-minutes: 10
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install the pinned Chrome headless shell for the PDF rows
-        env:
-          HEADLESS_PLATFORM: ${{ matrix.chrome }}
-          HEADLESS_SHA256: ${{ matrix.headless_sha256 }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome-headless-shell"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/headless.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$HEADLESS_PLATFORM/chrome-headless-shell-$HEADLESS_PLATFORM.zip"
-          echo "$HEADLESS_SHA256  $work/headless.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "$work/headless.zip" "$work"; else unzip -q "$work/headless.zip" -d "$work"; fi
-          shell="$work/chrome-headless-shell-$HEADLESS_PLATFORM/chrome-headless-shell"
-          "$shell" --version
-          echo "CRAZYAGENT_PDF_CHROME=$shell" >> "$GITHUB_ENV"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
+          set -uo pipefail
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::dtrace runs only on a GitHub-hosted runner"; exit 1; }
+          if ! probe=$(sudo -n dtrace -q -n 'BEGIN { exit(0); }' 2>&1); then
+            echo "DTRACE-UNAVAILABLE $(echo "$probe" | tr '\n' ' ')"
+            exit 0
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Desktop typecheck and Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Typecheck desktop
-        working-directory: apps/desktop
-        run: npm run typecheck
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
+          run_trace() {
+            local side=$1 row=$2 calls=$3 out bin dir filter
+            case $side in 2.5) bin=$NEW_BIN dir=$NEW_DIR/$NEW_PKG_DIR filter=$NEW_FILTER;; *) bin=$OTHER_BIN dir=$OTHER_DIR/$OTHER_PKG_DIR filter=$OTHER_FILTER;; esac
+            out="$RUNNER_TEMP/dtrace/$side-$row-$calls.txt"
+            (cd "$dir" && sudo -n dtrace -q -s "$RUNNER_TEMP/diag/fsync.d" -c "/usr/bin/env DIAG_ROW=$row DIAG_MODE=count DIAG_CALLS=$calls $bin $filter --exact --ignored --nocapture --test-threads=1") > "$out" 2>&1
+            echo "DTRACE-RUN $side $row calls=$calls rc=$? $(grep -E '^DTRACE ' "$out" | tr '\n' ' ')"
+          }
+          per_call() {
+            local side=$1 row=$2 calls=$3
+            awk -v side="$side" -v row="$row" -v calls="$calls" '
+              FNR == 1 { file++ }
+              $1 == "DTRACE" { v[file, $2] = $3; names[$2] = 1 }
+              END { line = "DTRACE-PER-CALL " side " " row " calls=" calls; for (n in names) line = line " " n "=" sprintf("%.2f", (v[2, n] - v[1, n]) / calls); print line }
+            ' "$RUNNER_TEMP/dtrace/$side-$row-0.txt" "$RUNNER_TEMP/dtrace/$side-$row-$calls.txt"
+          }
+          for side in 2.5 "$OTHER_NAME"; do
+            run_trace "$side" control 0
+            run_trace "$side" control 10
+            per_call "$side" control 10 | tee -a "$RUNNER_TEMP/dtrace/summary.txt"
+          done
+          if ! grep -qE 'F_FULLFSYNC=1\.00' "$RUNNER_TEMP/dtrace/summary.txt"; then
+            echo "DTRACE-UNAVAILABLE the control shows no F_FULLFSYNC per call"
+            exit 0
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+          for side in 2.5 "$OTHER_NAME"; do
+            for spec in backups_in:40 backup:10; do
+              row=${spec%%:*} calls=${spec#*:}
+              run_trace "$side" "$row" 0
+              run_trace "$side" "$row" "$calls"
+              per_call "$side" "$row" "$calls" | tee -a "$RUNNER_TEMP/dtrace/summary.txt"
+            done
+          done
+      - name: Flame per side and row (sample, 2.5 then before then before then 2.5)
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          flame() {
+            local side=$1 row=$2 n=$3 out bin dir filter p ready
+            case $side in 2.5) bin=$NEW_BIN dir=$NEW_DIR/$NEW_PKG_DIR filter=$NEW_FILTER;; *) bin=$OTHER_BIN dir=$OTHER_DIR/$OTHER_PKG_DIR filter=$OTHER_FILTER;; esac
+            out="$RUNNER_TEMP/flame/$side-$row-$n"
+            (cd "$dir" && DIAG_ROW=$row DIAG_MODE=loop DIAG_SECS=40 exec "$bin" "$filter" --exact --ignored --nocapture --test-threads=1) > "$out.out" 2>&1 &
+            p=$!
+            [[ "$p" =~ ^[0-9]+$ ]] || { echo "::error::no pid for $side $row"; exit 1; }
+            ready=""
+            for _ in $(seq 1 120); do
+              ready=$(grep -oE 'DIAG-READY [a-z_]+ pid=[0-9]+' "$out.out" || true)
+              [ -n "$ready" ] && break
+              sleep 0.5
+            done
+            [ "$ready" = "DIAG-READY $row pid=$p" ] || { echo "::error::$side $row ready line '$ready' is not pid $p"; wait "$p" || true; exit 1; }
+            sample "$p" 30 1 -file "$out.sample" > "$out.sample.log" 2>&1 || echo "::warning::sample of $side $row $n ended rc $?"
+            wait "$p"
+            echo "FLAME $side $row $n $(grep -oE 'DIAG-LOOP .*' "$out.out") sample_bytes $(stat -f %z "$out.sample" 2>/dev/null || echo 0)"
+            python3 -I "$RUNNER_TEMP/diag/collapse.py" "$out.sample" "$out.collapsed" "$out.top" storage_diag_calls
+            head -n 11 "$out.top"
+          }
+          for row in backups_in backup; do
+            flame 2.5 "$row" 1
+            flame "$OTHER_NAME" "$row" 1
+            flame "$OTHER_NAME" "$row" 2
+            flame 2.5 "$row" 2
+          done
+      - name: Keep the samples, collapsed stacks, counts and trees
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
+          name: diag-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/diag
+            ${{ runner.temp }}/count
+            ${{ runner.temp }}/dtrace
+            ${{ runner.temp }}/flame
           retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, windows-standard-user, rust-model-servers, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
