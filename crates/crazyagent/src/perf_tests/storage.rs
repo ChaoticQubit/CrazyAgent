@@ -433,3 +433,187 @@ fn storage_sized_flush_calls() {
         .expect("version");
     assert_eq!(found, PINNED_FROM);
 }
+
+/// The statements the diag row's held connections ran while counted, through the trace.
+static DIAG_TRACED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one traced statement and prints its text on one line. Input: the trace event.
+/// Output: none.
+fn diag_traced(event: rusqlite::trace::TraceEvent<'_>) {
+    if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+        DIAG_TRACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        println!("DIAG-TRACE {}", sql.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+}
+
+/// A diag setting from the environment. Inputs: its name and the value when unset. Output:
+/// the value.
+fn diag_env(name: &str, unset: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| unset.to_owned())
+}
+
+/// Prints the journal mode, synchronous level and fullfsync flag a connection runs with.
+/// Inputs: the row name and the connection. Output: none.
+fn diag_pragmas(name: &str, db: &Connection) {
+    let journal: String = db
+        .query_row("PRAGMA journal_mode", [], |found| found.get(0))
+        .expect("journal mode");
+    let synchronous: i64 = db
+        .query_row("PRAGMA synchronous", [], |found| found.get(0))
+        .expect("synchronous");
+    let fullfsync: i64 = db
+        .query_row("PRAGMA fullfsync", [], |found| found.get(0))
+        .expect("fullfsync");
+    println!(
+        "DIAG-PRAGMA {name} journal_mode={journal} synchronous={synchronous} fullfsync={fullfsync}"
+    );
+}
+
+/// Turns the trace on for a held connection when the run counts. Inputs: the connection
+/// and whether it counts. Output: none.
+fn diag_trace(db: &Connection, counting: bool) {
+    if counting {
+        db.trace_v2(
+            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(diag_traced),
+        );
+    }
+}
+
+/// The control call: one written file synced, then one insert committed on a held
+/// connection, so the counts show one Rust sync and SQLite's commit syncs. Inputs: the temp
+/// folder and whether the run counts. Output: the call.
+fn diag_control(temp: &Path, counting: bool) -> Box<dyn FnMut()> {
+    let path = temp.join("control.db");
+    let db = Connection::open(&path).expect("db");
+    db.execute_batch("CREATE TABLE control (x INTEGER)")
+        .expect("table");
+    diag_pragmas("control", &db);
+    diag_trace(&db, counting);
+    let file = temp.join("control.bin");
+    Box::new(move || {
+        std::fs::write(&file, b"x").expect("write");
+        std::fs::File::open(&file)
+            .and_then(|opened| opened.sync_all())
+            .expect("sync");
+        db.execute_batch("INSERT INTO control VALUES (1)")
+            .expect("insert");
+    })
+}
+
+/// Runs a diag call: `count` runs DIAG_CALLS calls between two marker lines with the trace
+/// count, `loop` prints its pid and calls until DIAG_SECS pass, so a sampler can attach.
+/// Both end by themselves. Inputs: the row name, the mode, the call and the limits.
+/// Output: none.
+fn diag_run(name: &str, mode: &str, call: &mut dyn FnMut(), calls: usize, secs: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match mode {
+        "count" => {
+            DIAG_TRACED.store(0, Relaxed);
+            println!("DIAG-CALLS-START {name} calls={calls}");
+            for _ in 0..calls {
+                call();
+            }
+            println!(
+                "DIAG-CALLS-END {name} calls={calls} traced={}",
+                DIAG_TRACED.load(Relaxed)
+            );
+        }
+        "loop" => {
+            println!("DIAG-READY {name} pid={}", std::process::id());
+            std::io::Write::flush(&mut std::io::stdout()).expect("flush");
+            let started = Instant::now();
+            let mut made = 0_u64;
+            while started.elapsed().as_secs() < secs {
+                call();
+                made += 1;
+            }
+            println!("DIAG-LOOP {name} calls={made} secs={secs}");
+        }
+        other => panic!("no diag mode {other}"),
+    }
+}
+
+/// Builds the restore stand-in diag fixture as the timed row does: a sized engine.db at the
+/// pinned version, its backup and schema, then the version raised to the newest. Input:
+/// none. Output: the temp guard, the template, the root, its engine.db, the copy and schema.
+fn diag_restore() -> (
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    Vec<String>,
+) {
+    let (guard, template, template_path) = sized(PINNED_FROM);
+    let template_db = Connection::open(&template_path).expect("db");
+    let pinned = backup(&template_db, &template_path, None, PINNED_FROM, NEWEST).expect("backup");
+    let pinned_schema = schema(&template_db).expect("schema");
+    template_db
+        .pragma_update(None, "user_version", NEWEST)
+        .expect("version");
+    drop(template_db);
+    let root = template.with_file_name("sample");
+    copy_tree(&template, &root);
+    let path = root.join("engine.db");
+    let source = root.join("backups").join(pinned.file_name().expect("name"));
+    (guard, template, root, path, source, pinned_schema)
+}
+
+/// Runs one diag row for the farm flame and count job, never a timing: DIAG_ROW is
+/// backups_in (the prune stand-in), backup, restore (the restore stand-in), its reset-only
+/// row or control, DIAG_MODE is count or loop,
+/// DIAG_CALLS and DIAG_SECS bound the calls and the loop. The fixtures and calls are the
+/// bench rows' own. Prints DIAG lines and ends by itself.
+#[test]
+#[ignore = "diag row: run through the farm flame job"]
+fn storage_diag_calls() {
+    let name = diag_env("DIAG_ROW", "control");
+    let mode = diag_env("DIAG_MODE", "count");
+    let calls: usize = diag_env("DIAG_CALLS", "10").parse().expect("calls");
+    let secs: u64 = diag_env("DIAG_SECS", "40").parse().expect("secs");
+    assert!(calls <= 1000);
+    assert!(secs <= 300);
+    let counting = mode == "count";
+    let temp = tempfile::Builder::new()
+        .tempdir_in(std::fs::canonicalize("/tmp").expect("tmp"))
+        .expect("temp");
+    let mut call: Box<dyn FnMut()> = match name.as_str() {
+        "backups_in" => {
+            let (root, newest) = engine_root(temp.path());
+            let backups = root.join("backups");
+            println!("DIAG-PRAGMA backups_in no-connection");
+            Box::new(move || {
+                prune(black_box(&backups), black_box(&newest)).expect("prune");
+            })
+        }
+        "backup" => {
+            let (guard, root, path) = sized(NEWEST);
+            let db = Connection::open(&path).expect("db");
+            diag_pragmas("backup", &db);
+            diag_trace(&db, counting);
+            Box::new(move || {
+                let _ = &guard;
+                clear_backups(&root.join("backups"));
+                black_box(backup(&db, &path, None, NEWEST, NEWEST + 1).expect("backup"));
+            })
+        }
+        "restore" | "restore_reset" => {
+            let (guard, template, root, path, source, pinned_schema) = diag_restore();
+            let only_reset = name.ends_with("_reset");
+            println!("DIAG-PRAGMA {name} own-connections");
+            Box::new(move || {
+                let _ = &guard;
+                reset(&template, &root);
+                if !only_reset {
+                    let mut db = Connection::open(&path).expect("db");
+                    restore(&mut db, &source, PINNED_FROM, &pinned_schema).expect("restore");
+                    drop(db);
+                }
+            })
+        }
+        "control" => diag_control(temp.path(), counting),
+        other => panic!("no diag row {other}"),
+    };
+    diag_run(&name, &mode, &mut *call, calls, secs);
+}
