@@ -629,3 +629,6 @@ mod tests {
         let _ = select(&request, &config, &targets);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod routing_perf_tests;
