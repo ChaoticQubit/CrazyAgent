@@ -603,6 +603,7 @@ fn projects_page_overhead() {
     });
     let providers = Providers {
         editor: &NoEditor,
+        model_rows: &NoModelRows,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &fixed,

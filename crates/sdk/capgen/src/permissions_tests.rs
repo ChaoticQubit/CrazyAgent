@@ -114,7 +114,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"projects\"]\n",
+                    "{}capabilities = [\"model\", \"projects\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
