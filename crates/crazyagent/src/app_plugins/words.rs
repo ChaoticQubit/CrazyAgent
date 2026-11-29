@@ -1,10 +1,28 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 16] = [
+pub const WORDS: [(&str, &str); 22] = [
     (
         "editor.spawn",
         "Open one of your projects in the code editor",
+    ),
+    (
+        "model.accounts",
+        "See your model accounts and whether each is at a limit",
+    ),
+    ("model.pick", "Choose the model account a task runs on"),
+    ("model.usage", "See how much one model account has used"),
+    (
+        "model_rows.accounts",
+        "Read your saved model accounts and their limits",
+    ),
+    (
+        "model_rows.choice",
+        "Read the account schedule for a project's pools",
+    ),
+    (
+        "model_rows.usage",
+        "Read the token and cost totals of one model account",
     ),
     (
         "net.request",
