@@ -2,24 +2,17 @@ use crate::paths::{Layout, Platform};
 use crate::perf_kit::{Row, SAMPLES, time};
 use crate::sandbox::grants::socket_fit;
 use crate::service::{
-    Repair, Service, changeable_by_others, changeable_past_sticky, failure, link_cli, persistable,
-    retire_old_copies, retire_old_copies_with, service_name, service_path, transient,
-    transient_refused, write_definition,
+    Repair, Service, link_cli, persistable, retire_old_copies, retire_old_copies_with, transient,
+    write_definition,
 };
-use std::ffi::OsStr;
 use std::hint::black_box;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const FAST: usize = 1000;
 const FILES: usize = 10;
 const ONE: usize = 1;
 const ONE_SHOT: usize = SAMPLES / 10 + SAMPLES;
-const UID: u32 = 501;
 const SHELL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-const STATUS_OUTPUT: &str =
-    "gui/501/dev.crazyagent.engine = {\n\tstate = running\n\tpid = 4242\n}\n";
-const TEXT: &str = "the engine service is not installed";
 const ON_IMAGE: &str = "/Volumes/CrazyAgent/CrazyAgent.app/Contents/MacOS/crazyagent";
 const CONTROL_TEXT: &str = "a control text of one hundred and twenty bytes that both twins copy and format the same way, so a row shows the binary!.";
 
@@ -70,16 +63,11 @@ fn old_copies(folder: &Path) -> (Layout, PathBuf) {
     (Layout::new(folder.to_path_buf()).unwrap(), installed)
 }
 
-/// Times the 2.4.4 path of every 2.5 service row, under the 2.5 row names, on the same
-/// stand-in service in a temporary home whose label launchd never knew. 2.4.4 had no
-/// engine hooks, so `repair`, `may_replace`, `persistable` and `retire_old_copies` call the
-/// engine's own checks, and `changeable_above_socket` times `sandbox::grants::socket_fit`,
-/// the 2.4.4 check of a granted socket. Two control rows copy and format a fixed text the
-/// same way in both twins, so a gap they show is the test binary, not the service code; a
-/// NOTE line says whether the runner's own `~/.local/bin/crazyagent`, which
-/// `retire_old_copies` reads, is there.
-/// `link_cli_repoint` names the other of two executables each call, so every call renames
-/// a new link over the old one. Prints one PERF line per call, asserts no time.
+/// Times the four service rows of the listings ticket, retire_old_copies with and
+/// without a link folder, link_cli and link_cli_repoint, on a stand-in service in a
+/// temporary home, after the full setup and the NOTE line on the runner's own
+/// `~/.local/bin/crazyagent`. It waits one second before the repoint row's settle check.
+/// Prints one PERF line per row and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn service_calls() {
@@ -90,7 +78,7 @@ fn service_calls() {
     let layout = Layout::new(service.root.clone()).unwrap();
     let text = service.definition_text().unwrap();
     write_definition(&service.definition, &text, Platform::MacOs).unwrap();
-    let other = executable(&home.join("other").join("crazyagent"));
+    let _other = executable(&home.join("other").join("crazyagent"));
     let bin = home.join("local-bin");
     let repointed = executable(&home.join("app-other").join("crazyagent"));
     std::fs::create_dir_all(home.join("socket-folder")).unwrap();
@@ -129,129 +117,6 @@ fn service_calls() {
         if present { "present" } else { "absent" }
     );
     assert_eq!(CONTROL_TEXT.len(), 120);
-    time(&row("service.control.string_from", FAST), SAMPLES, || {
-        black_box(String::from(black_box(CONTROL_TEXT)));
-    });
-    time(&row("service.control.format", FAST), SAMPLES, || {
-        black_box(format!(
-            "{}: {}",
-            black_box(ON_IMAGE),
-            black_box(CONTROL_TEXT)
-        ));
-    });
-    time(&row("service.failure", FAST), SAMPLES, || {
-        black_box(failure(black_box(TEXT)));
-    });
-    time(&row("service.service_path", ONE), SAMPLES, || {
-        black_box(service_path(
-            black_box(Some(OsStr::new(SHELL_PATH))),
-            Some(&home),
-            None,
-        ));
-    });
-    time(&row("service.service_name", FILES), SAMPLES, || {
-        black_box(service_name(
-            Platform::MacOs,
-            black_box(&service.root),
-            None,
-        ));
-    });
-    time(&row("service.Service.current_user", ONE), SAMPLES, || {
-        black_box(
-            Service::current_user(Platform::MacOs, service.executable.clone(), &layout).unwrap(),
-        );
-    });
-    time(
-        &row("service.Service.definition_text", FAST),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).definition_text().unwrap());
-        },
-    );
-    time(
-        &row("service.Service.register_commands", FAST),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).register_commands(UID));
-        },
-    );
-    time(
-        &row("service.Service.unregister_commands", FAST),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).unregister_commands(UID));
-        },
-    );
-    time(&row("service.Service.start_command", FAST), SAMPLES, || {
-        black_box(black_box(&service).start_command(UID, true));
-    });
-    time(&row("service.Service.stop_command", FAST), SAMPLES, || {
-        black_box(black_box(&service).stop_command(UID));
-    });
-    time(
-        &row("service.Service.status_command", FAST),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).status_command(UID));
-        },
-    );
-    time(&row("service.Service.parse_status", FAST), SAMPLES, || {
-        black_box(black_box(&service).parse_status(true, black_box(STATUS_OUTPUT)));
-    });
-    time(&row("service.Service.status", ONE), SAMPLES, || {
-        black_box(absent.status().unwrap());
-    });
-    time(&row("service.Service.current", FILES), SAMPLES, || {
-        black_box(black_box(&service).current());
-    });
-    time(&row("service.Service.stale", FILES), SAMPLES, || {
-        black_box(black_box(&service).stale(&other));
-    });
-    time(&row("service.Service.throttled", FILES), SAMPLES, || {
-        black_box(black_box(&service).throttled());
-    });
-    time(
-        &row("service.Service.broken_program", FILES),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).broken_program());
-        },
-    );
-    time(
-        &row("service.Service.installed_program", FILES),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).installed_program());
-        },
-    );
-    time(&row("service.Service.repair", FILES), SAMPLES, || {
-        black_box(black_box(&service).repair(&service.executable, true, false));
-    });
-    time(&row("service.Service.refuse", FILES), SAMPLES, || {
-        black_box(black_box(&service).refuse());
-    });
-    time(
-        &row("service.Service.runs_another_program", FILES),
-        SAMPLES,
-        || {
-            black_box(black_box(&service).runs_another_program());
-        },
-    );
-    time(&row("service.Service.may_replace", FILES), SAMPLES, || {
-        black_box(black_box(&service).may_replace());
-    });
-    time(&row("service.Service.uninstall", ONE), SAMPLES, || {
-        absent.uninstall().unwrap();
-    });
-    time(&row("service.Service.stop", ONE), SAMPLES, || {
-        absent.stop().unwrap();
-    });
-    time(&row("service.transient", FAST), SAMPLES, || {
-        black_box(transient(black_box(Path::new(ON_IMAGE))));
-    });
-    time(&row("service.transient_refused", FAST), SAMPLES, || {
-        black_box(transient_refused(black_box(Path::new(ON_IMAGE))));
-    });
     let mut kept = roots[..ONE_SHOT].iter();
     time(&row("service.retire_old_copies", ONE), SAMPLES, || {
         let (layout, installed) = kept.next().unwrap();
@@ -264,30 +129,10 @@ fn service_calls() {
         retire_old_copies_with(layout, installed, Some(&bin));
     });
     assert!(kept.next().is_none() && !roots[ONE_SHOT].0.root().join("bin").exists());
-    time(
-        &row("service.changeable.changeable_by_others", FILES),
-        SAMPLES,
-        || {
-            black_box(changeable_by_others(black_box(&service.executable)));
-        },
-    );
-    time(
-        &row("service.changeable.changeable_past_sticky", FILES),
-        SAMPLES,
-        || {
-            black_box(changeable_past_sticky(black_box(&service.executable)));
-        },
-    );
-    time(
-        &row("service.changeable.changeable_above_socket", FILES),
-        SAMPLES,
-        || {
-            black_box(socket_fit(black_box(&socket))).unwrap();
-        },
-    );
     time(&row("service.cli_link.link_cli", ONE), SAMPLES, || {
         black_box(link_cli(&service.executable, &bin).unwrap());
     });
+    std::thread::sleep(std::time::Duration::from_secs(1));
     settle_past(&[repointed.as_path(), repointed.parent().unwrap()]);
     let mut flip = false;
     time(
