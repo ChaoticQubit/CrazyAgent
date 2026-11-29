@@ -222,26 +222,66 @@ fn count(db: &Connection, table: &str) -> Result<i64, StorageError> {
     Ok(rows)
 }
 
+/// How a flush in [`mark_checked`] or [`mark_kept`] reaches disk. `Full` drains the drive's
+/// cache (`F_FULLFSYNC` on Apple, through `sync_all`); `Ordered` is a plain fsync on Apple,
+/// whose bytes a later `Full` flush on the same device persists first, and `Full` elsewhere.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flush {
+    Full,
+    Ordered,
+}
+
 /// Records that a backup copy passed its check and makes the record durable: the `checked`
 /// file, holding the sha256 of the checked engine.db so a restore can tell the copy has not
 /// changed since, then the backup folder and the backups folder synced, so a crash after
-/// this point still finds the backup checked; on Windows each folder is flushed through W1's
-/// `sync_folder`, as a plain open refuses a folder there. Inputs: the backups folder and the
-/// new backup. Output: Ok once synced.
+/// this point still finds the backup checked. Inputs: the backups folder and the new
+/// backup. Output: Ok once every flush is full.
 pub(crate) fn mark_checked(folder: &Path, target: &Path) -> Result<(), StorageError> {
+    mark(folder, target, Flush::Full)
+}
+
+/// Records a restore's kept copy as [`mark_checked`] does, with the marker and the copy's
+/// folder flushed in order only and the backups folder flushed in full last, which persists
+/// both. A marker torn by a crash before that never matches the copy's digest, so put-back
+/// refuses it. Inputs: the backups folder and the kept copy. Output: Ok once synced.
+pub(crate) fn mark_kept(folder: &Path, target: &Path) -> Result<(), StorageError> {
+    mark(folder, target, Flush::Ordered)
+}
+
+/// Writes the `checked` marker with the digest of `target`'s engine.db, then flushes the
+/// marker and `target` with `flush` and `folder` in full. On Windows each folder is flushed
+/// through W1's `sync_folder`, as a plain open refuses a folder there. Inputs: the backups
+/// folder, the copy and the flush kind. Output: Ok once synced.
+fn mark(folder: &Path, target: &Path, flush: Flush) -> Result<(), StorageError> {
     assert!(target.starts_with(folder));
     let digest = file_digest(&target.join(DATABASE))?;
     assert_eq!(digest.len(), DIGEST_HEX_BYTES);
-    private_file(&target.join(CHECKED), digest.as_bytes())?;
-    for synced in [target, folder] {
+    let mut marker = private_create(&target.join(CHECKED))?;
+    marker.write_all(digest.as_bytes()).map_err(backup_failed)?;
+    flushed(&marker, flush).map_err(backup_failed)?;
+    for (synced, kind) in [(target, flush), (folder, Flush::Full)] {
         #[cfg(unix)]
         std::fs::File::open(synced)
-            .and_then(|handle| handle.sync_all())
+            .and_then(|handle| flushed(&handle, kind))
             .map_err(backup_failed)?;
+        #[cfg(windows)]
+        let _: Flush = kind;
         #[cfg(windows)]
         private::sync_folder(synced).map_err(backup_failed)?;
     }
     Ok(())
+}
+
+/// Flushes an open file or folder the way `flush` names. Inputs: the handle and the kind.
+/// Output: the flush's result.
+fn flushed(handle: &std::fs::File, flush: Flush) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    if flush == Flush::Ordered {
+        return rustix::fs::fsync(handle).map_err(std::io::Error::from);
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _: Flush = flush;
+    handle.sync_all()
 }
 
 /// How many hex characters a sha256 digest in a `checked` marker holds.
