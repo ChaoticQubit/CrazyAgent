@@ -139,13 +139,79 @@ fn named_copy(root: &Path) -> String {
     line.split(' ').nth(1).expect("copy").to_owned()
 }
 
-/// Times backup, upgrade, restore and recovery over one sized engine.db of 4,096 rows of
-/// 256 bytes, about 1.1 MiB. Rows that change the root reset it from a template before each
-/// call outside the timed span. No settings texts are kept on either build. Prints one PERF
-/// line per call.
+/// Times the reading calls over one sized engine.db of 4,096 rows of 256 bytes, about
+/// 1.1 MiB: the copy check, the upgrade check, an upgrade at the newest version and the
+/// recovery read. Every fixture is built before the first timed call, so no flushing call
+/// runs between the timed rows. Prints one PERF line per call.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
-fn storage_sized_database_calls() {
+fn storage_sized_control_calls() {
+    let steps = steps();
+
+    let (_backup_temp, _backup_root, backup_path) = sized(NEWEST);
+    let backup_db = Connection::open(&backup_path).expect("db");
+    let copy = backup(
+        &backup_db,
+        &backup_path,
+        &no_texts,
+        (NEWEST, NEWEST + 1),
+        SystemTime::now(),
+    )
+    .expect("backup");
+    check_copy(&backup_db, &copy.join(DATABASE)).expect("copy check");
+    let rows: i64 = backup_db
+        .query_row("SELECT COUNT(*) FROM fixture", [], |row| row.get(0))
+        .expect("rows");
+    assert_eq!(rows, FIXTURE_ROWS);
+    let (_upgrade_temp, _upgrade_root, upgrade_path) = sized(NEWEST);
+    let (_restore_temp, template, template_path) = upgraded();
+    let root = template.with_file_name("sample");
+    copy_tree(&template, &root);
+    let path = root.join(DATABASE);
+    restore_pinned(&path, &quiet_hooks()).expect("restore");
+    let kept = named_copy(&root);
+    assert_eq!(
+        recovery(&path).expect("recovery"),
+        Some(Recovery::Finished { copy: kept })
+    );
+
+    time(&row("migrations.check_copy", 1), HEAVY_SAMPLES, || {
+        check_copy(black_box(&backup_db), black_box(&copy.join(DATABASE))).expect("copy check");
+    });
+    drop(backup_db);
+
+    let read_only = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("read only");
+    check(&read_only, &steps).expect("check");
+    time(&row("upgrade.check", READ_BATCH), SAMPLES, || {
+        check(black_box(&read_only), black_box(&steps)).expect("check");
+    });
+    drop(read_only);
+
+    let mut upgrade_db = Connection::open(&upgrade_path).expect("db");
+    time(&row("upgrade.upgrade.newest", READ_BATCH), SAMPLES, || {
+        upgrade(&mut upgrade_db, &upgrade_path, &no_texts, &steps).expect("newest");
+    });
+    let found: i64 = upgrade_db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(found, NEWEST);
+    drop(upgrade_db);
+
+    time(&row("restore.recovery.recovery", 1), HEAVY_SAMPLES, || {
+        black_box(recovery(black_box(&path)).expect("recovery"));
+    });
+    assert!(template_path.is_file());
+}
+
+/// Times the flushing calls over one sized engine.db of 4,096 rows of 256 bytes, about
+/// 1.1 MiB: backup, an upgrade by one step, the pinned restore, finish, put back and
+/// continue, in a process of their own so their flushes never run beside the reading rows.
+/// Rows that change the root reset it from a template before each call outside the timed
+/// span. No settings texts are kept on either build. Prints one PERF line per call.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn storage_sized_flush_calls() {
     let steps = steps();
 
     let (_backup_temp, backup_root, backup_path) = sized(NEWEST);
@@ -178,32 +244,10 @@ fn storage_sized_database_calls() {
         );
         nanos(started)
     });
-    let copy = backup(
-        &backup_db,
-        &backup_path,
-        &no_texts,
-        (NEWEST, NEWEST + 1),
-        SystemTime::now(),
-    )
-    .expect("backup");
-    time(&row("migrations.check_copy", 1), HEAVY_SAMPLES, || {
-        check_copy(black_box(&backup_db), black_box(&copy.join(DATABASE))).expect("copy check");
-    });
     drop(backup_db);
-
-    let read_only = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .expect("read only");
-    check(&read_only, &steps).expect("check");
-    time(&row("upgrade.check", READ_BATCH), SAMPLES, || {
-        check(black_box(&read_only), black_box(&steps)).expect("check");
-    });
-    drop(read_only);
 
     let (_upgrade_temp, upgrade_root, upgrade_path) = sized(NEWEST);
     let mut upgrade_db = Connection::open(&upgrade_path).expect("db");
-    time(&row("upgrade.upgrade.newest", READ_BATCH), SAMPLES, || {
-        upgrade(&mut upgrade_db, &upgrade_path, &no_texts, &steps).expect("newest");
-    });
     sampled(&row("upgrade.upgrade.one_step", 1), HEAVY_SAMPLES, || {
         upgrade_db
             .pragma_update(None, "user_version", NEWEST - 1)
@@ -243,9 +287,6 @@ fn storage_sized_database_calls() {
     let _ = std::fs::remove_dir_all(&finished);
     copy_tree(&root, &finished);
     let kept = named_copy(&finished);
-    time(&row("restore.recovery.recovery", 1), HEAVY_SAMPLES, || {
-        black_box(recovery(black_box(&path)).expect("recovery"));
-    });
     let restoring = format!("{RECORD_RESTORING} {kept}");
     sampled(&row("restore.recovery.finish", 1), HEAVY_SAMPLES, || {
         write_restore_record(&root, &restoring).expect("record");
