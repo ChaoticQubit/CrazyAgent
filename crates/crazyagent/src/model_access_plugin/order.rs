@@ -139,14 +139,44 @@ fn standing(standing: plugin::Standing) -> Standing {
     }
 }
 
+/// The plugin order over the candidates' accounts held in a stack buffer of `N`, so a
+/// pool of up to `N` members orders with no heap buffer. Inputs: the choice, at most `N`
+/// candidates and the first of them. Output: the plugin's order.
+fn ordered<const N: usize>(
+    choice: &Choice,
+    candidates: &[Candidate],
+    first: &Candidate,
+) -> plugin::Order {
+    assert!(!candidates.is_empty() && candidates.len() <= N);
+    let mut buffer = [account(choice, first); N];
+    for (slot, candidate) in buffer.iter_mut().zip(candidates).skip(1) {
+        *slot = account(choice, candidate);
+    }
+    plugin::order(
+        strategy(choice.strategy),
+        choice.now_ms,
+        &buffer[..candidates.len()],
+    )
+}
+
 /// Orders candidates through the plugin, each converted once. Inputs: the choice and the
 /// candidates in pool order. Output: the order, as indices into the candidates.
 pub(crate) fn order(choice: &Choice, candidates: &[Candidate]) -> Order {
-    let accounts: Vec<plugin::Account> = candidates
-        .iter()
-        .map(|candidate| account(choice, candidate))
-        .collect();
-    let order = plugin::order(strategy(choice.strategy), choice.now_ms, &accounts);
+    let order = match candidates {
+        [] => plugin::order(strategy(choice.strategy), choice.now_ms, &[]),
+        [first, ..] => match candidates.len() {
+            1 => ordered::<1>(choice, candidates, first),
+            2..=4 => ordered::<4>(choice, candidates, first),
+            5..=16 => ordered::<16>(choice, candidates, first),
+            _ => {
+                let accounts: Vec<plugin::Account> = candidates
+                    .iter()
+                    .map(|candidate| account(choice, candidate))
+                    .collect();
+                plugin::order(strategy(choice.strategy), choice.now_ms, &accounts)
+            }
+        },
+    };
     Order {
         ready: order.ready,
         excluded: order
