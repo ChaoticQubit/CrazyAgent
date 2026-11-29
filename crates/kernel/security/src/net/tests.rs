@@ -359,8 +359,11 @@ fn pinned_refuses_and_passes_through_as_formatted() {
     ] {
         assert_eq!(same_as_formatted(HOST, 443, Ok(addresses(&texts))), refusal);
     }
-    let failed = Err(StoreError::code("lookup_failed"));
-    assert_eq!(same_as_formatted(HOST, 443, failed.clone()), failed);
+    let failed = StoreError::code("lookup_failed");
+    assert_eq!(
+        same_as_formatted(HOST, 443, Err(failed.clone())),
+        Err(failed)
+    );
     for (url, answer) in [
         ("https://8.8.8.8/v1", Ok(None)),
         ("https://[2606:50c0:8000::154]/v1", Ok(None)),
