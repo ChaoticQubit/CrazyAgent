@@ -251,3 +251,6 @@ pools = [
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod pools_perf_tests;
