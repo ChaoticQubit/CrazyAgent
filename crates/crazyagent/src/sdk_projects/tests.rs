@@ -396,11 +396,15 @@ fn a_plugin_that_reads_another_page_is_invalid() {
     assert_eq!(provider.calls.get(), 0);
 }
 
+/// The page read with its limit bound per call, as the engine read it before the limit
+/// became a fixed cap: the reference the capped read must equal.
+const BOUND_SQL: &str = "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM projects WHERE id>?1 ORDER BY id LIMIT ?2";
+
 /// The page a fresh, uncached statement gives for the same arguments: the rows past
 /// `after`, at most `limit`, and whether one more exists. Inputs: the transaction, the id
 /// to read past and the limit. Output: the expected engine items and SDK page.
 fn fresh(tx: &rusqlite::Transaction<'_>, after: &str, limit: u16) -> (Vec<OwnerSummary>, RowsPage) {
-    let mut stmt = tx.prepare(super::SQL).unwrap();
+    let mut stmt = tx.prepare(BOUND_SQL).unwrap();
     let found: Vec<(String, String)> = stmt
         .query_map(rusqlite::params![after, i64::from(limit) + 1], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -441,4 +445,102 @@ fn the_cached_page_read_rebinds_each_call() {
         assert_eq!(got.items, items, "items after {after:?} limit {limit}");
         assert_eq!(got.page, page, "page after {after:?} limit {limit}");
     }
+}
+
+/// The cached page read compiles once: across calls at limits 1, 2, 16 and 32 on one
+/// transaction, SQLite never re-prepares the statement, so each call pays no SQL compile.
+#[test]
+fn the_cached_page_read_never_recompiles() {
+    let mut db = engine_store();
+    for n in 0..40 {
+        let id = format!("p{n:02}");
+        put(&db, &id, &body(&id, &format!("Project {n}"), 1));
+    }
+    let tx = db.transaction().unwrap();
+    rows(&tx, "", 1).unwrap();
+    let recompiles = |tx: &rusqlite::Transaction<'_>| {
+        tx.prepare_cached(super::SQL)
+            .unwrap()
+            .get_status(rusqlite::StatementStatus::RePrepare)
+    };
+    let start = recompiles(&tx);
+    for (call, limit) in [1, 2, 16, 32].into_iter().cycle().take(10).enumerate() {
+        assert_eq!(
+            rows(&tx, "", limit).unwrap().items.len(),
+            usize::from(limit)
+        );
+        let now = recompiles(&tx);
+        assert_eq!(
+            now,
+            start,
+            "call {call} limit {limit}: {} re-prepares",
+            now - start
+        );
+    }
+}
+
+/// The page read walks the `id` primary key index on the engine's own schema and never
+/// sorts, so a page reads at most one row past its limit.
+#[test]
+fn the_page_read_walks_the_id_index() {
+    let db = engine_store();
+    let mut stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", super::SQL))
+        .unwrap();
+    let mut found = stmt.raw_query();
+    let mut plan = Vec::new();
+    while let Some(row) = found.next().unwrap() {
+        plan.push(row.get::<_, String>(3).unwrap());
+    }
+    assert!(
+        plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+    assert_eq!(
+        plan,
+        ["SEARCH projects USING INDEX sqlite_autoindex_projects_1 (id>?)"]
+    );
+}
+
+/// Over 200 projects, a capped page read at limits 1, 16 and 32 gives exactly the rows and
+/// `more` a read with the limit bound gives, and SQLite never scans the table: no full
+/// scan step, and the statement's VM steps grow by the same amount for every extra row.
+#[test]
+fn the_capped_page_read_equals_a_bound_limit_read() {
+    let mut db = engine_store();
+    for n in 0..200 {
+        let id = format!("p{n:03}");
+        put(&db, &id, &body(&id, &format!("Project {n}"), n % 3));
+    }
+    let tx = db.transaction().unwrap();
+    let counters = |tx: &rusqlite::Transaction<'_>| {
+        let stmt = tx.prepare_cached(super::SQL).unwrap();
+        (
+            stmt.get_status(rusqlite::StatementStatus::FullscanStep),
+            stmt.get_status(rusqlite::StatementStatus::VmStep),
+        )
+    };
+    rows(&tx, "", 1).unwrap();
+    let mut steps = Vec::new();
+    for limit in [1_u16, 16, 32] {
+        for after in ["", "p100", "p190"] {
+            let (scan0, vm0) = counters(&tx);
+            let got = rows(&tx, after, limit).unwrap();
+            let (scan1, vm1) = counters(&tx);
+            let (items, page) = fresh(&tx, after, limit);
+            assert_eq!(got.items, items, "items after {after:?} limit {limit}");
+            assert_eq!(got.page, page, "page after {after:?} limit {limit}");
+            assert_eq!(scan1, scan0, "full scan after {after:?} limit {limit}");
+            if after.is_empty() {
+                steps.push(vm1 - vm0);
+            }
+        }
+    }
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0] < steps[1] && steps[1] < steps[2], "{steps:?}");
+    assert_eq!(
+        (steps[1] - steps[0]) * 16,
+        (steps[2] - steps[1]) * 15,
+        "{steps:?}"
+    );
 }
