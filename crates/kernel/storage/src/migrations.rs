@@ -247,13 +247,28 @@ pub(crate) fn mark_checked(folder: &Path, target: &Path) -> Result<(), StorageEr
 /// How many hex characters a sha256 digest in a `checked` marker holds.
 pub(crate) const DIGEST_HEX_BYTES: usize = 64;
 
-/// The sha256 of a file's bytes, read in a stream so a large engine.db is never held in
-/// memory. Input: the path. Output: the lowercase hex digest, or the read's failure.
+/// How many bytes one read of [`file_digest`] takes from the file.
+pub(crate) const DIGEST_READ_BYTES: usize = 256 * 1024;
+
+/// The sha256 of a file's bytes, read in a stream of [`DIGEST_READ_BYTES`] reads so a large
+/// engine.db is never held in memory and takes few read calls. Input: the path. Output: the
+/// lowercase hex digest, or the read's failure.
 pub(crate) fn file_digest(path: &Path) -> Result<String, StorageError> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(backup_failed)?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(backup_failed)?;
+    let mut buffer = vec![0_u8; DIGEST_READ_BYTES];
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(cause) if cause.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(cause) => return Err(backup_failed(cause)),
+        };
+        assert!(read <= buffer.len());
+        hasher.update(&buffer[..read]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
