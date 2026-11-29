@@ -177,7 +177,14 @@ fn the_owner_read_lists_plugin_grants() {
         .collect();
     assert_eq!(
         ids,
-        ["agent-quit", "model-access", "ollama", "openai", "voyage"]
+        [
+            "agent-quit",
+            "model-access",
+            "ollama",
+            "openai",
+            "projects",
+            "voyage"
+        ]
     );
     assert_eq!(plugins[0].capabilities[0].name, "settings.save_quit");
 }
