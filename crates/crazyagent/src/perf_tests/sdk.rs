@@ -244,3 +244,13 @@ fn sdk_provider_calls() {
     secrets_calls();
     service_and_update();
 }
+
+/// Times only the settings calls of [`sdk_provider_calls`], with the same setup, row names
+/// and batches: the 2.4.4 quit save and the sandbox save and read, with no keychain.
+/// Prints one PERF line per call and asserts no time.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn sdk_settings_calls() {
+    settings_save_quit();
+    sandbox_settings();
+}
