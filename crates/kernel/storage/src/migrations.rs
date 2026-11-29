@@ -11,6 +11,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(test)]
+thread_local! {
+    static OWNER_CHECKS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes the backups entries this thread's listings owner-checked since the last take.
+/// Output: their paths, in the order checked.
+#[cfg(test)]
+pub(crate) fn take_owner_checks() -> Vec<PathBuf> {
+    OWNER_CHECKS.with(std::cell::RefCell::take)
+}
+
 /// The settings texts an upgrade backup keeps beside engine.db, read once after the
 /// database copy: each a plain file name and its bytes. The engine reads them from its
 /// settings sources; a database with none passes a list that is empty.
@@ -474,12 +486,12 @@ pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError
 
 /// Removes the older backup folders: the pinned one stays outside the count, the one just
 /// made stays, and of the others the newest BACKUPS_KEPT - 1 do, or BACKUPS_KEPT when the
-/// one just made is the pinned one, so it is not counted twice. Only real folders of this
-/// user ([`own_folder`]) named `<from>-to-<to>-<UTC time>` count; anything else, another
-/// account's folder included, is neither counted nor removed. Inputs: the backups folder,
-/// the new backup and the time now. Output: Ok once the older backups are gone.
-fn prune(folder: &Path, made: &Path, now: SystemTime) -> Result<(), StorageError> {
-    let found = backups_in(folder)?;
+/// one just made is the pinned one, so it is not counted twice. Besides the one just made,
+/// only real folders of this user ([`own_folder`]) named `<from>-to-<to>-<UTC time>` count;
+/// anything else, another account's folder included, is neither counted nor removed. Inputs:
+/// the backups folder, the new backup and the time now. Output: Ok once the older are gone.
+pub(crate) fn prune(folder: &Path, made: &Path, now: SystemTime) -> Result<(), StorageError> {
+    let found = backups_listed(folder, Some(made))?;
     let pinned = pinned(folder, &found, now);
     let made_pinned = pinned.is_some_and(|index| folder.join(&found[index].1) == made);
     let rotating: Vec<&str> = found
@@ -511,6 +523,17 @@ pub fn prune_for_test(folder: &Path, made: &Path, now: SystemTime) -> Result<(),
 /// each folder's UTC time and name; links, files, other names and folders another account
 /// placed there ([`own_folder`]) are left out.
 pub fn backups_in(folder: &Path) -> Result<Vec<(String, String)>, StorageError> {
+    backups_listed(folder, None)
+}
+
+/// [`backups_in`] for a prune right after its backup: the folder at exactly the `made` path
+/// is listed without an owner check, since this call just created it private and the prune
+/// never removes it; every other entry is checked as in [`backups_in`]. Inputs: the backups
+/// folder and the path of the backup just made, or None. Output: as [`backups_in`].
+fn backups_listed(
+    folder: &Path,
+    made: Option<&Path>,
+) -> Result<Vec<(String, String)>, StorageError> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(folder).map_err(backup_failed)? {
         let entry = entry.map_err(backup_failed)?;
@@ -520,7 +543,14 @@ pub fn backups_in(folder: &Path) -> Result<Vec<(String, String)>, StorageError> 
         let Some(time) = backup_time(&name).map(str::to_owned) else {
             continue;
         };
-        if own_folder(&folder.join(&name)) {
+        let path = folder.join(&name);
+        if made == Some(path.as_path()) {
+            found.push((time, name));
+            continue;
+        }
+        #[cfg(test)]
+        OWNER_CHECKS.with(|checks| checks.borrow_mut().push(path.clone()));
+        if own_folder(&path) {
             found.push((time, name));
         }
     }
@@ -792,6 +822,7 @@ mod windows_tests {
         }
         let database = data.join(super::DATABASE);
         let connection = rusqlite::Connection::open(&database).unwrap();
+        super::take_owner_checks();
         let made = super::backup(
             &connection,
             &database,
@@ -800,10 +831,22 @@ mod windows_tests {
             std::time::SystemTime::now(),
         )
         .unwrap();
+        let checked = super::take_owner_checks();
         assert!(made.join(super::DATABASE).is_file(), "{}", made.display());
+        let stamp_of = |folder: &Path| {
+            super::backup_time(folder.file_name().unwrap().to_str().unwrap())
+                .unwrap()
+                .to_owned()
+        };
+        for folder in &foreign {
+            assert!(stamp_of(folder) > stamp_of(&made), "{}", folder.display());
+        }
         for folder in foreign.iter().chain(&older) {
             assert!(folder.is_dir(), "{}", folder.display());
+            assert!(checked.contains(folder), "{}", folder.display());
         }
+        assert!(!checked.contains(&made), "{checked:?}");
+        assert_eq!(checked.len(), foreign.len() + older.len());
         drop(connection);
     }
 
