@@ -408,3 +408,14 @@ fn sdk_provider_calls() {
     net_request(&grants);
     service_and_update(&grants);
 }
+
+/// Times only the settings calls of [`sdk_provider_calls`], with the same setup, row names
+/// and batches: the quit save and the sandbox save and read, on an in-memory store with the
+/// engine's full schema and no keychain. Prints one PERF line per call and asserts no time.
+#[test]
+#[ignore = "timing row: run through scripts/perf/run.sh"]
+fn sdk_settings_calls() {
+    let grants = Grants::new(&[(PLUGIN, Tier::T2, &PERMISSIONS)]).unwrap();
+    settings_save_quit();
+    sandbox_settings(&grants);
+}
