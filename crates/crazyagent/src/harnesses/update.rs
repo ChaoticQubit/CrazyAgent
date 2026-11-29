@@ -1,3 +1,7 @@
+#[cfg(windows)]
+mod engine_shim;
+#[cfg(all(test, windows))]
+mod engine_shim_windows_tests;
 mod recipes;
 mod run;
 #[cfg(all(test, unix))]
@@ -15,7 +19,7 @@ pub use run::{
     AS_ROOT, CHECK_TIME, LOOKUP_FAILED, POINTER_TIME, Ran, SHOWN_BYTES_MAX, START_FAILED, TIMEOUT,
     UPDATE_TIME, VERSION_TIME, lookup, masked, refused_user,
 };
-pub(crate) use state::needs;
+pub use state::Launching;
 #[cfg(test)]
 pub use state::set_settings;
 pub use state::{
@@ -23,6 +27,7 @@ pub use state::{
     INSTALL_NOT_FOUND, INSTALL_OFF, NOT_INSTALLED, SETTINGS_UNREADABLE, UNKNOWN_HARNESS,
     UPDATE_FAILED, UPDATE_OFF, Updates, initialize, settings,
 };
+pub(crate) use state::{launchable, needs};
 
 use crate::harnesses;
 use kernel_processes::install::{InstallPaths, InstallRecipe, Verb};
@@ -398,6 +403,25 @@ fn npm_folders(npm: &Npm, real: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((prefix, modules))
 }
 
+/// The real file an installed harness's method is read from: its PATH entry's canonical
+/// path, or, for npm's cmd-shim in the engine prefix on Windows, the script it starts below
+/// that prefix's `node_modules`, as npm's link resolves on macOS and Linux. Inputs: the
+/// PATH entry and the roots. Output: the real file, the entry itself when it can't be read.
+pub(crate) fn install_real(executable: &Path, roots: &Roots) -> PathBuf {
+    let real =
+        kernel_sandbox::paths::canonical(executable).unwrap_or_else(|_| executable.to_path_buf());
+    shim_target(&real, roots).unwrap_or(real)
+}
+
+#[cfg(windows)]
+use engine_shim::target as shim_target;
+
+/// Reads no shim where npm writes links, not cmd-shims. Inputs: unused. Output: none.
+#[cfg(not(windows))]
+fn shim_target(_real: &Path, _roots: &Roots) -> Option<PathBuf> {
+    None
+}
+
 /// Tells how a harness was installed from the real path of its PATH entry alone.
 /// Inputs: the harness id or alias, the real path and the roots. Output: the method;
 /// `Unknown` for anything the table does not name exactly.
@@ -433,7 +457,7 @@ fn brew_fixed(prefix: &Path, args: Vec<&'static str>) -> Fixed {
 fn npm_fixed(prefix: &Path, args: Vec<&'static str>) -> Fixed {
     let bin = prefix.join("bin");
     Fixed {
-        program: bin.join("npm"),
+        program: bin.join(kernel_processes::install::NPM),
         args,
         search: vec![bin],
         prefix: Some(prefix.to_path_buf()),
@@ -594,6 +618,7 @@ fn vetted(
             interpreter,
             arguments,
             by_name,
+            ..
         } = at.kind
         else {
             return Ok(program);
@@ -1186,6 +1211,38 @@ mod windows_tests {
             );
         }
     }
+    /// On Windows the engine's npm is Node's `npm.cmd` and the kernel's npm template takes it,
+    /// so a harness install into the engine prefix and an update of one in the owner's own
+    /// prefix both build their one step with it.
+    #[test]
+    fn a_windows_npm_install_and_update_pass_the_kernel_template_with_the_npm_cmd() {
+        let node = PathBuf::from(r"C:\Program Files\nodejs");
+        let engine = NpmInstall {
+            node: node.join("node.exe"),
+            program: node.join("npm.cmd"),
+            search: vec![node.clone(), PathBuf::from(r"C:\engine\setup\harnesses")],
+            prefix: PathBuf::from(r"C:\engine\setup\harnesses"),
+        };
+        let roots = Roots {
+            home: PathBuf::from(r"C:\Users\unit"),
+            brew_prefixes: Vec::new(),
+            casks: false,
+            npm: Some(engine.clone()),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
+        };
+        let npm = recipe("codex")
+            .and_then(|codex| codex.npm.as_ref())
+            .expect("codex installs with npm");
+        let install = npm_recipe(npm, Verb::Install).expect("codex's npm install recipe");
+        let built = matched(engine_npm_fixed(&engine, npm_install_args(npm)), &install);
+        assert_eq!(built.map(|fixed| fixed.program), Ok(engine.program.clone()));
+        let update = npm_recipe(npm, Verb::Update).expect("codex's npm update recipe");
+        let owner = PathBuf::from(r"C:\Users\unit\AppData\Roaming\npm");
+        let built = matched(npm_for(&owner, &roots, npm_install_args(npm)), &update);
+        assert_eq!(built.map(|fixed| fixed.program), Ok(engine.program.clone()));
+    }
+
     /// On Windows an npm install outside the engine prefix, such as the owner's own
     /// `%APPDATA%\npm`, is checked and updated in place by the engine's npm with its own prefix
     /// pinned, since npm puts no npm of its own in a prefix there; the engine prefix keeps the
