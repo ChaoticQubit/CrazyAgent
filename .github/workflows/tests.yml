@@ -3,8 +3,6 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
   workflow_dispatch:
 
@@ -17,592 +15,204 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.12.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
-  CLAUDE_CODE_VERSION: "2.1.309"
-  CODEX_VERSION: "0.164.0"
-  UV_VERSION: "0.13.5"
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
-  CHROME_VERSION: "151.0.7922.34"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  FARM_ENGINE_EXCLUDE: >-
-    agents_live codex_app_server_live codex_bridge_live launch_context_live
-    acceptance_v2_rcli_usage accounts_binary harness_catalog_bundled_rcli
-    worker_engine_boundary qualification_boundary/boundary_denies_escape_and_trusted_writes
-    accounts/local_model_discovery_reads_the_real_ollama accounts/an_openai_compatible_account_check_lists_the_real_ollama_models
-    harness_launch/live_codex_and_claude_reply_from_the_local_model_and_stop_their_process_groups
-    harness_launch/live_keyed_codex_and_claude_reach_the_model_through_the_relay_with_their_key_file
-    harness_launch/live_tools_on_turn_completes_inside_the_project_sandbox
-    github::tests::signed_in_gh_cli_token_is_reused_through_the_real_gh
-    project_sandbox/an_agent_cannot_exec_an_app_bundle_binary_in_any_case_but_bundle_tools_still_run
-    snapshot_v242/every_model_server_scenario_matches_its_2_4_2_capture
-  FARM_DESKTOP_EXCLUDE: accounts_bridge/desktop_accounts_commands_reach_the_real_engine
-  NODE_TESTS_EXCLUDE: apps/desktop/test/native/zero-retry-tauri-service.test.mjs apps/desktop/test/native/zero-retry-tauri-service-constructor.test.mjs
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3 macos-model-servers
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  NEW: 0c5e3f0d121d33bf4385fca6f3abd0635af36425
+  NEW_BASE: 75dc7a36d51f780f9783210054e2079bb46ea5bf
+  OTHER: 0ab31a4675bb84c5ff0e9e54c4016ffa47d17a2d
+  OTHER_BASE: 6d537b718339fd5c1d2d171377891c9481a3b800
+  OTHER_KIND: twin
+  COMMON_NS_SHA256: 767d74080206a330c034990064ef4b442e57c49d79a94f49847e96d5e7f870e0
+  CRAZYAGENT_NS_SHA256: 098808e0438ded9446a158dbd0d6f7ec9c75b06c41315fc19313cfd0cd766799
+  RATIOS_SHA256: 4a7387471cc5580355ba74c9ebcc94e3430bd7e37970be75e823754b13b472f5
+  BLOCKS: "16"
+  FILTER: scheduling::order_perf_tests::order_p95_by_size
+  ROW_FILE: crates/crazyagent/src/scheduling/order_perf_tests.rs
+  WIRED_FILE: crates/crazyagent/src/scheduling.rs
+  WIRED_MOD: order_perf_tests
+  PLANTED: "crates/crazyagent/src/scheduling.rs crates/crazyagent/src/scheduling/order_perf_tests.rs crates/kernel/common/src/perf_kit.rs crates/kernel/common/src/perf_kit_tests.rs"
+  PACKAGE_DIR: crates/crazyagent
+  ALLOCS_RS_SHA256: 0ed639b79a078707c0bd6293119123a131ff3effbbc7e83fcba56c28797b396d
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the macOS runner
-        run: |
-          set -euo pipefail
-          df -h /
-          case "${ANDROID_HOME:-}" in "$HOME"/?*) rm -rf "$ANDROID_HOME" ;; *) echo "no Android SDK under $HOME" ;; esac
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install tmux on macOS
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Select Xcode 26.3, whose git the engine runs
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"
-          version="$("$git" --version)"
-          echo "engine git $git: $version"
-          IFS=. read -r major minor _ <<< "${version#git version }"
-          (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-model-servers:
-    name: Rust macos model-server rows
-    needs: build-macos
-    if: ${{ !cancelled() }}
+  flame:
+    name: I1 ranking.pools.64 flame under the farm loader, 2.5 pair2n vs 2.4.4 twin2n, sample ABBA
     runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
+    timeout-minutes: 300
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check the two parents, their bases and the probe changes, lay out the trees
+        run: |
+          set -euo pipefail
+          for c in "$NEW" "$OTHER" "$NEW_BASE" "$OTHER_BASE" "$RATIOS_SHA256" "$COMMON_NS_SHA256" "$CRAZYAGENT_NS_SHA256"; do [[ "$c" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "::error::$c is not a full hex id"; exit 1; }; done
+          [ "$BLOCKS" -ge 1 ] || { echo "::error::no blocks"; exit 1; }
+          git log -1 --format='farm %H %s'
+          [ "$(git rev-parse HEAD^1)" = "$NEW" ] || { echo "::error::the first parent is not the 2.5 probe"; exit 1; }
+          [ "$(git rev-parse HEAD^2)" = "$OTHER" ] || { echo "::error::the second parent is not the $OTHER_KIND probe"; exit 1; }
+          [ "$(git rev-parse --verify -q 'HEAD^3' || true)" = "" ] || { echo "::error::more than two parents"; exit 1; }
+          [ "$(git diff --name-only HEAD^1 HEAD)" = .github/workflows/tests.yml ] || { echo "::error::the farm commit changes more than tests.yml"; exit 1; }
+          git checkout HEAD^1 -- .github/workflows/tests.yml
+          git diff --quiet HEAD^1 || { echo "::error::the tree is not the 2.5 probe"; exit 1; }
+          for c in "$NEW_BASE" "$OTHER_BASE"; do git cat-file -e "$c^{commit}" || { echo "::error::$c is not in the clone"; exit 1; }; done
+          [ "$(git rev-parse "$NEW^")" = "$NEW_BASE" ] || { echo "::error::the 2.5 probe is not on $NEW_BASE"; exit 1; }
+          [ "$(git rev-parse "$OTHER^")" = "$OTHER_BASE" ] || { echo "::error::the $OTHER_KIND probe is not on $OTHER_BASE"; exit 1; }
+          common=(crates/kernel/common/src/perf_kit.rs crates/kernel/common/src/perf_kit_tests.rs)
+          [ "$(git diff --name-only "$NEW_BASE" "$NEW" | tr '\n' ' ')" = "${common[*]} " ] || { echo "::error::the 2.5 probe changes more than perf_kit"; exit 1; }
+          got=$(git -c core.abbrev=10 diff "$NEW_BASE" "$NEW" -- "${common[@]}" | shasum -a 256 | cut -d' ' -f1)
+          [ "$got" = "$COMMON_NS_SHA256" ] || { echo "::error::the 2.5 perf_kit change is not the ns patch: $got"; exit 1; }
+          echo "PERF-NS 2.5 $NEW diff sha256 $got"
+          case $OTHER_KIND in
+            twin)
+              other_kit=crates/crazyagent/src/perf_kit.rs
+              [ "$(git diff --name-only "$OTHER_BASE" "$OTHER" | tr '\n' ' ')" = "$other_kit " ] || { echo "::error::the twin probe changes more than perf_kit"; exit 1; }
+              got=$(git -c core.abbrev=10 diff "$OTHER_BASE" "$OTHER" -- "$other_kit" | shasum -a 256 | cut -d' ' -f1)
+              [ "$got" = "$CRAZYAGENT_NS_SHA256" ] || { echo "::error::the twin perf_kit change is not the ns patch: $got"; exit 1; }
+              ;;
+            before)
+              other_kit=crates/kernel/common/src/perf_kit.rs
+              [ "$(git diff --name-only "$OTHER_BASE" "$OTHER" | tr '\n' ' ')" = "$PLANTED " ] || { echo "::error::the before probe changes more than the planted perf files, the wired file and perf_kit"; exit 1; }
+              [ "$(git diff --numstat "$OTHER_BASE" "$OTHER" -- "$WIRED_FILE" | tr '\t' ' ')" = "3 0 $WIRED_FILE" ] || { echo "::error::the wired file change is not 3 added lines"; exit 1; }
+              [ "$(git diff "$OTHER_BASE" "$OTHER" -- "$WIRED_FILE" | grep -E '^[-+][^-+]' | tr '\n' '|')" = "+#[cfg(all(test, target_os = \"macos\"))]|+mod $WIRED_MOD;|" ] || { echo "::error::the wired file change is not the cfg and mod lines"; exit 1; }
+              got=$(git -c core.abbrev=10 diff "$OTHER_BASE" "$OTHER" -- "${common[@]}" | shasum -a 256 | cut -d' ' -f1)
+              [ "$got" = "$COMMON_NS_SHA256" ] || { echo "::error::the before perf_kit change is not the ns patch: $got"; exit 1; }
+              ;;
+            *) echo "::error::unknown other kind $OTHER_KIND"; exit 1;;
+          esac
+          echo "PERF-NS $OTHER_KIND $OTHER diff sha256 $got"
+          git diff --quiet "$NEW" "$OTHER" -- "$ROW_FILE" || { echo "::error::the row file differs between 2.5 and $OTHER_KIND"; exit 1; }
+          [ "$(git rev-parse "$NEW:crates/kernel/common/src/perf_kit.rs")" = "$(git rev-parse "$OTHER:$other_kit")" ] || { echo "::error::the two sides' perf_kit differ"; exit 1; }
+          echo "PERF-FILES $ROW_FILE $(git rev-parse "$NEW:$ROW_FILE") perf_kit $(git rev-parse "$NEW:crates/kernel/common/src/perf_kit.rs") equal on both sides"
+          git worktree add --detach "$RUNNER_TEMP/before" "$OTHER"
+          [ "$(git -C "$RUNNER_TEMP/before" rev-parse HEAD)" = "$OTHER" ] || { echo "::error::the $OTHER_KIND tree is not the $OTHER_KIND commit"; exit 1; }
+          {
+            echo "NEW_DIR=$PWD"
+            echo "BEFORE_DIR=$RUNNER_TEMP/before"
+            echo "AB_BLOCKS=$BLOCKS"
+            echo "AA_BLOCKS=$BLOCKS"
+          } >> "$GITHUB_ENV"
+      - name: Record the runner
+        run: |
+          set -euo pipefail
+          echo "RUNNER image=${ImageOS:-unknown} version=${ImageVersion:-unknown} run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT new=$NEW other=$OTHER ($OTHER_KIND)"
+          echo "RUNNER $(sw_vers -productVersion) $(uname -m) cpu=$(sysctl -n machdep.cpu.brand_string) ncpu=$(sysctl -n hw.ncpu) mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )) load=$(sysctl -n vm.loadavg)"
+          df -h "$RUNNER_TEMP" | tail -n 1
       - name: Install Rust toolchain
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          for attempt in 1 2 3; do
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 20
+          done
+          [ "$(rustup run "$RUST_TOOLCHAIN" rustc -V | cut -d' ' -f2)" = "$RUST_TOOLCHAIN" ] || { echo "::error::rustc is not $RUST_TOOLCHAIN"; exit 1; }
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
-        run: bash scripts/ci/install-nextest.sh
-      - uses: ./.github/actions/model-servers
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        continue-on-error: true
-        with:
-          name: farm-archive-macos
-          path: ${{ runner.temp }}/archive
-      - name: Run the model-server rows
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/archive/farm-macos.tar.zst"
-          [ -f "$archive" ] || { echo "::error::no test archive at $archive; the build job for this platform failed"; exit 1; }
-          cargo nextest run --archive-file "$archive" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-tests=fail \
-            -E 'binary_id(=crazyagent::snapshot_v242) & test(=every_model_server_scenario_matches_its_2_4_2_capture)'
-      - name: Keep a JUnit report for the model-server rows
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="macos model-server rows wrote no JUnit report"><failure/></testcase></testsuites>\n' > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-macos-model-servers
-          path: target/nextest/farm/junit.xml
-          if-no-files-found: error
-          retention-days: 14
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-            chrome: mac-arm64
-            chrome_sha256: 01a23ef9501b2745e0c2944c2e583207e6f6132d8d91c3a87ff65b5079e438ef
-            headless_sha256: cb46a336dbe3d6f1339c5039c3083e4e5dd8e4379710790e34f8f4a865e2452d
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build desktop frontend
-        working-directory: apps/desktop
-        run: npm run build
-      - name: Install the pinned Chrome for Testing
-        env:
-          CHROME_PLATFORM: ${{ matrix.chrome }}
-          CHROME_SHA256: ${{ matrix.chrome_sha256 }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$CHROME_PLATFORM/chrome-$CHROME_PLATFORM.zip"
-          echo "$CHROME_SHA256  $work/chrome.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then
-            ditto -x -k "$work/chrome.zip" "$work"
-            chrome="$work/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-          else
-            unzip -q "$work/chrome.zip" -d "$work"
-            chrome="$work/chrome-linux64/chrome"
-          fi
-          "$chrome" --version
-          echo "CRAZYAGENT_CHROME=$chrome" >> "$GITHUB_ENV"
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
-        run: |
-          set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
+      - name: Fetch the locked crates for both trees
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install the pinned Chrome headless shell for the PDF rows
-        env:
-          HEADLESS_PLATFORM: ${{ matrix.chrome }}
-          HEADLESS_SHA256: ${{ matrix.headless_sha256 }}
+          cargo fetch --locked
+          (cd "$BEFORE_DIR" && cargo fetch --locked)
+      - name: Build both bench binaries and the byte-equal 2.5 copy
+        timeout-minutes: 180
         run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome-headless-shell"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/headless.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$HEADLESS_PLATFORM/chrome-headless-shell-$HEADLESS_PLATFORM.zip"
-          echo "$HEADLESS_SHA256  $work/headless.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "$work/headless.zip" "$work"; else unzip -q "$work/headless.zip" -d "$work"; fi
-          shell="$work/chrome-headless-shell-$HEADLESS_PLATFORM/chrome-headless-shell"
-          "$shell" --version
-          echo "CRAZYAGENT_PDF_CHROME=$shell" >> "$GITHUB_ENV"
-      - name: Run this share of the node suites
+          set +e
+          set -uo pipefail
+          for build in 2.5 before; do
+            case $build in 2.5) dir=$NEW_DIR;; *) dir=$BEFORE_DIR;; esac
+            (cd "$dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$build" cargo test --release --locked -p crazyagent --lib --no-run) > "$RUNNER_TEMP/build-$build.log" 2>&1
+            rc=$?
+            grep -E '^(error|warning)(\[|:)|^ +--> ' "$RUNNER_TEMP/build-$build.log" | head -n 60 || true
+            tail -n 5 "$RUNNER_TEMP/build-$build.log"
+            echo "BUILD $build rc $rc gate $(grep -cE '^ +Compiling crazyagent v' "$RUNNER_TEMP/build-$build.log" || true) strip_failures $(grep -c 'stripping debug info' "$RUNNER_TEMP/build-$build.log" || true)"
+            [ "$rc" = 0 ] || { echo "::error::the $build bench binary did not build"; exit 1; }
+            bin="$(grep -oE 'Executable unittests src/lib\.rs \([^)]+\)' "$RUNNER_TEMP/build-$build.log" | sed -E 's/.*\(//; s/\)$//' | tail -n 1)"
+            case $bin in /*) ;; *) bin="$dir/$bin";; esac
+            [ -n "$bin" ] && [ -x "$bin" ] || { echo "::error::no lib test binary for $build: $bin"; exit 1; }
+            case $build in 2.5) new_bin="$bin";; *) before_bin="$bin";; esac
+          done
+          mkdir -p "$RUNNER_TEMP/copy"
+          copy_bin="$RUNNER_TEMP/copy/$(basename "$new_bin")"
+          cp -p "$new_bin" "$copy_bin"
+          new_sha=$(shasum -a 256 "$new_bin" | cut -d' ' -f1)
+          [ "$(shasum -a 256 "$copy_bin" | cut -d' ' -f1)" = "$new_sha" ] || { echo "::error::the copy is not byte-equal"; exit 1; }
+          [ "$(shasum -a 256 "$before_bin" | cut -d' ' -f1)" != "$new_sha" ] || { echo "::error::$OTHER_KIND and 2.5 are the same binary"; exit 1; }
+          echo "BIN 2.5 $new_bin $new_sha"
+          echo "BIN 2.5-copy $copy_bin $(shasum -a 256 "$copy_bin" | cut -d' ' -f1)"
+          echo "BIN before ($OTHER_KIND) $before_bin $(shasum -a 256 "$before_bin" | cut -d' ' -f1)"
+          for b in "$new_bin" "$before_bin"; do
+            echo "LAYOUT $b dwarf=$(otool -l "$b" | grep -c 'segname __DWARF' || true) debug=$(otool -l "$b" | grep -c 'sectname __debug' || true) nsyms=$(otool -l "$b" | awk '/cmd LC_SYMTAB/{f=1} f && /nsyms/{print $2; exit}') size=$(stat -f %z "$b")"
+          done
+          {
+            echo "NEW_BIN=$new_bin"
+            echo "BEFORE_BIN=$before_bin"
+            echo "COPY_BIN=$copy_bin"
+          } >> "$GITHUB_ENV"
+          for pair in "2.5:$new_bin:$NEW_DIR" "before:$before_bin:$BEFORE_DIR" "2.5-copy:$copy_bin:$NEW_DIR"; do
+            name=${pair%%:*}; rest=${pair#*:}; b=${rest%%:*}; d=${rest#*:}
+            listed=$(cd "$d/$PACKAGE_DIR" && "$b" "$FILTER" --exact --ignored --list 2>/dev/null | grep -c ': test$' || true)
+            echo "LISTED $name $FILTER $listed of 1"
+            [ "$listed" = 1 ] || { echo "::error::the $name binary lists $listed rows for $FILTER, not 1"; exit 1; }
+          done
+      - name: Flame sides under the farm loader (sample, ABBA, ranking.pools.64 only)
         timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
         run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+          set -uo pipefail
+          stop="$RUNNER_TEMP/load.stop"
+          rm -f "$stop"
+          set -m
+          (
+            n=0
+            while [ ! -e "$stop" ]; do
+              n=$((n + 1))
+              (cd "$NEW_DIR" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-load" cargo build --workspace --locked --exclude crazyagent-desktop) > "$RUNNER_TEMP/load-$n.log" 2>&1
+              echo "LOAD-BUILD $n rc $? $(date -u +%H:%M:%S)" >> "$RUNNER_TEMP/load.log"
+              rm -rf "$RUNNER_TEMP/target-load"
+            done
+          ) &
+          loader=$!
+          set +m
+          sleep 90
+          mkdir -p "$RUNNER_TEMP/flame"
+          side() {
+            label=$1 bin=$2 dir=$3
+            start=$(sysctl -n vm.loadavg | awk '{print $2}')
+            (cd "$dir/$PACKAGE_DIR" && PERF_ORDER_SIZE=64 exec "$bin" "$FILTER" --exact --ignored --nocapture --test-threads=1) > "$RUNNER_TEMP/flame/run-$label.out" 2>&1 &
+            p=$!
+            sample "$p" 120 1 -file "$RUNNER_TEMP/flame/flame-$label.sample" > "$RUNNER_TEMP/flame/sample-$label.log" 2>&1 &
+            sp=$!
+            wait "$p"
+            rc=$?
+            wait "$sp" || true
+            echo "SIDE $label rc $rc load1_start $start load1_end $(sysctl -n vm.loadavg | awk '{print $2}') loader_builds_started $(find "$RUNNER_TEMP" -maxdepth 1 -name 'load-*.log' | wc -l | tr -d ' ') sample_bytes $(stat -f %z "$RUNNER_TEMP/flame/flame-$label.sample" 2>/dev/null || echo 0) $(grep -E 'ranking\.pools\.64' "$RUNNER_TEMP/flame/run-$label.out" | sed -E 's/^test [^ ]+ \.\.\. //')" | tee -a "$RUNNER_TEMP/flame/sides.txt"
+            [ "$rc" = 0 ] || echo "::error::side $label failed rc $rc"
+          }
+          side A1 "$NEW_BIN" "$NEW_DIR"
+          side B1 "$BEFORE_BIN" "$BEFORE_DIR"
+          side B2 "$BEFORE_BIN" "$BEFORE_DIR"
+          side A2 "$NEW_BIN" "$NEW_DIR"
+          touch "$stop"
+          kill -TERM -- "-$loader" 2>/dev/null || true
+          wait "$loader" || true
+          cat "$RUNNER_TEMP/load.log" 2>/dev/null || true
+          [ "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'load-*.log' | wc -l | tr -d ' ')" -ge 1 ] || { echo "::error::the loader never ran"; exit 1; }
+          [ "$(grep -c ' rc 0 ' "$RUNNER_TEMP/flame/sides.txt")" = 4 ] || { echo "::error::not every flame side ran clean"; exit 1; }
+      - name: Keep the flame samples and run outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
+          name: flame-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/flame/
+            ${{ runner.temp }}/load.log
           retention-days: 14
-
-  typecheck:
-    name: Desktop typecheck and Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Typecheck desktop
-        working-directory: apps/desktop
-        run: npm run typecheck
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, rust-model-servers, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
