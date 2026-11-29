@@ -47,7 +47,7 @@ pub(crate) enum ResultValue {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+pub(crate) struct Record {
     connection: ModelConnection,
     details: AccountDetails,
 }
@@ -511,6 +511,14 @@ mod account_key_tests;
 #[path = "account_key_windows_tests.rs"]
 mod account_key_windows_tests;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "accounts_perf_tests.rs"]
+mod accounts_perf_tests;
+
+#[cfg(test)]
+#[path = "accounts_list_tests.rs"]
+mod accounts_list_tests;
+
 fn encode(record: &Record) -> Result<Vec<u8>, EngineError> {
     let body = serde_json::to_vec(record).map_err(error)?;
     if body.len() > 16384 {
@@ -577,7 +585,10 @@ fn registry_exists(db: &Connection) -> Result<bool, EngineError> {
     .map_err(error)
 }
 
-fn registered(db: &Connection, id: &CredentialRef) -> Result<Option<(i64, Record)>, EngineError> {
+pub(crate) fn registered(
+    db: &Connection,
+    id: &CredentialRef,
+) -> Result<Option<(i64, Record)>, EngineError> {
     if !registry_exists(db)? {
         return Ok(None);
     }
@@ -1076,27 +1087,10 @@ fn list(
         )?);
     }
     let wanted = limit - items.len();
-    let mut statement = tx
-        .prepare("SELECT id, body FROM accounts WHERE seq>?1 ORDER BY seq LIMIT ?2")
-        .map_err(error)?;
-    let rows = statement
-        .query_map(params![after_seq, wanted as i64 + 1], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })
-        .map_err(error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
-    let more = skip + items.len() < unregistered.len() || rows.len() > wanted;
-    for (id, body) in rows.into_iter().take(wanted) {
-        let record = decode(&id, &body)?;
-        let connection = catalog
-            .connections
-            .iter()
-            .find(|c| c.id == record.connection.id)
-            .cloned()
-            .unwrap_or(record.connection);
-        items.push(listed(&tx, admission, connection, record.details)?);
-    }
+    assert!(wanted <= crate::accounts::ACCOUNTS_PAGE_MAX);
+    let (page, registered_more) = registered_page(&tx, admission, &catalog, after_seq, wanted)?;
+    let more = skip + items.len() < unregistered.len() || registered_more;
+    items.extend(page.into_iter().map(|(_, listed)| listed));
     let next = if more {
         items.last().map(|item| item.connection.id.clone())
     } else {
@@ -1104,6 +1098,79 @@ fn list(
     };
     assert!(items.len() <= limit);
     Ok(ResultValue::Page(items, next))
+}
+
+/// Reads registered accounts in `seq` order past `after_seq`, the one read both the
+/// desktop list and the bus account page take. Inputs: the transaction, the seq to read
+/// past (0 for the first) and how many rows at most. Output: (seq, id, body) per row.
+fn registered_after(
+    tx: &Transaction<'_>,
+    after_seq: i64,
+    count: usize,
+) -> Result<Vec<(i64, String, Vec<u8>)>, EngineError> {
+    assert!(count <= crate::accounts::ACCOUNTS_PAGE_MAX + 1);
+    let mut statement = tx
+        .prepare("SELECT seq, id, body FROM accounts WHERE seq>?1 ORDER BY seq LIMIT ?2")
+        .map_err(error)?;
+    let rows = statement
+        .query_map(params![after_seq, count as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    assert!(rows.len() <= count);
+    assert!(
+        rows.windows(2)
+            .all(|pair: &[(i64, String, Vec<u8>)]| pair[0].0 < pair[1].0)
+    );
+    Ok(rows)
+}
+
+/// One page of registered accounts in `seq` order past `after_seq`, each listed with the
+/// catalog's copy of its connection when the catalog holds one: the read the desktop list
+/// and the bus account page both take. Inputs: the transaction, the admitted owner, the
+/// catalog, the seq to read past (0 for the first) and the page size, at most the list's
+/// page cap. Output: (seq, listed) per account and whether more follow.
+pub(crate) fn registered_page(
+    tx: &Transaction<'_>,
+    admission: &Admission,
+    catalog: &crate::config::ModelAccess,
+    after_seq: i64,
+    limit: usize,
+) -> Result<(Vec<(u64, Listed)>, bool), EngineError> {
+    assert!(limit <= crate::accounts::ACCOUNTS_PAGE_MAX && after_seq >= 0);
+    let rows = registered_after(tx, after_seq, limit + 1)?;
+    let more = rows.len() > limit;
+    let mut page = Vec::with_capacity(limit);
+    for (seq, id, body) in rows.into_iter().take(limit) {
+        let record = decode(&id, &body)?;
+        let connection = catalog
+            .connections
+            .iter()
+            .find(|c| c.id == record.connection.id)
+            .cloned()
+            .unwrap_or(record.connection);
+        let seq = u64::try_from(seq).map_err(|_| error("accounts_seq"))?;
+        page.push((seq, listed(tx, admission, connection, record.details)?));
+    }
+    assert!(page.len() <= limit);
+    Ok((page, more))
+}
+
+/// The connection id of a registered account seq. Inputs: the transaction and the seq.
+/// Output: the id, or none for a seq no row holds. Its first caller outside the tests is
+/// the bus usage read a T2 plugin's `model.usage` reaches (phase 4).
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn id_of(tx: &Transaction<'_>, seq: u64) -> Result<Option<String>, EngineError> {
+    let Ok(seq) = i64::try_from(seq) else {
+        return Ok(None);
+    };
+    tx.query_row("SELECT id FROM accounts WHERE seq=?1", [seq], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(error)
 }
 
 /// Lists one account: its latest sign-in, a provider rejection, the launch check every turn
@@ -1117,18 +1184,11 @@ fn listed(
     connection: ModelConnection,
     details: AccountDetails,
 ) -> Result<Listed, EngineError> {
-    let sign_in = match &connection.auth {
-        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
-        _ => None,
-    };
-    let rejected = crate::model_gateway::sign_in_rejected(tx, &connection)?;
+    let (sign_in, rejected, launchable) = launch_state(tx, admission, &connection)?;
     let host = HostStamp {
         db_instance: admission.db_instance.clone(),
         engine_epoch: admission.engine_epoch.clone(),
     };
-    let launchable = sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
-        && !rejected
-        && crate::storage::native_sign_in(tx, &host, &connection, None).is_ok();
     assert!(!launchable || sign_in == Some(NativeAuthPhase::AuthenticatedObserved));
     let rechecking = sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
         && !launchable
@@ -1154,6 +1214,46 @@ fn listed(
         rechecking,
         sign_out_unfinished,
     })
+}
+
+/// Whether a sign-in passes the launch check every turn uses on this run: observed
+/// authenticated, not rejected by the provider, and proved for this engine run. Inputs:
+/// the transaction, the host, the connection, its latest sign-in phase and whether the
+/// provider rejected it. Output: the answer.
+fn launch_passes(
+    tx: &Transaction<'_>,
+    host: &HostStamp,
+    connection: &ModelConnection,
+    sign_in: Option<NativeAuthPhase>,
+    rejected: bool,
+) -> bool {
+    sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
+        && !rejected
+        && crate::storage::native_sign_in(tx, host, connection, None).is_ok()
+}
+
+/// A connection's launch state as the launch check reads it from stored state: its latest
+/// sign-in phase (none unless managed), whether the provider rejected it and whether it
+/// passes the check every turn uses on this run. The account list and the bus choice both
+/// read it. Inputs: the transaction, the admitted owner and the connection. Output: the
+/// three values.
+pub(crate) fn launch_state(
+    tx: &Transaction<'_>,
+    admission: &Admission,
+    connection: &ModelConnection,
+) -> Result<(Option<NativeAuthPhase>, bool, bool), EngineError> {
+    let sign_in = match &connection.auth {
+        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
+        _ => None,
+    };
+    let rejected = crate::model_gateway::sign_in_rejected(tx, connection)?;
+    let host = HostStamp {
+        db_instance: admission.db_instance.clone(),
+        engine_epoch: admission.engine_epoch.clone(),
+    };
+    let launchable = launch_passes(tx, &host, connection, sign_in, rejected);
+    assert!(!launchable || sign_in.is_some());
+    Ok((sign_in, rejected, launchable))
 }
 
 fn latest_sign_in(
