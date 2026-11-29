@@ -22,12 +22,18 @@ const CALLER_REFUSED: &str = "project_rows_caller";
 /// engine asked the plugin for.
 const REQUEST_REFUSED: &str = "project_rows_request";
 
-/// The projects page read: one page of rows past an id, each id and body bounded in SQL so
-/// an oversized row reads as NULL.
-const SQL: &str = "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM projects WHERE id>?1 ORDER BY id LIMIT ?2";
+/// The projects page read: rows past an id in id order, each id and body bounded in SQL so
+/// an oversized row reads as NULL. The limit is a fixed cap of `LIMIT_MAX + 1`, not a bound
+/// value, so the cached statement is never recompiled; the caller stops at its own limit.
+const SQL: &str = "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM projects WHERE id>?1 ORDER BY id LIMIT 33";
 
 /// The most rows one page holds.
 const LIMIT_MAX: u16 = 32;
+
+const _: () = assert!(
+    LIMIT_MAX + 1 == 33,
+    "SQL caps a page read at LIMIT_MAX + 1 rows"
+);
 
 /// The longest project id: `validate_identity` refuses longer ones and the SQL bounds it.
 const ID_BYTES_MAX: usize = 128;
@@ -80,10 +86,12 @@ pub(crate) fn rows(tx: &Transaction<'_>, after: &str, limit: u16) -> Result<Kept
     if !(1..=LIMIT_MAX).contains(&limit) {
         return Err(error("owner_page_limit"));
     }
+    assert!(
+        limit < 33,
+        "a page read and its probe row stay inside the SQL cap"
+    );
     let mut stmt = tx.prepare_cached(SQL).map_err(error)?;
-    let mut found = stmt
-        .query(params![after, i64::from(limit) + 1])
-        .map_err(error)?;
+    let mut found = stmt.query(params![after]).map_err(error)?;
     let mut items = Vec::new();
     let mut rows = Vec::new();
     let mut more = false;
