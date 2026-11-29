@@ -20,6 +20,10 @@ const PLUGIN: &str = "acme-embeddings";
 const RECORDS: usize = 256;
 const VALUE_BYTES: usize = 256;
 const LOGGED: usize = 1000;
+/// How many calls one timed sample of `state_log.Appender.revision` or
+/// `state_log.Appender.project` makes. One such call is under the timer's tick and can read
+/// 0 ns; this many per sample time above it on every side, and each row's batch stays 1.
+const CALLS_PER_SAMPLE: usize = 1000;
 const EVENTS_KEPT: u64 = 128;
 const EVENT_BODY: &str =
     r#"{"cursor":1,"request_id":"perf-request-0001","client_id":"perf-client"}"#;
@@ -267,8 +271,10 @@ fn storage_store_calls() {
             let _ = black_box(namespace::list(black_box(&tx), &ns, None, LIST_LIMIT));
         });
         let appender = own(&tx);
-        time(&row("state_log.Appender.revision", 1000), SAMPLES, || {
-            black_box(black_box(&appender).revision());
+        time(&row("state_log.Appender.revision", 1), SAMPLES, || {
+            for _ in 0..CALLS_PER_SAMPLE {
+                black_box(black_box(&appender).revision());
+            }
         });
         drop(appender);
         tx.rollback().expect("rollback");
@@ -329,7 +335,10 @@ fn storage_store_calls() {
         &mut db,
         || (),
         |appender, ()| {
-            let _ = black_box(appender.project(|_| Ok::<_, crate::StorageError>(())));
+            for _ in 0..CALLS_PER_SAMPLE {
+                let _ =
+                    black_box(black_box(&*appender).project(|_| Ok::<_, crate::StorageError>(())));
+            }
         },
     );
     time_appender(
