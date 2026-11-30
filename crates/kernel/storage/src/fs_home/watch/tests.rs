@@ -83,3 +83,32 @@ fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
     assert!(after > before);
     assert_eq!(watch.folders().1, vec!["dropped".to_owned()]);
 }
+
+/// A home holding `good` and the named folder. Input: the other folder's name. Output: the
+/// guard and the home.
+fn home_beside_good(other: &str) -> (tempfile::TempDir, PathBuf) {
+    let (temp, home) = home();
+    std::fs::create_dir(home.join("good")).unwrap();
+    std::fs::create_dir(home.join(other)).unwrap();
+    (temp, home)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_with_a_backslash_is_not_listed() {
+    let (_temp, home) = home_beside_good("a\\b");
+    assert_eq!(scan(&home).unwrap(), vec!["good".to_owned()]);
+    let watch = HomeWatch::start(&home).unwrap();
+    assert_eq!(watch.folders().1, vec!["good".to_owned()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_name_past_255_bytes_is_not_listed() {
+    let long = "€".repeat(100);
+    assert_eq!(long.len(), 300);
+    let (_temp, home) = home_beside_good(&long);
+    assert_eq!(scan(&home).unwrap(), vec!["good".to_owned()]);
+    let watch = HomeWatch::start(&home).unwrap();
+    assert_eq!(watch.folders().1, vec!["good".to_owned()]);
+}
