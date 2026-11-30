@@ -11,9 +11,10 @@ const KIND_FOLDER: u32 = 2;
 /// The `vtype` of a symbolic link in an `ATTR_CMN_OBJTYPE` reply.
 const KIND_LINK: u32 = 5;
 
-/// The common attributes every held entry reply must return: the device, the object type,
-/// the change time, the owner, the group, the mode and the file id.
+/// The common attributes every held entry reply must return: the device, the file system id,
+/// the object type, the change time, the owner, the group, the mode and the file id.
 pub(super) const HELD_REQUIRED: libc::attrgroup_t = libc::ATTR_CMN_DEVID
+    | libc::ATTR_CMN_FSID
     | libc::ATTR_CMN_OBJTYPE
     | libc::ATTR_CMN_CHGTIME
     | libc::ATTR_CMN_OWNERID
@@ -22,22 +23,24 @@ pub(super) const HELD_REQUIRED: libc::attrgroup_t = libc::ATTR_CMN_DEVID
     | libc::ATTR_CMN_FILEID;
 
 /// Where the filesec reference sits in a held entry reply; its offset counts from here.
-const HELD_REPLY_SECURITY_AT: usize = 60;
+const HELD_REPLY_SECURITY_AT: usize = 68;
 
 /// Where the fixed attributes of a held entry reply end and the `kauth_filesec` may start:
-/// the length, the returned set, the device, the object type, the change time, the owner,
-/// the group, the mode, the filesec reference and the file id, each on a 4-byte boundary.
-pub(super) const HELD_REPLY_FIXED: usize = 76;
+/// the length, the returned set, the device, the file system id, the object type, the change
+/// time, the owner, the group, the mode, the filesec reference and the file id, each on a
+/// 4-byte boundary.
+pub(super) const HELD_REPLY_FIXED: usize = 84;
 
 const _: () = assert!(HELD_REPLY_FIXED == HELD_REPLY_SECURITY_AT + 8 + 8);
 const _: () = assert!(HELD_REPLY_FIXED + FILESEC_BYTES_MAX <= ENTRY_REPLY_BYTES);
 
 /// One entry as a single `getattrlist` call read it: its identity (device, file id, change
-/// time), its type, owner, group and mode, and its extended access list, all from the same
-/// object at the same moment.
+/// time), the type of the file system it sits on, its type, owner, group and mode, and its
+/// extended access list, all from the same object at the same moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldEntry {
     pub device: u64,
+    pub fs_type: u32,
     pub inode: u64,
     pub changed: (i64, i64),
     pub kind: u32,
@@ -160,14 +163,14 @@ pub fn held_entry_at(parent: Option<BorrowedFd<'_>>, name: &CStr) -> std::io::Re
     held_reply(&reply)
 }
 
-/// The volume attribute list of a held volume read: the device and the capabilities.
-/// Output: the list.
+/// The volume attribute list of a held volume read: the device, the file system type and the
+/// capabilities. Output: the list.
 fn volume_list() -> libc::attrlist {
     libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
         commonattr: libc::ATTR_CMN_DEVID,
-        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_FSTYPE | libc::ATTR_VOL_CAPABILITIES,
         dirattr: 0,
         fileattr: 0,
         forkattr: 0,
@@ -175,11 +178,16 @@ fn volume_list() -> libc::attrlist {
 }
 
 /// Whether the volume an open entry sits on keeps extended access lists and names the
-/// entry's device ([`volume_keeps_lists`]), read with one `fgetattrlist`. Safety contract of
-/// its unsafe call: as [`held_entry`]. Inputs: the handle and the device the entry read.
-/// Output: the answer, or the error of a call that failed.
+/// entry's device and file system type ([`volume_keeps_lists`]), read with one
+/// `fgetattrlist`. Safety contract of its unsafe call: as [`held_entry`]. Inputs: the handle,
+/// and the device and file system type the entry read. Output: the answer, or the error of a
+/// call that failed.
 #[allow(unsafe_code)]
-pub fn held_volume_keeps_lists(entry: BorrowedFd<'_>, device: u64) -> std::io::Result<bool> {
+pub fn held_volume_keeps_lists(
+    entry: BorrowedFd<'_>,
+    device: u64,
+    fs_type: u32,
+) -> std::io::Result<bool> {
     let mut list = volume_list();
     let mut reply = [0u8; VOLUME_REPLY_BYTES];
     let done = unsafe {
@@ -194,18 +202,20 @@ pub fn held_volume_keeps_lists(entry: BorrowedFd<'_>, device: u64) -> std::io::R
     if done != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(volume_keeps_lists(&reply, device, root_pair()))
+    Ok(volume_keeps_lists(&reply, device, fs_type, root_pair()))
 }
 
 /// [`held_volume_keeps_lists`] for one entry named by one part relative to an open folder, or
 /// by an absolute name with no folder, read with one `getattrlistat` that follows no link.
 /// Safety contract of its unsafe call: as [`held_entry_at`]. Inputs: the folder or none, the
-/// name and the device the entry read. Output: the answer, or the error of a call that failed.
+/// name, and the device and file system type the entry read. Output: the answer, or the error
+/// of a call that failed.
 #[allow(unsafe_code)]
 pub fn held_volume_keeps_lists_at(
     parent: Option<BorrowedFd<'_>>,
     name: &CStr,
     device: u64,
+    fs_type: u32,
 ) -> std::io::Result<bool> {
     named_from(parent, name)?;
     let mut list = volume_list();
@@ -223,7 +233,7 @@ pub fn held_volume_keeps_lists_at(
     if done != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(volume_keeps_lists(&reply, device, root_pair()))
+    Ok(volume_keeps_lists(&reply, device, fs_type, root_pair()))
 }
 
 /// Reads a held entry reply packed with `FSOPT_PACK_INVAL_ATTRS`: the length the kernel
@@ -243,13 +253,14 @@ pub(super) fn held_reply(reply: &[u8]) -> std::io::Result<HeldEntry> {
     }
     let word = |at: usize, what: &str| u32_at(reply, at).ok_or_else(|| malformed(what));
     let device = device_at(reply, 24).ok_or_else(|| malformed("no device"))?;
-    let kind = word(28, "no object type")?;
-    let seconds = eight_at(reply, 32).ok_or_else(|| malformed("no change time"))?;
-    let nanos = eight_at(reply, 40).ok_or_else(|| malformed("no change time"))?;
-    let owner = word(48, "no owner")?;
-    let group = word(52, "no group")?;
-    let mode = word(56, "no mode")?;
-    let inode = eight_at(reply, 68).ok_or_else(|| malformed("no file id"))?;
+    let fs_type = word(32, "no file system type")?;
+    let kind = word(36, "no object type")?;
+    let seconds = eight_at(reply, 40).ok_or_else(|| malformed("no change time"))?;
+    let nanos = eight_at(reply, 48).ok_or_else(|| malformed("no change time"))?;
+    let owner = word(56, "no owner")?;
+    let group = word(60, "no group")?;
+    let mode = word(64, "no mode")?;
+    let inode = eight_at(reply, 76).ok_or_else(|| malformed("no file id"))?;
     let mut entries = Vec::new();
     if returned & libc::ATTR_CMN_EXTENDED_SECURITY != 0 {
         let past = || malformed("a reference past the reply");
@@ -272,6 +283,7 @@ pub(super) fn held_reply(reply: &[u8]) -> std::io::Result<HeldEntry> {
     assert!((HELD_REPLY_FIXED..=ENTRY_REPLY_BYTES).contains(&length));
     Ok(HeldEntry {
         device,
+        fs_type,
         inode: u64::from_ne_bytes(inode),
         changed: (i64::from_ne_bytes(seconds), i64::from_ne_bytes(nanos)),
         kind,
