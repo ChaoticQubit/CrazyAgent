@@ -246,14 +246,7 @@ impl<'a, 'c> Appender<'a, 'c> {
         let revision = i64::try_from(self.revision).map_err(error)?;
         let appended: Option<i64> = self
             .tx
-            .prepare_cached(
-                "INSERT INTO state_log (seq, revision, aggregate, kind, schema, at_ms, body)
-                 SELECT last + 1, ?1, ?2, ?3, ?4, ?5, ?6
-                 FROM (SELECT COALESCE(MAX(seq), 0) AS last FROM state_log)
-                 WHERE (SELECT revision FROM state WHERE id=1) = ?1
-                   AND last < 9223372036854775807
-                 RETURNING seq",
-            )
+            .prepare_cached(APPEND)
             .and_then(|mut statement| {
                 statement
                     .query_row(
@@ -303,6 +296,17 @@ impl<'a, 'c> Appender<'a, 'c> {
         }
     }
 }
+
+/// The one statement of an append: it writes the event at the last `seq` + 1 only while
+/// the `state` revision is the appender's and the last `seq` is below `i64::MAX`, and
+/// returns the new `seq`; it writes no row otherwise. Parameters: the revision, then the
+/// aggregate, kind, schema, `at_ms` and body.
+const APPEND: &str = "INSERT INTO state_log (seq, revision, aggregate, kind, schema, at_ms, body)
+     SELECT last + 1, ?1, ?2, ?3, ?4, ?5, ?6
+     FROM (SELECT COALESCE(MAX(seq), 0) AS last FROM state_log)
+     WHERE (SELECT revision FROM state WHERE id=1) = ?1
+       AND last < 9223372036854775807
+     RETURNING seq";
 
 /// Reads the revision of the last logged event, creating the log table first only when the
 /// store has none, so a store that has one runs a single statement. Input: the connection.
