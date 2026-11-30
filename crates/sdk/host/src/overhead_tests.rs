@@ -661,6 +661,7 @@ fn served_hop_one_overhead_is_within_budget() {
     let served = Served {
         echo: &NoopEcho,
         tick: &Unserved,
+        ..Served::NONE
     };
     let bound = Bound::serving(
         gateway.bind(crate::served_tests::CALLER),
@@ -705,6 +706,7 @@ fn served_hop_two_overhead_is_within_budget() {
     let served = Served {
         echo: &timed,
         tick: &Unserved,
+        ..Served::NONE
     };
     let bound = Bound::serving(
         gateway.bind(crate::served_tests::CALLER),
