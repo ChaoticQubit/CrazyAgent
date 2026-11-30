@@ -301,3 +301,14 @@ fn a_list_that_moves_in_both_passes_is_invalid() {
     assert_eq!(made, 2);
     assert_eq!(read, Err(EngineError("plugin_call_invalid".to_owned())));
 }
+
+/// A home folder the plugin answer could not carry is left out of the scan, so the rest of
+/// the home still lists through the plugin.
+#[cfg(unix)]
+#[test]
+fn a_folder_with_a_backslash_is_left_out_and_the_rest_lists() {
+    let (_temp, home) = home_with(&["good", "a\\b"]);
+    let watch = HomeWatch::start(&home).unwrap();
+    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
+    assert_eq!(found, vec!["good".to_owned()]);
+}
