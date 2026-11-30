@@ -86,6 +86,7 @@ fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
 
 /// A home holding `good` and the named folder. Input: the other folder's name. Output: the
 /// guard and the home.
+#[cfg(unix)]
 fn home_beside_good(other: &str) -> (tempfile::TempDir, PathBuf) {
     let (temp, home) = home();
     std::fs::create_dir(home.join("good")).unwrap();
