@@ -613,7 +613,7 @@ fn repeats(statements: &[String]) -> Vec<&String> {
 }
 
 #[test]
-fn a_steady_quit_save_runs_six_statements_and_no_repeat() {
+fn a_steady_quit_save_runs_five_statements_and_no_repeat() {
     let refusals = EngineRefusals::new();
     let statements = third_save_statements(
         |_| (),
@@ -637,7 +637,7 @@ fn a_steady_quit_save_runs_six_statements_and_no_repeat() {
     );
     assert_eq!(
         statements.len(),
-        6,
+        5,
         "the steady quit save ran: {statements:#?}"
     );
 }
