@@ -258,6 +258,28 @@ fn a_named_copy_that_fails_its_check_is_refused_before_any_write() {
     );
 }
 
+/// A kept copy whose `checked` marker never reached disk is refused before any write, and
+/// the recovery offers no put back.
+#[test]
+fn a_kept_copy_with_no_checked_marker_is_refused_before_any_write() {
+    let (root, path, kept) = broken(true);
+    std::fs::remove_file(kept.join(CHECKED)).unwrap();
+    let before = untouched(root.path(), &path);
+    let copy_before = std::fs::read(kept.join(DATABASE)).unwrap();
+
+    let refused = put_back(&path).unwrap_err().0;
+
+    assert!(refused.starts_with(PUTBACK_COPY_FAILED), "{refused}");
+    assert_eq!(untouched(root.path(), &path), before);
+    assert_eq!(std::fs::read(kept.join(DATABASE)).unwrap(), copy_before);
+    assert_eq!(
+        recovery(&path).unwrap(),
+        Some(Recovery::Stuck {
+            code: PUTBACK_COPY_FAILED.into()
+        })
+    );
+}
+
 #[test]
 fn a_record_without_a_name_or_naming_a_missing_copy_offers_no_put_back() {
     let (root, path, _kept) = broken(false);
