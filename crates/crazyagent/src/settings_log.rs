@@ -790,7 +790,7 @@ fn cached(db: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite
 /// request's transaction, its next revision and the event. Output: Ok,
 /// `state_log_revision_stale` when `state` is not one before next, or the first refusal.
 fn record_at(tx: &Transaction<'_>, next: u64, event: &Event) -> Result<(), EngineError> {
-    let fence = crate::worktrees::log::store_fence(tx)?;
+    let fence = crate::worktrees::log::read_store_fence(tx)?;
     let mut appender = crate::state_log::owner_moving(tx, next, fence)?;
     let seq = record(&mut appender, Clock::System.now_ms(), event)?;
     assert!(seq > 0, "a recorded event has a seq");
