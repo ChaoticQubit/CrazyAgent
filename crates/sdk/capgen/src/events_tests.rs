@@ -192,6 +192,13 @@ fn a_kind_emitted_twice_with_other_fields_is_refused() {
     assert_eq!(x.matches("export function decodeE(").count(), 1, "{x}");
     assert_eq!(x.matches("    case \"E\":").count(), 1, "{x}");
     let rust_files = rust(&files).expect("rust generates");
+    let module = text(&rust_files, "x.rs");
+    assert_eq!(module.matches("pub struct E {").count(), 1, "{module}");
+    assert_eq!(module.matches("pub fn emit_e(").count(), 1, "{module}");
+    assert_eq!(
+        text(&rust_files, "host.rs").matches("fn x_emit_e(").count(),
+        1
+    );
     let envelope = text(&rust_files, "envelope/x.rs");
     assert_eq!(
         envelope.matches("pub struct EStored").count(),

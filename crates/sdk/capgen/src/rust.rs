@@ -425,12 +425,13 @@ pub(crate) fn binding(
         served_items(&mut text, &calls, &served, root);
     }
     text.push_str(&format!("impl {} for Bound<'_, '_> {{\n", root.host));
+    let mut emits = BTreeSet::new();
     for (index, call) in calls.iter().enumerate() {
         if index > 0 {
             text.push('\n');
         }
         bound_method(&mut text, call, served.contains(&call.stem), root);
-        emit::bound_methods(&mut text, call, root);
+        emit::bound_methods(&mut text, call, root, &mut emits);
     }
     text.push_str("}\n");
     Ok(vec![("mod.rs".to_owned(), text)])
@@ -678,6 +679,7 @@ fn host_trait(text: &mut String, calls: &[(&Call<'_>, Option<&str>)]) {
         return;
     }
     text.push_str("pub trait Host {\n");
+    let mut emits = BTreeSet::new();
     for (index, (call, module)) in calls.iter().enumerate() {
         if index > 0 {
             text.push('\n');
@@ -699,7 +701,7 @@ fn host_trait(text: &mut String, calls: &[(&Call<'_>, Option<&str>)]) {
             output(call.capability, *module)
         );
         text.push_str(&list(1, &format!("fn {}(", call.method), &params, &tail));
-        emit::host_methods(text, call, *module);
+        emit::host_methods(text, call, *module, &mut emits);
     }
     text.push_str("}\n");
 }
