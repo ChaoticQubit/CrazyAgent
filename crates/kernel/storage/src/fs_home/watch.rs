@@ -11,6 +11,22 @@ pub const FOLDERS_MAX: usize = 512;
 /// The longest wait `wait_changed` takes, in milliseconds.
 pub const WAIT_MS_MAX: u32 = 30_000;
 
+/// The longest folder name the home lists, in bytes.
+pub const NAME_BYTES_MAX: usize = 255;
+
+/// Whether a folder name is one plain path part that may be joined to the home: non-empty,
+/// at most `NAME_BYTES_MAX` bytes, no `/`, `\` or NUL, no leading dot, and on Windows no
+/// `:`, which would start a drive prefix that replaces the home in a join. The scan lists
+/// only such names, and the engine checks a plugin's answer with the same rule. Input: the
+/// name. Output: the answer.
+pub fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= NAME_BYTES_MAX
+        && !name.contains(['/', '\\', '\0'])
+        && !name.starts_with('.')
+        && (cfg!(not(windows)) || !name.contains(':'))
+}
+
 /// The folder list as the last rescan saw it.
 struct Snapshot {
     folders: BTreeSet<String>,
@@ -158,8 +174,8 @@ pub fn scan_all(home: &Path) -> Result<Option<Vec<String>>, StorageError> {
     Ok(Some(folders.into_iter().collect()))
 }
 
-/// Reads the top level of a home. Input: the home folder. Output: every plain, non-hidden,
-/// real folder name, or `fs_watch_unreadable` when the folder cannot be read.
+/// Reads the top level of a home. Input: the home folder. Output: every real folder whose
+/// name passes `plain_name`, or `fs_watch_unreadable` when the folder cannot be read.
 fn list(home: &Path) -> Result<BTreeSet<String>, StorageError> {
     let entries =
         std::fs::read_dir(home).map_err(|_| StorageError("fs_watch_unreadable".to_owned()))?;
@@ -171,7 +187,7 @@ fn list(home: &Path) -> Result<BTreeSet<String>, StorageError> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.') {
+        if !plain_name(&name) {
             continue;
         }
         let Ok(kind) = entry.file_type() else {
