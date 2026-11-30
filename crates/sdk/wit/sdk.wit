@@ -32,6 +32,7 @@ interface fs-types {
   record home-folders {
     generation: u64,
     folders: list<string>,
+    more: bool,
     readable: bool,
   }
 }
@@ -40,7 +41,7 @@ interface fs {
   use sdk-types.{refusal};
   use fs-types.{home-folders};
 
-  watch-home: func() -> result<home-folders, refusal>;
+  watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
 }
 
 interface net-types {
