@@ -1,5 +1,5 @@
 use super::*;
-use crate::migrations::{CHECKED, DATABASE, check_copy, fill, private_create};
+use crate::migrations::{CHECKED, DATABASE, PROBE, check_copy, fill, private_create};
 use crate::restore::recovery::usable;
 use crate::restore::tests::{idle, no_texts, read, replaced, upgraded};
 use crate::restore::{Hooks, RESTORE_FAILED, read_restore_record, restore_pinned_with};
@@ -16,7 +16,7 @@ const ROW_XATTR: &str = "com.crazyagent.row";
 /// The attributes a kept copy is compared on.
 #[derive(Debug, PartialEq, Eq)]
 struct Attributes {
-    xattrs: BTreeSet<Vec<u8>>,
+    xattrs: Xattrs,
     mode: u32,
     uid: u32,
     acl: Vec<String>,
@@ -64,7 +64,7 @@ fn attributes(path: &Path) -> Attributes {
     let file = File::open(path).unwrap();
     let metadata = file.metadata().unwrap();
     Attributes {
-        xattrs: xattr_names(&file),
+        xattrs: xattrs(&file).unwrap(),
         mode: metadata.mode(),
         uid: metadata.uid(),
         acl: acl_lines(path),
@@ -220,18 +220,21 @@ fn a_clone_after_the_strip_equals_a_fresh_private_file_in_its_folder() {
         .unwrap();
     let fresh = folder.join("fresh");
     drop(private_create(&fresh).unwrap());
-    let baseline: Vec<Vec<u8>> = xattr_names(&File::open(&fresh).unwrap())
-        .into_iter()
-        .collect();
+    let live = File::open(&live_path).unwrap();
+    let dir = File::open(&folder).unwrap();
+    let baseline = fresh_xattrs(&dir).unwrap();
     eprintln!(
         "fresh-create xattr names: {:?}",
         baseline
-            .iter()
+            .keys()
             .map(|name| String::from_utf8_lossy(name).into_owned())
             .collect::<Vec<_>>()
     );
-    let live = File::open(&live_path).unwrap();
-    let dir = File::open(&folder).unwrap();
+    assert_eq!(
+        baseline.keys().cloned().collect::<BTreeSet<_>>(),
+        xattr_names(&File::open(&fresh).unwrap())
+    );
+    assert!(!folder.join(PROBE).exists());
 
     let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real()).unwrap();
 
@@ -363,7 +366,7 @@ fn a_mismatched_clone_whose_name_was_swapped_is_refused_and_the_other_file_stays
     let live = File::open(&live_path).unwrap();
     let dir = File::open(&folder).unwrap();
 
-    let refused = clone_kept(&live, &dir, DATABASE, &[], &swapped).unwrap_err();
+    let refused = clone_kept(&live, &dir, DATABASE, &Xattrs::new(), &swapped).unwrap_err();
 
     assert_eq!(swaps.get(), 1);
     assert!(refused.0.starts_with(RESTORE_FAILED), "{}", refused.0);
@@ -460,4 +463,48 @@ fn engine_db_stays_held_alone_after_its_copy_is_kept() {
 
     assert_eq!(refused.get(), Some(true), "a second connection was refused");
     assert_eq!(read(&path), (vec!["one".to_owned()], 11));
+}
+
+#[test]
+fn a_clone_whose_kept_attribute_value_differs_from_a_fresh_file_is_unlinked() {
+    let root = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
+    let live_path = root.path().join("live.db");
+    std::fs::write(&live_path, b"live bytes").unwrap();
+    let live = File::open(&live_path).unwrap();
+    rustix::fs::fsetxattr(&live, ROW_XATTR, b"source", rustix::fs::XattrFlags::empty()).unwrap();
+    let folder = root.path().join("kept");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .unwrap();
+    let dir = File::open(&folder).unwrap();
+    let mut baseline = fresh_xattrs(&dir).unwrap();
+    baseline.insert(ROW_XATTR.as_bytes().to_vec(), b"ours".to_vec());
+
+    let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real()).unwrap();
+
+    assert_eq!(kept, Kept::Fallback);
+    assert!(!folder.join(DATABASE).exists(), "the clone was unlinked");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn a_kept_copy_leaves_no_probe_file_in_its_folder() {
+    let (_root, path) = upgraded(true);
+
+    let restored = restore_pinned_with(
+        &path,
+        &quiet_hooks(),
+        SystemTime::now(),
+        check_copy,
+        &real(),
+    )
+    .unwrap();
+
+    assert!(!restored.kept.join(PROBE).exists());
+    assert!(
+        listing(&restored.kept)
+            .iter()
+            .all(|(name, _)| name != PROBE)
+    );
 }

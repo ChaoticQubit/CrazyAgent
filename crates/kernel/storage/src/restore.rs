@@ -285,7 +285,7 @@ fn keep_replaced(
         .create(&target)
         .map_err(restore_failed)?;
     let made = fill_texts(&target, texts)
-        .and_then(|written| keep_database(db, live, &target, &written, seam))
+        .and_then(|()| keep_database(db, live, &target, seam))
         .and_then(|()| check_copy(db, &target.join(DATABASE)))
         .and_then(|()| mark_kept(folder, &target));
     if let Err(cause) = made {
@@ -295,22 +295,55 @@ fn keep_replaced(
     Ok(target)
 }
 
-/// Keeps engine.db in the kept copy's folder: by [`clone::clone_kept`] from the held file,
-/// or through the SQLite backup API when the clone falls back. Inputs: the connection, the
-/// held file, the folder, the settings text names written there and the seam. Output: Ok
+/// Keeps engine.db in the kept copy's folder: on Apple, once the WAL is checkpointed into
+/// engine.db and empty, by [`clone::clone_kept`] from the held file against what a fresh
+/// private file there carries; otherwise, or when the clone falls back, through the SQLite
+/// backup API. Inputs: the connection, the held file, the folder and the seam. Output: Ok
 /// once engine.db is there, or the refusal.
 fn keep_database(
     db: &Connection,
     live: &std::fs::File,
     target: &Path,
-    written: &[&str],
     seam: &clone::Seam<'_>,
 ) -> Result<(), StorageError> {
-    let dir = std::fs::File::open(target).map_err(restore_failed)?;
-    let _ = written;
-    match clone::clone_kept(live, &dir, DATABASE, &[], seam)? {
-        clone::Kept::Cloned => Ok(()),
-        clone::Kept::Fallback => fill_database(db, target),
+    #[cfg(target_vendor = "apple")]
+    if wal_emptied(db) {
+        let dir = std::fs::File::open(target).map_err(restore_failed)?;
+        let baseline = clone::fresh_xattrs(&dir)?;
+        if clone::clone_kept(live, &dir, DATABASE, &baseline, seam)? == clone::Kept::Cloned {
+            return Ok(());
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (live, seam);
+    fill_database(db, target)
+}
+
+/// Moves every frame of engine.db's WAL into engine.db on the held connection and empties
+/// the WAL, as a clean close would, so a copy of engine.db alone holds all its data.
+/// Input: the connection. Output: whether the checkpoint ran in full and the WAL is empty
+/// or absent; any failure answers false.
+#[cfg(target_vendor = "apple")]
+fn wal_emptied(db: &Connection) -> bool {
+    let Some(path) = db.path().filter(|path| !path.is_empty()) else {
+        return false;
+    };
+    let done = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    });
+    let Ok((busy, log, moved)) = done else {
+        return false;
+    };
+    if busy != 0 || log != moved {
+        return false;
+    }
+    match std::fs::symlink_metadata(format!("{path}-wal")) {
+        Ok(found) => found.len() == 0,
+        Err(cause) => cause.kind() == std::io::ErrorKind::NotFound,
     }
 }
 

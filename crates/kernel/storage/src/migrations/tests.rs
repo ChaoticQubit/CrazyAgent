@@ -170,6 +170,12 @@ fn a_settings_text_in_another_folder_is_refused() {
 }
 
 #[test]
+#[should_panic(expected = "a settings text is one plain file name beside engine.db and checked")]
+fn a_settings_text_named_like_the_fresh_probe_is_refused() {
+    backup_named("fresh-probe");
+}
+
+#[test]
 fn file_digest_matches_sha256_across_read_buffer_edges() {
     use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();

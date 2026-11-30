@@ -64,6 +64,10 @@ pub type CopyCheck = fn(&Connection, &Path) -> Result<(), StorageError>;
 /// The database file name inside a backup folder.
 pub const DATABASE: &str = "engine.db";
 
+/// The file made and removed in a kept copy's folder to read what a fresh private file
+/// there carries; no settings text takes this name.
+pub(crate) const PROBE: &str = "fresh-probe";
+
 /// The schema rows of engine.db, sorted, used to see whether a failed upgrade left
 /// the database changed. Input: the connection. Output: one line per schema row.
 pub(crate) fn schema(db: &Connection) -> Result<Vec<String>, StorageError> {
@@ -488,8 +492,7 @@ pub fn backup_failure(root: &Path) -> Option<&'static str> {
 /// on disk; a text name that is not one plain file name fails the assert.
 pub(crate) fn fill(db: &Connection, target: &Path, texts: Texts<'_>) -> Result<(), StorageError> {
     fill_database(db, target)?;
-    fill_texts(target, texts)?;
-    Ok(())
+    fill_texts(target, texts)
 }
 
 /// Writes engine.db's copy into a backup folder through the SQLite backup API, into a new
@@ -503,30 +506,25 @@ pub(crate) fn fill_database(db: &Connection, target: &Path) -> Result<(), Storag
 }
 
 /// Writes each settings text into a backup folder as a new private file, synced. Inputs:
-/// the folder and the texts. Output: the names written, in order; a text name that is not
+/// the folder and the texts. Output: Ok once every text is on disk; a text name that is not
 /// one plain file name fails the assert.
-pub(crate) fn fill_texts(
-    target: &Path,
-    texts: Texts<'_>,
-) -> Result<Vec<&'static str>, StorageError> {
-    let mut written = Vec::new();
+pub(crate) fn fill_texts(target: &Path, texts: Texts<'_>) -> Result<(), StorageError> {
     for (name, text) in texts()? {
         assert!(
             plain_name(name),
             "a settings text is one plain file name beside engine.db and checked"
         );
         private_file(&target.join(name), text.as_bytes())?;
-        written.push(name);
     }
-    Ok(written)
+    Ok(())
 }
 
 /// Whether a settings text name is one plain file name that no backup file already takes.
-/// Input: the name. Output: the answer; `engine.db`, `checked`, `.`, `..` and any name with
-/// a separator fail.
+/// Input: the name. Output: the answer; `engine.db`, `checked`, `fresh-probe`, `.`, `..`
+/// and any name with a separator fail.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
-        && !matches!(name, "." | ".." | DATABASE | CHECKED)
+        && !matches!(name, "." | ".." | DATABASE | CHECKED | PROBE)
         && !name.contains(['/', '\\'])
 }
 
