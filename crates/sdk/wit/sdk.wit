@@ -41,8 +41,6 @@ interface fs {
   use fs-types.{home-folders};
 
   watch-home: func() -> result<home-folders, refusal>;
-
-  watch-changed: func(after: u64, wait-ms: u32) -> result<home-folders, refusal>;
 }
 
 interface net-types {

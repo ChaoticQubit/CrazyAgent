@@ -109,26 +109,6 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
-    /// Calls fs.watch_changed (fs.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn fs_watch_changed(
-        &self,
-        after: u64,
-        wait_ms: u32,
-    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
-        self.caller.call(
-            &fs::WATCH_CHANGED,
-            (after, wait_ms),
-            |(after, wait_ms)| fs::check_watch_changed_input(after, wait_ms),
-            |(after, wait_ms)| {
-                self.providers
-                    .fs
-                    .watch_changed(self.caller.plugin(), after, wait_ms)
-            },
-            fs::check_watch_changed_output,
-        )
-    }
-
     /// Calls net.request (net.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(

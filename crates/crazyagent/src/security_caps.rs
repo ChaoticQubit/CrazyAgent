@@ -233,10 +233,6 @@ impl fs::Provide for Absent {
     fn watch_home(&self, _: &'static str) -> Result<fs::HomeFolders, Refusal> {
         Err(absent())
     }
-
-    fn watch_changed(&self, _: &'static str, _: u64, _: u32) -> Result<fs::HomeFolders, Refusal> {
-        Err(absent())
-    }
 }
 
 impl project_rows::Provide for Absent {

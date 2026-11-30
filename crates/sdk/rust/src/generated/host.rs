@@ -13,9 +13,6 @@ pub trait Host {
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(&self) -> Result<fs::HomeFolders, Refusal>;
 
-    /// Calls fs.watch_changed (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn fs_watch_changed(&self, after: u64, wait_ms: u32) -> Result<fs::HomeFolders, Refusal>;
-
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 

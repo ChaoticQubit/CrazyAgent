@@ -79,15 +79,6 @@ impl sdk::generated::fs::Provide for NoFs {
     fn watch_home(&self, _: &'static str) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         unreachable!("the overhead rows call no fs capability")
     }
-
-    fn watch_changed(
-        &self,
-        _: &'static str,
-        _: u64,
-        _: u32,
-    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
-        unreachable!("the overhead rows call no fs capability")
-    }
 }
 
 /// The projects read provider of the overhead rows, which never call it.
