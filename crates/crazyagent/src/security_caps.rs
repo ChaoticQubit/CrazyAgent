@@ -1,7 +1,7 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, project_rows, sandbox, service, update};
+use sdk::generated::{editor, fs, project_rows, sandbox, service, update};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -225,6 +225,16 @@ impl service::Provide for Absent {
     }
 
     fn uninstall(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
+impl fs::Provide for Absent {
+    fn watch_home(&self, _: &'static str) -> Result<fs::HomeFolders, Refusal> {
+        Err(absent())
+    }
+
+    fn watch_changed(&self, _: &'static str, _: u64, _: u32) -> Result<fs::HomeFolders, Refusal> {
         Err(absent())
     }
 }
