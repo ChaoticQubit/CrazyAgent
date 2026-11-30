@@ -3271,7 +3271,7 @@ mod creation_recovery_tests {
         );
         reconcile_committed_creation(&mut h.native, &submission, &request, &hash, &receipt).await;
         assert_eq!(creation_table_counts(&db), expected);
-        assert!(expected.contains_key("operations"), "the snapshot read records no operation");
+        assert!(expected.contains_key("operations"));
         assert_exact_creation_snapshot(&h.native, &submission).await;
         assert_eq!(creation_table_counts(&db), expected);
         drop(db);
