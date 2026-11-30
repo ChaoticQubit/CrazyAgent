@@ -210,3 +210,23 @@ fn a_backups_prune_checks_every_folder_it_may_remove_but_not_the_one_it_just_mad
     assert!(outside.path().is_dir());
     assert!(made.join(CHECKED).is_file());
 }
+
+#[test]
+fn a_backups_prune_records_no_owner_check_until_a_test_takes_the_record() {
+    std::thread::spawn(|| {
+        let (root, _path, _db) = database();
+        let folder = backups_folder(root.path()).unwrap();
+        let older = folder.join("1-to-2-20000101T000000000Z");
+        std::fs::create_dir(&older).unwrap();
+        let made = folder.join("1-to-2-20000102T000000000Z");
+        std::fs::create_dir(&made).unwrap();
+
+        prune(&folder, &made, SystemTime::now()).unwrap();
+        assert_eq!(take_owner_checks(), Vec::<PathBuf>::new());
+        prune(&folder, &made, SystemTime::now()).unwrap();
+        assert_eq!(take_owner_checks(), vec![older.clone()]);
+        assert!(older.is_dir() && made.is_dir());
+    })
+    .join()
+    .unwrap();
+}
