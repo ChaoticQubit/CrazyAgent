@@ -23,6 +23,28 @@ pub fn redact(output: &[u8], secrets: &[&[u8]], env: &[&[u8]]) -> Vec<u8> {
     redact_edges(output, secrets, env, false, false)
 }
 
+/// Marks every whole occurrence of `value` in `output` as covered, overlapping ones
+/// included: a scan for the value's first byte finds each start, then the rest is compared.
+/// Inputs: the output, the value (non-empty, at most the output long) and the cover, one
+/// flag per output byte. Output: none; the cover is updated.
+fn cover_whole(output: &[u8], value: &[u8], covered: &mut [bool]) {
+    assert!(!value.is_empty() && value.len() <= output.len());
+    assert_eq!(covered.len(), output.len());
+    let last = output.len() - value.len();
+    let first = value[0];
+    let mut from = 0;
+    while from <= last {
+        let Some(at) = output[from..=last].iter().position(|&byte| byte == first) else {
+            break;
+        };
+        let start = from + at;
+        if output[start..start + value.len()] == *value {
+            covered[start..start + value.len()].fill(true);
+        }
+        from = start + 1;
+    }
+}
+
 /// Redacts as [`redact`] does, and at a cut edge also the part of a value the cut left:
 /// with `front` the longest opening run that equals an end of a value, with `back` the
 /// longest closing run that equals a start of one, and with both the whole output when it
@@ -62,11 +84,7 @@ pub fn redact_edges(
         if value.len() > length {
             continue;
         }
-        for (start, window) in output.windows(value.len()).enumerate() {
-            if window == *value {
-                covered[start..start + value.len()].fill(true);
-            }
-        }
+        cover_whole(output, value, &mut covered);
     }
     let mut redacted = Vec::with_capacity(output.len());
     let mut index = 0;
@@ -77,8 +95,11 @@ pub fn redact_edges(
                 index += 1;
             }
         } else {
-            redacted.push(output[index]);
-            index += 1;
+            let start = index;
+            while index < output.len() && !covered[index] {
+                index += 1;
+            }
+            redacted.extend_from_slice(&output[start..index]);
         }
     }
     assert!(redacted.len() <= output.len() * REDACTED.len());
