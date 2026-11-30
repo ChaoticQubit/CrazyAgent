@@ -128,7 +128,7 @@ fn a_host_stopped_in_this_process_between_the_move_and_the_apply_is_refused_at_t
     host_started(&host);
     let tx = db.transaction().unwrap();
     let fence = crate::worktrees::log::store_fence(&tx).unwrap();
-    let mut appender = crate::state_log::owner_moving(&tx, 1, fence).unwrap();
+    let appender = crate::state_log::owner_moving(&tx, 1, fence).unwrap();
     host_stopped(&host);
     let mut ran = false;
     let applied = appender.project(|_| {
