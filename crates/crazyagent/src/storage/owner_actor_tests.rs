@@ -452,7 +452,7 @@ fn operation_history_keeps_a_recent_window_and_replays_recent_mutations() {
             Outcome::Snapshot { .. }
         ));
     }
-    assert_eq!(rows(&db, "tui-a"), (OPERATIONS_PER_CLIENT_MAX + 1, 1));
+    assert_eq!(rows(&db, "tui-a"), (1, 1));
     assert_eq!(apply(&mut db, &cfg, &path, created).unwrap(), first);
     let newest = request(
         "tui-a",
@@ -460,10 +460,11 @@ fn operation_history_keeps_a_recent_window_and_replays_recent_mutations() {
         1,
         create("q"),
     );
-    assert_eq!(
-        apply(&mut db, &cfg, &path, newest).unwrap_err().0,
-        "operation_identity_conflict"
-    );
+    let ran = apply(&mut db, &cfg, &path, newest.clone()).unwrap();
+    assert_eq!(ran.outcome, Outcome::Applied);
+    assert_eq!(rows(&db, "tui-a"), (2, 2));
+    assert_eq!(apply(&mut db, &cfg, &path, newest).unwrap(), ran);
+    assert_eq!(rows(&db, "tui-a"), (2, 2));
     for n in 0..OPERATIONS_PER_CLIENT_MAX + 8 {
         let stale = request("tui-a", format!("stale-{n}"), 0, create("r"));
         assert_eq!(
@@ -475,21 +476,23 @@ fn operation_history_keeps_a_recent_window_and_replays_recent_mutations() {
     }
     assert_eq!(
         rows(&db, "tui-a"),
-        (2 * OPERATIONS_PER_CLIENT_MAX, OPERATIONS_PER_CLIENT_MAX)
+        (OPERATIONS_PER_CLIENT_MAX, OPERATIONS_PER_CLIENT_MAX)
     );
     let clients = OPERATIONS_MAX / OPERATIONS_PER_CLIENT_MAX + 1;
     for client in 0..clients {
         for n in 0..OPERATIONS_PER_CLIENT_MAX {
-            let poll = request(
+            let stale = request(
                 &format!("tui-{client}"),
-                format!("poll-{n}"),
-                1,
-                Command::Snapshot,
+                format!("stale-{n}"),
+                0,
+                create("r"),
             );
-            assert!(matches!(
-                apply(&mut db, &cfg, &path, poll).unwrap().outcome,
-                Outcome::Snapshot { .. }
-            ));
+            assert_eq!(
+                apply(&mut db, &cfg, &path, stale).unwrap().outcome,
+                Outcome::Rejected {
+                    code: "stale_revision".into()
+                }
+            );
         }
     }
     let total: i64 = db
@@ -498,13 +501,13 @@ fn operation_history_keeps_a_recent_window_and_replays_recent_mutations() {
     assert_eq!(total as usize, OPERATIONS_MAX);
     assert_eq!(
         rows(&db, &format!("tui-{}", clients - 1)),
-        (OPERATIONS_PER_CLIENT_MAX, 0)
+        (OPERATIONS_PER_CLIENT_MAX, OPERATIONS_PER_CLIENT_MAX)
     );
     assert_eq!(rows(&db, "tui-a"), (0, 0));
     assert_eq!(
         db.query_row("SELECT revision FROM state", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
 }
 
