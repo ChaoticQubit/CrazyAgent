@@ -888,7 +888,9 @@ fn a_stale_walk_kept_from_the_build_reads_is_refused_at_install() {
     assert!(kept.recheck().is_ok());
     let stale = Walk::read(&x.join("b"), &mut kept.walked.reads).unwrap();
     assert_eq!(stale.ids[at], seed.ids[at]);
-    kept.keep(stale, &secrets);
+    let found = kept.walk_secrets(&secrets).unwrap();
+    assert_eq!(found.len(), secrets.len());
+    kept.keep(stale, &found);
     assert_eq!(kept.checked.len(), 2);
     match kept.recheck() {
         Err(SandboxError::Invalid(reason)) => assert!(
