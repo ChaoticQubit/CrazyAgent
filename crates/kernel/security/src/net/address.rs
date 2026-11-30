@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The most distinct addresses one `resolve` line names.
@@ -95,26 +96,79 @@ pub fn pinned<E>(
         Some(url::Host::Domain(name)) => name,
         None => return Err(refused()),
     };
-    let resolved = resolve(name, port)?;
+    let mut resolved = resolve(name, port)?;
     if resolved.is_empty() || !resolved.iter().all(|address| address_allowed(*address)) {
         return Err(refused());
     }
-    let mut kept: Vec<IpAddr> = Vec::with_capacity(ADDRESSES_MAX);
-    for address in resolved {
-        if kept.len() == ADDRESSES_MAX {
-            break;
+    let mut kept = 0;
+    let mut at = 0;
+    while at < resolved.len() && kept < ADDRESSES_MAX {
+        let address = resolved[at];
+        if !resolved[..kept].contains(&address) {
+            resolved[kept] = address;
+            kept += 1;
         }
-        if !kept.contains(&address) {
-            kept.push(address);
+        at += 1;
+    }
+    resolved.truncate(kept);
+    assert!(!resolved.is_empty() && resolved.len() <= ADDRESSES_MAX);
+    Ok(Some(resolve_line(name, port, &resolved)))
+}
+
+/// The longest text one address takes in a `resolve` line: a bracketed IPv6 address of 39
+/// characters plus its two brackets and the comma before it.
+const ADDRESS_TEXT_MAX: usize = 42;
+
+/// Writes `host:port:a,b,...` into one `String` sized for the longest form of each part,
+/// IPv4 octets and the port as decimal digits and IPv6 addresses in brackets. Inputs: the
+/// host name, the port and the checked distinct addresses. Output: the line, which never
+/// outgrows its first capacity.
+fn resolve_line(name: &str, port: u16, kept: &[IpAddr]) -> String {
+    let capacity = name.len() + 7 + kept.len() * ADDRESS_TEXT_MAX;
+    let mut line = String::with_capacity(capacity);
+    let first = line.capacity();
+    line.push_str(name);
+    line.push(':');
+    push_decimal(&mut line, port);
+    line.push(':');
+    for (at, address) in kept.iter().enumerate() {
+        if at > 0 {
+            line.push(',');
+        }
+        match address {
+            IpAddr::V4(address) => {
+                for (place, octet) in address.octets().into_iter().enumerate() {
+                    if place > 0 {
+                        line.push('.');
+                    }
+                    push_decimal(&mut line, u16::from(octet));
+                }
+            }
+            IpAddr::V6(address) => {
+                let written = write!(line, "[{address}]");
+                assert!(written.is_ok());
+            }
         }
     }
-    assert!(!kept.is_empty() && kept.len() <= ADDRESSES_MAX);
-    let addresses: Vec<String> = kept
-        .iter()
-        .map(|address| match address {
-            IpAddr::V4(address) => address.to_string(),
-            IpAddr::V6(address) => format!("[{address}]"),
-        })
-        .collect();
-    Ok(Some(format!("{name}:{port}:{}", addresses.join(","))))
+    assert!(line.len() <= capacity && line.capacity() == first);
+    line
+}
+
+/// Appends the decimal digits of a value, with no leading zeros and one `0` for zero.
+/// Inputs: the line and the value. Output: none; the line grows by one to five digits.
+fn push_decimal(line: &mut String, value: u16) {
+    let mut digits = [0u8; 5];
+    let mut start = digits.len();
+    let mut rest = value;
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    for digit in &digits[start..] {
+        line.push(char::from(*digit));
+    }
 }
