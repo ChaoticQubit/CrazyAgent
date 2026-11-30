@@ -1,4 +1,6 @@
-use crazyagent_plugin_model_access::request::{PATH_REFUSED, PathRefused, check_path, join};
+use crazyagent_plugin_model_access::request::{
+    PATH_MAX_BYTES, PATH_REFUSED, PathRefused, check_path, join,
+};
 
 const BASE: &str = "https://api.anthropic.com/v1";
 
@@ -18,6 +20,27 @@ fn refused(path: &str, want: PathRefused) {
 #[test]
 fn an_empty_path_is_refused() {
     refused("", PathRefused::Empty);
+}
+
+/// Expects `PathRefused::TooLong` for a path one byte over `PATH_MAX_BYTES`.
+/// Input: none. Output: none; a mismatch panics.
+/// The bound is 2048 bytes and is checked before any scan.
+#[test]
+fn a_path_over_the_byte_bound_is_refused() {
+    assert_eq!(PATH_MAX_BYTES, 2048);
+    let path = format!("{}a", "a/".repeat(1024));
+    assert_eq!(path.len(), 2049);
+    refused(&path, PathRefused::TooLong);
+}
+
+/// Expects a path of exactly `PATH_MAX_BYTES` bytes to pass.
+/// Input: none. Output: none; a mismatch panics.
+/// The path is `a/` repeated, so no other rule applies.
+#[test]
+fn a_path_at_the_byte_bound_passes() {
+    let path = "a/".repeat(1024);
+    assert_eq!(path.len(), 2048);
+    assert_eq!(check_path(&path), Ok(()));
 }
 
 /// Expects `PathRefused::LeadingSlash` for a path that starts with `/`.
