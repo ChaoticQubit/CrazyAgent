@@ -18,6 +18,9 @@ const HOME_UNSET: &str = "fs_home_unset";
 /// The most folder names one answer may carry, the kernel watch's own cap.
 const FOLDERS_MAX: usize = kernel_storage::fs_home::watch::FOLDERS_MAX;
 
+/// The most folder names one page carries, the SDK's bound on one list.
+const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
+
 /// The longest folder name a plugin's answer may carry, in bytes.
 const NAME_BYTES_MAX: usize = 255;
 
@@ -54,37 +57,61 @@ impl<'w> FsCaps<'w> {
     }
 }
 
-impl fs::Provide for FsCaps<'_> {
-    /// Reads the saved home's top-level folders: through the live watch after a rescan, or
-    /// by a scan when no watch runs, readable false when the home cannot be read. Input:
-    /// the caller. Output: the folders, or `fs_home_unset` with no saved home.
-    fn watch_home(&self, _: &'static str) -> Result<HomeFolders, Refusal> {
-        let found = match (self.watch, self.saved) {
+impl FsCaps<'_> {
+    /// The saved home's folders as this call sees them: the live watch's list, rescanned
+    /// first when `fresh`, or a scan when no watch runs, readable false when the home cannot
+    /// be read. Input: whether to rescan the watch. Output: the snapshot, or `fs_home_unset`
+    /// with no saved home.
+    fn snapshot(&self, fresh: bool) -> Result<(u64, Vec<String>, bool), Refusal> {
+        match (self.watch, self.saved) {
             (Some(watch), _) => {
-                watch.refresh();
-                let (generation, folders) = watch.folders();
-                HomeFolders {
-                    generation,
-                    folders,
-                    readable: watch.watching(),
+                if fresh {
+                    watch.refresh();
                 }
+                let (generation, folders) = watch.folders();
+                Ok((generation, folders, watch.watching()))
             }
             (None, Some(home)) => {
                 let scanned = kernel_storage::fs_home::watch::scan(home);
-                HomeFolders {
-                    generation: 0,
-                    readable: scanned.is_ok(),
-                    folders: scanned.unwrap_or_default(),
-                }
+                let readable = scanned.is_ok();
+                Ok((0, scanned.unwrap_or_default(), readable))
             }
-            (None, None) => {
-                return Err(Refusal::Failed {
-                    code: HOME_UNSET.to_owned(),
-                });
-            }
-        };
-        assert!(found.folders.len() <= FOLDERS_MAX);
-        Ok(found)
+            (None, None) => Err(Refusal::Failed {
+                code: HOME_UNSET.to_owned(),
+            }),
+        }
+    }
+}
+
+impl fs::Provide for FsCaps<'_> {
+    /// Serves one page of the saved home's top-level folders in name order: the names past
+    /// `after`, at most `limit`, from one snapshot, rescanned only for the first page. Inputs:
+    /// the caller, the name the page starts after (none for the first page) and the page
+    /// size, 1 to `PAGE_MAX`. Output: the page with its generation and whether more names
+    /// follow, `fs_watch_invalid` for another size, or `fs_home_unset` with no saved home.
+    fn watch_home(
+        &self,
+        _: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<HomeFolders, Refusal> {
+        if !(1..=PAGE_MAX).contains(&usize::from(limit)) {
+            return Err(Refusal::Rejected {
+                code: "fs_watch_invalid".to_owned(),
+            });
+        }
+        let (generation, all, readable) = self.snapshot(after.is_none())?;
+        assert!(all.len() <= FOLDERS_MAX);
+        let start = after.map_or(0, |after| all.partition_point(|name| *name <= after));
+        let end = all.len().min(start + usize::from(limit));
+        let folders = all[start..end].to_vec();
+        assert!(folders.len() <= PAGE_MAX);
+        Ok(HomeFolders {
+            generation,
+            folders,
+            more: end < all.len(),
+            readable,
+        })
     }
 }
 
@@ -110,8 +137,8 @@ pub(crate) fn found_folders(
 /// Reads the home's folders through a plugin entry with a given grant table, plugin
 /// switches, refusal sink and provider. The plugin's answer is input: a gateway refusal in
 /// this call is `plugin_call_refused`, `fs_home_unset` is no folders, and an answer past
-/// `FOLDERS_MAX`, a name that is not one plain path part, or any other failure is
-/// `plugin_call_invalid`. Inputs: the entry, the
+/// `FOLDERS_MAX`, out of name order, with a name that is not one plain path part, or any
+/// other failure is `plugin_call_invalid`. Inputs: the entry, the
 /// grants, the switches, the sink, the transaction and the provider.
 pub(crate) fn found_with(
     entry: FoundEntry,
@@ -119,7 +146,7 @@ pub(crate) fn found_with(
     switches: &dyn Switches,
     refusals: &EngineRefusals,
     tx: &Transaction<'_>,
-    provider: &FsCaps<'_>,
+    provider: &dyn fs::Provide,
 ) -> Result<Vec<String>, EngineError> {
     let record = CallRecord {
         sink: refusals,
@@ -147,7 +174,8 @@ pub(crate) fn found_with(
     match result {
         Ok(found)
             if found.folders.len() <= FOLDERS_MAX
-                && found.folders.iter().all(|name| plain_name(name)) =>
+                && found.folders.iter().all(|name| plain_name(name))
+                && found.folders.windows(2).all(|pair| pair[0] < pair[1]) =>
         {
             Ok(found.folders)
         }

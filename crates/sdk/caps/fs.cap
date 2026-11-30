@@ -1,4 +1,4 @@
-type HomeFolders { generation: u64, folders: list<text>, readable: bool }
-capability fs.watch_home() -> HomeFolders
+type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: bool }
+capability fs.watch_home(after: option<text>, limit: u16) -> HomeFolders
   tier: kernel
   needs: fs.watch
