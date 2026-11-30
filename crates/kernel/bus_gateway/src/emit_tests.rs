@@ -92,15 +92,25 @@ impl Refusals for Seen {
     }
 }
 
+/// The events a sink kept: each emitted provider id, kind and body, in order.
+type Emitted = Vec<(&'static str, &'static str, Vec<u8>)>;
+
 /// The emit sink of the rows: keeps each emitted provider id, kind and body.
 #[derive(Default)]
 struct Kept {
-    emitted: RefCell<Vec<(&'static str, &'static str, Vec<u8>)>>,
+    emitted: RefCell<Emitted>,
 }
 
 impl Emits for Kept {
-    fn emitted(&self, provider: &'static str, kind: &'static str, body: &[u8]) -> Result<(), Refusal> {
-        self.emitted.borrow_mut().push((provider, kind, body.to_vec()));
+    fn emitted(
+        &self,
+        provider: &'static str,
+        kind: &'static str,
+        body: &[u8],
+    ) -> Result<(), Refusal> {
+        self.emitted
+            .borrow_mut()
+            .push((provider, kind, body.to_vec()));
         Ok(())
     }
 }
@@ -138,14 +148,15 @@ fn failed(code: &str) -> Refusal {
 fn serving(
     capability: &'static Capability,
     inside: impl FnOnce(Caller<'_>) -> Result<(), Refusal>,
-) -> (Result<(), Refusal>, Vec<(&'static str, &'static str, Vec<u8>)>, usize) {
+) -> (Result<(), Refusal>, Emitted, usize) {
     let grants = grants();
     let seen = Seen::default();
     let kept = Kept::default();
     let gateway = Gateway::new(&grants, &seen, &AllOn).with_emits(&kept);
-    let result = gateway
-        .bind("caller-p")
-        .serve(capability, (), pass, |provider, ()| inside(provider), pass);
+    let result =
+        gateway
+            .bind("caller-p")
+            .serve(capability, (), pass, |provider, ()| inside(provider), pass);
     (result, kept.emitted.take(), seen.refused.get())
 }
 
@@ -234,8 +245,9 @@ fn emit_body_at_the_cap_passes_and_one_over_is_refused() {
 
 #[test]
 fn emit_by_the_provider_reaches_the_sink_with_its_bound_id() {
-    let (result, emitted, refused) =
-        serving(&WRITE, |provider| provider.emit("NoteWritten", br#"{"text":"hi"}"#));
+    let (result, emitted, refused) = serving(&WRITE, |provider| {
+        provider.emit("NoteWritten", br#"{"text":"hi"}"#)
+    });
     assert_eq!(result, Ok(()));
     assert_eq!(
         emitted,
