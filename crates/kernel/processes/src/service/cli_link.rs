@@ -2,9 +2,11 @@ use super::*;
 
 /// Links the running `crazyagent` into a folder on the user's PATH so a shell finds it:
 /// `~/.local/bin/crazyagent` on macOS and Linux. An absent name gets the link made in
-/// place, which never replaces a file that arrived first; a link already there is swapped
-/// for the new one in one step ([`replace_link`]); any other file is refused and kept.
-/// Inputs: the executable and the bin folder. Output: the link.
+/// place, which never replaces a file that arrived first; a link already there is kept
+/// unwritten when it is this user's own and names the executable ([`kept_link`]), else
+/// swapped for the new one in one step ([`replace_link`]) without a make tried first; any
+/// other file is refused and kept. Inputs: the executable and the bin folder. Output: the
+/// link.
 #[cfg(unix)]
 pub fn link_cli(executable: &Path, bin: &Path) -> Result<PathBuf, ServiceError> {
     let fail = |path: &Path, error: std::io::Error| failure(format!("{}: {error}", path.display()));
@@ -17,28 +19,109 @@ pub fn link_cli(executable: &Path, bin: &Path) -> Result<PathBuf, ServiceError> 
     persisted(executable)?;
     std::fs::create_dir_all(bin).map_err(|error| fail(bin, error))?;
     let link = bin.join("crazyagent");
-    if let Ok(metadata) = std::fs::symlink_metadata(&link)
-        && !metadata.file_type().is_symlink()
-    {
-        return Err(not_a_link(&link));
-    }
+    let found = std::fs::symlink_metadata(&link);
+    let mut there = match &found {
+        Ok(metadata) if !metadata.file_type().is_symlink() => return Err(not_a_link(&link)),
+        Ok(_) => true,
+        Err(_) => false,
+    };
     #[cfg(test)]
     BEFORE_PUBLISH.with(|step| {
         if let Some(step) = step.borrow_mut().take() {
             step(&link);
         }
     });
+    if let Ok(metadata) = &found
+        && kept_link(&link, metadata, executable)
+    {
+        return Ok(link);
+    }
     for _ in 0..PUBLISH_ROUNDS_MAX {
-        match std::os::unix::fs::symlink(executable, &link) {
-            Ok(()) => return Ok(link),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(fail(&link, error)),
+        if !there {
+            match std::os::unix::fs::symlink(executable, &link) {
+                Ok(()) => return Ok(link),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(fail(&link, error)),
+            }
         }
         if replace_link(executable, &link)? {
             return Ok(link);
         }
+        there = false;
     }
     Err(not_a_link(&link))
+}
+
+/// Whether the link already at the name may stay as it is: read without following it, it
+/// names the executable by the same bytes, and `lstat` found it this user's own with no
+/// access list that lets another user change it ([`keeps`]). The bytes are compared
+/// first, so a link naming anything else is swapped with no access list read. Any read that
+/// fails says no, so the link is swapped as before. Inputs: the link, what `lstat` read of
+/// it, and the executable. Output: the answer.
+#[cfg(unix)]
+fn kept_link(link: &Path, metadata: &std::fs::Metadata, executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    assert!(metadata.file_type().is_symlink());
+    let named = std::fs::read_link(link).ok();
+    if !named
+        .as_deref()
+        .is_some_and(|named| named.as_os_str() == executable.as_os_str())
+    {
+        return false;
+    }
+    keeps(
+        metadata.uid(),
+        current_uid(),
+        link_shared(link, metadata),
+        named.as_deref(),
+        executable,
+    )
+}
+
+/// The rule [`kept_link`] applies to what it read: the link's owner is this user, its
+/// access list lets no other user change it, and it names the executable by exactly the
+/// same bytes, so another spelling of the same path is not kept. Inputs: the link's owner,
+/// this user, the access-list answer, what the link names and the executable. Output:
+/// whether the link stays.
+#[cfg(unix)]
+pub(super) fn keeps(
+    owner: u32,
+    me: u32,
+    shared: Option<bool>,
+    named: Option<&Path>,
+    executable: &Path,
+) -> bool {
+    owner == me
+        && shared == Some(false)
+        && named.is_some_and(|named| named.as_os_str() == executable.as_os_str())
+}
+
+/// Whether a link's own access list lets another user change it, read without following
+/// the link ([`super::acl::shared_all`]). Input: the link and what `lstat` read of it.
+/// Output: the answer, none when it cannot be read.
+#[cfg(target_os = "macos")]
+fn link_shared(link: &Path, metadata: &std::fs::Metadata) -> Option<bool> {
+    #[cfg(test)]
+    ACL_READS.with(|reads| reads.set(reads.get() + 1));
+    super::acl::shared_all(&[(link, metadata)])[0]
+}
+
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    static ACL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many link access lists [`link_cli`] has read on this test thread. Output: the count.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn acl_reads() -> usize {
+    ACL_READS.with(std::cell::Cell::get)
+}
+
+/// Whether a link's own access list lets another user change it. Linux keeps no access
+/// list on a link, so the answer is always no. Inputs: unused. Output: the answer.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn link_shared(_link: &Path, _metadata: &std::fs::Metadata) -> Option<bool> {
+    Some(false)
 }
 
 /// The most rounds [`link_cli`] tries to publish when the name keeps going away between
@@ -62,7 +145,9 @@ fn not_a_link(link: &Path) -> ServiceError {
 /// `RENAME_EXCHANGE` on Linux), then reads what came out: a link is removed, anything else
 /// is swapped back and refused, so a file another installer wrote is never lost; when the
 /// swap back fails, the error names where that file now sits. A file system that cannot
-/// swap refuses with the staged link removed. Inputs: the executable and the link's name.
+/// swap refuses with the staged link removed. A link left at the staged name is removed
+/// only when the staged make finds the name taken, and anything else there is kept and
+/// refused. Inputs: the executable and the link's name.
 /// Output: true when published, false when the name went away before the swap, or the
 /// refusal.
 #[cfg(unix)]
@@ -79,8 +164,14 @@ fn replace_link(executable: &Path, link: &Path) -> Result<bool, ServiceError> {
             let _ = std::fs::remove_file(&staged);
         }
     };
-    drop_staged();
-    std::os::unix::fs::symlink(executable, &staged).map_err(|error| fail(&staged, error))?;
+    let made = match std::os::unix::fs::symlink(executable, &staged) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            drop_staged();
+            std::os::unix::fs::symlink(executable, &staged)
+        }
+        made => made,
+    };
+    made.map_err(|error| fail(&staged, error))?;
     match renameat_with(CWD, &staged, CWD, link, RenameFlags::EXCHANGE) {
         Ok(()) => {}
         Err(Errno::NOENT) => {
