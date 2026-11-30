@@ -318,8 +318,8 @@ fn capgen_writes_the_typed_emit_for_a_served_capability() {
     }
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     for part in [
-        "fnnote_emit_note_written(&self,body:&sdk::fixture_served::note::NoteWritten)->Result<(),Refusal>{self.caller.emit(\"NoteWritten\",&sdk::event_body(body))}",
-        "fnnote_emit_note_cleared(&self,body:&sdk::fixture_served::note::NoteCleared)->Result<(),Refusal>{self.caller.emit(\"NoteCleared\",&sdk::event_body(body))}",
+        "fnnote_emit_note_written(&self,body:&sdk::fixture_served::note::NoteWritten,)->Result<(),Refusal>{self.caller.emit(\"NoteWritten\",&sdk::event_body(body))}",
+        "fnnote_emit_note_cleared(&self,body:&sdk::fixture_served::note::NoteCleared,)->Result<(),Refusal>{self.caller.emit(\"NoteCleared\",&sdk::event_body(body))}",
     ] {
         assert!(flat.contains(part), "{part}\n{flat}");
     }
