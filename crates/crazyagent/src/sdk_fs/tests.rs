@@ -197,3 +197,33 @@ fn a_drive_relative_folder_name_is_invalid_on_windows() {
         Err(EngineError("plugin_call_invalid".to_owned()))
     );
 }
+
+/// The names `p0000`, `p0001`, ... up to the count, in name order. Input: the count.
+/// Output: the names.
+fn numbered(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("p{n:04}")).collect()
+}
+
+/// More folders than one SDK list holds, 65, read through the plugin with a live watch
+/// list every one of them in name order.
+#[test]
+fn sixty_five_folders_through_the_plugin_list_all_of_them() {
+    let names = numbered(65);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_temp, home) = home_with(&refs);
+    let watch = HomeWatch::start(&home).unwrap();
+    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
+    assert_eq!(found, names);
+}
+
+/// A home of 512 folders, the watch's cap, read through the plugin with a live watch,
+/// lists all 512 in name order.
+#[test]
+fn a_full_home_of_512_folders_through_the_plugin_lists_all_of_them() {
+    let names = numbered(512);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_temp, home) = home_with(&refs);
+    let watch = HomeWatch::start(&home).unwrap();
+    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
+    assert_eq!(found, names);
+}
