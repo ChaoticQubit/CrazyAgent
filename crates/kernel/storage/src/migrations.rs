@@ -505,11 +505,13 @@ fn private_create(path: &Path) -> Result<std::fs::File, StorageError> {
 pub(crate) fn prune(folder: &Path, made: &Path, now: SystemTime) -> Result<(), StorageError> {
     let found = backups_listed(folder, Some(made))?;
     let pinned = pinned(folder, &found, now);
-    let made_pinned = pinned.is_some_and(|index| folder.join(&found[index].1) == made);
+    let made_name = made.file_name().filter(|_| made.parent() == Some(folder));
+    let is_made = |name: &str| made_name == Some(std::ffi::OsStr::new(name));
+    let made_pinned = pinned.is_some_and(|index| is_made(&found[index].1));
     let rotating: Vec<&str> = found
         .iter()
         .enumerate()
-        .filter(|(index, (_, name))| Some(*index) != pinned && folder.join(name) != made)
+        .filter(|(index, (_, name))| Some(*index) != pinned && !is_made(name))
         .map(|(_, (_, name))| name.as_str())
         .collect();
     let kept = if made_pinned {
