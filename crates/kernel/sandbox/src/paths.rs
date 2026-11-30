@@ -738,12 +738,10 @@ impl Walked {
         granted_walk(root, &walked.0, self, &self.secrets)
     }
 
-    /// The walks of those of `secrets` this list holds, in its order. Input: the secret
-    /// paths. Output: their walks.
-    fn secrets_of<'w>(&'w self, secrets: &'w [PathBuf]) -> impl Iterator<Item = &'w Walk> {
-        self.secrets
-            .iter()
-            .filter(|walk| secrets.contains(&walk.path))
+    /// The secret walks at `found`, positions [`Kept::walk_secrets`] gave. Input: the
+    /// positions. Output: their walks, in order.
+    fn secrets_at<'w>(&'w self, found: &'w [usize]) -> impl Iterator<Item = &'w Walk> {
+        found.iter().map(|&at| &self.secrets[at])
     }
 }
 
@@ -806,20 +804,21 @@ fn clear_of_walked<'w>(
     Ok(())
 }
 
-/// Whether `paths` holds `path`: by its bytes first, then by [`Path`] equality only when no
-/// entry has the same bytes, so a spelling that differs only by a doubled slash, a `.` part
-/// or a trailing slash still matches. Inputs: the paths and the path. Output: the answer.
-fn holds_path<'p>(paths: impl Iterator<Item = &'p Path> + Clone, path: &Path) -> bool {
+/// Where `paths` holds `path`: an entry with the same bytes decides it, and only when none
+/// has them does [`Path`] equality, so a spelling that differs only by a doubled slash, a `.`
+/// part or a trailing slash still matches. Inputs: the paths and the path. Output: the
+/// first index that holds it, or `None`.
+fn held_at<'p>(paths: impl Iterator<Item = &'p Path> + Clone, path: &Path) -> Option<usize> {
     let bytes = path.as_os_str();
-    if paths.clone().any(|held| held.as_os_str() == bytes) {
-        return true;
+    if let Some(at) = paths.clone().position(|held| held.as_os_str() == bytes) {
+        return Some(at);
     }
     #[cfg(test)]
     PATH_FALLBACKS.with(|fallbacks| fallbacks.set(fallbacks.get() + 1));
-    paths.into_iter().any(|held| held == path)
+    paths.into_iter().position(|held| held == path)
 }
 
-/// The paths of `walks`, in order, for [`holds_path`]. Input: the walks. Output: their
+/// The paths of `walks`, in order, for [`held_at`]. Input: the walks. Output: their
 /// paths.
 fn walked_paths(walks: &[Walk]) -> impl Iterator<Item = &Path> + Clone {
     walks.iter().map(|walk| walk.path.as_path())
@@ -827,24 +826,24 @@ fn walked_paths(walks: &[Walk]) -> impl Iterator<Item = &Path> + Clone {
 
 #[cfg(test)]
 thread_local! {
-    /// How many times [`holds_path`] compared by [`Path`] equality on this thread, read by
+    /// How many times [`held_at`] compared by [`Path`] equality on this thread, read by
     /// the rows that pin which compares a build makes.
     static PATH_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The number of [`Path`] equality passes [`holds_path`] made on this thread so far.
+/// The number of [`Path`] equality passes [`held_at`] made on this thread so far.
 /// Takes nothing. Returns the count.
 #[cfg(all(test, unix))]
 pub(crate) fn path_fallbacks() -> usize {
     PATH_FALLBACKS.with(std::cell::Cell::get)
 }
 
-/// One path a sandbox build granted, with its walk from that check and every secret path
-/// it was checked against.
+/// One path a sandbox build granted, with its walk from that check and the position in the
+/// build's secret walks of every secret it was checked against.
 #[derive(Debug, Clone)]
 struct Checked {
     walk: Walk,
-    against: Vec<PathBuf>,
+    against: Vec<usize>,
 }
 
 /// What one sandbox build keeps from its start until its install: the walks of the owner
@@ -888,10 +887,10 @@ impl Kept {
             "a grant is checked against every harness home"
         );
         deep_plain(root)?;
-        self.walk_secrets(secrets)?;
+        let found = self.walk_secrets(secrets)?;
         let walk = self.walk_of(root)?;
-        granted_walk(root, &walk, &self.walked, self.walked.secrets_of(secrets))?;
-        self.keep(walk, secrets);
+        granted_walk(root, &walk, &self.walked, self.walked.secrets_at(&found))?;
+        self.keep(walk, &found);
         Ok(())
     }
 
@@ -900,10 +899,10 @@ impl Kept {
     /// walked yet, then keeps the path. Inputs: the path and the secret paths. Output: unit,
     /// or `Invalid` with [`SECRET_ROOT_REFUSED`], keeping nothing.
     pub(crate) fn clear(&mut self, path: &Path, secrets: &[PathBuf]) -> Result<(), SandboxError> {
-        self.walk_secrets(secrets)?;
+        let found = self.walk_secrets(secrets)?;
         let walk = self.walk_of(path)?;
-        clear_of_walked(&walk, self.walked.secrets_of(secrets))?;
-        self.keep(walk, secrets);
+        clear_of_walked(&walk, self.walked.secrets_at(&found))?;
+        self.keep(walk, &found);
         Ok(())
     }
 
@@ -914,11 +913,11 @@ impl Kept {
     /// kept path now holds or sits in a secret.
     pub(crate) fn recheck(&self) -> Result<(), SandboxError> {
         let mut reads = Reads::default();
-        let mut fresh: Vec<Walk> = Vec::new();
+        let mut fresh: Vec<Option<Walk>> = vec![None; self.walked.secrets.len()];
         for checked in &self.checked {
-            for secret in &checked.against {
-                if !fresh.iter().any(|walk| walk.path == *secret) {
-                    fresh.push(Walk::read(secret, &mut reads)?);
+            for &at in &checked.against {
+                if fresh[at].is_none() {
+                    fresh[at] = Some(Walk::read(&self.walked.secrets[at].path, &mut reads)?);
                 }
             }
         }
@@ -927,8 +926,10 @@ impl Kept {
             if now.ids != checked.walk.ids || now.reached != checked.walk.reached {
                 return Err(invalid(GRANT_CHANGED));
             }
-            let against = fresh.iter().filter(|walk| {
-                holds_path(checked.against.iter().map(PathBuf::as_path), &walk.path)
+            let against = checked.against.iter().map(|&at| {
+                fresh[at]
+                    .as_ref()
+                    .expect("the install walked every secret a kept path names")
             });
             clear_of_walked(&now, against)?;
         }
@@ -936,21 +937,26 @@ impl Kept {
     }
 
     /// Walks each of `secrets` this list does not hold yet, through the build's reads, and
-    /// adds them. Input: the secret paths. Output: unit, or `Invalid` with
+    /// adds them, finding each by [`held_at`]. Input: the secret paths. Output: the walks'
+    /// positions in this list, once each in list order, or `Invalid` with
     /// [`SECRET_ROOT_REFUSED`].
-    fn walk_secrets(&mut self, secrets: &[PathBuf]) -> Result<(), SandboxError> {
+    fn walk_secrets(&mut self, secrets: &[PathBuf]) -> Result<Vec<usize>, SandboxError> {
+        let mut found = Vec::with_capacity(secrets.len());
         for secret in secrets {
-            if !holds_path(walked_paths(&self.walked.secrets), secret) {
-                let walk = Walk::read(secret, &mut self.walked.reads)?;
-                self.walked.secrets.push(walk);
-            }
+            let at = match held_at(walked_paths(&self.walked.secrets), secret) {
+                Some(at) => at,
+                None => {
+                    let walk = Walk::read(secret, &mut self.walked.reads)?;
+                    self.walked.secrets.push(walk);
+                    self.walked.secrets.len() - 1
+                }
+            };
+            assert!(at < self.walked.secrets.len());
+            found.push(at);
         }
-        assert!(
-            secrets
-                .iter()
-                .all(|secret| holds_path(walked_paths(&self.walked.secrets), secret))
-        );
-        Ok(())
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
     }
 
     /// The walk of a path this build checked already, else a new walk of it through the
@@ -968,24 +974,24 @@ impl Kept {
     }
 
     /// Keeps a path that passed a check, with the secrets it was checked against, adding
-    /// them to its entry when the build checked it before. Inputs: its walk and the secret
-    /// paths.
-    fn keep(&mut self, walk: Walk, secrets: &[PathBuf]) {
+    /// them to its entry when the build checked it before. Inputs: its walk and the
+    /// positions of its secrets' walks.
+    fn keep(&mut self, walk: Walk, found: &[usize]) {
         match self
             .checked
             .iter_mut()
             .find(|checked| checked.walk.path == walk.path)
         {
             Some(checked) => {
-                for secret in secrets {
-                    if !holds_path(checked.against.iter().map(PathBuf::as_path), secret) {
-                        checked.against.push(secret.clone());
+                for &at in found {
+                    if !checked.against.contains(&at) {
+                        checked.against.push(at);
                     }
                 }
             }
             None => self.checked.push(Checked {
                 walk,
-                against: secrets.to_vec(),
+                against: found.to_vec(),
             }),
         }
     }
