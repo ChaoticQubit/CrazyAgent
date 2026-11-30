@@ -360,10 +360,12 @@ fn system_bin() -> PathBuf {
     npm.parent().unwrap().to_path_buf()
 }
 
-/// Copies one file of the real Node into a prefix, as setup lays out the engine's own Node.
-/// Inputs: the source file and the copy's path. Output: none.
+/// Copies one file of the real Node into a prefix with mode 0o755, as an extracted Node
+/// tarball lays it out, since `fs::copy` keeps the source's mode and a runner's Node may be
+/// one others can write. Inputs: the source file and the copy's path. Output: none.
 fn copy_executable(source: &Path, copy: &Path) {
     fs::copy(source, copy).unwrap();
+    fs::set_permissions(copy, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A copy of a Node file is one no other user can change whatever the source's mode, as
