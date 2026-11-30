@@ -339,6 +339,14 @@ fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
         .collect()
 }
 
+/// The key one place is looked up by in a walk's index: the bytes of the path as written.
+/// Input: the place. Output: the key.
+#[cfg(all(test, unix))]
+fn place_key(place: &Path) -> std::borrow::Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    std::borrow::Cow::Borrowed(place.as_os_str().as_bytes())
+}
+
 /// What [`read_place`] reads of an entry: the read `known` holds for that exact path, else a
 /// new read. Inputs: the entry and the reads already made. Output: the read.
 #[cfg(unix)]
