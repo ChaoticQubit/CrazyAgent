@@ -130,9 +130,18 @@ fn a_query_or_fragment_is_refused() {
 fn join_puts_exactly_one_slash_between_base_and_path() {
     let want = "https://api.anthropic.com/v1/messages";
     assert_eq!(join(BASE, "messages").as_deref(), Ok(want));
-    assert_eq!(join("https://api.anthropic.com/v1/", "messages").as_deref(), Ok(want));
-    assert_eq!(join("https://api.anthropic.com", "v1/messages").as_deref(), Ok(want));
-    assert_eq!(join("https://api.anthropic.com/", "v1/messages").as_deref(), Ok(want));
+    assert_eq!(
+        join("https://api.anthropic.com/v1/", "messages").as_deref(),
+        Ok(want)
+    );
+    assert_eq!(
+        join("https://api.anthropic.com", "v1/messages").as_deref(),
+        Ok(want)
+    );
+    assert_eq!(
+        join("https://api.anthropic.com/", "v1/messages").as_deref(),
+        Ok(want)
+    );
 }
 
 /// Expects a `:` after the first segment to pass, as Gemini's `:generateContent` needs.
