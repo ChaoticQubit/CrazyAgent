@@ -986,3 +986,110 @@ fn a_secret_respelled_in_a_second_grant_is_still_judged_at_install() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A path cleared again against secrets the build walked already, but that its kept entry
+/// was not checked against yet, adds them with no [`Path`] compare: the build's secret walks
+/// decided each one by its bytes.
+#[cfg(unix)]
+#[test]
+fn a_path_cleared_again_with_walked_secrets_makes_no_path_compare_in_its_kept_entry() {
+    let (_folder, home, secrets, x) = two_roots_under_one_folder();
+    let mut kept = Kept::of(&home, &harness_homes(&home, &[".claude"]), &secrets).unwrap();
+    kept.clear(&x.join("a"), &secrets[..1]).unwrap();
+    let before = path_fallbacks();
+    kept.clear(&x.join("a"), &secrets).unwrap();
+    let passes = path_fallbacks() - before;
+    eprintln!("PATH-PASSES clear_again {passes}");
+    assert_eq!(passes, 0);
+    assert_eq!(kept.checked.len(), 1);
+    assert_eq!(kept.checked[0].against.len(), secrets.len());
+}
+
+/// A secret one clear names with a doubled slash and another names plainly is judged at
+/// install for both: made a link to the second clear's path after the build, the install
+/// refuses.
+#[cfg(unix)]
+#[test]
+fn a_secret_respelled_in_a_second_clear_is_still_judged_at_install() {
+    let (folder, home, secrets, x) = two_roots_under_one_folder();
+    let secret = canonical(folder.path()).unwrap().join("s");
+    std::fs::create_dir_all(&secret).unwrap();
+    let mut first = secrets.clone();
+    first.push(secret.clone());
+    let mut second = secrets.clone();
+    second.push(doubled(&secret));
+    let mut kept = Kept::of(&home, &harness_homes(&home, &[".claude"]), &first).unwrap();
+    kept.clear(&x.join("a"), &first).unwrap();
+    kept.clear(&x.join("b"), &second).unwrap();
+    assert!(kept.recheck().is_ok());
+    std::fs::remove_dir(&secret).unwrap();
+    std::os::unix::fs::symlink(x.join("b"), &secret).unwrap();
+    match kept.recheck() {
+        Err(SandboxError::Invalid(reason)) => assert_eq!(reason, SECRET_ROOT_REFUSED),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A build whose first list names one secret twice, plainly and with a doubled slash,
+/// refuses a path inside it when a clear names either spelling.
+#[cfg(unix)]
+#[test]
+fn a_secret_named_twice_in_the_first_list_refuses_a_path_inside_it_by_either_spelling() {
+    let (folder, home, secrets, _x) = two_roots_under_one_folder();
+    let secret = canonical(folder.path()).unwrap().join("s");
+    std::fs::create_dir_all(secret.join("in")).unwrap();
+    let mut first = secrets.clone();
+    first.push(secret.clone());
+    first.push(doubled(&secret));
+    for named in [secret.clone(), doubled(&secret)] {
+        let mut kept = Kept::of(&home, &harness_homes(&home, &[".claude"]), &first).unwrap();
+        let walked = kept.walked.secrets.len();
+        match kept.clear(&secret.join("in"), std::slice::from_ref(&named)) {
+            Err(SandboxError::Invalid(reason)) => assert_eq!(reason, SECRET_ROOT_REFUSED),
+            other => panic!("{named:?}: {other:?}"),
+        }
+        assert_eq!(kept.walked.secrets.len(), walked, "{named:?} walked again");
+    }
+}
+
+/// A secret that is a link, named with and without a trailing slash, is judged the same at
+/// build and at install: a path inside the link's folder is refused by either spelling, and
+/// a path the link is pointed at after the build is refused at install for either.
+#[cfg(unix)]
+#[test]
+fn a_linked_secret_spelled_with_a_trailing_slash_is_judged_the_same_at_build_and_install() {
+    let (folder, home, secrets, x) = two_roots_under_one_folder();
+    let base = canonical(folder.path()).unwrap();
+    let target = base.join("t");
+    std::fs::create_dir_all(target.join("in")).unwrap();
+    let link = base.join("l");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut slashed = link.as_os_str().to_owned();
+    slashed.push("/");
+    let slashed = PathBuf::from(slashed);
+    assert_ne!(slashed.as_os_str(), link.as_os_str());
+    assert_eq!(slashed, link);
+    for named in [link.clone(), slashed.clone()] {
+        let mut list = secrets.clone();
+        list.push(named.clone());
+        let mut kept = Kept::of(&home, &harness_homes(&home, &[".claude"]), &secrets).unwrap();
+        match kept.clear(&target.join("in"), &list) {
+            Err(SandboxError::Invalid(reason)) => assert_eq!(reason, SECRET_ROOT_REFUSED),
+            other => panic!("build {named:?}: {other:?}"),
+        }
+    }
+    let mut plain = secrets.clone();
+    plain.push(link.clone());
+    let mut trailing = secrets.clone();
+    trailing.push(slashed.clone());
+    let mut kept = Kept::of(&home, &harness_homes(&home, &[".claude"]), &plain).unwrap();
+    kept.clear(&x.join("a"), &plain).unwrap();
+    kept.clear(&x.join("b"), &trailing).unwrap();
+    assert!(kept.recheck().is_ok());
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(x.join("b"), &link).unwrap();
+    match kept.recheck() {
+        Err(SandboxError::Invalid(reason)) => assert_eq!(reason, SECRET_ROOT_REFUSED),
+        other => panic!("install: {other:?}"),
+    }
+}
