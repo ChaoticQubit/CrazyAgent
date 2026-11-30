@@ -7,6 +7,7 @@ use crate::sdk_projects::PROJECTS_PLUGIN;
 use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_projects as projects;
+use kernel_storage::fs_home::watch::plain_name;
 use rusqlite::Transaction;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
@@ -20,21 +21,6 @@ const FOLDERS_MAX: usize = kernel_storage::fs_home::watch::FOLDERS_MAX;
 
 /// The most folder names one page carries, the SDK's bound on one list.
 const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
-
-/// The longest folder name a plugin's answer may carry, in bytes.
-const NAME_BYTES_MAX: usize = 255;
-
-/// Whether a folder name from a plugin is one plain path part the engine may join to the
-/// home: non-empty, at most `NAME_BYTES_MAX` bytes, no `/`, `\` or NUL, not `.` or `..`,
-/// no leading dot, and on Windows no `:`, which would start a drive prefix that replaces
-/// the home in a join. Input: the name. Output: the answer.
-fn plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= NAME_BYTES_MAX
-        && !name.contains(['/', '\\', '\0'])
-        && !name.starts_with('.')
-        && (cfg!(not(windows)) || !name.contains(':'))
-}
 
 /// A bundled plugin's found-folders entry: what the plugin crate exports for the engine to
 /// call with the host bound to it. Input: the host. Output: the home's folders, or the
