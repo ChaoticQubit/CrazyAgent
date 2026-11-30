@@ -57,7 +57,7 @@ struct Store {
 
 /// Opens a fresh [`Store`]. Output: the store.
 fn store() -> Store {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = root.path().join("db");
     let config =
