@@ -44,6 +44,7 @@ fn the_save_quit_capability_has_its_declared_facts() {
             name: "settings.save_quit",
             tier: crate::Tier::Kernel,
             needs: "settings.write",
+            emits: &["AgentQuitSaved"],
         }
     );
 }

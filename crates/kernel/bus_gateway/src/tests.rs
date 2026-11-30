@@ -52,11 +52,13 @@ fn a_t1_plugin_may_not_call_a_t2_capability() {
         name: "test.t2_only",
         tier: Tier::T2,
         needs: "test.use",
+        emits: &[],
     };
     const T1_SAME: Capability = Capability {
         name: "test.t1_same",
         tier: Tier::T1,
         needs: "test.use",
+        emits: &[],
     };
     let (grants, refusals) = (grants(), RecordingRefusals::default());
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
@@ -133,6 +135,7 @@ const BOUNDED: Capability = Capability {
     name: "test.bounded",
     tier: Tier::T1,
     needs: "test.use",
+    emits: &[],
 };
 
 /// The bound the rows' checks hold a text to.
@@ -357,6 +360,7 @@ fn an_off_plugin_is_refused_with_plugin_off_before_its_grant_check() {
         name: "test.use",
         tier: Tier::T1,
         needs: "test.use",
+        emits: &[],
     };
     let (grants, refusals) = (grants(), RecordingRefusals::default());
     let switches = OffFor(&["low", "reader", "stranger"]);

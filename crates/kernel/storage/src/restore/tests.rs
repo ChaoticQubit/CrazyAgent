@@ -418,6 +418,33 @@ fn a_pinned_copy_that_matches_its_digest_restores_as_checked() {
     assert_eq!(read(&path), (vec!["one".to_owned()], 11));
 }
 
+/// A backup folder whose `checked` marker never reached disk, as a crash before the
+/// marker leaves it, is not pinned: the restore is unavailable, asks nothing and leaves
+/// engine.db byte-equal with no `replaced-*` copy.
+#[test]
+fn a_backup_with_no_checked_marker_is_not_pinned_and_the_restore_is_unavailable() {
+    let (root, path) = upgraded(true);
+    std::fs::remove_file(pinned_folder(root.path()).join(CHECKED)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let asked = Cell::new(0);
+    let hooks = Hooks {
+        texts: &no_texts,
+        busy: &|_| {
+            asked.set(asked.get() + 1);
+            Ok(false)
+        },
+        after_restore: &|_, _, _| {},
+    };
+
+    let refused = restore_pinned(&path, &hooks).unwrap_err().0;
+
+    assert_eq!(refused, RESTORE_UNAVAILABLE);
+    assert_eq!(asked.get(), 0);
+    assert_eq!(restorable_until(root.path(), SystemTime::now()), None);
+    assert!(replaced(root.path()).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 /// A pinned copy whose bytes changed after its backup, here a row with the same
 /// version, schema and counts, is refused before any write: engine.db byte-equal and no
 /// `replaced-*` copy.
@@ -519,4 +546,51 @@ fn a_bare_database_name_is_the_database_in_the_working_folder() {
         real_database(Path::new(DATABASE)).unwrap(),
         std::fs::canonicalize(".").unwrap().join(DATABASE)
     );
+}
+
+/// Backup-shaped entries beside the pinned backup [`upgraded`] took: older folders of this
+/// user and a link stamped later than any backup. Input: the engine root. Output: every
+/// backup-shaped entry of the backups folder, the pinned one included.
+fn backups_beside_the_pin(root: &Path) -> Vec<PathBuf> {
+    let folder = root.join(BACKUPS);
+    for day in 1..=4 {
+        std::fs::create_dir(folder.join(format!("9-to-10-2000010{day}T000000000Z"))).unwrap();
+    }
+    std::os::unix::fs::symlink(root, folder.join("11-to-12-99990101T000000000Z")).unwrap();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|entry| backup_time(entry.file_name().unwrap().to_str().unwrap()).is_some())
+        .collect();
+    entries.sort();
+    assert_eq!(entries.len(), 6);
+    entries
+}
+
+#[test]
+fn restorable_until_and_a_restore_owner_check_every_backup_the_pin_is_chosen_from() {
+    let (root, path) = upgraded(true);
+    let entries = backups_beside_the_pin(root.path());
+    crate::migrations::take_owner_checks();
+
+    assert!(restorable_until(root.path(), SystemTime::now()).is_some());
+    let mut until = crate::migrations::take_owner_checks();
+    let refused = restore_pinned(
+        &path,
+        &Hooks {
+            texts: &no_texts,
+            busy: &|_| Ok(true),
+            after_restore: &no_sweep,
+        },
+    )
+    .unwrap_err()
+    .0;
+    let mut restore = crate::migrations::take_owner_checks();
+
+    assert_eq!(refused, RESTORE_AGENTS_RUNNING);
+    until.sort();
+    restore.sort();
+    assert_eq!(until, entries);
+    assert_eq!(restore, entries);
+    assert!(entries.contains(&pinned_folder(root.path())));
 }

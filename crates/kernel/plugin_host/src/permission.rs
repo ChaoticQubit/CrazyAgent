@@ -21,6 +21,21 @@ impl Tier {
     }
 }
 
+/// Every event kind the engine writes under its plugins aggregate and decodes on replay: the
+/// plugin store's six, the namespace's record put and delete, and the refused call. A
+/// plugin may never emit one of these.
+pub const ENGINE_PLUGIN_KINDS: [&str; 9] = [
+    "AppPluginSwitched",
+    "AppPluginCodeSwitched",
+    "AppPluginTrusted",
+    "AppPluginBound",
+    "AppPluginUnbound",
+    "AppPluginForgotten",
+    "RecordPut",
+    "RecordDeleted",
+    "CallRefused",
+];
+
 /// One capability's facts from its `.cap` file: its dotted name, the lowest tier that may
 /// call it, the permission a caller needs and the event kinds a call emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,11 +47,13 @@ pub struct Permission {
 }
 
 /// One bundled code plugin's grant from its `plugin.toml`: its id, its tier, the
-/// permissions it holds and whether it is essential, so its switch stays locked on.
+/// permissions it holds, whether it is essential, so its switch stays locked on, and the
+/// capability stems it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundledGrant {
     pub plugin: &'static str,
     pub tier: Tier,
     pub permissions: &'static [&'static str],
     pub essential: bool,
+    pub capabilities: &'static [&'static str],
 }
