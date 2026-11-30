@@ -54,3 +54,20 @@ fn a_volume_keeps_lists_only_for_the_entry_s_own_file_system_type() {
         Some((5, 9))
     ));
 }
+
+/// An entry reply that does not return the file system id is refused, as one missing its
+/// device is: the volume answer for the entry is judged against that id, so a reply without
+/// it is never read as an entry.
+#[test]
+fn an_entry_reply_without_its_file_system_id_is_refused() {
+    let fixed = 4 + 20 + 4 + 8 + 16 + 8 + 8;
+    let returned = libc::ATTR_CMN_RETURNED_ATTRS
+        | libc::ATTR_CMN_DEVID
+        | libc::ATTR_CMN_CHGTIME
+        | libc::ATTR_CMN_FILEID;
+    let mut bytes = vec![0u8; fixed];
+    bytes[0..4].copy_from_slice(&u32::try_from(fixed).unwrap().to_ne_bytes());
+    bytes[4..8].copy_from_slice(&returned.to_ne_bytes());
+    bytes[24..28].copy_from_slice(&5i32.to_ne_bytes());
+    assert!(super::entry_reply(&bytes).is_err());
+}
