@@ -95,15 +95,6 @@ impl sdk::generated::fs::Provide for UnusedFs {
     fn watch_home(&self, caller: &'static str) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         panic!("the fs provider was reached by {caller}");
     }
-
-    fn watch_changed(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u32,
-    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
-        panic!("the fs provider was reached by {caller}");
-    }
 }
 
 /// The projects read provider of rows that never reach it.

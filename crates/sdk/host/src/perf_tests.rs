@@ -66,10 +66,6 @@ impl fs::Provide for Noop {
     fn watch_home(&self, _: &'static str) -> Result<fs::HomeFolders, Refusal> {
         unreachable!("no perf row calls an fs capability")
     }
-
-    fn watch_changed(&self, _: &'static str, _: u64, _: u32) -> Result<fs::HomeFolders, Refusal> {
-        unreachable!("no perf row calls an fs capability")
-    }
 }
 
 impl project_rows::Provide for Noop {
