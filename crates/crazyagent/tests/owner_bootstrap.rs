@@ -224,8 +224,8 @@ async fn cli_ready_requires_authenticated_owner_bootstrap() {
         .query_row("SELECT COUNT(*) FROM operations", [], |r| r.get(0))
         .unwrap();
     assert_eq!(
-        receipts, 1,
-        "only this test's Snapshot creates a legacy receipt"
+        receipts, 0,
+        "a Snapshot read and owner reads leave no legacy receipt"
     );
 }
 
