@@ -79,8 +79,9 @@ pub(crate) fn fresh_xattrs(dir: &File) -> Result<Xattrs, StorageError> {
 
 /// Keeps engine.db as `name` in the 0700 folder `dir` by a clone of the held file `src`.
 /// The clone must end equal to a fresh private file there: regular, one link, ours, no
-/// flags, mode 0600 and no extended attribute beyond `baseline`, each with its value.
-/// Otherwise it is unlinked for the fallback. Output: how the copy was made, or the refusal.
+/// flags, mode 0600 and no extended attribute beyond `baseline`, each with its value; it is
+/// then synced by `sync`. Otherwise it is unlinked for the fallback. Output: how the copy
+/// was made, or the refusal.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn clone_kept(
     src: &File,
@@ -88,6 +89,7 @@ pub(crate) fn clone_kept(
     name: &str,
     baseline: &Xattrs,
     seam: &Seam<'_>,
+    sync: fn(&File) -> std::io::Result<()>,
 ) -> Result<Kept, StorageError> {
     use rustix::fs::{Mode, OFlags};
     if (seam.clone)(src, dir, name).is_err() {
@@ -107,8 +109,15 @@ pub(crate) fn clone_kept(
         unlink_same(dir, name, &clone)?;
         return Ok(Kept::Fallback);
     }
-    rustix::fs::fsync(&clone).map_err(super::restore_failed)?;
+    sync(&clone).map_err(super::restore_failed)?;
     Ok(Kept::Cloned)
+}
+
+/// Flushes a file's data to the drive as fsync does, without asking the drive to empty its
+/// own cache. Input: the file. Output: Ok once flushed.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn plain_sync(file: &File) -> std::io::Result<()> {
+    rustix::fs::fsync(file).map_err(Into::into)
 }
 
 /// Whether an opened clone equals a fresh private file once its extended attributes beyond

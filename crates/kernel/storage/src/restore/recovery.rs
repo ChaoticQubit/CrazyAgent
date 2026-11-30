@@ -299,7 +299,7 @@ pub(super) fn put_back_with(
         .and_then(|broken| broken.copy().map(str::to_owned))
         .ok_or_else(|| error(PUTBACK_COPY_MISSING))?;
     let (source, found, rows) = usable(root, &name)?;
-    let saved = keep_live(&live, root, SystemTime::now())?;
+    let saved = keep_live(&live, root, SystemTime::now(), &super::clone::real())?;
     restore(&mut db, &source, found, &rows).map_err(|cause| check_failed(cause.0))?;
     check(&db, &source.join(DATABASE)).map_err(|cause| check_failed(cause.0))?;
     clear(root)?;
@@ -323,47 +323,81 @@ pub(super) fn same_file(live: &std::fs::File, path: &Path) -> Result<(), Storage
 }
 
 /// Keeps engine.db's bytes as they are in a new 0700 `replaced-<UTC time>` folder before a
-/// put-back writes, so it can be undone by hand. The bytes are read by position through
-/// the file this process holds open for good, so no descriptor of engine.db is closed and
-/// no shared file offset moves. The copy is not checked, since the data may fail any check,
-/// so it gets no `checked` marker. Inputs: that file, the root and the time. Output: the
-/// folder.
-fn keep_live(live: &std::fs::File, root: &Path, now: SystemTime) -> Result<PathBuf, StorageError> {
+/// put-back writes, so it can be undone by hand, by [`live_copy`], then syncs the folder in
+/// full. No descriptor of engine.db is closed and no shared file offset moves. The copy is
+/// not checked, since the data may fail any check, so it gets no `checked` marker. Inputs:
+/// the held file, the root, the time and the clone seam. Output: the folder.
+pub(super) fn keep_live(
+    live: &std::fs::File,
+    root: &Path,
+    now: SystemTime,
+    seam: &super::clone::Seam<'_>,
+) -> Result<PathBuf, StorageError> {
     let taken = stamp(now).map_err(|cause| restore_failed(cause.0))?;
     let target = root.join(BACKUPS).join(format!("{REPLACED}-{taken}"));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&target)
         .map_err(restore_failed)?;
-    let copy = target.join(DATABASE);
-    let made = std::fs::OpenOptions::new()
+    let made = live_copy(live, &target, seam).and_then(|()| {
+        std::fs::File::open(&target)
+            .and_then(|folder| folder.sync_all())
+            .map_err(restore_failed)
+    });
+    if let Err(cause) = made {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(cause);
+    }
+    Ok(target)
+}
+
+/// Writes engine.db's bytes as engine.db in the folder `target`, synced in full: on Apple
+/// by [`super::clone::clone_kept`] from the held file against what a fresh private file
+/// there carries; otherwise, or when the clone falls back, by [`read_copy`]. Inputs: the
+/// held file, the folder and the seam. Output: Ok once the copy is on disk, or the refusal.
+fn live_copy(
+    live: &std::fs::File,
+    target: &Path,
+    seam: &super::clone::Seam<'_>,
+) -> Result<(), StorageError> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use super::clone::{Kept, clone_kept, fresh_xattrs};
+        let dir = std::fs::File::open(target).map_err(restore_failed)?;
+        let baseline = fresh_xattrs(&dir)?;
+        let sync: fn(&std::fs::File) -> std::io::Result<()> = std::fs::File::sync_all;
+        if clone_kept(live, &dir, DATABASE, &baseline, seam, sync)? == Kept::Cloned {
+            return Ok(());
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = seam;
+    read_copy(live, &target.join(DATABASE)).map_err(restore_failed)
+}
+
+/// Copies the held file's bytes into a new 0600 file at `copy`, read by position, and
+/// syncs it in full. Inputs: the held file and the new path. Output: Ok once synced.
+fn read_copy(live: &std::fs::File, copy: &Path) -> std::io::Result<()> {
+    let mut kept = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&copy)
-        .and_then(|mut kept| {
-            let mut buffer = vec![0_u8; 64 * 1024];
-            let mut offset = 0_u64;
-            loop {
-                let read = match live.read_at(&mut buffer, offset) {
-                    Ok(read) => read,
-                    Err(cause) if cause.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(cause) => return Err(cause),
-                };
-                if read == 0 {
-                    break;
-                }
-                std::io::Write::write_all(&mut kept, &buffer[..read])?;
-                offset += read as u64;
-            }
-            kept.sync_all()
-        })
-        .and_then(|()| std::fs::File::open(&target)?.sync_all());
-    if let Err(cause) = made {
-        let _ = std::fs::remove_dir_all(&target);
-        return Err(restore_failed(cause));
+        .open(copy)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut offset = 0_u64;
+    loop {
+        let read = match live.read_at(&mut buffer, offset) {
+            Ok(read) => read,
+            Err(cause) if cause.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(cause) => return Err(cause),
+        };
+        if read == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut kept, &buffer[..read])?;
+        offset += read as u64;
     }
-    Ok(target)
+    kept.sync_all()
 }
 
 /// Removes the restore record and syncs its folder. Input: the root. Output: Ok once gone.

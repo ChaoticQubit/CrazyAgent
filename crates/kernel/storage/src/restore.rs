@@ -310,7 +310,8 @@ fn keep_database(
     if wal_emptied(db) {
         let dir = std::fs::File::open(target).map_err(restore_failed)?;
         let baseline = clone::fresh_xattrs(&dir)?;
-        if clone::clone_kept(live, &dir, DATABASE, &baseline, seam)? == clone::Kept::Cloned {
+        let kept = clone::clone_kept(live, &dir, DATABASE, &baseline, seam, clone::plain_sync)?;
+        if kept == clone::Kept::Cloned {
             return Ok(());
         }
     }

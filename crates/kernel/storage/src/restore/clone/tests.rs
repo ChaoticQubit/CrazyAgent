@@ -1,6 +1,6 @@
 use super::*;
 use crate::migrations::{CHECKED, DATABASE, PROBE, check_copy, fill, private_create};
-use crate::restore::recovery::usable;
+use crate::restore::recovery::{keep_live, usable};
 use crate::restore::tests::{idle, no_texts, read, replaced, upgraded};
 use crate::restore::{Hooks, RESTORE_FAILED, read_restore_record, restore_pinned_with};
 use rusqlite::Connection;
@@ -236,7 +236,7 @@ fn a_clone_after_the_strip_equals_a_fresh_private_file_in_its_folder() {
     );
     assert!(!folder.join(PROBE).exists());
 
-    let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real()).unwrap();
+    let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real(), plain_sync).unwrap();
 
     assert_eq!(kept, Kept::Cloned);
     assert_eq!(attributes(&folder.join(DATABASE)), attributes(&fresh));
@@ -366,7 +366,8 @@ fn a_mismatched_clone_whose_name_was_swapped_is_refused_and_the_other_file_stays
     let live = File::open(&live_path).unwrap();
     let dir = File::open(&folder).unwrap();
 
-    let refused = clone_kept(&live, &dir, DATABASE, &Xattrs::new(), &swapped).unwrap_err();
+    let refused =
+        clone_kept(&live, &dir, DATABASE, &Xattrs::new(), &swapped, plain_sync).unwrap_err();
 
     assert_eq!(swaps.get(), 1);
     assert!(refused.0.starts_with(RESTORE_FAILED), "{}", refused.0);
@@ -481,7 +482,7 @@ fn a_clone_whose_kept_attribute_value_differs_from_a_fresh_file_is_unlinked() {
     let mut baseline = fresh_xattrs(&dir).unwrap();
     baseline.insert(ROW_XATTR.as_bytes().to_vec(), b"ours".to_vec());
 
-    let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real()).unwrap();
+    let kept = clone_kept(&live, &dir, DATABASE, &baseline, &real(), plain_sync).unwrap();
 
     assert_eq!(kept, Kept::Fallback);
     assert!(!folder.join(DATABASE).exists(), "the clone was unlinked");
@@ -507,4 +508,98 @@ fn a_kept_copy_leaves_no_probe_file_in_its_folder() {
             .iter()
             .all(|(name, _)| name != PROBE)
     );
+}
+
+#[test]
+fn a_put_back_keeps_a_loose_live_file_by_a_clone_equal_to_a_fresh_private_file() {
+    let (root, path) = upgraded(true);
+    loosen(&path);
+    let before = std::fs::read(&path).unwrap();
+    let clones = Cell::new(0);
+    let counted = Seam {
+        clone: &|src, dir, name| {
+            clones.set(clones.get() + 1);
+            clone_at(src, dir, name)
+        },
+        ..real()
+    };
+    let live = File::open(&path).unwrap();
+
+    let saved = keep_live(&live, root.path(), SystemTime::now(), &counted).unwrap();
+
+    assert_eq!(clones.get(), 1, "the clone path was taken");
+    assert_eq!(
+        listing(&saved),
+        vec![(DATABASE.to_owned(), before.len() as u64)]
+    );
+    let fresh = saved.join("fresh");
+    drop(private_create(&fresh).unwrap());
+    assert_eq!(attributes(&saved.join(DATABASE)), attributes(&fresh));
+    assert_eq!(std::fs::read(saved.join(DATABASE)).unwrap(), before);
+}
+
+#[test]
+fn a_put_back_clone_left_with_an_attribute_is_unlinked_and_the_bytes_are_kept_by_reading() {
+    let (root, path) = upgraded(true);
+    loosen(&path);
+    let before = std::fs::read(&path).unwrap();
+    let strips = Cell::new(0);
+    let left = Seam {
+        after_strip: &|clone| {
+            strips.set(strips.get() + 1);
+            rustix::fs::fsetxattr(clone, ROW_XATTR, b"left", rustix::fs::XattrFlags::empty())
+                .unwrap();
+        },
+        ..real()
+    };
+    let live = File::open(&path).unwrap();
+
+    let saved = keep_live(&live, root.path(), SystemTime::now(), &left).unwrap();
+
+    assert_eq!(strips.get(), 1, "the clone was made and stripped");
+    assert_eq!(
+        listing(&saved),
+        vec![(DATABASE.to_owned(), before.len() as u64)]
+    );
+    let fresh = saved.join("fresh");
+    drop(private_create(&fresh).unwrap());
+    assert_eq!(attributes(&saved.join(DATABASE)), attributes(&fresh));
+    assert_eq!(std::fs::read(saved.join(DATABASE)).unwrap(), before);
+}
+
+#[test]
+fn a_put_back_whose_clone_name_was_swapped_is_refused_and_keeps_no_folder() {
+    let (root, path) = upgraded(true);
+    let before = std::fs::read(&path).unwrap();
+    let swaps = Cell::new(0);
+    let swapped = Seam {
+        after_strip: &|clone| {
+            rustix::fs::fsetxattr(clone, ROW_XATTR, b"left", rustix::fs::XattrFlags::empty())
+                .unwrap();
+        },
+        before_unlink: &|dir, name| {
+            swaps.set(swaps.get() + 1);
+            rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty()).unwrap();
+            drop(
+                rustix::fs::openat(
+                    dir,
+                    name,
+                    rustix::fs::OFlags::WRONLY
+                        | rustix::fs::OFlags::CREATE
+                        | rustix::fs::OFlags::EXCL,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                )
+                .unwrap(),
+            );
+        },
+        ..real()
+    };
+    let live = File::open(&path).unwrap();
+
+    let refused = keep_live(&live, root.path(), SystemTime::now(), &swapped).unwrap_err();
+
+    assert_eq!(swaps.get(), 1);
+    assert!(refused.0.starts_with(RESTORE_FAILED), "{}", refused.0);
+    assert!(replaced(root.path()).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
