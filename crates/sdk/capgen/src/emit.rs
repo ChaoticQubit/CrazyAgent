@@ -18,11 +18,11 @@ fn emitted(capability: &Capability) -> &[Event] {
 }
 
 /// Refuses the emits of a file that generated Rust or the engine cannot carry: an
-/// engine-owned plugins kind on a plugin-tier capability, and a kind two capabilities of
-/// the file declare or that names an item of the file. Inputs: the stem and the file.
-/// Output: nothing, or `capgen_emits_engine_kind` or `capgen_name_collision`.
+/// engine-owned plugins kind on a plugin-tier capability, and a kind that names an item
+/// of the file. Inputs: the stem and the file. Output: nothing, or
+/// `capgen_emits_engine_kind` or `capgen_name_collision`.
 pub(super) fn check(stem: &str, file: &File) -> Result<(), CapgenError> {
-    let mut kinds: BTreeSet<&str> = file
+    let items: BTreeSet<&str> = file
         .types
         .iter()
         .map(|item| item.name.as_str())
@@ -34,7 +34,7 @@ pub(super) fn check(stem: &str, file: &File) -> Result<(), CapgenError> {
             if ENGINE_PLUGIN_KINDS.contains(&event.kind.as_str()) {
                 return Err(refuse(stem, "capgen_emits_engine_kind", event.kind.clone()));
             }
-            if !kinds.insert(event.kind.as_str()) {
+            if items.contains(event.kind.as_str()) {
                 return Err(refuse(stem, "capgen_name_collision", event.kind.clone()));
             }
         }
@@ -61,9 +61,9 @@ pub(super) fn method(stem: &str, kind: &str) -> String {
     format!("{stem}_emit_{}", snake(kind))
 }
 
-/// The `Host` method names every emit of the calls adds. Input: the calls. Output: the
-/// names, in call then `.cap` order.
-pub(super) fn methods(calls: &[Call<'_>]) -> Vec<String> {
+/// The `Host` method names the emits of the calls add, one per kind of a stem. Input: the
+/// calls. Output: the names, sorted.
+pub(super) fn methods(calls: &[Call<'_>]) -> BTreeSet<String> {
     calls
         .iter()
         .flat_map(|call| {
@@ -80,11 +80,19 @@ pub(super) fn emits(capability: &Capability) -> bool {
     !emitted(capability).is_empty()
 }
 
-/// Writes the `Host` trait's emit methods of one call, each taking its typed body. Inputs:
-/// the text, the call and the module to name the body through, if any. Output: the text
-/// grows.
-pub(super) fn host_methods(text: &mut String, call: &Call<'_>, module: Option<&str>) {
+/// Writes the `Host` trait's emit methods of one call, each taking its typed body, once
+/// per kind of a stem. Inputs: the text, the call, the module to name the body through, if
+/// any, and the methods written. Output: the text and the written set grow.
+pub(super) fn host_methods(
+    text: &mut String,
+    call: &Call<'_>,
+    module: Option<&str>,
+    written: &mut BTreeSet<String>,
+) {
     for event in emitted(call.capability) {
+        if !written.insert(method(call.stem, &event.kind)) {
+            continue;
+        }
         let body = module.map_or_else(
             || event.kind.clone(),
             |module| format!("{module}::{}", event.kind),
@@ -102,11 +110,19 @@ pub(super) fn host_methods(text: &mut String, call: &Call<'_>, module: Option<&s
     }
 }
 
-/// Writes the binding's emit methods of one call: each encodes its typed body as closed
-/// JSON and runs `Caller::emit` with the kind. Inputs: the text, the call and the SDK
-/// root. Output: the text grows.
-pub(super) fn bound_methods(text: &mut String, call: &Call<'_>, root: &Root) {
+/// Writes the binding's emit methods of one call, once per kind of a stem: each encodes its
+/// typed body as closed JSON and runs `Caller::emit` with the kind. Inputs: the text, the
+/// call, the SDK root and the methods written. Output: the text and the written set grow.
+pub(super) fn bound_methods(
+    text: &mut String,
+    call: &Call<'_>,
+    root: &Root,
+    written: &mut BTreeSet<String>,
+) {
     for event in emitted(call.capability) {
+        if !written.insert(method(call.stem, &event.kind)) {
+            continue;
+        }
         text.push_str(&format!(
             "\n    /// Emits {} ({}.cap) through the gateway.\n\
              \x20   /// Inputs: the event body. Output: nothing, or the refusal.\n",
@@ -134,7 +150,7 @@ pub(super) fn writes_bodies(calls: &[&Call<'_>]) -> bool {
     calls.iter().any(|call| emits(call.capability))
 }
 
-/// Writes one body type per emitted event of the calls: closed, encoded as JSON, `Copy`
+/// Writes one body type per emitted kind of the calls: closed, encoded as JSON, `Copy`
 /// when every field is. Inputs: the text, the stem, the calls, the file's kinds and the
 /// names taken. Output: the text grows, or `capgen_name_collision`.
 pub(super) fn bodies(
@@ -144,8 +160,12 @@ pub(super) fn bodies(
     kinds: &Kinds<'_>,
     taken: &mut BTreeSet<String>,
 ) -> Result<(), CapgenError> {
+    let mut written = BTreeSet::new();
     for call in calls {
         for event in emitted(call.capability) {
+            if !written.insert(event.kind.as_str()) {
+                continue;
+            }
             take(stem, taken, &event.kind)?;
             text.push_str(&format!(
                 "\n/// Generated by capgen from {stem}.cap: the body of event {}.\n",
@@ -174,18 +194,22 @@ pub(super) fn bodies(
     Ok(())
 }
 
-/// Writes the function a serving plugin emits one event with: it hands the typed body to
-/// its bound host. Inputs: the text, the stem, the calls and the names taken. Output: the
-/// text grows, or `capgen_name_collision`.
+/// Writes the function a serving plugin emits one kind with, once per kind: it hands the
+/// typed body to its bound host. Inputs: the text, the stem, the calls and the names taken.
+/// Output: the text grows, or `capgen_name_collision`.
 pub(super) fn functions(
     text: &mut String,
     stem: &str,
     calls: &[&Call<'_>],
     taken: &mut BTreeSet<String>,
 ) -> Result<(), CapgenError> {
+    let mut written = BTreeSet::new();
     for call in calls {
         for event in emitted(call.capability) {
             let name = format!("emit_{}", snake(&event.kind));
+            if !written.insert(name.clone()) {
+                continue;
+            }
             take(stem, taken, &name)?;
             text.push_str(&format!(
                 "\n/// Generated by capgen from {stem}.cap: emits {} as the serving plugin, inside a\n\
