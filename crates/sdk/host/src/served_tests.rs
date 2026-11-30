@@ -157,6 +157,7 @@ fn ping(
     let served = Served {
         echo: plugin,
         tick: &TickPlugin,
+        ..Served::NONE
     };
     let host = Bound::serving(gateway.bind(CALLER), &providers, &served);
     echo::ping(&host, 5)
@@ -235,6 +236,7 @@ fn a_served_provider_reads_through_a_host_bound_to_its_own_id() {
     let served = Served {
         echo: &plugin,
         tick: &TickPlugin,
+        ..Served::NONE
     };
     let host = Bound::serving(gateway.bind(CALLER), &providers, &served);
     assert_eq!(clock::now(&host), Ok(42));

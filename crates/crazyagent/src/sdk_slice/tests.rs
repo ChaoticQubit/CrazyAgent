@@ -550,3 +550,22 @@ fn a_later_sandbox_save_compiles_no_sql() {
     assert!(counts[0] > 0, "the first save compiles its statements");
     assert_eq!(counts[2], 0, "the third sandbox save compiled SQL again");
 }
+
+#[test]
+fn engine_plugin_kinds_equal_the_engine_decoders() {
+    let mut engine: Vec<&str> = kernel_plugin_host::store_log::KINDS
+        .into_iter()
+        .chain([
+            kernel_storage::namespace::RECORD_PUT,
+            kernel_storage::namespace::RECORD_DELETED,
+            super::KIND_CALL_REFUSED,
+        ])
+        .collect();
+    let mut listed = kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.to_vec();
+    engine.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, engine);
+    assert_eq!(listed.len(), 9);
+    listed.dedup();
+    assert_eq!(listed.len(), 9);
+}
