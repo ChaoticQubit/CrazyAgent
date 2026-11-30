@@ -24,23 +24,18 @@ pub fn redact(output: &[u8], secrets: &[&[u8]], env: &[&[u8]]) -> Vec<u8> {
 }
 
 /// Marks every whole occurrence of `value` in `output` as covered, overlapping ones
-/// included: a scan for the value's first byte finds each start, then the rest is compared.
+/// included: a substring finder returns each start and the scan resumes one byte past it.
 /// Inputs: the output, the value (non-empty, at most the output long) and the cover, one
 /// flag per output byte. Output: none; the cover is updated.
 fn cover_whole(output: &[u8], value: &[u8], covered: &mut [bool]) {
     assert!(!value.is_empty() && value.len() <= output.len());
     assert_eq!(covered.len(), output.len());
-    let last = output.len() - value.len();
-    let first = value[0];
+    let finder = memchr::memmem::Finder::new(value);
     let mut from = 0;
-    while from <= last {
-        let Some(at) = output[from..=last].iter().position(|&byte| byte == first) else {
-            break;
-        };
+    while let Some(at) = finder.find(&output[from..]) {
         let start = from + at;
-        if output[start..start + value.len()] == *value {
-            covered[start..start + value.len()].fill(true);
-        }
+        assert!(output[start..start + value.len()] == *value);
+        covered[start..start + value.len()].fill(true);
         from = start + 1;
     }
 }
