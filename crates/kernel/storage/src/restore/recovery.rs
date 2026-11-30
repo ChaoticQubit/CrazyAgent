@@ -200,7 +200,7 @@ fn copy_failed(cause: impl std::fmt::Display) -> StorageError {
 /// under backups/, whose engine.db still matches the digest its `checked` marker holds,
 /// passes `check_copy` and reads a 2.5 version. Inputs: the engine root and the copy's name.
 /// Output: its folder, version and schema, or the missing or failed refusal.
-fn usable(root: &Path, name: &str) -> Result<(PathBuf, i64, Vec<String>), StorageError> {
+pub(super) fn usable(root: &Path, name: &str) -> Result<(PathBuf, i64, Vec<String>), StorageError> {
     assert!(copy_name(name));
     let folder = root.join(BACKUPS).join(name);
     let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
@@ -310,7 +310,7 @@ pub(super) fn put_back_with(
 /// Refuses a live file that is no longer engine.db: the name must still be the same
 /// device and inode as the held file taken before the hold. Inputs: the held file and the
 /// database path. Output: Ok, or `storage_restore_failed`.
-fn same_file(live: &std::fs::File, path: &Path) -> Result<(), StorageError> {
+pub(super) fn same_file(live: &std::fs::File, path: &Path) -> Result<(), StorageError> {
     let opened = rustix::fs::fstat(live).map_err(restore_failed)?;
     let named = rustix::fs::statat(rustix::fs::CWD, path, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
         .map_err(restore_failed)?;

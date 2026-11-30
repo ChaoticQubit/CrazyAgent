@@ -1,8 +1,8 @@
 use crate::StorageError;
 use crate::migrations::{
     BACKUPS, CHECKED, CopyCheck, DATABASE, DIGEST_HEX_BYTES, PINNED_DAYS, Texts, V24_VERSION_MAX,
-    backup_time, backups_folder, backups_in, check_copy, error, file_digest, fill, mark_kept,
-    pinned, private_file, schema, stamp, stamp_time,
+    backup_time, backups_folder, backups_in, check_copy, error, file_digest, fill_database,
+    fill_texts, mark_kept, pinned, private_file, schema, stamp, stamp_time,
 };
 use crate::upgrade::{restore, version};
 use rusqlite::{Connection, OpenFlags};
@@ -10,6 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+mod clone;
 pub mod recovery;
 #[cfg(test)]
 mod tests;
@@ -106,6 +107,19 @@ fn restore_pinned_at(
     now: SystemTime,
     check: CopyCheck,
 ) -> Result<Restored, StorageError> {
+    restore_pinned_with(path, hooks, now, check, &clone::real())
+}
+
+/// [`restore_pinned_at`] with the clone seam given, so a row can stand in a clone step.
+/// engine.db is held open for good before the hold and must still be the named file once
+/// held. Inputs: as [`restore_pinned_at`], plus the seam. Output: as [`restore_pinned_at`].
+fn restore_pinned_with(
+    path: &Path,
+    hooks: &Hooks<'_>,
+    now: SystemTime,
+    check: CopyCheck,
+    seam: &clone::Seam<'_>,
+) -> Result<Restored, StorageError> {
     let path = &real_database(path)?;
     let root = path
         .parent()
@@ -114,7 +128,9 @@ fn restore_pinned_at(
     let found = backups_in(&folder)?;
     let index = pinned(&folder, &found, now).ok_or_else(|| error(RESTORE_UNAVAILABLE))?;
     let source = folder.join(&found[index].1);
+    let live = crate::held_files::held_file(rustix::fs::CWD, path).map_err(restore_failed)?;
     let mut db = alone(path)?;
+    recovery::same_file(&live, path)?;
     if (hooks.busy)(&db)? {
         return Err(error(RESTORE_AGENTS_RUNNING));
     }
@@ -123,7 +139,7 @@ fn restore_pinned_at(
     let (version_pinned, schema_pinned) =
         shape(&pinned_copy, pin).map_err(|cause| restore_failed(cause.0))?;
     let (version_live, schema_live) = (version(&db)?, schema(&db)?);
-    let kept = keep_replaced(&db, &folder, hooks.texts, now)?;
+    let kept = keep_replaced(&db, &live, &folder, hooks.texts, now, seam)?;
     let named = kept
         .file_name()
         .and_then(|name| name.to_str())
@@ -247,16 +263,18 @@ fn alone(path: &Path) -> Result<Connection, StorageError> {
     Ok(db)
 }
 
-/// Keeps one dated copy of the data a restore replaces: engine.db through the
-/// SQLite backup API and the settings texts, in a new 0700 `replaced-<UTC time>` folder
-/// under backups/, checked and marked as an upgrade backup is. Inputs: the connection, the
-/// backups folder, the settings texts and the time. Output: the folder; a copy that fails
-/// its check is removed.
+/// Keeps one dated copy of the data a restore replaces: the settings texts, then engine.db
+/// by [`keep_database`], in a new 0700 `replaced-<UTC time>` folder under backups/, checked
+/// and marked as an upgrade backup is. Inputs: the connection, the held engine.db, the
+/// backups folder, the texts, the time and the clone seam. Output: the folder; a copy that
+/// fails its check is removed.
 fn keep_replaced(
     db: &Connection,
+    live: &std::fs::File,
     folder: &Path,
     texts: Texts<'_>,
     now: SystemTime,
+    seam: &clone::Seam<'_>,
 ) -> Result<PathBuf, StorageError> {
     let taken = stamp(now).map_err(|cause| restore_failed(cause.0))?;
     let name = format!("{REPLACED}-{taken}");
@@ -266,7 +284,8 @@ fn keep_replaced(
         .mode(0o700)
         .create(&target)
         .map_err(restore_failed)?;
-    let made = fill(db, &target, texts)
+    let made = fill_texts(&target, texts)
+        .and_then(|written| keep_database(db, live, &target, &written, seam))
         .and_then(|()| check_copy(db, &target.join(DATABASE)))
         .and_then(|()| mark_kept(folder, &target));
     if let Err(cause) = made {
@@ -274,6 +293,25 @@ fn keep_replaced(
         return Err(restore_failed(cause.0));
     }
     Ok(target)
+}
+
+/// Keeps engine.db in the kept copy's folder: by [`clone::clone_kept`] from the held file,
+/// or through the SQLite backup API when the clone falls back. Inputs: the connection, the
+/// held file, the folder, the settings text names written there and the seam. Output: Ok
+/// once engine.db is there, or the refusal.
+fn keep_database(
+    db: &Connection,
+    live: &std::fs::File,
+    target: &Path,
+    written: &[&str],
+    seam: &clone::Seam<'_>,
+) -> Result<(), StorageError> {
+    let dir = std::fs::File::open(target).map_err(restore_failed)?;
+    let _ = written;
+    match clone::clone_kept(live, &dir, DATABASE, &[], seam)? {
+        clone::Kept::Cloned => Ok(()),
+        clone::Kept::Fallback => fill_database(db, target),
+    }
 }
 
 /// The version and schema rows of the pinned copy, which the restored database must read.

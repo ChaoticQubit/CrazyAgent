@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(all(test, unix))]
 mod tests;
 
-/// The settings texts an upgrade backup keeps beside engine.db, read once after the
-/// database copy: each a plain file name and its bytes. The engine reads them from its
+/// The settings texts an upgrade backup keeps beside engine.db, read once for each copy:
+/// each a plain file name and its bytes. The engine reads them from its
 /// settings sources; a database with none passes a list that is empty.
 pub type Texts<'a> = &'a dyn Fn() -> Result<Vec<(&'static str, String)>, StorageError>;
 
@@ -483,23 +483,42 @@ pub fn backup_failure(root: &Path) -> Option<&'static str> {
         .find(|code| text == *code)
 }
 
-/// Writes the database and settings copies into a new backup folder. The pinned restore in
-/// crazyagent calls it until Task 7c moves that restore here.
+/// Writes the database and settings copies into a new backup folder, the database first.
 /// Inputs: the connection, the folder and the settings texts. Output: Ok once every copy is
 /// on disk; a text name that is not one plain file name fails the assert.
 pub(crate) fn fill(db: &Connection, target: &Path, texts: Texts<'_>) -> Result<(), StorageError> {
+    fill_database(db, target)?;
+    fill_texts(target, texts)?;
+    Ok(())
+}
+
+/// Writes engine.db's copy into a backup folder through the SQLite backup API, into a new
+/// file readable only by this user. Inputs: the connection and the folder. Output: Ok once
+/// the backup API finished.
+pub(crate) fn fill_database(db: &Connection, target: &Path) -> Result<(), StorageError> {
     let file = target.join(DATABASE);
     private_create(&file)?;
     db.backup(rusqlite::MAIN_DB, &file, None)
-        .map_err(backup_failed)?;
+        .map_err(backup_failed)
+}
+
+/// Writes each settings text into a backup folder as a new private file, synced. Inputs:
+/// the folder and the texts. Output: the names written, in order; a text name that is not
+/// one plain file name fails the assert.
+pub(crate) fn fill_texts(
+    target: &Path,
+    texts: Texts<'_>,
+) -> Result<Vec<&'static str>, StorageError> {
+    let mut written = Vec::new();
     for (name, text) in texts()? {
         assert!(
             plain_name(name),
             "a settings text is one plain file name beside engine.db and checked"
         );
         private_file(&target.join(name), text.as_bytes())?;
+        written.push(name);
     }
-    Ok(())
+    Ok(written)
 }
 
 /// Whether a settings text name is one plain file name that no backup file already takes.
@@ -522,7 +541,7 @@ pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError
 /// Creates a new empty file readable only by this user, without syncing it: a backup's
 /// engine.db, whose bytes SQLite writes next and which no restore trusts before its synced
 /// `checked` marker. Input: the path, which must not exist. Output: the open file.
-fn private_create(path: &Path) -> Result<std::fs::File, StorageError> {
+pub(crate) fn private_create(path: &Path) -> Result<std::fs::File, StorageError> {
     #[cfg(unix)]
     let file = std::fs::OpenOptions::new()
         .write(true)
