@@ -40,8 +40,9 @@ impl PathRefused {
 }
 
 /// Checks a relative request path against the rules in this order: empty, over
-/// `PATH_MAX_BYTES`, control byte, backslash, `?` or `#`, leading `/`, `//`, a scheme in the first segment,
-/// encoded control, encoded dot/slash/backslash, double encoding, `.` or `..` segment.
+/// `PATH_MAX_BYTES`, control byte, backslash, `?` or `#`, leading `/`, `//`, a
+/// scheme in the first segment, encoded control, encoded dot/slash/backslash,
+/// double encoding, `.` or `..` segment.
 /// Input: the path. Output: `Ok` or the first rule it breaks.
 pub fn check_path(path: &str) -> Result<(), PathRefused> {
     let bytes = path.as_bytes();
