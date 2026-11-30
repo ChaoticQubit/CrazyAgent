@@ -138,9 +138,14 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
 /// A found-folders entry that answers a plain name and a parent-relative one without
 /// calling the host. Input: the host. Output: the two names.
 fn escaping(_: &dyn sdk::Host) -> Result<fs::HomeFolders, Refusal> {
+    answering(&["ok", "../x"])
+}
+
+/// A found-folders answer of the given names. Input: the names. Output: the answer.
+fn answering(names: &[&str]) -> Result<fs::HomeFolders, Refusal> {
     Ok(fs::HomeFolders {
         generation: 1,
-        folders: vec!["ok".to_owned(), "../x".to_owned()],
+        folders: names.iter().map(|name| (*name).to_owned()).collect(),
         readable: true,
     })
 }
@@ -155,6 +160,34 @@ fn a_plugin_folder_name_outside_the_home_is_invalid() {
     assert_eq!(
         found_with(
             escaping,
+            bundled_grants(),
+            &AllOn,
+            &EngineRefusals::new(),
+            &tx,
+            &FsCaps::new(None, Some(&home)),
+        ),
+        Err(EngineError("plugin_call_invalid".to_owned()))
+    );
+}
+
+/// A found-folders entry that answers a drive-relative name without calling the host.
+/// Input: the host. Output: the name.
+#[cfg(windows)]
+fn drive_relative(_: &dyn sdk::Host) -> Result<fs::HomeFolders, Refusal> {
+    answering(&["C:x"])
+}
+
+/// On Windows a name holding `:` is invalid: joined to the home, `C:x` would replace it
+/// with a path on drive C.
+#[cfg(windows)]
+#[test]
+fn a_drive_relative_folder_name_is_invalid_on_windows() {
+    let (_temp, home) = home_with(&["ok"]);
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        found_with(
+            drive_relative,
             bundled_grants(),
             &AllOn,
             &EngineRefusals::new(),
