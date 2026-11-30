@@ -72,3 +72,14 @@ fn a_removed_home_reads_unreadable() {
     assert!(!watch.watching());
     assert_eq!(scan(&home).unwrap_err().0, "fs_watch_unreadable");
 }
+
+#[test]
+fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
+    let (_temp, home) = home();
+    let watch = HomeWatch::start(&home).unwrap();
+    let (before, _) = watch.folders();
+    std::fs::create_dir(home.join("dropped")).unwrap();
+    let after = watch.wait_changed(before, 5_000).unwrap();
+    assert!(after > before);
+    assert_eq!(watch.folders().1, vec!["dropped".to_owned()]);
+}
