@@ -6,12 +6,18 @@ use alloc::vec::Vec;
 /// The variant names the rule for local reasons only.
 pub const PATH_REFUSED: &str = "model_request_path_refused";
 
+/// The longest request path in bytes that `check_path` accepts. Bounds every
+/// later scan, the double decode among them, before any of them runs.
+/// A longer path is refused as `PathRefused::TooLong`.
+pub const PATH_MAX_BYTES: usize = 2048;
+
 /// Why a model request path was refused. Each variant names the first rule the
 /// path breaks, in the order `check_path` applies them. All variants share the
 /// one wire code `PATH_REFUSED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRefused {
     Empty,
+    TooLong,
     LeadingSlash,
     Scheme,
     Authority,
@@ -33,14 +39,17 @@ impl PathRefused {
     }
 }
 
-/// Checks a relative request path against the rules in this order: empty, control
-/// byte, backslash, `?` or `#`, leading `/`, `//`, a scheme in the first segment,
+/// Checks a relative request path against the rules in this order: empty, over
+/// `PATH_MAX_BYTES`, control byte, backslash, `?` or `#`, leading `/`, `//`, a scheme in the first segment,
 /// encoded control, encoded dot/slash/backslash, double encoding, `.` or `..` segment.
 /// Input: the path. Output: `Ok` or the first rule it breaks.
 pub fn check_path(path: &str) -> Result<(), PathRefused> {
     let bytes = path.as_bytes();
     if bytes.is_empty() {
         return Err(PathRefused::Empty);
+    }
+    if bytes.len() > PATH_MAX_BYTES {
+        return Err(PathRefused::TooLong);
     }
     if bytes.iter().any(u8::is_ascii_control) {
         return Err(PathRefused::Control);
