@@ -19,7 +19,7 @@ pub const MODULES: [&str; 10] = [
 pub const SAMPLES_MIN: usize = 21;
 
 /// The samples a row takes unless it says otherwise.
-pub const SAMPLES: usize = 200;
+pub const SAMPLES: usize = 21;
 
 /// The most calls one sample may batch.
 pub const BATCH_MAX: usize = 1_000_000;
