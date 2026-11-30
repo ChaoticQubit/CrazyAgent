@@ -56,8 +56,15 @@ struct Kept {
 }
 
 impl Emits for Kept {
-    fn emitted(&self, provider: &'static str, kind: &'static str, body: &[u8]) -> Result<(), Refusal> {
-        self.emitted.borrow_mut().push((provider, kind, body.to_vec()));
+    fn emitted(
+        &self,
+        provider: &'static str,
+        kind: &'static str,
+        body: &[u8],
+    ) -> Result<(), Refusal> {
+        self.emitted
+            .borrow_mut()
+            .push((provider, kind, body.to_vec()));
         Ok(())
     }
 }
