@@ -63,7 +63,12 @@ impl editor::Provide for Noop {
 }
 
 impl fs::Provide for Noop {
-    fn watch_home(&self, _: &'static str) -> Result<fs::HomeFolders, Refusal> {
+    fn watch_home(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<fs::HomeFolders, Refusal> {
         unreachable!("no perf row calls an fs capability")
     }
 }

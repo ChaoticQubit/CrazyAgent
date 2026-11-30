@@ -230,7 +230,12 @@ impl service::Provide for Absent {
 }
 
 impl fs::Provide for Absent {
-    fn watch_home(&self, _: &'static str) -> Result<fs::HomeFolders, Refusal> {
+    fn watch_home(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<fs::HomeFolders, Refusal> {
         Err(absent())
     }
 }

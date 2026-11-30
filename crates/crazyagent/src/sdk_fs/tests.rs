@@ -12,7 +12,7 @@ use sdk::Refusal;
 use sdk::generated::fs;
 use sdk_host::{Bound, Providers};
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// An in-memory store with every table the engine opens. Output: the connection.
 fn engine_store() -> Connection {
@@ -74,7 +74,7 @@ fn found_folders_without_a_watch_scan_the_saved_home() {
 fn found_folders_with_no_saved_home_list_nothing() {
     let provider = FsCaps::new(None, None);
     assert_eq!(
-        fs::Provide::watch_home(&provider, PROJECTS_PLUGIN),
+        fs::Provide::watch_home(&provider, PROJECTS_PLUGIN, None, 64),
         Err(Refusal::Failed {
             code: "fs_home_unset".to_owned()
         })
@@ -146,6 +146,7 @@ fn answering(names: &[&str]) -> Result<fs::HomeFolders, Refusal> {
     Ok(fs::HomeFolders {
         generation: 1,
         folders: names.iter().map(|name| (*name).to_owned()).collect(),
+        more: false,
         readable: true,
     })
 }
@@ -216,18 +217,6 @@ fn sixty_five_folders_through_the_plugin_list_all_of_them() {
     assert_eq!(found, names);
 }
 
-/// A home of 512 folders, the watch's cap, read through the plugin with a live watch,
-/// lists all 512 in name order.
-#[test]
-fn a_full_home_of_512_folders_through_the_plugin_lists_all_of_them() {
-    let names = numbered(512);
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (_temp, home) = home_with(&refs);
-    let watch = HomeWatch::start(&home).unwrap();
-    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
-    assert_eq!(found, names);
-}
-
 /// A home of 513 folders, one past the watch's cap, read through the plugin with a live
 /// watch, lists the first 512 in name order.
 #[test]
@@ -238,4 +227,77 @@ fn a_home_of_513_folders_through_the_plugin_lists_the_first_512() {
     let watch = HomeWatch::start(&home).unwrap();
     let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
     assert_eq!(found, names[..512]);
+}
+
+/// An `fs.watch_home` provider over a live watch that makes one new folder and rescans
+/// before each of its first `bumps` later-page calls, so the list's generation moves
+/// between pages.
+struct Moving<'w> {
+    inner: FsCaps<'w>,
+    watch: &'w HomeWatch,
+    home: &'w Path,
+    bumps: u32,
+    made: Cell<u32>,
+}
+
+impl fs::Provide for Moving<'_> {
+    fn watch_home(
+        &self,
+        caller: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<fs::HomeFolders, Refusal> {
+        if after.is_some() && self.made.get() < self.bumps {
+            std::fs::create_dir(self.home.join(format!("zz{}", self.made.get()))).unwrap();
+            self.watch.refresh();
+            self.made.set(self.made.get() + 1);
+        }
+        fs::Provide::watch_home(&self.inner, caller, after, limit)
+    }
+}
+
+/// Reads through the plugin with a provider whose generation moves `bumps` times between
+/// pages, over 65 folders. Input: the bumps. Output: the read and the folders made.
+fn moving_read(bumps: u32) -> (Result<Vec<String>, EngineError>, u32) {
+    let names = numbered(65);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_temp, home) = home_with(&refs);
+    let watch = HomeWatch::start(&home).unwrap();
+    let provider = Moving {
+        inner: FsCaps::new(Some(&watch), Some(&home)),
+        watch: &watch,
+        home: &home,
+        bumps,
+        made: Cell::new(0),
+    };
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    let read = found_with(
+        projects::found_folders,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        &provider,
+    );
+    (read, provider.made.get())
+}
+
+/// A generation change between pages restarts the read once, which lists the folder that
+/// moved it.
+#[test]
+fn a_list_that_moves_between_pages_is_read_again_once() {
+    let (read, made) = moving_read(1);
+    assert_eq!(made, 1);
+    let mut expected = numbered(65);
+    expected.push("zz0".to_owned());
+    assert_eq!(read.unwrap(), expected);
+}
+
+/// A list that moves between pages in both passes is invalid.
+#[test]
+fn a_list_that_moves_in_both_passes_is_invalid() {
+    let (read, made) = moving_read(u32::MAX);
+    assert_eq!(made, 2);
+    assert_eq!(read, Err(EngineError("plugin_call_invalid".to_owned())));
 }

@@ -92,7 +92,12 @@ struct UnusedFs;
 const UNUSED_FS: UnusedFs = UnusedFs;
 
 impl sdk::generated::fs::Provide for UnusedFs {
-    fn watch_home(&self, caller: &'static str) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+    fn watch_home(
+        &self,
+        caller: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         panic!("the fs provider was reached by {caller}");
     }
 }

@@ -76,7 +76,12 @@ impl sdk::process::Provide for NoProcess {
 struct NoFs;
 
 impl sdk::generated::fs::Provide for NoFs {
-    fn watch_home(&self, _: &'static str) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+    fn watch_home(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         unreachable!("the overhead rows call no fs capability")
     }
 }
