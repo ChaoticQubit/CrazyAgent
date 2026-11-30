@@ -360,6 +360,42 @@ fn system_bin() -> PathBuf {
     npm.parent().unwrap().to_path_buf()
 }
 
+/// Copies one file of the real Node into a prefix, as setup lays out the engine's own Node.
+/// Inputs: the source file and the copy's path. Output: none.
+fn copy_executable(source: &Path, copy: &Path) {
+    fs::copy(source, copy).unwrap();
+}
+
+/// A copy of a Node file is one no other user can change whatever the source's mode, as
+/// an extracted Node tarball is, so the Node check and npm's grant take the copied Node: a
+/// runner's Node others may write would otherwise make the copy refused as changeable.
+/// Input: none. Output: none; panics naming the copy's mode.
+#[test]
+fn a_node_copy_is_not_changeable_by_others_whatever_the_source_mode() {
+    let build = std::env::current_exe().unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("ca-node-copy-")
+        .tempdir_in(build.parent().unwrap())
+        .unwrap();
+    let folder = outside.path().canonicalize().unwrap();
+    if let Some(open) = kernel_processes::service::changeable_by_others(&folder) {
+        panic!("UNAVAILABLE: a build folder no other user can change, not {open:?}");
+    }
+    for mode in [0o775, 0o777] {
+        let source = folder.join(format!("source-{mode:o}"));
+        fs::write(&source, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+        let copy = folder.join(format!("copy-{mode:o}"));
+        copy_executable(&source, &copy);
+        let kept = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(
+            kernel_processes::service::changeable_by_others(&copy),
+            None,
+            "a copy of a {mode:o} source keeps mode {kept:o}, which another user can change"
+        );
+    }
+}
+
 /// Copies the real `node` into a prefix's `bin`, as setup lays out the engine's own Node. A
 /// node linked to its own `libnode`, as Homebrew's is through `@rpath`, gets each `.dylib` of
 /// its `lib` folder beside it, where `@loader_path` finds it. Inputs: the real node and the
@@ -367,7 +403,7 @@ fn system_bin() -> PathBuf {
 /// unavailable with what it printed.
 fn copy_node(node: &Path, bin: &Path) {
     let own = bin.join("node");
-    fs::copy(node, &own).unwrap();
+    copy_executable(node, &own);
     let start = || {
         kernel_processes::spawn_gate::collected(std::process::Command::new(&own).arg("--version"))
             .unwrap()
@@ -379,7 +415,7 @@ fn copy_node(node: &Path, bin: &Path) {
     for entry in fs::read_dir(&libs).into_iter().flatten().flatten() {
         let name = entry.file_name();
         if name.to_str().is_some_and(|name| name.ends_with(".dylib")) && entry.path().is_file() {
-            fs::copy(entry.path(), bin.join(&name)).unwrap();
+            copy_executable(&entry.path(), &bin.join(&name));
         }
     }
     let started = start();
