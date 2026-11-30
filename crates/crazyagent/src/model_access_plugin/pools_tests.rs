@@ -162,6 +162,28 @@ fn the_plugin_pool_summaries_equal_the_reference() {
     }
 }
 
+/// The plugin pool summaries equal the reference when unlisted connections sit ahead of,
+/// between and after the listed ones and two pools share a member, and the sign-in check
+/// is asked the same members in the same order. Output: none.
+#[test]
+fn the_plugin_pool_summaries_with_unlisted_connections_equal_the_reference() {
+    let connections = connections();
+    let mut catalog = catalog(&connections, 2);
+    catalog.pools[0].members = vec![id("key-a"), id("local-a"), id("gone-member")];
+    catalog.pools[1].members = vec![id("local-a"), id("url-b")];
+    for parity in [0, 1] {
+        let (asked, asked_reference) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let check = |seen: &RefCell<Vec<String>>, connection: &ModelConnection| {
+            seen.borrow_mut().push(connection.id.as_str().to_owned());
+            connection.id.as_str().len() % 2 == parity
+        };
+        let summaries = crate::pools::summarize(&catalog, |c| check(&asked, c));
+        let reference = reference_summarize(&catalog, |c| check(&asked_reference, c));
+        assert_eq!(summaries, reference);
+        assert_eq!(asked.into_inner(), asked_reference.into_inner());
+    }
+}
+
 /// Each connection's kind and every label equal the reference. Output: none.
 #[test]
 fn the_plugin_member_kinds_and_labels_equal_the_reference() {

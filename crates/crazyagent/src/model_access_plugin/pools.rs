@@ -96,32 +96,33 @@ pub(crate) fn status_label(member: MemberStatus) -> &'static str {
     plugin::status_label(plugin_status(member))
 }
 
-/// The pool list through the plugin, each pool converted once and each URL parsed once,
-/// only for a connection some pool lists, with each pool's id, project count and quota
-/// policy taken from the catalog. Inputs: the catalog and the sign-in check. Output: one
-/// summary per pool, in catalog order.
+/// The pool list through the plugin, each pool converted once and each listed connection
+/// converted and its URL parsed once, unlisted ones never, with each pool's id, project
+/// count and quota policy taken from the catalog. Inputs: the catalog and the sign-in
+/// check. Output: one summary per pool, in catalog order.
 pub(crate) fn summarize(
     catalog: &ModelAccess,
     signed_in: impl Fn(&ModelConnection) -> bool,
 ) -> Vec<PoolSummary> {
-    let mut listed = vec![false; catalog.connections.len()];
+    let mut picked: Vec<usize> = Vec::new();
     for id in catalog.pools.iter().flat_map(|pool| &pool.members) {
-        if let Some(at) = catalog.connections.iter().position(|c| &c.id == id) {
-            listed[at] = true;
+        if let Some(at) = catalog.connections.iter().position(|c| &c.id == id)
+            && !picked.contains(&at)
+        {
+            picked.push(at);
         }
     }
-    let urls: Vec<Option<url::Url>> = catalog
-        .connections
+    assert!(picked.len() <= catalog.connections.len());
+    let urls: Vec<Option<url::Url>> = picked
         .iter()
-        .zip(&listed)
-        .map(|(model, listed)| if *listed { parsed(model) } else { None })
+        .map(|at| parsed(&catalog.connections[*at]))
         .collect();
-    let connections: Vec<plugin::Connection<'_>> = catalog
-        .connections
+    let views: Vec<plugin::Connection<'_>> = picked
         .iter()
         .zip(&urls)
-        .map(|(model, url)| connection(model, url.as_ref()))
+        .map(|(at, url)| connection(&catalog.connections[*at], url.as_ref()))
         .collect();
+    assert_eq!(views.len(), picked.len());
     let members: Vec<Vec<&str>> = catalog
         .pools
         .iter()
@@ -137,8 +138,8 @@ pub(crate) fn summarize(
             members,
         })
         .collect();
-    let summaries: Vec<PoolSummary> = plugin::summarize(&connections, &pools, |at| {
-        signed_in(&catalog.connections[at])
+    let summaries: Vec<PoolSummary> = plugin::summarize(&views, &pools, |at| {
+        signed_in(&catalog.connections[picked[at]])
     })
     .into_iter()
     .zip(&catalog.pools)
@@ -150,9 +151,10 @@ pub(crate) fn summarize(
             .members
             .into_iter()
             .map(|member| {
+                assert!(member.connection < picked.len());
                 let (kind, status) = (kind(member.kind), status(member.status));
                 PoolMember {
-                    id: catalog.connections[member.connection].id.clone(),
+                    id: catalog.connections[picked[member.connection]].id.clone(),
                     kind,
                     provider: kind.label().into(),
                     status,
