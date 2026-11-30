@@ -335,3 +335,29 @@ fn an_append_past_the_last_seq_is_refused_and_writes_no_row() {
         "no seq turned REAL"
     );
 }
+
+#[test]
+fn an_append_reads_the_last_seq_by_its_key_and_never_scans_the_log() {
+    let db = store();
+    let plan: Vec<String> = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {APPEND}"))
+        .unwrap()
+        .query_map(params![4, "ide", "Tick", 1, 0, b"{}".to_vec()], |row| {
+            row.get(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    assert!(
+        plan.iter()
+            .any(|detail| detail.starts_with("SEARCH state_log")),
+        "the append reads the last seq: {plan:#?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|detail| detail.starts_with("SCAN state_log")),
+        "the append scans the whole log: {plan:#?}"
+    );
+}
