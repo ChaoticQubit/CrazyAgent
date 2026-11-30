@@ -303,7 +303,7 @@ impl<'a, 'c> Appender<'a, 'c> {
 /// aggregate, kind, schema, `at_ms` and body.
 const APPEND: &str = "INSERT INTO state_log (seq, revision, aggregate, kind, schema, at_ms, body)
      SELECT last + 1, ?1, ?2, ?3, ?4, ?5, ?6
-     FROM (SELECT COALESCE(MAX(seq), 0) AS last FROM state_log)
+     FROM (SELECT COALESCE((SELECT MAX(seq) FROM state_log), 0) AS last)
      WHERE (SELECT revision FROM state WHERE id=1) = ?1
        AND last < 9223372036854775807
      RETURNING seq";
