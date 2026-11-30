@@ -227,3 +227,15 @@ fn a_full_home_of_512_folders_through_the_plugin_lists_all_of_them() {
     let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
     assert_eq!(found, names);
 }
+
+/// A home of 513 folders, one past the watch's cap, read through the plugin with a live
+/// watch, lists the first 512 in name order.
+#[test]
+fn a_home_of_513_folders_through_the_plugin_lists_the_first_512() {
+    let names = numbered(513);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_temp, home) = home_with(&refs);
+    let watch = HomeWatch::start(&home).unwrap();
+    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
+    assert_eq!(found, names[..512]);
+}
