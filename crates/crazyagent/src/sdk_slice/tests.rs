@@ -263,7 +263,11 @@ fn the_engine_depends_on_plugins_only_from_the_plugins_folder() {
             }
         }
     }
-    assert_eq!(plugins.len(), 1);
+    assert_eq!(
+        plugins.len(),
+        BUNDLED_GRANTS.len(),
+        "every bundled plugin is an engine path dependency"
+    );
     for (tier, folder) in plugins {
         let manifest = plugin_check::read_manifest(&folder).unwrap();
         assert_eq!(manifest.tier, tier, "the folder tier is the manifest tier");
@@ -654,4 +658,23 @@ fn a_steady_sandbox_save_runs_no_repeat() {
         repeats(&statements).is_empty(),
         "the steady sandbox save ran a repeat: {statements:#?}"
     );
+}
+
+#[test]
+fn engine_plugin_kinds_equal_the_engine_decoders() {
+    let mut engine: Vec<&str> = kernel_plugin_host::store_log::KINDS
+        .into_iter()
+        .chain([
+            kernel_storage::namespace::RECORD_PUT,
+            kernel_storage::namespace::RECORD_DELETED,
+            super::KIND_CALL_REFUSED,
+        ])
+        .collect();
+    let mut listed = kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.to_vec();
+    engine.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, engine);
+    assert_eq!(listed.len(), 9);
+    listed.dedup();
+    assert_eq!(listed.len(), 9);
 }

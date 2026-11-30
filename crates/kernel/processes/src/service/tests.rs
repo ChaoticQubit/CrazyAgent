@@ -1335,6 +1335,12 @@ mod launchd;
 /// Output: none.
 mod cli_link_publish;
 
+/// The retire rows of the command line link: a relative link, a chain of links and a link
+/// to another hard link of the old copy are pointed at the kept copy, and a link to an
+/// unrelated file or past an old copy that is a link is left. Inputs: real folders and
+/// links. Output: none.
+mod retire_links;
+
 /// The Windows link rows: a junction chain through a folder others can change is
 /// changeable though both its ends are private, and a link's target walks from a drive root
 /// or counts as changeable. Inputs: real junctions made with mklink and literal targets.
@@ -1346,11 +1352,27 @@ mod windows_links;
 /// references. Inputs: the user's stored PATH, restored after each row. Output: none.
 mod windows_user_path;
 
+/// The socket check rows: each path shape under the `/var` link names the part it names now,
+/// the folder named is the one nearest the socket, and only the socket's and its folder's
+/// write bits are set aside. Inputs: real folders, links and sockets. Output: none.
+#[cfg(target_os = "macos")]
+mod socket_check;
+
 #[test]
 fn service_labels_are_unchanged() {
     assert_eq!(LAUNCHD_LABEL, "dev.crazyagent.engine");
     assert_eq!(SYSTEMD_UNIT, "crazyagent-engine.service");
     assert_eq!(WINDOWS_TASK, "CrazyAgent Engine");
+}
+
+/// A text with none of the five characters XML reserves is borrowed as it is, and each of
+/// them is escaped to its entity.
+#[test]
+fn xml_borrows_a_plain_text_and_escapes_each_reserved_character() {
+    let plain = xml("/Users/owner/Library/CrazyAgent/engine");
+    assert!(matches!(plain, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(plain, "/Users/owner/Library/CrazyAgent/engine");
+    assert_eq!(xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
 }
 
 /// The definition each manager reads is byte for byte the text kept in
