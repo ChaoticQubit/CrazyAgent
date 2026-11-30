@@ -72,6 +72,24 @@ impl sdk::process::Provide for NoProcess {
     }
 }
 
+/// The projects home watch provider of the overhead rows, which never call it.
+struct NoFs;
+
+impl sdk::generated::fs::Provide for NoFs {
+    fn watch_home(&self, _: &'static str) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+        unreachable!("the overhead rows call no fs capability")
+    }
+
+    fn watch_changed(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u32,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+        unreachable!("the overhead rows call no fs capability")
+    }
+}
+
 /// The projects read provider of the overhead rows, which never call it.
 struct NoProjectRows;
 
@@ -214,6 +232,7 @@ fn overhead_per_sdk_call() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &NoProjectRows,
@@ -298,6 +317,7 @@ fn gateway_secrets_call_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &NoProjectRows,
@@ -353,6 +373,7 @@ fn gateway_update_set_channel_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &NoProjectRows,
@@ -423,6 +444,7 @@ fn gateway_service_status_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &NoProjectRows,
@@ -488,6 +510,7 @@ fn gateway_sandbox_save_settings_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &NoProjectRows,
@@ -566,6 +589,7 @@ fn projects_page_overhead() {
     });
     let providers = Providers {
         editor: &NoEditor,
+        fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &fixed,
