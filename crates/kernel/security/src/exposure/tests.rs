@@ -239,15 +239,24 @@ fn next(state: &mut u64) -> u64 {
 fn ab_bytes(state: &mut u64, max: u64) -> Vec<u8> {
     let length = next(state) % (max + 1);
     (0..length)
-        .map(|_| if next(state) % 2 == 0 { b'a' } else { b'b' })
+        .map(|_| {
+            if next(state).is_multiple_of(2) {
+                b'a'
+            } else {
+                b'b'
+            }
+        })
         .collect()
 }
+
+/// One redaction call: the output, the secrets and the environment values.
+type Case<'a> = (&'a [u8], &'a [&'a [u8]], &'a [&'a [u8]]);
 
 #[test]
 fn every_redaction_case_redacts_as_the_windowed_search() {
     let short = "v".repeat(ENV_VALUE_MIN - 1);
     let bound = [b"x".repeat(OUTPUT_MAX - 6), b"s3cret".to_vec()].concat();
-    let cases: &[(&[u8], &[&[u8]], &[&[u8]])] = &[
+    let cases: &[Case] = &[
         (
             b"token=ghp_abc123def and ghp_abc alone",
             &[b"ghp_abc", b"ghp_abc123def"],
