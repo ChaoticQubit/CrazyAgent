@@ -99,7 +99,7 @@ fn has_scheme(path: &str) -> bool {
     let Some(colon) = first.find(':') else {
         return false;
     };
-    let name = first[..colon].as_bytes();
+    let name = &first.as_bytes()[..colon];
     match name.split_first() {
         Some((lead, rest)) => {
             lead.is_ascii_alphabetic()
