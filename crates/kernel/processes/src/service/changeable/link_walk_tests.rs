@@ -68,3 +68,43 @@ fn the_link_walk_names_each_place_and_keeps_each_read() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// The place key of two spellings is equal exactly when `Path` calls the two paths equal,
+/// and each key is itself a spelling of its path that keys to its own bytes, so equal paths
+/// share one key and the walk's index answers as the `Path` compares it replaces. Input: a
+/// case list with doubled, trailing and `.` separators, `..` and a name that is not UTF-8.
+/// Output: none; panics at the first case that differs.
+#[test]
+fn place_key_matches_path_eq() {
+    use std::os::unix::ffi::OsStrExt;
+    let spelled = [
+        "/", "", ".", "./", "/.", "/a", "/a/", "/a//b", "/a/./b", "/a/b/.", "./a", "././a", "a",
+        "a/", "a/../b", "/a/../b", "//a", "/a/b", "a/.",
+    ];
+    let odd = std::ffi::OsStr::from_bytes(b"/a/\xff//b");
+    let cases: Vec<&Path> = spelled
+        .iter()
+        .map(Path::new)
+        .chain([Path::new(odd)])
+        .collect();
+    for a in &cases {
+        let key = place_key(a);
+        let own = Path::new(std::ffi::OsStr::from_bytes(&key));
+        assert_eq!(own, *a, "{} keys to {}", a.display(), own.display());
+        assert!(
+            matches!(place_key(own), std::borrow::Cow::Borrowed(_)),
+            "{} keys to {}, which is not its own key",
+            a.display(),
+            own.display()
+        );
+        for b in &cases {
+            assert_eq!(
+                place_key(a) == place_key(b),
+                a == b,
+                "{} vs {}",
+                a.display(),
+                b.display()
+            );
+        }
+    }
+}
