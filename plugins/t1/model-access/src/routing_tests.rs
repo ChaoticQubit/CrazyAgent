@@ -94,7 +94,7 @@ impl TargetRead<Id> for Tgt {
 fn group(id: &'static str, members: &[&'static str]) -> Group {
     Group {
         id: Id(id),
-        members: members.iter().map(|m| Id(m)).collect(),
+        members: members.iter().copied().map(Id).collect(),
         projects: vec![Id("proj")],
         roles: vec![Id("worker")],
     }
