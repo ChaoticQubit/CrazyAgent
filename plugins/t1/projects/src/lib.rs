@@ -5,6 +5,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use sdk::Refusal;
+use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
 
@@ -24,6 +25,13 @@ pub fn list(host: &dyn sdk::Host, after: Option<String>, limit: u16) -> Result<R
     let page = project_rows::page(host, after, limit)?;
     assert!(page.rows.len() <= usize::from(limit));
     Ok(page)
+}
+
+/// Reads the top-level folders of the owner's projects home through `fs.watch_home`; the
+/// kernel holds the home, so the plugin names no path. Input: the host the kernel bound to
+/// this plugin. Output: the folders, `fs_home_unset` with no saved home, or the bus refusal.
+pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
+    fs::watch_home(host)
 }
 
 /// The projects plugin's server for `projects.list`: it holds no state; every read goes

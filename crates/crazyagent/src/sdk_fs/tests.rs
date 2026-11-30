@@ -1,0 +1,136 @@
+use super::{FsCaps, found_with};
+use crate::engine::EngineError;
+use crate::projects_home::HomeWatch;
+use crate::sdk_projects::PROJECTS_PLUGIN;
+use crate::sdk_slice::{CallRecord, EngineRefusals, bundled_grants};
+use bus_gateway::{AllOn, Gateway, Grants};
+use crazyagent_plugin_projects as projects;
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_plugin_host::permission::{BundledGrant, Tier};
+use rusqlite::Connection;
+use sdk::Refusal;
+use sdk::generated::fs;
+use sdk_host::{Bound, Providers};
+use std::cell::Cell;
+use std::path::PathBuf;
+
+/// An in-memory store with every table the engine opens. Output: the connection.
+fn engine_store() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    crate::storage::initialize_authority_schemas(&db).unwrap();
+    crate::state_log::fence::seed(&db);
+    db
+}
+
+/// A canonical projects home holding the given folders. Input: the folder names. Output:
+/// the temp guard and the home.
+fn home_with(folders: &[&str]) -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap().join("home");
+    std::fs::create_dir(&home).unwrap();
+    for folder in folders {
+        std::fs::create_dir(home.join(folder)).unwrap();
+    }
+    (temp, home)
+}
+
+/// Reads the folders through the bundled projects plugin with the bundled grants. Inputs:
+/// the provider. Output: the folder names or the engine error.
+fn through(provider: &FsCaps<'_>) -> Result<Vec<String>, EngineError> {
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    found_with(
+        projects::found_folders,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        provider,
+    )
+}
+
+/// The projects plugin reads the live watch's folders through the gateway, a folder made
+/// after the watch started included.
+#[test]
+fn found_folders_through_the_plugin_are_the_watch_folders() {
+    let (_temp, home) = home_with(&["alpha", "beta"]);
+    let watch = HomeWatch::start(&home).unwrap();
+    std::fs::create_dir(home.join("gamma")).unwrap();
+    let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
+    assert_eq!(found, ["alpha", "beta", "gamma"]);
+}
+
+/// With no live watch the provider scans the saved home; a gone home reads no folders.
+#[test]
+fn found_folders_without_a_watch_scan_the_saved_home() {
+    let (_temp, home) = home_with(&["alpha"]);
+    assert_eq!(through(&FsCaps::new(None, Some(&home))).unwrap(), ["alpha"]);
+    let gone = home.join("absent");
+    assert!(through(&FsCaps::new(None, Some(&gone))).unwrap().is_empty());
+}
+
+/// With no saved home the provider refuses with `fs_home_unset` and the read lists nothing.
+#[test]
+fn found_folders_with_no_saved_home_list_nothing() {
+    let provider = FsCaps::new(None, None);
+    assert_eq!(
+        fs::Provide::watch_home(&provider, PROJECTS_PLUGIN),
+        Err(Refusal::Failed {
+            code: "fs_home_unset".to_owned()
+        })
+    );
+    assert!(through(&provider).unwrap().is_empty());
+}
+
+/// The projects plugin without the `fs.watch` grant is refused `NotGranted` by the
+/// gateway, and the engine read reports `plugin_call_refused`.
+#[test]
+fn a_projects_plugin_without_fs_watch_is_not_granted() {
+    static UNGRANTED: [BundledGrant; 1] = [BundledGrant {
+        plugin: "projects",
+        tier: Tier::T1,
+        permissions: &["project_rows.read"],
+        essential: true,
+        capabilities: &["projects"],
+    }];
+    let grants = Grants::from_table(&UNGRANTED, &PERMISSIONS).unwrap();
+    let (_temp, home) = home_with(&["alpha"]);
+    let provider = FsCaps::new(None, Some(&home));
+    let refusals = EngineRefusals::new();
+    let record = CallRecord {
+        sink: &refusals,
+        refused: Cell::new(false),
+    };
+    let gateway = Gateway::new(&grants, &record, &AllOn);
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
+    let providers = Providers {
+        editor: &editor,
+        fs: &provider,
+        net: &crate::security_caps::Absent,
+        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &crate::security_caps::Absent,
+        sandbox: &crate::security_caps::Absent,
+        secrets: &crate::security_caps::Absent,
+        settings: &crate::security_caps::Absent,
+        service: &crate::security_caps::Absent,
+        update: &crate::security_caps::Absent,
+    };
+    let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
+    assert!(matches!(
+        projects::found_folders(&host),
+        Err(Refusal::NotGranted { .. })
+    ));
+    assert_eq!(
+        found_with(
+            projects::found_folders,
+            &grants,
+            &AllOn,
+            &refusals,
+            &tx,
+            &provider
+        ),
+        Err(EngineError("plugin_call_refused".to_owned()))
+    );
+}
