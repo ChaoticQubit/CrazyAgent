@@ -446,7 +446,7 @@ pub fn backup_failure(root: &Path) -> Option<&'static str> {
 /// on disk; a text name that is not one plain file name fails the assert.
 pub(crate) fn fill(db: &Connection, target: &Path, texts: Texts<'_>) -> Result<(), StorageError> {
     let file = target.join(DATABASE);
-    private_file(&file, b"")?;
+    private_create(&file)?;
     db.backup(rusqlite::MAIN_DB, &file, None)
         .map_err(backup_failed)?;
     for (name, text) in texts()? {
@@ -471,17 +471,25 @@ fn plain_name(name: &str) -> bool {
 /// Creates a new file readable only by this user and writes it to disk.
 /// Inputs: the path, which must not exist, and the bytes. Output: Ok once synced.
 pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    let mut file = private_create(path)?;
+    file.write_all(bytes).map_err(backup_failed)?;
+    file.sync_all().map_err(backup_failed)
+}
+
+/// Creates a new empty file readable only by this user, without syncing it: a backup's
+/// engine.db, whose bytes SQLite writes next and which no restore trusts before its synced
+/// `checked` marker. Input: the path, which must not exist. Output: the open file.
+fn private_create(path: &Path) -> Result<std::fs::File, StorageError> {
     #[cfg(unix)]
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(backup_failed)?;
     #[cfg(windows)]
-    let mut file = private::file(path, true).map_err(backup_failed)?;
-    file.write_all(bytes).map_err(backup_failed)?;
-    file.sync_all().map_err(backup_failed)
+    let file = private::file(path, true).map_err(backup_failed)?;
+    Ok(file)
 }
 
 /// Removes the older backup folders: the pinned one stays outside the count, the one just
