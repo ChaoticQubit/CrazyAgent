@@ -243,37 +243,64 @@ impl<'a, 'c> Appender<'a, 'c> {
         if self.appended >= TRANSACTION_EVENTS_MAX {
             return Err(error("state_log_transaction_full"));
         }
-        let (previous, revision): (i64, i64) = self
+        let revision = i64::try_from(self.revision).map_err(error)?;
+        let appended: Option<i64> = self
             .tx
             .prepare_cached(
-                "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log",
+                "INSERT INTO state_log (seq, revision, aggregate, kind, schema, at_ms, body)
+                 SELECT last + 1, ?1, ?2, ?3, ?4, ?5, ?6
+                 FROM (SELECT COALESCE(MAX(seq), 0) AS last FROM state_log)
+                 WHERE (SELECT revision FROM state WHERE id=1) = ?1
+                   AND last < 9223372036854775807
+                 RETURNING seq",
             )
             .and_then(|mut statement| {
-                statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                statement
+                    .query_row(
+                        params![
+                            revision,
+                            draft.aggregate.name(),
+                            draft.kind,
+                            draft.schema,
+                            draft.at_ms as i64,
+                            draft.body
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()
             })
             .map_err(error)?;
-        if u64::try_from(revision).ok() != Some(self.revision) {
-            return Err(error("state_log_revision_stale"));
-        }
-        let seq = previous
-            .checked_add(1)
-            .ok_or_else(|| error("state_log_seq_exhausted"))?;
-        self.tx
-            .prepare_cached("INSERT INTO state_log VALUES (?1,?2,?3,?4,?5,?6,?7)")
-            .and_then(|mut statement| {
-                statement.execute(params![
-                    seq,
-                    self.revision as i64,
-                    draft.aggregate.name(),
-                    draft.kind,
-                    draft.schema,
-                    draft.at_ms as i64,
-                    draft.body
-                ])
-            })
-            .map_err(error)?;
+        let Some(seq) = appended else {
+            return Err(self.refusal());
+        };
+        assert!(seq >= 1, "a logged event has a positive seq");
         self.appended += 1;
         Ok(seq as u64)
+    }
+
+    /// Names why the one append statement wrote no row: the `state` revision moved off this
+    /// appender's (`state_log_revision_stale`), else the log holds the last possible `seq`
+    /// (`state_log_seq_exhausted`). Input: none. Output: that refusal, or the store's.
+    fn refusal(&self) -> StorageError {
+        let read = self.tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        );
+        match read {
+            Err(failed) => error(failed),
+            Ok((_, revision)) if u64::try_from(revision).ok() != Some(self.revision) => {
+                error("state_log_revision_stale")
+            }
+            Ok((last, _)) => {
+                assert_eq!(
+                    last,
+                    i64::MAX,
+                    "an append on this revision is refused only at the last seq"
+                );
+                error("state_log_seq_exhausted")
+            }
+        }
     }
 }
 
