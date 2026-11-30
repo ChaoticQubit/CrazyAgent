@@ -22,24 +22,26 @@ fn filesec(entries: &[([u8; 16], u32, u32)]) -> Vec<u8> {
 }
 
 /// A held entry reply packed as `getattrlist` packs it: the length, the returned set, the
-/// device 5, folder type, change time (100, 7), owner 501, group 20, mode 0o40755, the
-/// filesec reference and file id 9, then the filesec. Inputs: the length field, the returned
-/// set and the filesec, if any. Output: the bytes.
+/// device 5, the file system id (device 5, type 24), folder type, change time (100, 7), owner
+/// 501, group 20, mode 0o40755, the filesec reference and file id 9, then the filesec.
+/// Inputs: the length field, the returned set and the filesec, if any. Output: the bytes.
 fn reply(length: Option<u32>, returned: u32, list: Option<&[u8]>) -> Vec<u8> {
     let mut bytes = vec![0u8; HELD_REPLY_FIXED];
     bytes[4..8].copy_from_slice(&returned.to_ne_bytes());
     bytes[24..28].copy_from_slice(&5i32.to_ne_bytes());
-    bytes[28..32].copy_from_slice(&2u32.to_ne_bytes());
-    bytes[32..40].copy_from_slice(&100i64.to_ne_bytes());
-    bytes[40..48].copy_from_slice(&7i64.to_ne_bytes());
-    bytes[48..52].copy_from_slice(&501u32.to_ne_bytes());
-    bytes[52..56].copy_from_slice(&20u32.to_ne_bytes());
-    bytes[56..60].copy_from_slice(&0o40755u32.to_ne_bytes());
-    bytes[68..76].copy_from_slice(&9u64.to_ne_bytes());
+    bytes[28..32].copy_from_slice(&5i32.to_ne_bytes());
+    bytes[32..36].copy_from_slice(&24u32.to_ne_bytes());
+    bytes[36..40].copy_from_slice(&2u32.to_ne_bytes());
+    bytes[40..48].copy_from_slice(&100i64.to_ne_bytes());
+    bytes[48..56].copy_from_slice(&7i64.to_ne_bytes());
+    bytes[56..60].copy_from_slice(&501u32.to_ne_bytes());
+    bytes[60..64].copy_from_slice(&20u32.to_ne_bytes());
+    bytes[64..68].copy_from_slice(&0o40755u32.to_ne_bytes());
+    bytes[76..84].copy_from_slice(&9u64.to_ne_bytes());
     if let Some(list) = list {
-        let offset = i32::try_from(HELD_REPLY_FIXED - 60).unwrap();
-        bytes[60..64].copy_from_slice(&offset.to_ne_bytes());
-        bytes[64..68].copy_from_slice(&u32::try_from(list.len()).unwrap().to_ne_bytes());
+        let offset = i32::try_from(HELD_REPLY_FIXED - 68).unwrap();
+        bytes[68..72].copy_from_slice(&offset.to_ne_bytes());
+        bytes[72..76].copy_from_slice(&u32::try_from(list.len()).unwrap().to_ne_bytes());
         bytes.extend_from_slice(list);
     }
     let own = u32::try_from(bytes.len()).unwrap();
@@ -57,6 +59,7 @@ fn a_held_reply_reads_each_field_only_when_whole() {
     let whole = reply(None, full, Some(&list));
     let read = held_reply(&whole).unwrap();
     assert_eq!((read.device, read.inode, read.changed), (5, 9, (100, 7)));
+    assert_eq!(read.fs_type, 24);
     assert_eq!(
         (read.kind, read.owner, read.group, read.mode),
         (2, 501, 20, 0o40755)
@@ -68,9 +71,10 @@ fn a_held_reply_reads_each_field_only_when_whole() {
     let cut = u32::try_from(whole.len() + 1).unwrap();
     assert!(held_reply(&reply(Some(cut), full, Some(&list))).is_err());
     assert!(held_reply(&whole[..whole.len() - 1]).is_err());
-    assert!(held_reply(&reply(Some(60), full, None)).is_err());
+    assert!(held_reply(&reply(Some(76), full, None)).is_err());
     for missing in [
         libc::ATTR_CMN_DEVID,
+        libc::ATTR_CMN_FSID,
         libc::ATTR_CMN_OBJTYPE,
         libc::ATTR_CMN_CHGTIME,
         libc::ATTR_CMN_OWNERID,
@@ -84,19 +88,21 @@ fn a_held_reply_reads_each_field_only_when_whole() {
         );
     }
     let mut past = whole.clone();
-    past[64..68].copy_from_slice(&u32::try_from(list.len() + 24).unwrap().to_ne_bytes());
+    past[72..76].copy_from_slice(&u32::try_from(list.len() + 24).unwrap().to_ne_bytes());
     assert!(held_reply(&past).is_err());
     let mut negative = whole.clone();
-    negative[60..64].copy_from_slice(&(-4i32).to_ne_bytes());
+    negative[68..72].copy_from_slice(&(-4i32).to_ne_bytes());
     assert!(held_reply(&negative).is_err());
     let mut inside = whole;
-    inside[60..64].copy_from_slice(&4i32.to_ne_bytes());
+    inside[68..72].copy_from_slice(&4i32.to_ne_bytes());
     assert!(held_reply(&inside).is_err());
 }
 
 /// A real folder, file and link read through an open folder name the same device, file id,
 /// change time, owner, group and permission bits `lstat` reads, the folder read through its
-/// own search handle too, and a link is read itself and refused by a no-follow open.
+/// own search handle too, and a link is read itself and refused by a no-follow open. The
+/// file's volume keeps lists for the file system type the file's own reply names, and not for
+/// any other type.
 #[test]
 fn held_reads_match_lstat_for_a_folder_a_file_and_a_link() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -141,6 +147,18 @@ fn held_reads_match_lstat_for_a_folder_a_file_and_a_link() -> Result<(), Box<dyn
     let file = held_entry_at(Some(folder.as_fd()), c"file")?;
     same(&file, &home.join("file"))?;
     assert!(!file.folder() && !file.link());
+    assert!(held_volume_keeps_lists_at(
+        Some(folder.as_fd()),
+        c"file",
+        file.device,
+        file.fs_type
+    )?);
+    assert!(!held_volume_keeps_lists_at(
+        Some(folder.as_fd()),
+        c"file",
+        file.device,
+        file.fs_type ^ 1
+    )?);
     let link = held_entry_at(Some(folder.as_fd()), c"link")?;
     same(&link, &home.join("link"))?;
     assert!(link.link());
@@ -163,7 +181,7 @@ fn held_reads_match_lstat_for_a_folder_a_file_and_a_link() -> Result<(), Box<dyn
 fn a_read_by_name_with_no_folder_refuses_a_name_that_is_not_absolute() {
     for name in [c"file", c"", c"./file"] {
         let entry = held_entry_at(None, name).map(|_| ());
-        let volume = held_volume_keeps_lists_at(None, name, 0).map(|_| ());
+        let volume = held_volume_keeps_lists_at(None, name, 0, 0).map(|_| ());
         for read in [entry, volume] {
             assert_eq!(
                 read.map_err(|error| error.kind()),
