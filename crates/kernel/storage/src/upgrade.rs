@@ -93,8 +93,7 @@ pub fn upgrade(
 ) -> Result<(), StorageError> {
     #[cfg(unix)]
     {
-        crate::restore::refuse_broken(path)?;
-        crate::restore::forget_restore(path);
+        crate::restore::settle_record(path)?;
     }
     upgrade_checked(db, path, texts, steps, SystemTime::now(), backup)
 }

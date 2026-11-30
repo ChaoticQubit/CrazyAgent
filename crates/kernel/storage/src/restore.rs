@@ -365,11 +365,40 @@ fn write_record_with(
 /// not roll it back, or started and never recorded how it ended, with or without the kept
 /// copy's name, or cannot be read, so data that did not pass its check is never migrated. Input: the database path. Output: Ok, or
 /// `engine_restore_broken`.
+#[cfg(test)]
 pub(crate) fn refuse_broken(path: &Path) -> Result<(), StorageError> {
     let Some(root) = path.parent() else {
         return Ok(());
     };
-    let refused = match read_record_strict(root) {
+    if refused(&read_record_strict(root)) {
+        return Err(broken());
+    }
+    Ok(())
+}
+
+/// Settles the restore record as an engine starts, with one read of it: refuses the start
+/// while a restore left engine.db broken or the record cannot be read, and otherwise removes
+/// a pending or restored record. Input: the database path. Output: Ok, or
+/// `engine_restore_broken`.
+pub(crate) fn settle_record(path: &Path) -> Result<(), StorageError> {
+    let Some(root) = path.parent() else {
+        return Ok(());
+    };
+    let read = read_record_strict(root);
+    if refused(&read) {
+        return Err(broken());
+    }
+    if let Ok(Some(line)) = read {
+        remove_finished(root, &line);
+    }
+    Ok(())
+}
+
+/// Whether a strict read of the restore record refuses an engine start: a record that cannot
+/// be read, a restore that started and never recorded how it ended, or a rollback that
+/// failed. Input: the read. Output: the answer.
+fn refused(read: &Result<Option<String>, ()>) -> bool {
+    match read {
         Ok(None) => false,
         Ok(Some(line)) => {
             let words: Vec<&str> = line.split(' ').collect();
@@ -379,14 +408,15 @@ pub(crate) fn refuse_broken(path: &Path) -> Result<(), StorageError> {
             )
         }
         Err(()) => true,
-    };
-    if refused {
-        return Err(error(format!(
-            "{ENGINE_RESTORE_BROKEN}: the engine data did not pass its check after a failed \
-             restore; the replaced 2.5 data stays in the {BACKUPS} folder"
-        )));
     }
-    Ok(())
+}
+
+/// The error of an engine start a broken restore refuses. Output: `engine_restore_broken`.
+fn broken() -> StorageError {
+    error(format!(
+        "{ENGINE_RESTORE_BROKEN}: the engine data did not pass its check after a failed \
+         restore; the replaced 2.5 data stays in the {BACKUPS} folder"
+    ))
 }
 
 /// Reads the restore record of the engine at `root`, without an engine and without following
@@ -428,13 +458,20 @@ fn read_record_strict(root: &Path) -> Result<Option<String>, ()> {
 /// client from starting the engine after a crash or a return to 2.5; a failed or restoring
 /// one stays for the restore screen until the next request. Input: the database path. Output: none; a
 /// record that cannot be removed is logged.
+#[cfg(test)]
 pub(crate) fn forget_restore(path: &Path) {
     let Some(root) = path.parent() else {
         return;
     };
-    let Some(line) = read_restore_record(root) else {
-        return;
-    };
+    if let Some(line) = read_restore_record(root) {
+        remove_finished(root, &line);
+    }
+}
+
+/// Removes the restore record at `root` when its line is neither a restoring nor a failed
+/// one. Inputs: the root and the record's line. Output: none; a record that cannot be
+/// removed is logged.
+fn remove_finished(root: &Path, line: &str) {
     let first = line.split(' ').next();
     if first == Some(RECORD_RESTORING) || first == Some(RECORD_FAILED) {
         return;
