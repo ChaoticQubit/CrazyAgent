@@ -241,3 +241,27 @@ fn a_kind_emitted_by_two_stems_is_refused() {
     kinds.dedup();
     assert_eq!(kinds.len(), count, "{kinds:?}");
 }
+
+#[test]
+fn a_reserved_event_kind_or_field_name_is_refused_by_rust() {
+    for tier in ["t1", "kernel"] {
+        let source = format!(
+            "capability x.go() -> unit tier: {tier} needs: x.y emits: Other {{ b: u16 }}"
+        );
+        for kind in ["Host", "Option", "type"] {
+            let mut files = parsed(&[("x", &source)]);
+            files[0].1.capabilities[0].emits[0].kind = kind.to_owned();
+            let refusal = rust(&files).expect_err("rust refuses a reserved kind");
+            assert_eq!(refusal.code, "capgen_reserved_name", "{tier} {kind}: {refusal:?}");
+            assert_eq!(refusal.file, "x.cap", "{tier} {kind}");
+            assert_eq!(refusal.detail, kind, "{tier} {kind}");
+        }
+        for field in ["type", "Self", "Refusal"] {
+            let mut files = parsed(&[("x", &source)]);
+            files[0].1.capabilities[0].emits[0].fields[0].name = field.to_owned();
+            let refusal = rust(&files).expect_err("rust refuses a reserved field");
+            assert_eq!(refusal.code, "capgen_reserved_name", "{tier} {field}: {refusal:?}");
+            assert_eq!(refusal.detail, field, "{tier} {field}");
+        }
+    }
+}
