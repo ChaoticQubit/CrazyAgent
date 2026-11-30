@@ -244,6 +244,7 @@ fn count(db: &Connection, table: &str) -> Result<i64, StorageError> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Flush {
     Full,
+    #[cfg(unix)]
     Ordered,
 }
 
@@ -260,6 +261,7 @@ pub(crate) fn mark_checked(folder: &Path, target: &Path) -> Result<(), StorageEr
 /// folder flushed in order only and the backups folder flushed in full last, which persists
 /// both. A marker torn by a crash before that never matches the copy's digest, so put-back
 /// refuses it. Inputs: the backups folder and the kept copy. Output: Ok once synced.
+#[cfg(unix)]
 pub(crate) fn mark_kept(folder: &Path, target: &Path) -> Result<(), StorageError> {
     mark(folder, target, Flush::Ordered)
 }
