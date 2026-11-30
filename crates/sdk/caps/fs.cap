@@ -1,0 +1,7 @@
+type HomeFolders { generation: u64, folders: list<text>, readable: bool }
+capability fs.watch_home() -> HomeFolders
+  tier: kernel
+  needs: fs.watch
+capability fs.watch_changed(after: u64, wait_ms: u32) -> HomeFolders
+  tier: kernel
+  needs: fs.watch
