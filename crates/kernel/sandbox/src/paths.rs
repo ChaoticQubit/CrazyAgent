@@ -305,7 +305,9 @@ pub fn owner_secrets(owner: &Path, harnesses: &[&'static str]) -> impl Iterator<
 /// Inputs: the root and the folder. Output: the answer, or the error of a metadata read
 /// that fails other than not found.
 pub(crate) fn sits_in_folder(root: &Path, folder: &Path) -> Result<bool, SandboxError> {
-    Ok(Walk::of(root)?.sits_in(&Walk::of(folder)?))
+    let mut reads = Reads::default();
+    let root = Walk::read(root, &mut reads)?;
+    Ok(root.sits_in(&Walk::read(folder, &mut reads)?))
 }
 
 /// The identity of one entry on its volume: device and inode on unix, volume serial number
@@ -953,11 +955,11 @@ impl Kept {
         engine: &Path,
         secrets: &[PathBuf],
     ) -> Result<bool, SandboxError> {
-        self.walk_secrets(secrets)?;
+        let found = self.walk_secrets(secrets)?;
         let depth = engine.components().count();
         let held = self
             .walked
-            .secrets_of(secrets)
+            .secrets_at(&found)
             .find(|walk| walk.path.starts_with(engine) && walk.ids.len() > depth);
         let Some(secret) = held else {
             return Ok(true);
