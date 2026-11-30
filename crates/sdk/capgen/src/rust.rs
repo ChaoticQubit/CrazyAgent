@@ -214,8 +214,9 @@ impl<'f> Call<'f> {
     }
 }
 
-/// Refuses every name of a file that generated Rust cannot carry, and enum variants whose
-/// Rust names come out equal. Inputs: the stem and the file. Output: nothing or the refusal.
+/// Refuses every name of a file that generated Rust cannot carry, event kinds and their
+/// field names included on every tier, and enum variants whose Rust names come out equal.
+/// Inputs: the stem and the file. Output: nothing or the refusal.
 fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
     reserved(stem, stem)?;
     for item in &file.enums {
@@ -242,6 +243,12 @@ fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
     for capability in &file.capabilities {
         for input in &capability.inputs {
             reserved(stem, &input.name)?;
+        }
+        for event in &capability.emits {
+            reserved(stem, &event.kind)?;
+            for field in &event.fields {
+                reserved(stem, &field.name)?;
+            }
         }
     }
     let kernel = file
