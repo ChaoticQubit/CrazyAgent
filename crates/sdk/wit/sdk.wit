@@ -28,6 +28,23 @@ interface editor {
   spawn: func(launch: editor-launch) -> result<u32, refusal>;
 }
 
+interface fs-types {
+  record home-folders {
+    generation: u64,
+    folders: list<string>,
+    readable: bool,
+  }
+}
+
+interface fs {
+  use sdk-types.{refusal};
+  use fs-types.{home-folders};
+
+  watch-home: func() -> result<home-folders, refusal>;
+
+  watch-changed: func(after: u64, wait-ms: u32) -> result<home-folders, refusal>;
+}
+
 interface net-types {
   use secrets-types.{secret};
 
@@ -299,6 +316,7 @@ interface update {
 
 world plugin {
   import editor;
+  import fs;
   import net;
   import process;
   import project-rows;
