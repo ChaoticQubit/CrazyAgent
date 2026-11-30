@@ -25,13 +25,13 @@ fn a_home_of_513_folders_reads_the_first_512_in_name_order() {
 
 #[test]
 fn links_files_and_dot_folders_are_not_listed() {
-    let (temp, home) = home();
+    let (_temp, home) = home();
     std::fs::create_dir(home.join("real")).unwrap();
     std::fs::create_dir(home.join(".copying")).unwrap();
     std::fs::write(home.join("note.txt"), "x").unwrap();
     #[cfg(unix)]
     {
-        let outside = temp.path().join("outside");
+        let outside = home.parent().unwrap().join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, home.join("linked")).unwrap();
     }
