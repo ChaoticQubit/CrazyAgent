@@ -23,12 +23,14 @@ const NAME_BYTES_MAX: usize = 255;
 
 /// Whether a folder name from a plugin is one plain path part the engine may join to the
 /// home: non-empty, at most `NAME_BYTES_MAX` bytes, no `/`, `\` or NUL, not `.` or `..`,
-/// and no leading dot. Input: the name. Output: the answer.
+/// no leading dot, and on Windows no `:`, which would start a drive prefix that replaces
+/// the home in a join. Input: the name. Output: the answer.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= NAME_BYTES_MAX
         && !name.contains(['/', '\\', '\0'])
         && !name.starts_with('.')
+        && (cfg!(not(windows)) || !name.contains(':'))
 }
 
 /// A bundled plugin's found-folders entry: what the plugin crate exports for the engine to
