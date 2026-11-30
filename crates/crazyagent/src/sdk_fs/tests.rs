@@ -134,3 +134,33 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         Err(EngineError("plugin_call_refused".to_owned()))
     );
 }
+
+/// A found-folders entry that answers a plain name and a parent-relative one without
+/// calling the host. Input: the host. Output: the two names.
+fn escaping(_: &dyn sdk::Host) -> Result<fs::HomeFolders, Refusal> {
+    Ok(fs::HomeFolders {
+        generation: 1,
+        folders: vec!["ok".to_owned(), "../x".to_owned()],
+        readable: true,
+    })
+}
+
+/// A plugin answer holding a name that is not one plain path part is invalid, so the
+/// engine never joins it to the home.
+#[test]
+fn a_plugin_folder_name_outside_the_home_is_invalid() {
+    let (_temp, home) = home_with(&["ok"]);
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        found_with(
+            escaping,
+            bundled_grants(),
+            &AllOn,
+            &EngineRefusals::new(),
+            &tx,
+            &FsCaps::new(None, Some(&home)),
+        ),
+        Err(EngineError("plugin_call_invalid".to_owned()))
+    );
+}
