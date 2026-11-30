@@ -27,6 +27,7 @@ pub enum PathRefused {
 impl PathRefused {
     /// The wire code a refusal carries. Input: the variant. Output: always
     /// `PATH_REFUSED`; the variant stays local to the plugin.
+    /// One code keeps the refusal stable when rules are added.
     pub fn code(self) -> &'static str {
         PATH_REFUSED
     }
@@ -131,6 +132,7 @@ fn triplets(text: &[u8]) -> Vec<u8> {
 
 /// The byte a valid `%XX` at an index stands for. Input: the text and the index.
 /// Output: the decoded byte, or `None` when no valid triplet starts there.
+/// A triplet cut short by the end of the text is not valid.
 fn triplet_at(text: &[u8], i: usize) -> Option<u8> {
     if text.get(i) != Some(&b'%') {
         return None;
@@ -142,6 +144,7 @@ fn triplet_at(text: &[u8], i: usize) -> Option<u8> {
 
 /// The value of one hex digit in either case. Input: the byte.
 /// Output: 0 to 15, or `None` for a byte that is no hex digit.
+/// Accepts `0-9`, `a-f` and `A-F`.
 fn hex(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -182,6 +185,7 @@ fn double_encoded(text: &[u8]) -> bool {
 
 /// Decodes every valid triplet once. Input: the text. Output: the decoded bytes,
 /// or `None` when the text holds no valid triplet.
+/// Bytes outside a valid triplet are copied unchanged.
 fn decode_once(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len());
     let mut decoded = false;
