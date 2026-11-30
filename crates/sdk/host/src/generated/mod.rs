@@ -99,12 +99,20 @@ impl sdk::Host for Bound<'_, '_> {
 
     /// Calls fs.watch_home (fs.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn fs_watch_home(&self) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+    fn fs_watch_home(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         self.caller.call(
             &fs::WATCH_HOME,
-            (),
-            |_| fs::check_watch_home_input(),
-            |_| self.providers.fs.watch_home(self.caller.plugin()),
+            (after, limit),
+            |(after, limit)| fs::check_watch_home_input(after, limit),
+            |(after, limit)| {
+                self.providers
+                    .fs
+                    .watch_home(self.caller.plugin(), after, limit)
+            },
             fs::check_watch_home_output,
         )
     }
