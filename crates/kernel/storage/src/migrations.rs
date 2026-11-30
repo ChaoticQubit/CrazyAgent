@@ -13,14 +13,18 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
-    static OWNER_CHECKS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OWNER_CHECKS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Takes the backups entries this thread's listings owner-checked since the last take.
-/// Output: their paths, in the order checked.
+/// Takes the backups entries this thread's listings owner-checked since the last take, and
+/// keeps recording them from now on; before a thread's first take nothing is recorded, so
+/// a timing row that never takes pays for no record. Output: their paths, in the order
+/// checked.
 #[cfg(test)]
 pub(crate) fn take_owner_checks() -> Vec<PathBuf> {
-    OWNER_CHECKS.with(std::cell::RefCell::take)
+    OWNER_CHECKS
+        .with(|checks| checks.replace(Some(Vec::new())))
+        .unwrap_or_default()
 }
 
 /// The settings texts an upgrade backup keeps beside engine.db, read once after the
@@ -557,7 +561,11 @@ fn backups_listed(
             continue;
         }
         #[cfg(test)]
-        OWNER_CHECKS.with(|checks| checks.borrow_mut().push(path.clone()));
+        OWNER_CHECKS.with(|checks| {
+            if let Some(checked) = checks.borrow_mut().as_mut() {
+                checked.push(path.clone());
+            }
+        });
         if own_folder(&path) {
             found.push((time, name));
         }
