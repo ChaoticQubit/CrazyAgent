@@ -18,6 +18,19 @@ const HOME_UNSET: &str = "fs_home_unset";
 /// The most folder names one answer may carry, the kernel watch's own cap.
 const FOLDERS_MAX: usize = kernel_storage::fs_home::watch::FOLDERS_MAX;
 
+/// The longest folder name a plugin's answer may carry, in bytes.
+const NAME_BYTES_MAX: usize = 255;
+
+/// Whether a folder name from a plugin is one plain path part the engine may join to the
+/// home: non-empty, at most `NAME_BYTES_MAX` bytes, no `/`, `\` or NUL, not `.` or `..`,
+/// and no leading dot. Input: the name. Output: the answer.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= NAME_BYTES_MAX
+        && !name.contains(['/', '\\', '\0'])
+        && !name.starts_with('.')
+}
+
 /// A bundled plugin's found-folders entry: what the plugin crate exports for the engine to
 /// call with the host bound to it. Input: the host. Output: the home's folders, or the
 /// refusal.
@@ -95,7 +108,8 @@ pub(crate) fn found_folders(
 /// Reads the home's folders through a plugin entry with a given grant table, plugin
 /// switches, refusal sink and provider. The plugin's answer is input: a gateway refusal in
 /// this call is `plugin_call_refused`, `fs_home_unset` is no folders, and an answer past
-/// `FOLDERS_MAX` or any other failure is `plugin_call_invalid`. Inputs: the entry, the
+/// `FOLDERS_MAX`, a name that is not one plain path part, or any other failure is
+/// `plugin_call_invalid`. Inputs: the entry, the
 /// grants, the switches, the sink, the transaction and the provider.
 pub(crate) fn found_with(
     entry: FoundEntry,
@@ -129,7 +143,12 @@ pub(crate) fn found_with(
         return Err(EngineError("plugin_call_refused".to_owned()));
     }
     match result {
-        Ok(found) if found.folders.len() <= FOLDERS_MAX => Ok(found.folders),
+        Ok(found)
+            if found.folders.len() <= FOLDERS_MAX
+                && found.folders.iter().all(|name| plain_name(name)) =>
+        {
+            Ok(found.folders)
+        }
         Err(Refusal::Failed { code }) if code == HOME_UNSET => Ok(Vec::new()),
         _ => Err(EngineError("plugin_call_invalid".to_owned())),
     }
