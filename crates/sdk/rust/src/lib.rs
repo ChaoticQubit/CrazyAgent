@@ -3,6 +3,11 @@
 extern crate alloc;
 
 pub mod generated;
+
+/// The SDK modules capgen writes from `capgen/fixture_served`: a kernel stem and two
+/// plugin-served stems, for the host crate's served rows; never part of a release build.
+#[cfg(feature = "test-support")]
+pub mod fixture_served;
 pub mod wire;
 pub use generated::CAPABILITIES;
 pub use generated::host::Host;
@@ -43,12 +48,14 @@ pub enum Tier {
     T3,
 }
 
-/// One capability's static facts, as capgen writes them: name, tier and permission.
+/// One capability's static facts, as capgen writes them: name, tier, permission and the
+/// event kinds a call of it may emit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capability {
     pub name: &'static str,
     pub tier: Tier,
     pub needs: &'static str,
+    pub emits: &'static [&'static str],
 }
 
 /// The most bytes one `text` value of a capability call may hold.
@@ -57,6 +64,14 @@ pub const TEXT_BYTES_MAX: usize = 8_192;
 pub const BYTES_MAX: usize = 4_194_304;
 /// The most items one `list` value of a capability call may hold.
 pub const LIST_ITEMS_MAX: usize = 64;
+/// The most bytes one event body a serving plugin emits may hold.
+pub const EMIT_BODY_BYTES_MAX: usize = TEXT_BYTES_MAX;
+
+/// Encodes a generated event body as the closed JSON the gateway hands on. Input: the
+/// body, a type capgen writes with no map, so encoding cannot fail. Output: the bytes.
+pub fn event_body<T: serde::Serialize>(body: &T) -> alloc::vec::Vec<u8> {
+    serde_json::to_vec(body).expect("a generated event body encodes")
+}
 
 #[cfg(test)]
 mod events_tests;

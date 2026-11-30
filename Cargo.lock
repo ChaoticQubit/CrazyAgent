@@ -895,6 +895,8 @@ dependencies = [
  "crazyagent-macos-fs",
  "crazyagent-plugin-agent-quit",
  "crazyagent-plugin-check",
+ "crazyagent-plugin-model-access",
+ "crazyagent-plugin-projects",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
  "crazyagent-win-sandbox",
@@ -1072,6 +1074,7 @@ dependencies = [
  "form_urlencoded",
  "getrandom 0.4.3",
  "keyring-core",
+ "memchr",
  "nix",
  "rustix 1.1.5",
  "serde",
@@ -1134,6 +1137,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-plugin-model-access"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-projects"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
 name = "crazyagent-sdk"
 version = "2.4.4"
 dependencies = [
@@ -1146,6 +1165,7 @@ name = "crazyagent-sdk-host"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
+ "crazyagent-kernel-plugin-host",
  "crazyagent-sdk",
 ]
 

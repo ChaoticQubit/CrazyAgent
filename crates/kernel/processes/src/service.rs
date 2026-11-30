@@ -1147,38 +1147,75 @@ pub fn retire_old_copies_with(root: &Path, installed: &Path, cli: Option<&Path>,
         return;
     }
     assert!(installed.is_absolute() && !installed.starts_with(old));
-    let main = format!("crazyagent{}", std::env::consts::EXE_SUFFIX);
-    if let Some(cli) = cli
-        && names_old_copy(&cli.join("crazyagent"), &old.join(&main))
-        && link_cli(installed, cli).is_err()
-    {
-        return;
+    let main = old.join(format!("crazyagent{}", std::env::consts::EXE_SUFFIX));
+    let mut shared = None;
+    if let Some(cli) = cli {
+        let (names, read) = names_old_copy(&cli.join("crazyagent"), &main);
+        if names {
+            if link_cli(installed, cli).is_err() {
+                return;
+            }
+        } else {
+            shared = read;
+        }
     }
     for name in crate::update::BINARIES {
         let file = old.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if std::fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
+        let read = if file == main { shared.take() } else { None };
+        let read = read.unwrap_or_else(|| std::fs::symlink_metadata(&file));
+        if read.is_ok_and(|metadata| metadata.is_file()) {
             let _ = std::fs::remove_file(&file);
         }
     }
+    assert!(shared.is_none(), "the shared read is of a release file");
     let _ = std::fs::remove_dir(old);
 }
+
+/// The read of the old `crazyagent` that [`names_old_copy`] made, if it made one: the
+/// removal reuses it for that one file when no link was moved in between.
+type OldRead = Option<std::io::Result<std::fs::Metadata>>;
 
 /// Whether the command line link at `link` leads to the old copy `old`: it names `old`
 /// exactly, even when that file is already gone, or, when `old` is a regular file and not a
 /// link, it ends at that file once read through every link, as a path relative to the
-/// link's folder or a chain of links does. An `old` that is a link never counts, so a
-/// writer of its folder cannot make a link to any other file look like the old copy.
-/// Inputs: the link and the old copy. Output: the answer.
-fn names_old_copy(link: &Path, old: &Path) -> bool {
+/// link's folder, a chain of links or another hard link to it does. An `old` that is a link
+/// never counts, so a writer of its folder cannot make a link to any other file look like
+/// the old copy. Inputs: the link and the old copy. Output: the answer and the read of
+/// `old` it made, none when it named `old` exactly or read no link.
+fn names_old_copy(link: &Path, old: &Path) -> (bool, OldRead) {
     let Ok(named) = std::fs::read_link(link) else {
-        return false;
+        return (false, None);
     };
-    named == old
-        || (std::fs::symlink_metadata(old).is_ok_and(|metadata| metadata.is_file())
-            && matches!(
-                (std::fs::canonicalize(link), std::fs::canonicalize(old)),
-                (Ok(led), Ok(copy)) if led == copy
-            ))
+    if named == old {
+        return (true, None);
+    }
+    let read = std::fs::symlink_metadata(old);
+    let names = read
+        .as_ref()
+        .is_ok_and(|copy| copy.is_file() && leads_to(link, old, copy));
+    (names, Some(read))
+}
+
+/// Whether `link`, read through every link, ends at the regular file `old` whose own read
+/// is `copy`: the same device and inode on Unix, one stat of the link and no path walk.
+/// Inputs: the link, the old copy and its read. Output: the answer.
+#[cfg(unix)]
+fn leads_to(link: &Path, _old: &Path, copy: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    assert!(copy.is_file());
+    std::fs::metadata(link).is_ok_and(|led| (led.dev(), led.ino()) == (copy.dev(), copy.ino()))
+}
+
+/// Whether `link`, read through every link, ends at the regular file `old`: both resolve to
+/// the same full path on Windows. Inputs: the link, the old copy and its read. Output: the
+/// answer.
+#[cfg(windows)]
+fn leads_to(link: &Path, old: &Path, copy: &std::fs::Metadata) -> bool {
+    assert!(copy.is_file());
+    matches!(
+        (std::fs::canonicalize(link), std::fs::canonicalize(old)),
+        (Ok(led), Ok(copy)) if led == copy
+    )
 }
 
 /// Whether `copy` is a regular file private to this user where Unix modes exist, so no other
