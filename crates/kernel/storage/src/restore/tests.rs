@@ -418,6 +418,33 @@ fn a_pinned_copy_that_matches_its_digest_restores_as_checked() {
     assert_eq!(read(&path), (vec!["one".to_owned()], 11));
 }
 
+/// A backup folder whose `checked` marker never reached disk, as a crash before the
+/// marker leaves it, is not pinned: the restore is unavailable, asks nothing and leaves
+/// engine.db byte-equal with no `replaced-*` copy.
+#[test]
+fn a_backup_with_no_checked_marker_is_not_pinned_and_the_restore_is_unavailable() {
+    let (root, path) = upgraded(true);
+    std::fs::remove_file(pinned_folder(root.path()).join(CHECKED)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let asked = Cell::new(0);
+    let hooks = Hooks {
+        texts: &no_texts,
+        busy: &|_| {
+            asked.set(asked.get() + 1);
+            Ok(false)
+        },
+        after_restore: &|_, _, _| {},
+    };
+
+    let refused = restore_pinned(&path, &hooks).unwrap_err().0;
+
+    assert_eq!(refused, RESTORE_UNAVAILABLE);
+    assert_eq!(asked.get(), 0);
+    assert_eq!(restorable_until(root.path(), SystemTime::now()), None);
+    assert!(replaced(root.path()).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 /// A pinned copy whose bytes changed after its backup, here a row with the same
 /// version, schema and counts, is refused before any write: engine.db byte-equal and no
 /// `replaced-*` copy.
