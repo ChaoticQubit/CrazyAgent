@@ -58,17 +58,20 @@ fn changeable(path: &Path, open_stores: bool) -> Option<PathBuf> {
     let mut paths: Vec<&Path> = vec![path, resolved.as_path()];
     paths.extend(hops.iter().map(PathBuf::as_path));
     let mut entries: Vec<&Path> = Vec::new();
+    let mut index = Index::new();
     for entry in paths.iter().flat_map(|path| path.ancestors()) {
-        if !entries.contains(&entry) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = index.entry(place_key(entry)) {
+            slot.insert(entries.len());
             entries.push(entry);
         }
     }
+    assert_eq!(index.len(), entries.len());
     let read = read_parts_known(&entries, &known);
     assert_eq!(read.len(), entries.len());
     for path in &paths {
         let parts: Vec<Part> = path
             .ancestors()
-            .filter_map(|entry| entries.iter().position(|seen| *seen == entry))
+            .filter_map(|entry| index.get(place_key(entry).as_ref()).copied())
             .map(|index| read[index])
             .collect();
         assert_eq!(parts.len(), path.ancestors().count());
@@ -304,18 +307,23 @@ pub(super) fn read_parts(entries: &[&Path]) -> Vec<Part> {
 #[cfg(target_os = "macos")]
 pub(super) fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
     let mut volumes = Volumes::default();
+    let index = known_index(known);
     let parts: Vec<Part> = entries
         .iter()
         .map(|entry| {
-            held_part(read_known(entry, known), &mut volumes, |device, fs_type| {
-                place_name(entry)
-                    .and_then(|name| {
-                        crazyagent_macos_fs::held_volume_keeps_lists_at(
-                            None, &name, device, fs_type,
-                        )
-                    })
-                    .unwrap_or(false)
-            })
+            held_part(
+                read_known(entry, known, &index),
+                &mut volumes,
+                |device, fs_type| {
+                    place_name(entry)
+                        .and_then(|name| {
+                            crazyagent_macos_fs::held_volume_keeps_lists_at(
+                                None, &name, device, fs_type,
+                            )
+                        })
+                        .unwrap_or(false)
+                },
+            )
         })
         .collect();
     assert!(volumes.len <= VOLUMES_MAX && volumes.len <= parts.len());
@@ -335,17 +343,72 @@ fn read_parts(entries: &[&Path]) -> Vec<Part> {
 /// reads already made. Output: the reads, in order.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
+    let index = known_index(known);
     entries
         .iter()
-        .map(|entry| read_part(entry, read_known(entry, known)))
+        .map(|entry| read_part(entry, read_known(entry, known, &index)))
         .collect()
 }
 
-/// What [`read_place`] reads of an entry: the read `known` holds for that exact path, else a
-/// new read. Inputs: the entry and the reads already made. Output: the read.
+/// The places of one walk, each by its [`place_key`], to its position in the walk's list.
 #[cfg(unix)]
-fn read_known(entry: &Path, known: &[(PathBuf, Read)]) -> std::io::Result<Read> {
-    match known.iter().find(|(place, _)| place.as_path() == entry) {
+type Index<'a> = std::collections::HashMap<std::borrow::Cow<'a, [u8]>, usize>;
+
+/// The key one place is looked up by in a walk's [`Index`]: its components as bytes, a
+/// leading `/` for the root and `/` between the others, so two paths share a key exactly when
+/// `Path` calls them equal (a name holds no `/`). A spelling already in that form is its own
+/// key, borrowed. Input: the place. Output: the key.
+#[cfg(unix)]
+fn place_key(place: &Path) -> std::borrow::Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let raw = place.as_os_str().as_bytes();
+    let plain = !raw.windows(2).any(|pair| pair == b"//")
+        && !raw.windows(3).any(|three| three == b"/./")
+        && !raw.ends_with(b"/.")
+        && (raw == b"/" || !raw.ends_with(b"/"));
+    if plain {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut key = Vec::with_capacity(raw.len());
+    for part in place.components() {
+        let name = match part {
+            Component::RootDir => {
+                key.push(b'/');
+                continue;
+            }
+            Component::CurDir => b".".as_slice(),
+            Component::ParentDir => b"..".as_slice(),
+            Component::Normal(name) => name.as_bytes(),
+            Component::Prefix(_) => unreachable!("a unix path has no prefix"),
+        };
+        if !(key.is_empty() || key == b"/") {
+            key.push(b'/');
+        }
+        key.extend_from_slice(name);
+    }
+    assert!(key.len() <= raw.len());
+    std::borrow::Cow::Owned(key)
+}
+
+/// The first position of each place in `known`, by [`place_key`], so a place the walk read
+/// twice answers with its first read. Input: the reads. Output: the index.
+#[cfg(unix)]
+fn known_index(known: &[(PathBuf, Read)]) -> Index<'_> {
+    let mut index = Index::with_capacity(known.len());
+    for (at, (place, _)) in known.iter().enumerate() {
+        index.entry(place_key(place)).or_insert(at);
+    }
+    assert!(index.len() <= known.len());
+    index
+}
+
+/// What [`read_place`] reads of an entry: the first read `known` holds for that same path,
+/// found through `index` ([`known_index`]), else a new read. Inputs: the entry, the reads
+/// already made and their index. Output: the read.
+#[cfg(unix)]
+fn read_known(entry: &Path, known: &[(PathBuf, Read)], index: &Index<'_>) -> std::io::Result<Read> {
+    match index.get(place_key(entry).as_ref()).map(|&at| &known[at]) {
         Some((place, read)) => {
             assert_eq!(place.as_path(), entry);
             Ok(read.clone())
