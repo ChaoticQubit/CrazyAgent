@@ -347,3 +347,7 @@ pub fn queue_order(a: &QueueKey<'_>, b: &QueueKey<'_>, scheduling: Scheduling) -
     rank.then(a.queued_revision.cmp(&b.queued_revision))
         .then(a.project.cmp(b.project))
 }
+
+#[cfg(test)]
+#[path = "routing_tests.rs"]
+mod tests;
