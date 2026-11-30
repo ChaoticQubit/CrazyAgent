@@ -1,7 +1,7 @@
 use crate::perf_kit::{Row, SAMPLES, time};
 use crate::service::{
-    Hooks, Repair, Service, ServiceError, failure, link_cli, persistable, retire_old_copies,
-    retire_old_copies_with, transient, write_definition,
+    Hooks, Repair, Service, ServiceError, failure, link_cli, persistable, transient,
+    write_definition,
 };
 use kernel_common::Platform;
 use std::hint::black_box;
@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 const FILES: usize = 10;
 const ONE: usize = 1;
-const ONE_SHOT: usize = SAMPLES / 10 + SAMPLES;
 const SHELL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const ON_IMAGE: &str = "/Volumes/CrazyAgent/CrazyAgent.app/Contents/MacOS/crazyagent";
 const CONTROL_TEXT: &str = "a control text of one hundred and twenty bytes that both twins copy and format the same way, so a row shows the binary!.";
@@ -76,23 +75,9 @@ fn stand_in(home: &Path, definition: &str) -> Service {
     }
 }
 
-/// One data root holding the copy an older version kept in `<root>/bin`, and the copy
-/// `persistable` keeps in `<root>/setup/bin`. Input: the folder to make it in. Output: the
-/// root and the kept engine.
-fn old_copies(folder: &Path) -> (PathBuf, PathBuf) {
-    let root = folder.to_path_buf();
-    private_folder(&root.join("bin")).unwrap();
-    executable(&root.join("bin").join("crazyagent"));
-    private_folder(&root.join("setup").join("bin")).unwrap();
-    let installed = executable(&root.join("setup").join("bin").join("crazyagent"));
-    (root, installed)
-}
-
-/// Times the four service rows of the listings ticket, retire_old_copies with and
-/// without a link folder, link_cli and link_cli_repoint, on a stand-in service in a
-/// temporary home, after the full setup and the NOTE line on the runner's own
-/// `~/.local/bin/crazyagent`. It waits one second before the repoint row's settle check.
-/// Prints one PERF line per row and asserts no time.
+/// Times the service.cli_link.link_cli_repoint row alone on a stand-in service in a
+/// temporary home, after the full setup, a one second wait and the settle check.
+/// Prints one PERF line and asserts no time.
 #[test]
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn service_calls() {
@@ -108,9 +93,6 @@ fn service_calls() {
     std::fs::create_dir_all(home.join("socket-folder")).unwrap();
     let socket = home.join("socket-folder").join("engine.sock");
     let _listener = crate::spawn_gate::bind_unix_std(&socket).unwrap();
-    let roots: Vec<(PathBuf, PathBuf)> = (0..2 * ONE_SHOT)
-        .map(|at| old_copies(&home.join("roots").join(at.to_string())))
-        .collect();
     assert!(service.current() && !service.throttled() && service.broken_program().is_none());
     assert_eq!(
         service.installed_program(),
@@ -131,30 +113,7 @@ fn service_calls() {
         link_cli(&service.executable, &bin).unwrap(),
         bin.join("crazyagent")
     );
-    let cli = std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/crazyagent"));
-    let present = cli
-        .as_deref()
-        .is_some_and(|link| std::fs::symlink_metadata(link).is_ok());
-    println!(
-        "NOTE service.retire_old_copies home_link={}",
-        if present { "present" } else { "absent" }
-    );
     assert_eq!(CONTROL_TEXT.len(), 120);
-    let mut kept = roots[..ONE_SHOT].iter();
-    time(&row("service.retire_old_copies", ONE), SAMPLES, || {
-        let (root, installed) = kept.next().unwrap();
-        retire_old_copies(root, installed, &HOOKS);
-    });
-    assert!(kept.next().is_none() && !roots[0].0.join("bin").exists());
-    let mut kept = roots[ONE_SHOT..].iter();
-    time(&row("service.retire_old_copies_with", ONE), SAMPLES, || {
-        let (root, installed) = kept.next().unwrap();
-        retire_old_copies_with(root, installed, Some(&bin), &HOOKS);
-    });
-    assert!(kept.next().is_none() && !roots[ONE_SHOT].0.join("bin").exists());
-    time(&row("service.cli_link.link_cli", ONE), SAMPLES, || {
-        black_box(link_cli(&service.executable, &bin).unwrap());
-    });
     std::thread::sleep(std::time::Duration::from_secs(1));
     settle_past(&[repointed.as_path(), repointed.parent().unwrap()]);
     let mut flip = false;
