@@ -1,4 +1,4 @@
-use crate::config::{EffectiveConfig, ModelConnection};
+use crate::config::{AccountPool, EffectiveConfig, ModelConnection};
 use crate::coordination::Role;
 use crate::protocol::{CredentialRef, ProjectId};
 use crate::routing::{
@@ -9,6 +9,58 @@ use crazyagent_plugin_model_access::routing as plugin;
 impl plugin::Text for CredentialRef {
     fn text(&self) -> &str {
         self.as_str()
+    }
+}
+
+impl plugin::ConnectionRead<CredentialRef> for ModelConnection {
+    fn id(&self) -> &CredentialRef {
+        &self.id
+    }
+
+    fn account(&self) -> &CredentialRef {
+        &self.account_ref
+    }
+}
+
+impl plugin::PoolRead<CredentialRef> for AccountPool {
+    fn id(&self) -> &CredentialRef {
+        &self.id
+    }
+
+    fn members(&self) -> &[CredentialRef] {
+        &self.members
+    }
+
+    fn projects(&self) -> &[CredentialRef] {
+        &self.projects
+    }
+
+    fn roles(&self) -> &[CredentialRef] {
+        &self.roles
+    }
+}
+
+impl plugin::TargetRead<CredentialRef> for AdmittedTarget {
+    fn profile(&self) -> &CredentialRef {
+        &self.profile
+    }
+
+    fn account(&self) -> &CredentialRef {
+        &self.account
+    }
+
+    fn capabilities(&self) -> &std::collections::BTreeSet<String> {
+        &self.capabilities
+    }
+
+    fn remaining(&self) -> Option<plugin::Budget> {
+        self.remaining
+            .as_ref()
+            .map(|remaining| plugin::Budget(remaining.dimensions()))
+    }
+
+    fn provenance(&self) -> &str {
+        &self.provenance
     }
 }
 
@@ -36,38 +88,23 @@ fn error(failure: plugin::RouteFailure) -> RouteError {
     RouteError(failure.text().into())
 }
 
-/// Runs a pool check over the catalog's borrowed views, built once for the call.
-/// Inputs: the config and the check over the catalog view and the approved accounts.
-/// Output: what the check returns.
+/// The engine catalog type as the plugin reads it, the config's own slices in place.
+type Catalog<'a> = plugin::Catalog<'a, ModelConnection, AccountPool>;
+
+/// Runs a pool check over the config's connection and pool slices, read in place with
+/// no copy. Inputs: the config and the check over the catalog and the approved
+/// accounts. Output: what the check returns.
 fn with_catalog<T>(
     config: &EffectiveConfig,
-    check: impl FnOnce(Option<&plugin::Catalog<'_, CredentialRef>>, &[CredentialRef]) -> T,
+    check: impl FnOnce(Option<&Catalog<'_>>, &[CredentialRef]) -> T,
 ) -> T {
     let approved = &config.settings.routing.approved_accounts;
     let Some(access) = config.settings.model_access.as_ref() else {
         return check(None, approved);
     };
-    let connections: Vec<plugin::Connection<'_, CredentialRef>> = access
-        .connections
-        .iter()
-        .map(|connection| plugin::Connection {
-            id: &connection.id,
-            account: &connection.account_ref,
-        })
-        .collect();
-    let pools: Vec<plugin::Pool<'_, CredentialRef>> = access
-        .pools
-        .iter()
-        .map(|pool| plugin::Pool {
-            id: &pool.id,
-            members: &pool.members,
-            projects: &pool.projects,
-            roles: &pool.roles,
-        })
-        .collect();
     let catalog = plugin::Catalog {
-        connections: &connections,
-        pools: &pools,
+        connections: &access.connections,
+        pools: &access.pools,
     };
     check(Some(&catalog), approved)
 }
@@ -144,20 +181,7 @@ pub(crate) fn select(
         account: &request.account_ref,
         resources: plugin::Budget(request.resources.dimensions()),
     };
-    let views: Vec<plugin::Target<'_, CredentialRef>> = targets
-        .iter()
-        .map(|target| plugin::Target {
-            profile: &target.profile,
-            account: &target.account,
-            capabilities: &target.capabilities,
-            remaining: target
-                .remaining
-                .as_ref()
-                .map(|remaining| plugin::Budget(remaining.dimensions())),
-            provenance: &target.provenance,
-        })
-        .collect();
-    let chosen = plugin::select(&asked, &policy, &views).map_err(error)?;
+    let chosen = plugin::select(&asked, &policy, targets).map_err(error)?;
     let target = &targets[chosen.target];
     Ok(RouteDecision {
         target_profile_ref: target.profile.clone(),
