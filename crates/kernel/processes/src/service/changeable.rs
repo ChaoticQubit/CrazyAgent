@@ -299,18 +299,20 @@ pub(super) fn read_parts(entries: &[&Path]) -> Vec<Part> {
 /// Reads the parts of a path for one check, each with one read by its absolute name that
 /// follows no link ([`read_place`]), or the read `known` holds for that same path from earlier
 /// in the call ([`link_chain_read`]); owner, mode, kind and access list come from that one
-/// reply ([`held_part`]), each volume asked once per device. Inputs: the parts and the reads
-/// already made. Output: the reads, in order.
+/// reply ([`held_part`]), each volume asked once per device and file system type. Inputs: the
+/// parts and the reads already made. Output: the reads, in order.
 #[cfg(target_os = "macos")]
 pub(super) fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
     let mut volumes = Volumes::default();
     let parts: Vec<Part> = entries
         .iter()
         .map(|entry| {
-            held_part(read_known(entry, known), &mut volumes, |device| {
+            held_part(read_known(entry, known), &mut volumes, |device, fs_type| {
                 place_name(entry)
                     .and_then(|name| {
-                        crazyagent_macos_fs::held_volume_keeps_lists_at(None, &name, device)
+                        crazyagent_macos_fs::held_volume_keeps_lists_at(
+                            None, &name, device, fs_type,
+                        )
                     })
                     .unwrap_or(false)
             })
@@ -481,15 +483,20 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
     let mut parts = Vec::with_capacity(places);
     let mut volumes = Volumes::default();
     let read = crazyagent_macos_fs::held_entry(held.as_fd());
-    parts.push(held_part(read, &mut volumes, |device| {
-        crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device).unwrap_or(false)
+    parts.push(held_part(read, &mut volumes, |device, fs_type| {
+        crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device, fs_type).unwrap_or(false)
     }));
     for (index, name) in names.enumerate() {
         let at = |held: &std::os::fd::OwnedFd, volumes: &mut Volumes| {
             let read = crazyagent_macos_fs::held_entry_at(Some(held.as_fd()), name);
-            held_part(read, volumes, |device| {
-                crazyagent_macos_fs::held_volume_keeps_lists_at(Some(held.as_fd()), name, device)
-                    .unwrap_or(false)
+            held_part(read, volumes, |device, fs_type| {
+                crazyagent_macos_fs::held_volume_keeps_lists_at(
+                    Some(held.as_fd()),
+                    name,
+                    device,
+                    fs_type,
+                )
+                .unwrap_or(false)
             })
         };
         if index + 1 == count {
@@ -499,8 +506,8 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
         let failed = match crazyagent_macos_fs::open_search(Some(held.as_fd()), name, false) {
             Ok(child) => {
                 let read = crazyagent_macos_fs::held_entry(child.as_fd());
-                parts.push(held_part(read, &mut volumes, |device| {
-                    crazyagent_macos_fs::held_volume_keeps_lists(child.as_fd(), device)
+                parts.push(held_part(read, &mut volumes, |device, fs_type| {
+                    crazyagent_macos_fs::held_volume_keeps_lists(child.as_fd(), device, fs_type)
                         .unwrap_or(false)
                 }));
                 held = child;
@@ -538,31 +545,38 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
 #[cfg(target_os = "macos")]
 pub(super) const VOLUMES_MAX: usize = 8;
 
-/// The volumes one held walk has asked about, by device, each with whether it keeps access
-/// lists, in a fixed table; it lives only for that walk.
+/// The volumes one held walk has asked about, by device and file system type, each with
+/// whether it keeps access lists, in a fixed table; it lives only for that walk. A device
+/// another volume of another type took over within the walk is never answered from the
+/// table.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(super) struct Volumes {
-    known: [(u64, bool); VOLUMES_MAX],
+    known: [((u64, u32), bool); VOLUMES_MAX],
     pub(super) len: usize,
 }
 
 #[cfg(target_os = "macos")]
 impl Volumes {
-    /// Whether a device's volume keeps access lists: the walk's earlier answer for it, or the
-    /// question asked now and kept while the table has room. Inputs: the device and the
-    /// question. Output: the answer.
-    pub(super) fn keeps(&mut self, device: u64, volume: impl FnOnce(u64) -> bool) -> bool {
+    /// Whether the volume a device and file system type name keeps access lists: the walk's
+    /// earlier answer for that same pair, or the question asked now and kept while the table
+    /// has room. Inputs: the device, the type and the question. Output: the answer.
+    pub(super) fn keeps(
+        &mut self,
+        device: u64,
+        fs_type: u32,
+        volume: impl FnOnce(u64, u32) -> bool,
+    ) -> bool {
         assert!(self.len <= VOLUMES_MAX);
         if let Some((_, keeps)) = self.known[..self.len]
             .iter()
-            .find(|(known, _)| *known == device)
+            .find(|(known, _)| *known == (device, fs_type))
         {
             return *keeps;
         }
-        let keeps = volume(device);
+        let keeps = volume(device, fs_type);
         if self.len < VOLUMES_MAX {
-            self.known[self.len] = (device, keeps);
+            self.known[self.len] = ((device, fs_type), keeps);
             self.len += 1;
         }
         keeps
@@ -572,13 +586,13 @@ impl Volumes {
 /// One part as a held read gives it: missing, unreadable, carrying an access list others can
 /// change it through ([`super::acl::held_shared`], never read for a link, as [`read_parts`]
 /// reads none), or its owner, group, permission bits and kind. The volume is asked once per
-/// device within the walk. Inputs: the read, the walk's volume answers and the volume
-/// question. Output: the part.
+/// device and file system type within the walk. Inputs: the read, the walk's volume answers
+/// and the volume question. Output: the part.
 #[cfg(target_os = "macos")]
 fn held_part(
     read: std::io::Result<crazyagent_macos_fs::HeldEntry>,
     volumes: &mut Volumes,
-    volume: impl FnOnce(u64) -> bool,
+    volume: impl FnOnce(u64, u32) -> bool,
 ) -> Part {
     let read = match read {
         Ok(read) => read,
@@ -587,7 +601,7 @@ fn held_part(
     };
     let link = read.link();
     if !link {
-        let keeps = volumes.keeps(read.device, volume);
+        let keeps = volumes.keeps(read.device, read.fs_type, volume);
         match super::acl::held_shared(&read, keeps) {
             None => return Part::Unreadable,
             Some(true) => return Part::Shared,
