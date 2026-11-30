@@ -11,6 +11,8 @@ pub use grants::{Grants, PERMISSIONS_MAX, PLUGINS_MAX, SERVED_STEMS_MAX};
 #[cfg(test)]
 mod core_tests;
 #[cfg(test)]
+mod emit_tests;
+#[cfg(test)]
 #[path = "../../common/src/perf_kit.rs"]
 mod perf_kit;
 #[cfg(test)]
