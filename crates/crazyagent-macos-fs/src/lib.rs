@@ -1483,3 +1483,7 @@ int main(void) {
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "volume_tests.rs"]
+mod volume_tests;
