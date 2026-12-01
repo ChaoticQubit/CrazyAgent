@@ -154,3 +154,41 @@ fn no_failure_text_of_a_key_path_carries_a_key_byte() {
     assert_eq!(hits, 0, "{} failure texts checked", texts.len());
     assert_eq!(texts.len(), 4);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_key_put_through_a_linked_root_is_read_and_removed_through_its_real_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let real = parent.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = parent.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    AccountKeys::open(&link)
+        .put(&reference_of(), &marker())
+        .unwrap();
+    let read = AccountKeys::open(&real).get(&reference_of()).unwrap();
+    assert_eq!(
+        read.map(|key| key.expose().to_owned()).as_deref(),
+        Some(MARKER)
+    );
+    AccountKeys::open(&real).remove(&reference_of()).unwrap();
+    assert!(
+        AccountKeys::open(&link)
+            .get(&reference_of())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_root_that_does_not_resolve_opens_no_store_refuses_a_put_and_reads_no_key() {
+    let parent = tempfile::tempdir().unwrap();
+    let gone = parent.path().join("gone");
+    let keys = AccountKeys::open(&gone);
+    assert!(keys.store.is_none());
+    assert_eq!(
+        keys.put(&reference_of(), &marker()).unwrap_err().0,
+        "credential_store_unavailable"
+    );
+    assert!(keys.get(&reference_of()).unwrap().is_none());
+}
