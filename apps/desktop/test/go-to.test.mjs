@@ -12,6 +12,18 @@ const { TABS, IDE_TAB } = await import("../src/screens/project/index.tsx");
 const { routeSection, fileSection, agentSection, sectionFile, sectionAgent } = await import("../src/screens/project/shared.tsx");
 const ide = await import("../src/api-ide.ts");
 
+/** The desktop shortcut rows the keys help plugin draws, keys and meaning, as macOS names
+ * them. */
+const keysHelp = await import("../../../plugins/t3/keys-help/dist/plugin.js");
+const desktopKeys = await keysHelp.render(null, {
+  client: "desktop",
+  keys: [],
+  arrows: { left: "<", right: ">", up: "^", down: "v" },
+  modifier: "Cmd",
+});
+const shortcuts = desktopKeys.page.nodes[1].component.rows
+  .map(({ keys, meaning }) => [keys, meaning]);
+
 const projects = [{ id: "harbor", name: "Harbor Notes" }, { id: "fieldnotes-mobile", name: "Fieldnotes Mobile" }];
 
 test("Go to lists every project and its tabs, Home, every Settings section, then the actions", () => {
@@ -169,15 +181,15 @@ test("the Go to and shortcuts dialogs stay closed until asked for and the shell 
     projects: { kind: "ok", value: [] }, toast: "", revision: 1, intake: [], found: { kind: "loading" }, retry() {}, checkUnconfirmed() {}, refreshProfile() {}, refreshProjects() {}, showToast() {}, noteResult: (r) => r,
   };
   assert.doesNotMatch(renderToStaticMarkup(createElement(AppView, { session, route: { name: "settings", tab: "profile" } })), /Go to|Keyboard shortcuts/);
-  assert.ok(goTo.SHORTCUTS.some(([keys, what]) => keys === "Cmd+K" && what === "Go to anything"));
-  assert.ok(goTo.SHORTCUTS.some(([keys]) => keys === "Cmd+/"));
+  assert.ok(shortcuts.some(([keys, what]) => keys === "Cmd+K" && what === "Go to anything"));
+  assert.ok(shortcuts.some(([keys]) => keys === "Cmd+/"));
 });
 
 test("the shortcuts dialog names no number key past the tabs the project page shows", async () => {
   const page = await import("../src/screens/project/index.tsx");
   const ready = { state: { build: { state: "ready", version: "1.143.17183", root: "/x" }, unqualified: null }, platform: "macos" };
   const shown = [page.projectTabs(undefined), page.projectTabs(ready), page.projectTabs(ready, "changes")].map((tabs) => tabs.length);
-  const rows = goTo.SHORTCUTS.filter(([, what]) => what.startsWith("Project tabs"));
+  const rows = shortcuts.filter(([, what]) => what.startsWith("Project tabs"));
   assert.equal(rows.length, 1, "one row names the tab keys");
   const named = Math.max(...[...rows[0][0].matchAll(/Cmd\+(\d)/g)].map((match) => Number(match[1])));
   assert.ok(named <= Math.min(...shown), `${rows[0][0]} names Cmd+${named}, and a page can show only ${Math.min(...shown)} tabs`);

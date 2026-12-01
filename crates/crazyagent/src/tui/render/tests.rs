@@ -5,7 +5,9 @@ use super::super::ctx::Load;
 use super::super::frame::Modal;
 use super::super::glyphs::{Glyphs, UNICODE};
 use super::super::keys::Key;
-use super::super::render_tests::{check_modal, draw_rows, pools, projects, ready, shell_at};
+use super::super::render_tests::{
+    accounts, check, draw_rows, old_date, pools, project_swaps, projects, ready, shell_at, swapped,
+};
 use super::super::screens::Place;
 use super::super::theme::{Appearance, Colors, Depth, Theme};
 use super::{lines, modal};
@@ -268,29 +270,26 @@ fn keys_page(screen: &[super::super::frame::Hint], glyphs: &Glyphs) -> CheckedPa
     checked(Page { nodes, root: 0 })
 }
 
-/// Draws the keys page for one terminal size and checks it against the shell's own Keys
-/// modal, field by field, and against the design frame with the page's modal painted in the
-/// shell's modal slot over Home. Inputs: the size.
+/// Opens the keys help plugin on Home, set up as the Home golden is, for one terminal size,
+/// checks its page is the tree the TUI help is built from, then checks the whole frame
+/// against the design frame with the Home golden's date swaps. Inputs: the size.
 fn keys_page_draws_the_help_golden(width: u16, height: u16) {
     let mut ctx = ready(width, height);
     ctx.store.projects = Load::Ready(projects());
     ctx.store.pools = Load::Ready(pools());
+    ctx.store.accounts = Load::Ready(accounts());
     let looks = ready(width, height);
     let mut shell = shell_at(ctx, Place::Home);
+    shell.arrive(super::super::seam::Arrival::Pools(Ok(pools())));
     shell.key(Key::Char('?'));
-    let (built, screen) = shell.help_parts();
-    let page = keys_page(&screen, looks.glyphs);
-    let drawn = modal(&page, &looks.theme, looks.glyphs).expect("a dialog root");
-    assert_eq!(drawn.width, built.width);
-    assert_eq!(drawn.title, built.title);
-    assert_eq!(drawn.top, built.top);
-    assert_eq!(drawn.body, built.body);
-    let rows = draw_rows(width, height, |frame| {
-        shell.draw(frame);
-        let area = frame.area();
-        drawn.draw(frame.buffer_mut(), area, &looks.theme, looks.glyphs);
-    });
-    check_modal(&format!("help-{width}"), &rows, "Keys");
+    assert!(!shell.plugin_running(), "the keys help settles on open");
+    let page = shell.plugin_page().expect("? opens the keys help").clone();
+    let screen = shell.screen_keys();
+    assert!(!screen.is_empty());
+    assert_eq!(page.page(), keys_page(&screen, looks.glyphs).page());
+    let rows = draw_rows(width, height, |frame| shell.draw(frame));
+    let swaps = project_swaps(&old_date());
+    check(&format!("help-{width}"), &rows, &swapped(&swaps));
 }
 
 #[test]
@@ -301,6 +300,40 @@ fn the_keys_page_draws_the_help_80_golden() {
 #[test]
 fn the_keys_page_draws_the_help_120_golden() {
     keys_page_draws_the_help_golden(120, 36);
+}
+
+#[test]
+fn the_keys_page_renders_with_the_engine_down() {
+    for (width, height) in [(120, 36), (80, 24)] {
+        let mut ctx = ready(width, height);
+        ctx.link = super::super::ctx::Link::Down("engine_unavailable".into());
+        let mut shell = super::super::shell::Shell::new(ctx);
+        shell.key(Key::Char('?'));
+        assert!(
+            !shell.plugin_running(),
+            "the keys help settles with the engine down"
+        );
+        let page = shell
+            .plugin_page()
+            .expect("? opens the keys help with the engine down");
+        let root = &page.page().nodes[usize::from(page.page().root)].component;
+        assert_eq!(
+            root,
+            &Component::Dialog {
+                title: "Keys".into()
+            }
+        );
+        let text = draw_rows(width, height, |frame| shell.draw(frame)).join("\n");
+        for part in [
+            "Everywhere",
+            "Text fields",
+            "Lists",
+            "This screen",
+            "Ctrl-K",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
 }
 
 #[test]

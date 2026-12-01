@@ -53,14 +53,21 @@ async function built(mode) {
   }
 }
 
-test("a release build ships no probe plugin worker and an e2e build ships both", async () => {
+test("release ships the keys help worker and no probe, e2e ships both probes", async () => {
   const release = await built("production");
   assert.ok(release.some(([name]) => name.includes("/")), "the walk reaches nested files");
   assert.deepEqual(leaks(release), []);
+  const shipped = release.map(([name]) => name.split("/").pop());
+  const keysHelp = shipped.filter((name) => name.startsWith("keys-help.plugin-worker-"));
+  assert.equal(keysHelp.length, 1, JSON.stringify(shipped));
+  assert.ok(host.isPluginWorker(`tauri://localhost/assets/${keysHelp[0]}`, false), keysHelp[0]);
   const e2e = await built("e2e");
   const workers = e2e.map(([name]) => name.split("/").pop())
     .filter((name) => name.includes(".plugin-worker-"));
-  assert.equal(workers.length, 2, JSON.stringify(workers));
+  const probes = workers.filter((name) => name.includes("probe"));
+  assert.equal(probes.length, 2, JSON.stringify(workers));
+  const keysHelpWorker = (name) => name.startsWith("keys-help.plugin-worker-");
+  assert.ok(workers.some(keysHelpWorker), JSON.stringify(workers));
   for (const name of workers) {
     assert.ok(host.isPluginWorker(`tauri://localhost/assets/${name}`, false), name);
   }
