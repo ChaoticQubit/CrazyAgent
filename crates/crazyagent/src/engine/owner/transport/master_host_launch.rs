@@ -1521,12 +1521,12 @@ mod tests {
     }
 
     /// Builds a master turn's sandbox in an owner generation from owner_generation, with
-    /// the project folders inside the generation as the other rows keep them and a stand-in
-    /// harness. Input: the generation's path. Output: the installed sandbox, or the refusal.
+    /// the repository inside the generation, the worktree where the engine leases one and a
+    /// stand-in harness. Input: the generation's path. Output: the installed sandbox, or the refusal.
     fn master_in_generation(base: &Path) -> Result<InstalledSandbox, EngineError> {
         let root = Root::open(base).unwrap();
         let repository = base.join("repository");
-        let worktree = lease_worktree(&base);
+        let worktree = lease_worktree(base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
