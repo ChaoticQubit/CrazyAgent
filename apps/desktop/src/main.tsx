@@ -13,6 +13,11 @@ const wall = wallRoute(window.location.hash);
 applyTheme(readTheme());
 if (wall === null) mirrorTheme(readTheme());
 blockWebContextMenu(document);
+if (import.meta.env.MODE === "e2e") {
+  void import("./plugins/e2e-probes.ts").then(({ PROBES }) => {
+    Object.defineProperty(window, "__crazyagentPluginProbes", { value: PROBES });
+  });
+}
 const element = document.getElementById("root");
 if (element === null) throw new Error("Desktop root element is missing");
 void loadTerminalKind(nativeTerminalEnabled).then(() => {

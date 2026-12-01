@@ -19,12 +19,22 @@ fn codes(name: &str) -> BTreeSet<&'static str> {
     }
 }
 
-/// Every bundled plugin crate folder below `plugins/t*/`. Output: the folders, sorted.
+/// Every bundled plugin crate folder below `plugins/t*/`, UI plugins left out. Output:
+/// the folders, sorted.
 fn bundled_plugins() -> Vec<PathBuf> {
     let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
     let mut crates = Vec::new();
     for tier in list(&plugins) {
-        crates.extend(list(&tier));
+        let name = tier
+            .file_name()
+            .expect("a tier has a name")
+            .to_string_lossy()
+            .into_owned();
+        crates.extend(
+            list(&tier)
+                .into_iter()
+                .filter(|dir| !ui::is_ui_plugin(&name, dir)),
+        );
     }
     crates.sort();
     crates
@@ -679,4 +689,242 @@ fn an_unreadable_source_folder_is_a_violation() {
         }]
     );
     remove_tree(&root);
+}
+
+/// A bundle with nothing refused: one exported render.
+const GOOD_BUNDLE: &str = concat!(
+    "async function render(host, input) {\n",
+    "  return input;\n",
+    "}\n",
+    "export { render };\n",
+);
+
+/// Writes a UI plugin `t3/demo-ui` below a fresh root with the given bundle. Inputs: a tag
+/// naming the root and the bundle text. Output: the root and the plugin folder.
+fn ui_plugin(tag: &str, bundle: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("plugin-check-ui-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dir = root.join("t3/demo-ui");
+    make_dir(dir.join("src"));
+    make_dir(dir.join("dist"));
+    write_file(
+        dir.join("plugin.toml"),
+        "plugin = \"demo-ui\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\n",
+    );
+    write_file(
+        dir.join("src/plugin.ts"),
+        "export async function render() {}\n",
+    );
+    write_file(dir.join("dist/plugin.js"), bundle);
+    (root, dir)
+}
+
+/// The refusal codes the central check gives a plugins root, removed after. Input: the
+/// root. Output: the codes.
+fn ui_codes(root: &Path) -> BTreeSet<&'static str> {
+    let codes = match check_plugins(root) {
+        Ok(()) => BTreeSet::new(),
+        Err(violations) => violations.iter().map(|violation| violation.code).collect(),
+    };
+    remove_tree(root);
+    codes
+}
+
+#[test]
+fn a_ui_plugin_with_only_its_manifest_sources_and_bundle_passes() {
+    let (root, dir) = ui_plugin("good", GOOD_BUNDLE);
+    assert!(ui::is_ui_plugin("t3", &dir));
+    assert!(!ui::is_ui_plugin("t2", &dir));
+    assert_eq!(ui_codes(&root), BTreeSet::new());
+    let (root, dir) = ui_plugin("manifest-tier", GOOD_BUNDLE);
+    let manifest = read_text(dir.join("plugin.toml")).replace("tier = \"t3\"", "tier = \"t2\"");
+    write_file(dir.join("plugin.toml"), manifest);
+    assert!(
+        !ui::is_ui_plugin("t3", &dir),
+        "a t2 manifest in the t3 folder is no UI plugin"
+    );
+    remove_tree(&root);
+}
+
+#[test]
+fn a_ui_plugin_holding_a_cargo_manifest_is_refused() {
+    let (root, dir) = ui_plugin("cargo", GOOD_BUNDLE);
+    write_file(dir.join("Cargo.toml"), "[package]\nname = \"demo-ui\"\n");
+    assert_eq!(ui_codes(&root), BTreeSet::from(["plugin_ui_cargo"]));
+}
+
+#[test]
+fn a_ui_plugin_file_outside_its_three_places_is_refused() {
+    for (tag, extra) in [
+        ("readme", "README.md"),
+        ("js-source", "src/plugin.js"),
+        ("declaration", "src/types.d.ts"),
+        ("second-bundle", "dist/other.js"),
+        ("nested", "src/deep/plugin.ts"),
+    ] {
+        let (root, dir) = ui_plugin(tag, GOOD_BUNDLE);
+        make_dir(
+            dir.join(extra)
+                .parent()
+                .expect("the extra file has a folder"),
+        );
+        write_file(dir.join(extra), "x\n");
+        assert_eq!(
+            ui_codes(&root),
+            BTreeSet::from(["plugin_tree_not_allowed"]),
+            "{extra}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_anywhere_in_a_ui_plugin_is_refused() {
+    for (tag, link) in [
+        ("root", "notes"),
+        ("src", "src/link.ts"),
+        ("dist", "dist/link.js"),
+    ] {
+        let (root, dir) = ui_plugin(&format!("link-{tag}"), GOOD_BUNDLE);
+        at_path(
+            &dir,
+            std::os::unix::fs::symlink("/etc/hosts", dir.join(link)),
+        );
+        assert_eq!(
+            ui_codes(&root),
+            BTreeSet::from(["plugin_ui_symlink"]),
+            "{link}"
+        );
+    }
+    let (root, dir) = ui_plugin("link-bundle", GOOD_BUNDLE);
+    remove(dir.join("dist/plugin.js"));
+    at_path(
+        &dir,
+        std::os::unix::fs::symlink("/etc/hosts", dir.join("dist/plugin.js")),
+    );
+    let codes = ui_codes(&root);
+    assert!(codes.contains("plugin_ui_symlink"), "{codes:?}");
+    assert!(codes.contains("plugin_ui_bundle_missing"), "{codes:?}");
+}
+
+#[test]
+fn a_ui_bundle_calling_eval_is_refused() {
+    for (tag, bundle) in [
+        ("call", "eval(\"1\");\n"),
+        ("member", "globalThis.eval(\"1\");\n"),
+    ] {
+        let (root, _) = ui_plugin(&format!("eval-{tag}"), &format!("{GOOD_BUNDLE}{bundle}"));
+        assert_eq!(
+            ui_codes(&root),
+            BTreeSet::from(["plugin_ui_eval"]),
+            "{bundle}"
+        );
+    }
+}
+
+#[test]
+fn a_ui_bundle_naming_the_function_constructor_in_any_spacing_is_refused() {
+    for (tag, bundle) in [
+        ("call", "Function(\"return 1\")();\n"),
+        ("space", "Function (\"return 1\")();\n"),
+        ("new", "new Function(\"return 1\")();\n"),
+        ("newline", "Function\n(\"return 1\")();\n"),
+    ] {
+        let (root, _) = ui_plugin(
+            &format!("function-{tag}"),
+            &format!("{GOOD_BUNDLE}{bundle}"),
+        );
+        assert_eq!(
+            ui_codes(&root),
+            BTreeSet::from(["plugin_ui_function"]),
+            "{bundle}"
+        );
+    }
+}
+
+#[test]
+fn a_ui_bundle_importing_another_module_is_refused() {
+    for (tag, bundle) in [
+        ("dynamic", "import(\"./other.js\");\n"),
+        ("statement", "import { x } from \"./other.js\";\n"),
+        ("bare", "import \"./other.js\";\n"),
+    ] {
+        let (root, _) = ui_plugin(&format!("import-{tag}"), &format!("{bundle}{GOOD_BUNDLE}"));
+        assert_eq!(
+            ui_codes(&root),
+            BTreeSet::from(["plugin_ui_import"]),
+            "{bundle}"
+        );
+    }
+}
+
+#[test]
+fn a_ui_bundle_spelling_a_word_with_a_unicode_escape_is_refused() {
+    let (root, _) = ui_plugin("escape", &format!("{GOOD_BUNDLE}\\u0065val(\"1\");\n"));
+    assert_eq!(ui_codes(&root), BTreeSet::from(["plugin_ui_escape"]));
+}
+
+#[test]
+fn a_ui_bundle_refusal_names_its_line_and_words_inside_longer_names_pass() {
+    let names = "const evaluate = 1, MyFunction = 2, imports = 3;\n";
+    let bundle = format!("{GOOD_BUNDLE}{names}eval(1);\n");
+    let (root, _) = ui_plugin("line", &bundle);
+    let violations = check_plugins(&root).expect_err("the bundle calls eval");
+    remove_tree(&root);
+    assert_eq!(
+        violations,
+        vec![Violation {
+            file: PathBuf::from("t3/demo-ui/dist/plugin.js"),
+            line: 6,
+            code: "plugin_ui_eval",
+        }]
+    );
+}
+
+#[test]
+fn a_ui_bundle_with_many_refusals_names_each_line_in_one_pass() {
+    const BLOCKS: usize = 30_000;
+    let block = "eval\n\nFunction import\n";
+    let bundle = format!("{GOOD_BUNDLE}{}", block.repeat(BLOCKS));
+    assert!(bundle.len() <= UI_BUNDLE_BYTES_MAX);
+    let (root, _) = ui_plugin("many", &bundle);
+    let mut violations = check_plugins(&root).expect_err("the bundle calls eval");
+    remove_tree(&root);
+    let file = PathBuf::from("t3/demo-ui/dist/plugin.js");
+    let mut expected = Vec::with_capacity(BLOCKS * 3);
+    for at in 0..BLOCKS {
+        let first = GOOD_BUNDLE.lines().count() + 1 + 3 * at;
+        for (line, code) in [
+            (first, "plugin_ui_eval"),
+            (first + 2, "plugin_ui_function"),
+            (first + 2, "plugin_ui_import"),
+        ] {
+            expected.push(Violation {
+                file: file.clone(),
+                line,
+                code,
+            });
+        }
+    }
+    let key = |violation: &Violation| (violation.line, violation.code);
+    violations.sort_by_key(key);
+    expected.sort_by_key(key);
+    assert_eq!(violations.len(), BLOCKS * 3);
+    assert!(
+        violations == expected,
+        "the lines differ from a scan per refusal"
+    );
+}
+
+#[test]
+fn a_ui_plugin_without_its_bundle_or_over_its_bound_is_refused() {
+    let (root, dir) = ui_plugin("missing", GOOD_BUNDLE);
+    remove(dir.join("dist/plugin.js"));
+    assert_eq!(
+        ui_codes(&root),
+        BTreeSet::from(["plugin_ui_bundle_missing"])
+    );
+    let large = " ".repeat(UI_BUNDLE_BYTES_MAX + 1);
+    let (root, _) = ui_plugin("large", &large);
+    assert_eq!(ui_codes(&root), BTreeSet::from(["plugin_source_too_large"]));
 }

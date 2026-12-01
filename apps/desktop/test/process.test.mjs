@@ -232,13 +232,25 @@ test("the tags read the engine's one-line description when the catalog carries i
 test("every engine refusal a Process action can show has a plain sentence", () => {
   const engine = readFileSync(new URL("../../../crates/crazyagent/src/engine/owner/transport/process.rs", import.meta.url), "utf8");
   const listed = engine.slice(engine.indexOf("PROCESS_CODES: &[&str] = &["), engine.indexOf("];"));
-  const codes = [...listed.matchAll(/"((?:process|agent_instructions|instruction_settings|instructions_cleanup)_[a-z_]+)"/g)].map((match) => match[1]);
+  const codes = [...listed.matchAll(/"((?:process|agent_instructions|instruction_settings|instructions_cleanup|plugin_call)_[a-z_]+)"/g)].map((match) => match[1]);
   for (const code of client.PROCESS_REFUSALS) assert.ok(codes.includes(code), `${code} is not an engine code`);
   for (const code of ["process_text_too_large", "process_text_invalid", "process_text_unsafe", "process_project_folder_missing", "process_import_missing"]) {
     assert.ok(client.PROCESS_REFUSALS.includes(code), code);
     assert.doesNotMatch(client.processMessage({ kind: "error", code, message: "" }), /process_/);
   }
   assert.equal(client.processMessage({ kind: "not_ready" }), "Instructions aren't ready in this build yet.");
+});
+
+test("the Context plugin switched off says so in one sentence, as the TUI does", () => {
+  const tui = readFileSync(new URL("../../../crates/crazyagent/src/tui/screens/process.rs", import.meta.url), "utf8");
+  const engine = readFileSync(new URL("../../../crates/crazyagent/src/engine/owner/transport/process.rs", import.meta.url), "utf8");
+  const listed = engine.slice(engine.indexOf("PROCESS_CODES: &[&str] = &["), engine.indexOf("];"));
+  assert.ok(listed.includes('"plugin_call_refused"'), "the engine lets the switched-off refusal through");
+  assert.ok(!listed.includes('"plugin_call_invalid"'), "an invalid plugin answer stays an unknown outcome");
+  assert.ok(client.PROCESS_REFUSALS.includes("plugin_call_refused"));
+  const text = client.processMessage({ kind: "error", code: "plugin_call_refused", message: "" });
+  assert.equal(text, "The Context plugin is off. Turn it on in Advanced to see or change these settings.");
+  assert.ok(tui.includes(`"plugin_call_refused" => "${text}"`), "the TUI says the same");
 });
 
 test("a save the engine store keeps busy says nothing was saved and to save again, as the TUI does", () => {

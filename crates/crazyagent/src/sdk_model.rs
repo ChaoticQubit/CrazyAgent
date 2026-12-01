@@ -422,6 +422,7 @@ fn serving_with<T>(
     );
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = sdk_host::generated::Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,

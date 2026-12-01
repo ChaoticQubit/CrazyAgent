@@ -139,6 +139,7 @@ fn providers<'p>(
     update: &'p dyn update::Provide,
 ) -> Providers<'p> {
     Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &Absent,
         events: &Absent,
         fs: &Absent,

@@ -861,6 +861,23 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
     );
 }
 
+#[test]
+fn a_wildcard_events_permission_is_refused() {
+    for wanted in ["*.events", "*", "note.*", "events"] {
+        let text = format!(
+            "plugin = \"reader\"\ntier = \"t1\"\nkind = \"setting\"\nversion = 1\npermissions = [\"{wanted}\"]\n"
+        );
+        assert_eq!(
+            manifest::parse(&text).map(|_| ()),
+            Err(Refused {
+                code: "plugin_manifest_invalid",
+                line: 5,
+            }),
+            "{wanted}"
+        );
+    }
+}
+
 /// A `kind = "wasm"` manifest text: tier `t2`, the given permissions, module and files
 /// lines. Inputs: the TOML values of `permissions`, `module` and `files`. Output: the text.
 fn wasm_text(permissions: &str, module: &str, files: &str) -> String {

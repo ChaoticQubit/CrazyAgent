@@ -2,7 +2,7 @@
 
 mod check;
 
-pub use check::{check, decode_reply, is_bidi_control, is_refused_control};
+pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,8 @@ pub const DEPTH_MAX: usize = 16;
 pub const TEXT_BYTES_MAX: usize = 8_192;
 /// The most items one list inside a node, or the reply's kinds, may hold.
 pub const ITEMS_MAX: usize = 64;
+/// The most characters one of a client's arrow glyphs may hold.
+pub const ARROW_CHARS_MAX: usize = 4;
 /// The most bytes one field id, action id or event kind may hold.
 pub const ID_BYTES_MAX: usize = 192;
 /// The most bytes of an action name that leads an action id, before its `:` and target.
@@ -47,12 +49,33 @@ pub struct KeyHint {
     pub meaning: String,
 }
 
-/// What a client hands a plugin's `render`: which client it is and the keys of its own screen.
+/// The arrow glyphs a client draws, so a plugin writes arrows the way its client shows them
+/// (the TUI's ASCII set, for one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arrows {
+    pub left: String,
+    pub right: String,
+    pub up: String,
+    pub down: String,
+}
+
+/// The key a client names its shortcuts with: Cmd on the macOS desktop, Ctrl elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Modifier {
+    Cmd,
+    Ctrl,
+}
+
+/// What a client hands a plugin's `render`: which client it is, the keys of its own screen,
+/// its arrow glyphs and its shortcut key. The host passes it through [`check_input`] first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderInput {
     pub client: Client,
     pub keys: Vec<KeyHint>,
+    pub arrows: Arrows,
+    pub modifier: Modifier,
 }
 
 /// What a plugin's `render` returns: the page, and the event kinds whose arrival draws it again.

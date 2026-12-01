@@ -107,6 +107,7 @@ fn as_plugin<T>(
         revision: u64::try_from(moved(tx).0).unwrap(),
     };
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &Absent,
         events: &crate::security_caps::Absent,
         fs: &Absent,

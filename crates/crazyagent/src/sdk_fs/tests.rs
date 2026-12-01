@@ -108,6 +108,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let tx = db.transaction().unwrap();
     let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &provider,

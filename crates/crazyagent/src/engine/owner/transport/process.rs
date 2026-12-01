@@ -65,6 +65,7 @@ pub const PROCESS_CODES: &[&str] = &[
     "owner_socket_replaced",
     "owner_socket_unsafe",
     "peer_owner_mismatch",
+    "plugin_call_refused",
     "process_adoption_unavailable",
     "process_agent_unknown",
     "process_agent_unsupported",
@@ -1379,7 +1380,7 @@ fn run(root: &Path, action: Action, text: Option<String>) -> Result<Answer, Engi
 
 /// Tells whether a team agent belongs to a project. Inputs: a connection to `engine.db`,
 /// the project and the agent id, above 0. Output: true for an agent of that project.
-fn team_member(
+pub(crate) fn team_member(
     connection: &rusqlite::Connection,
     project: &ProjectId,
     agent: i64,
@@ -1855,7 +1856,8 @@ fn agent_instructions(
 /// replaces stored settings the engine cannot read, which no screen could show with a
 /// version, and is refused once they are readable. The setup check, the version write, the
 /// save and the read back run in one transaction, taken for writing up front on a save, so
-/// no other save or project removal lands between them. Inputs: the engine root, the project
+/// no other save or project removal lands between them; the owner read and the save go
+/// through the context plugin. Inputs: the engine root, the project
 /// and the settings to store with the version read, none to only read. Output: the settings
 /// as stored with their version, `process_project_unknown` for a project with no setup,
 /// `stale_revision` for a save from an older version, or a plain code.
@@ -1898,36 +1900,14 @@ fn instruction_settings(
     if !known {
         return Err(failure("process_project_unknown"));
     }
-    let item = versioned::instruction_settings_item(project);
-    let current = |tx: &rusqlite::Transaction<'_>| {
-        versioned::current(tx, &item)
-            .map(|current| current.version)
-            .map_err(|_| failure("instruction_settings_unavailable"))
+    let (expected, (stored, version)) = match save {
+        None => (None, crate::sdk_context::settings::settings(&tx, project)?),
+        Some((settings, version)) => {
+            let (written, read) =
+                crate::sdk_context::settings::save_settings(&tx, project, settings, version)?;
+            (Some((written, read + 1)), stored_settings(&tx, project)?)
+        }
     };
-    let mut expected = None;
-    if let Some((settings, version)) = save {
-        let read = match version {
-            Some(version) => version,
-            None if crate::instruction_files::load(&tx, project).is_err() => current(&tx)?,
-            None => return Err(failure(versioned::STALE_CODE)),
-        };
-        let written = versioned::owner_write(&tx, &item, read)
-            .map_err(|_| failure("instruction_settings_unavailable"))?;
-        if written.is_err() {
-            return Err(failure(versioned::STALE_CODE));
-        }
-        let mode_kept = crate::instruction_files::load(&tx, project)
-            .is_ok_and(|stored| stored.mode == settings.mode);
-        crate::settings_log::instruction(&tx, project, settings)?;
-        if !mode_kept {
-            let agent = crate::launch_context::agent_project(&tx, project)
-                .map_err(|_| failure("instruction_settings_unavailable"))?;
-            refuse_none_given(&agent, None, None)?;
-        }
-        expected = Some((settings, read + 1));
-    }
-    let stored = crate::instruction_files::load(&tx, project).map_err(failure)?;
-    let version = current(&tx)?;
     assert!(expected.is_none_or(|expected| expected == (stored, version)));
     let repeats = repeats(&tx, project, stored);
     tx.commit().map_err(|_| match expected {
@@ -1939,6 +1919,58 @@ fn instruction_settings(
         version,
         repeats,
     })
+}
+
+/// Reads one project's stored instruction settings with their version in the caller's
+/// transaction. Inputs: the transaction and the project. Output: both, or
+/// `instruction_settings_invalid` / `instruction_settings_unavailable`.
+pub(crate) fn stored_settings(
+    tx: &rusqlite::Transaction<'_>,
+    project: &ProjectId,
+) -> Result<(InstructionSettings, u64), EngineError> {
+    let stored = crate::instruction_files::load(tx, project).map_err(failure)?;
+    let version = versioned::current(tx, &versioned::instruction_settings_item(project))
+        .map(|current| current.version)
+        .map_err(|_| failure("instruction_settings_unavailable"))?;
+    Ok((stored, version))
+}
+
+/// Stores one project's instruction settings whole in the caller's immediate transaction
+/// when the version the owner read is still current; a save that names no version replaces
+/// settings the engine cannot read and is refused once they are readable. A mode change
+/// that would leave the agents given nothing is refused after the write, which the caller
+/// rolls back. Inputs: the transaction, the project, the settings and the version read.
+/// Output: the version the save read, `stale_revision`, or a plain code.
+pub(crate) fn save_settings_at(
+    tx: &rusqlite::Transaction<'_>,
+    project: &ProjectId,
+    settings: InstructionSettings,
+    version: Option<u64>,
+) -> Result<u64, EngineError> {
+    let item = versioned::instruction_settings_item(project);
+    let read = match version {
+        Some(version) => version,
+        None if crate::instruction_files::load(tx, project).is_err() => {
+            versioned::current(tx, &item)
+                .map(|current| current.version)
+                .map_err(|_| failure("instruction_settings_unavailable"))?
+        }
+        None => return Err(failure(versioned::STALE_CODE)),
+    };
+    let written = versioned::owner_write(tx, &item, read)
+        .map_err(|_| failure("instruction_settings_unavailable"))?;
+    if written.is_err() {
+        return Err(failure(versioned::STALE_CODE));
+    }
+    let mode_kept = crate::instruction_files::load(tx, project)
+        .is_ok_and(|stored| stored.mode == settings.mode);
+    crate::settings_log::instruction(tx, project, settings)?;
+    if !mode_kept {
+        let agent = crate::launch_context::agent_project(tx, project)
+            .map_err(|_| failure("instruction_settings_unavailable"))?;
+        refuse_none_given(&agent, None, None)?;
+    }
+    Ok(read)
 }
 
 /// Reads the app-wide instruction settings, or stores them whole first. Inputs: the engine

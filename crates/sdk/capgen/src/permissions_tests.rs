@@ -98,7 +98,7 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;4]"));
     assert!(flat.contains(
         "plugin:\"agent-quit\",tier:Tier::T2,permissions:&[\"settings.write\"],essential:true,"
     ));
@@ -198,7 +198,7 @@ fn a_manifest_refusal_names_its_file_and_line() {
 }
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
-/// generated table carries each file's mark: exactly `agent-quit`, `model-access` and
+/// generated table carries each file's mark: exactly `agent-quit`, `context`, `model-access` and
 /// `projects`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
@@ -208,7 +208,10 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
         .filter(|grant| grant.essential)
         .map(|grant| grant.plugin)
         .collect();
-    assert_eq!(essential, ["agent-quit", "model-access", "projects"]);
+    assert_eq!(
+        essential,
+        ["agent-quit", "context", "model-access", "projects"]
+    );
     for grant in &BUNDLED_GRANTS {
         let dir = ["t1", "t2", "t3"]
             .iter()
@@ -651,7 +654,10 @@ fn note_emitting(kind: &str) -> String {
 
 #[test]
 fn capgen_refuses_an_engine_kind_on_a_plugin_tier_capability() {
-    assert_eq!(kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.len(), 9);
+    assert_eq!(
+        kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.len(),
+        10
+    );
     for kind in kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS {
         let source = note_emitting(kind);
         let file = crazyagent_cap::parse_as("note", &source).expect("parses");
@@ -678,4 +684,52 @@ fn capgen_accepts_emits_on_a_served_stem_in_the_permissions_mode() {
         &[("t1", "p", &serving("p", "t1", "[\"note\"]"))],
     )
     .expect("a served stem may emit");
+}
+
+/// A stem `note` with a t3 capability that emits and a t1 one that does not. Output: the
+/// source.
+fn note_mixed() -> &'static str {
+    "capability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  emits: NoteWritten { text: text }\n\
+     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n"
+}
+
+#[test]
+fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_tier() {
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    let files = served(
+        "events-table",
+        &[("note", note_mixed()), ("quiet", quiet)],
+        &[
+            ("t1", "p", &serving("p", "t1", "[\"note\"]")),
+            ("t1", "q", &serving("q", "t1", "[\"quiet\"]")),
+        ],
+    )
+    .expect("the tables generate");
+    let flat: String = files[0].1.split_whitespace().collect();
+    let flat = flat.replace(",}", "}").replace(",]", "]");
+    assert!(
+        flat.contains(concat!(
+            "pubconstEVENT_PERMISSIONS:[EventPermission;1]=",
+            "[EventPermission{name:\"note.events\",stem:\"note\",tier:Tier::T3}];"
+        )),
+        "{flat}"
+    );
+    assert!(!flat.contains("quiet.events"));
+}
+
+#[test]
+fn an_events_permission_for_a_stem_without_emits_is_refused() {
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    for wanted in ["[\"quiet.events\"]", "[\"ghost.events\"]"] {
+        let code = served_code(
+            &format!("events-{}", wanted.len()),
+            &[("note", note_mixed()), ("quiet", quiet)],
+            &[
+                ("t1", "p", &serving("p", "t1", "[\"note\"]")),
+                ("t1", "q", &serving("q", "t1", "[\"quiet\"]")),
+                ("t3", "r", &manifest("r", "t3", wanted)),
+            ],
+        );
+        assert_eq!(code, "capgen_events_unknown_stem", "{wanted}");
+    }
 }

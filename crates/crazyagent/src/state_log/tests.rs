@@ -377,7 +377,7 @@ fn a_snapshot_chunk_over_the_cap_is_refused_before_any_chunk_is_appended() {
 
 /// Every kind a writer appends to the log. [`no_event_body_can_carry_a_secret`] holds a body
 /// rule for each and fails for a kind listed here without one.
-const KINDS: [&str; 62] = [
+const KINDS: [&str; 64] = [
     SNAPSHOT_CHUNK,
     SNAPSHOT_DONE,
     replay::PROCESS_EXITED,
@@ -432,6 +432,7 @@ const KINDS: [&str; 62] = [
     crate::settings_log::KIND_TIME,
     crate::settings_log::KIND_FRAMES,
     crate::settings_log::KIND_COMPACTION,
+    crate::settings_log::KIND_PLUGIN_EVENTS_KEEP,
     crate::settings_log::KIND_PROFILE,
     crate::sdk_slice::KIND_CALL_REFUSED,
     kernel_plugin_host::store_log::KINDS[0],
@@ -440,6 +441,7 @@ const KINDS: [&str; 62] = [
     kernel_plugin_host::store_log::KINDS[3],
     kernel_plugin_host::store_log::KINDS[4],
     kernel_plugin_host::store_log::KINDS[5],
+    kernel_plugin_host::store_log::KINDS[6],
 ];
 
 /// The one body key per kind that may hold free text, each by name (leader 07:16, A): a file
@@ -495,6 +497,7 @@ const WRITERS: [(&str, &[&str]); 13] = [
             "KIND_TIME",
             "KIND_FRAMES",
             "KIND_COMPACTION",
+            "KIND_PLUGIN_EVENTS_KEEP",
             "KIND_PROFILE",
         ],
     ),
@@ -545,6 +548,7 @@ const SNAPSHOTS: [(&str, &[&str]); 5] = [
             "configured_master_time",
             "configured_master_frames",
             "log_compaction_settings",
+            "plugin_events_keep_settings",
             "user_profile",
         ],
     ),
@@ -1032,6 +1036,7 @@ fn settings_body_is_closed(kind: &str) {
             value(json!(crate::log_compaction::LogCompaction::default())),
             &["settings"],
         ),
+        settings::KIND_PLUGIN_EVENTS_KEEP => (value(json!(30)), &["settings"]),
         settings::KIND_PROFILE => (json!({"body": "0".repeat(64)}), &["body"]),
         other => panic!("{other} is not a settings kind"),
     };
@@ -1373,6 +1378,10 @@ fn plugin_store_body_is_closed(kind: &str) {
             &["plugin", "secret"],
         ),
         Some(5) => (json!({"plugin": "acme"}), &["plugin"]),
+        Some(6) => (
+            json!({"plugin": "counter", "sha256": sha, "approved_ms": 9}),
+            &["plugin", "sha256", "approved_ms"],
+        ),
         _ => panic!("{kind} is no plugin store kind"),
     };
     let decodes = |body: &[u8]| Event::decode(kind, SCHEMA, body).is_ok();
