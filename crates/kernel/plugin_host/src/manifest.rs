@@ -1,9 +1,11 @@
 use std::path::Path;
 
-use kernel_common::names::{is_dotted, is_snake, is_store_account};
+use kernel_common::names::{is_dotted, is_snake, is_store_account, single_component};
 use toml::{Table, Value};
 
 use crate::Refused;
+use crate::generated::permissions::PERMISSIONS;
+use crate::permission::{Permission, Tier};
 
 /// The most bytes a plugin's `plugin.toml` may hold, and the bound plugin_check keeps for
 /// the crate's `Cargo.toml` and `build.rs`.
@@ -12,6 +14,9 @@ pub const MANIFEST_BYTES_MAX: usize = 65_536;
 pub const PERMISSIONS_MAX: usize = 64;
 /// The most bytes a plugin id may hold.
 pub const PLUGIN_ID_MAX: usize = 64;
+/// The most bytes a serving plugin's id and one Kind it emits hold together, so the
+/// stored kind `plugin.<id>.<Kind>` fits the log's 64 bytes.
+pub const PLUGIN_ID_KIND_BYTES_MAX: usize = 56;
 
 /// The most bytes a kind word or one permission may hold.
 pub const NAME_BYTES_MAX: usize = 64;
@@ -44,6 +49,24 @@ pub const CAPABILITIES_MAX: usize = 16;
 /// The optional key marking a code plugin the app relies on, so its switch stays locked
 /// on; an embedding plugin, the only kind a user adds, never holds it.
 const ESSENTIAL_KEY: &str = "essential";
+/// The kind word of a code plugin whose code is a WASM component.
+pub const CODE_KIND: &str = "wasm";
+/// The keys only a code plugin's `plugin.toml` holds: its module and its file list.
+const CODE_KEYS: [&str; 2] = ["module", "files"];
+/// The most files one code plugin may list.
+pub const FILES_MAX: usize = 64;
+/// The most bytes of one listed file path.
+pub const PATH_BYTES_MAX: usize = 256;
+/// The tier words a code plugin may declare; a foundation plugin is always bundled.
+const CODE_TIERS: [&str; 2] = ["t2", "t3"];
+/// Every permission a code plugin may hold. A permission not listed here is refused, so a
+/// new permission stays closed to code plugins until it is added on purpose.
+pub const CODE_PERMISSIONS: [&str; 4] = [
+    "projects.read",
+    "project_rows.read",
+    "sandbox.settings_read",
+    "service.read",
+];
 
 /// A plugin's `plugin.toml`: its id, tier word, kind, manifest version, the permissions it
 /// asks the kernel for, its `[net]` hosts, whether it is essential and the capability stems
@@ -58,6 +81,15 @@ pub struct Manifest {
     pub net: Option<Net>,
     pub essential: bool,
     pub capabilities: Vec<String>,
+    pub code: Option<Code>,
+}
+
+/// A code plugin's files: the WASM component it runs and every file it ships, in the order
+/// the manifest lists them; the module is one of the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Code {
+    pub module: String,
+    pub files: Vec<String>,
 }
 
 /// A plugin's `[net]` section: the hosts `net.request` may reach, each a lowercase DNS
@@ -215,12 +247,14 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
     }
     let table = text.parse::<Table>().map_err(|_| invalid(""))?;
     let embedding = table.get("kind").and_then(Value::as_str) == Some("embedding");
+    let code = table.get("kind").and_then(Value::as_str) == Some(CODE_KIND);
     if let Some(key) = table.keys().find(|key| {
-        !PLUGIN_KEYS.contains(&key.as_str())
-            && key.as_str() != NET_KEY
-            && key.as_str() != CAPABILITIES_KEY
-            && !(embedding && EMBEDDING_KEYS.contains(&key.as_str()))
-            && !(!embedding && key.as_str() == ESSENTIAL_KEY)
+        let key = key.as_str();
+        !PLUGIN_KEYS.contains(&key)
+            && !(!code && (key == NET_KEY || key == CAPABILITIES_KEY))
+            && !(embedding && EMBEDDING_KEYS.contains(&key))
+            && !(!embedding && !code && key == ESSENTIAL_KEY)
+            && !(code && CODE_KEYS.contains(&key))
     }) {
         return Err(invalid(key));
     }
@@ -267,6 +301,11 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
             })
         })
         .ok_or_else(|| invalid("permissions"))?;
+    let code = if code {
+        Some(code_files(&table, text, &tier, &permissions)?)
+    } else {
+        None
+    };
     let net = match (
         table.get(NET_KEY),
         permissions.iter().any(|name| name == NET_PERMISSION),
@@ -320,7 +359,111 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         net,
         essential,
         capabilities,
+        code,
     })
+}
+
+/// Checks a code plugin's part of its `plugin.toml`: a `t2` or `t3` tier, every permission
+/// one the code ceiling and the generated table allow, a file list of 1 to [`FILES_MAX`]
+/// safe paths where no two name one file or a file and its folder, and a `.wasm` module
+/// that is one of them. Inputs: the table, the text, the tier word and the read
+/// permissions. Output: the code part, or the refusal with the line of its key.
+fn code_files(
+    table: &Table,
+    text: &str,
+    tier: &str,
+    permissions: &[String],
+) -> Result<Code, Refused> {
+    let refused = |code: &'static str, needle: &str| Refused {
+        code,
+        line: line_of(text, needle),
+    };
+    let tier = CODE_TIERS
+        .contains(&tier)
+        .then(|| Tier::from_word(tier))
+        .flatten()
+        .ok_or_else(|| refused("plugin_manifest_not_allowed", "tier"))?;
+    code_permissions(permissions, tier, &PERMISSIONS, &CODE_PERMISSIONS)
+        .map_err(|code| refused(code, "permissions"))?;
+    let files = table
+        .get("files")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty() && list.len() <= FILES_MAX)
+        .and_then(|list| {
+            list.iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+        })
+        .filter(|list| {
+            list.iter().enumerate().all(|(index, path)| {
+                is_code_path(path)
+                    && !list[..index]
+                        .iter()
+                        .any(|earlier| paths_collide(earlier, path))
+            })
+        })
+        .ok_or_else(|| refused("plugin_manifest_invalid", "files"))?;
+    let module = table
+        .get("module")
+        .and_then(Value::as_str)
+        .filter(|module| module.ends_with(".wasm") && files.iter().any(|path| path == module))
+        .map(str::to_owned)
+        .ok_or_else(|| refused("plugin_manifest_invalid", "module"))?;
+    assert!(!files.is_empty() && files.len() <= FILES_MAX);
+    assert!(files.contains(&module));
+    Ok(Code { module, files })
+}
+
+/// Checks a code plugin's permissions: each one some capability in the table needs, none
+/// needed by a capability above the plugin's tier, and each one on the ceiling list.
+/// Inputs: the permissions, the tier, the capability table and the ceiling list. Output:
+/// Ok, `plugin_manifest_invalid` for a permission no capability needs, or
+/// `plugin_manifest_not_allowed`.
+pub(crate) fn code_permissions(
+    permissions: &[String],
+    tier: Tier,
+    table: &[Permission],
+    ceiling: &[&str],
+) -> Result<(), &'static str> {
+    for held in permissions {
+        let mut needing = table.iter().filter(|row| row.needs == held).peekable();
+        if needing.peek().is_none() {
+            return Err("plugin_manifest_invalid");
+        }
+        if needing.any(|row| row.tier > tier) || !ceiling.contains(&held.as_str()) {
+            return Err("plugin_manifest_not_allowed");
+        }
+    }
+    Ok(())
+}
+
+/// Whether two listed paths name one file, or a file and a folder holding the other, on a
+/// case-insensitive folder. Inputs: the two paths. Output: the answer.
+fn paths_collide(one: &str, other: &str) -> bool {
+    let (short, long) = if one.len() <= other.len() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    long.get(..short.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(short))
+        && (long.len() == short.len() || long.as_bytes()[short.len()] == b'/')
+}
+
+/// Whether a listed code file path is safe on every platform: at most [`PATH_BYTES_MAX`]
+/// bytes of components joined by `/`, each one or more of ASCII letters, digits, `.`, `_`
+/// or `-`, and each one plain child name, never `.`, `..`, a trailing dot or a Windows
+/// device name. Input: the path. Output: the answer.
+fn is_code_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= PATH_BYTES_MAX
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                && single_component(part)
+        })
 }
 
 /// The line of a manifest's `[net]` section, or of a top-level `net` key. Input: the

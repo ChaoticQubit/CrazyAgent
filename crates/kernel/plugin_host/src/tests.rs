@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
 use crate::Refused;
+use crate::generated::permissions::PERMISSIONS;
 use crate::manifest::{
-    self, Bounded, CAPABILITIES_MAX, MANIFEST_BYTES_MAX, Manifest, NAME_BYTES_MAX, PLUGIN_ID_MAX,
-    read_bounded,
+    self, Bounded, CAPABILITIES_MAX, CODE_PERMISSIONS, Code, FILES_MAX, MANIFEST_BYTES_MAX,
+    Manifest, NAME_BYTES_MAX, PATH_BYTES_MAX, PLUGIN_ID_MAX, read_bounded,
 };
+use crate::permission::{Permission, Tier};
 
 /// Writes one `plugin.toml` into a fresh folder of its own. Inputs: a name unique per row
 /// and the text. Output: the folder.
@@ -37,6 +39,7 @@ fn a_valid_manifest_reads_its_five_keys() {
             net: None,
             essential: false,
             capabilities: Vec::new(),
+            code: None,
         })
     );
 }
@@ -856,4 +859,336 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
             line: 6,
         })
     );
+}
+
+/// A `kind = "wasm"` manifest text: tier `t2`, the given permissions, module and files
+/// lines. Inputs: the TOML values of `permissions`, `module` and `files`. Output: the text.
+fn wasm_text(permissions: &str, module: &str, files: &str) -> String {
+    format!(
+        "plugin = \"counter\"\ntier = \"t2\"\nkind = \"wasm\"\nversion = 1\npermissions = {permissions}\nmodule = {module}\nfiles = {files}\n"
+    )
+}
+
+/// The refusal of a wasm manifest at one line. Inputs: the code and the line. Output: the
+/// expected parse result.
+fn wasm_refused(code: &'static str, line: usize) -> Result<Manifest, Refused> {
+    Err(Refused { code, line })
+}
+
+#[test]
+fn wasm_manifest_reads_module_and_files() {
+    let text = wasm_text(
+        "[\"projects.read\"]",
+        "\"bin/counter.wasm\"",
+        "[\"bin/counter.wasm\", \"assets/icon-1.svg\", \"README_2.md\"]",
+    );
+    let read = manifest::parse(&text).expect("a wasm manifest reads");
+    assert_eq!(
+        read.code,
+        Some(Code {
+            module: "bin/counter.wasm".to_owned(),
+            files: vec![
+                "bin/counter.wasm".to_owned(),
+                "assets/icon-1.svg".to_owned(),
+                "README_2.md".to_owned(),
+            ],
+        })
+    );
+    assert_eq!(read.kind, "wasm");
+    assert_eq!(read.permissions, vec!["projects.read".to_owned()]);
+    let setting = manifest::parse(&manifest_text("agent-quit")).expect("a setting reads");
+    assert_eq!(setting.code, None);
+}
+
+#[test]
+fn wasm_manifest_refuses_module_outside_files() {
+    for module in [
+        "\"bin/other.wasm\"",
+        "\"bin/counter.wat\"",
+        "\"BIN/counter.wasm\"",
+        "\"\"",
+        "7",
+    ] {
+        let text = wasm_text("[]", module, "[\"bin/counter.wasm\", \"bin/counter.wat\"]");
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 6),
+            "{module}"
+        );
+    }
+    let missing = "plugin = \"counter\"\ntier = \"t2\"\nkind = \"wasm\"\nversion = 1\npermissions = []\nfiles = [\"a.wasm\"]\n";
+    assert_eq!(
+        manifest::parse(missing).map_err(|refused| refused.code),
+        Err("plugin_manifest_invalid")
+    );
+}
+
+#[test]
+fn wasm_manifest_refuses_path_with_dotdot_or_absolute() {
+    for path in [
+        "../a.wasm",
+        "bin/../a.wasm",
+        "/a.wasm",
+        "./a.wasm",
+        "bin/./a.wasm",
+        "bin/",
+        "bin//a.wasm",
+        "",
+        "bin\\\\a.wasm",
+        "c:a.wasm",
+        "a.wasm:stream",
+        "bin/a b.wasm",
+        "bin/\\u0001.wasm",
+        "bin/\\u00e9.wasm",
+    ] {
+        let text = wasm_text("[]", "\"m.wasm\"", &format!("[\"m.wasm\", \"{path}\"]"));
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{path}"
+        );
+    }
+    for files in ["[]", "\"m.wasm\"", "[\"m.wasm\", 3]"] {
+        let text = wasm_text("[]", "\"m.wasm\"", files);
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{files}"
+        );
+    }
+}
+
+#[test]
+fn wasm_manifest_refuses_windows_device_and_trailing_dot() {
+    for path in [
+        "CON",
+        "con.wasm",
+        "bin/nul.txt",
+        "Aux",
+        "PRN.md",
+        "com1",
+        "COM9.x",
+        "lpt1",
+        "lpt9.y",
+        "a.",
+        "bin./m.wasm",
+    ] {
+        let text = wasm_text("[]", "\"m.wasm\"", &format!("[\"m.wasm\", \"{path}\"]"));
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{path}"
+        );
+    }
+    let fine = wasm_text(
+        "[]",
+        "\"m.wasm\"",
+        "[\"m.wasm\", \"console.md\", \"com10\"]",
+    );
+    assert!(manifest::parse(&fine).is_ok());
+}
+
+#[test]
+fn wasm_manifest_refuses_over_64_files() {
+    let list = |count: usize| {
+        let names: Vec<String> = (0..count)
+            .map(|index| format!("\"f{index}.wasm\""))
+            .collect();
+        format!("[{}]", names.join(", "))
+    };
+    let fits = wasm_text("[]", "\"f0.wasm\"", &list(FILES_MAX));
+    assert_eq!(
+        manifest::parse(&fits).map(|read| read.code.map(|code| code.files.len())),
+        Ok(Some(FILES_MAX))
+    );
+    let over = wasm_text("[]", "\"f0.wasm\"", &list(FILES_MAX + 1));
+    assert_eq!(
+        manifest::parse(&over),
+        wasm_refused("plugin_manifest_invalid", 7)
+    );
+}
+
+#[test]
+fn wasm_manifest_refuses_over_256_byte_path() {
+    let path = |bytes: usize| format!("{}.wasm", "a".repeat(bytes - ".wasm".len()));
+    let fits = path(PATH_BYTES_MAX);
+    let text = wasm_text("[]", &format!("\"{fits}\""), &format!("[\"{fits}\"]"));
+    assert!(manifest::parse(&text).is_ok());
+    let over = path(PATH_BYTES_MAX + 1);
+    let text = wasm_text("[]", "\"m.wasm\"", &format!("[\"m.wasm\", \"{over}\"]"));
+    assert_eq!(
+        manifest::parse(&text),
+        wasm_refused("plugin_manifest_invalid", 7)
+    );
+}
+
+#[test]
+fn wasm_manifest_refuses_duplicate_path_any_case() {
+    for second in ["m.wasm", "M.WASM", "M.wasm"] {
+        let text = wasm_text("[]", "\"m.wasm\"", &format!("[\"m.wasm\", \"{second}\"]"));
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{second}"
+        );
+    }
+}
+
+#[test]
+fn wasm_manifest_refuses_file_and_folder_of_one_name() {
+    for (first, second) in [
+        ("bin", "bin/m.wasm"),
+        ("BIN", "bin/m.wasm"),
+        ("bin/m.wasm", "Bin"),
+        ("a/b", "A/B/c.wasm"),
+    ] {
+        let text = wasm_text(
+            "[]",
+            "\"m.wasm\"",
+            &format!("[\"m.wasm\", \"{first}\", \"{second}\"]"),
+        );
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{first} {second}"
+        );
+    }
+    let fine = wasm_text(
+        "[]",
+        "\"m.wasm\"",
+        "[\"m.wasm\", \"bin\", \"bin2/a.wasm\", \"binx\"]",
+    );
+    assert!(manifest::parse(&fine).is_ok());
+}
+
+#[test]
+fn wasm_manifest_needs_permissions_in_table() {
+    let text = wasm_text("[\"projects.write_all\"]", "\"m.wasm\"", "[\"m.wasm\"]");
+    assert_eq!(
+        manifest::parse(&text),
+        wasm_refused("plugin_manifest_invalid", 5)
+    );
+    for allowed in CODE_PERMISSIONS {
+        let text = wasm_text(&format!("[\"{allowed}\"]"), "\"m.wasm\"", "[\"m.wasm\"]");
+        assert!(manifest::parse(&text).is_ok(), "{allowed}");
+    }
+}
+
+#[test]
+fn code_ceiling_words_all_exist_in_table() {
+    for allowed in CODE_PERMISSIONS {
+        assert!(
+            PERMISSIONS.iter().any(|row| row.needs == allowed),
+            "{allowed} is no capability's permission"
+        );
+    }
+}
+
+#[test]
+fn wasm_manifest_refuses_permission_outside_code_ceiling() {
+    let refused: Vec<&str> = PERMISSIONS
+        .iter()
+        .map(|row| row.needs)
+        .filter(|needs| !CODE_PERMISSIONS.contains(needs))
+        .collect();
+    for word in [
+        "secrets.find",
+        "secrets.forget",
+        "secrets.put",
+        "net.request",
+        "process.install",
+        "editor.spawn",
+        "sandbox.settings_write",
+        "settings.write",
+        "update.write",
+        "service.write",
+    ] {
+        assert!(
+            refused.contains(&word),
+            "{word} is refused for code plugins"
+        );
+    }
+    for word in refused {
+        let text = wasm_text(&format!("[\"{word}\"]"), "\"m.wasm\"", "[\"m.wasm\"]");
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_not_allowed", 5),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn wasm_manifest_refuses_permission_above_tier() {
+    let table = [Permission {
+        name: "jobs.run",
+        tier: Tier::T3,
+        needs: "jobs.run",
+        emits: &[],
+    }];
+    let held = ["jobs.run".to_owned()];
+    assert_eq!(
+        manifest::code_permissions(&held, Tier::T2, &table, &["jobs.run"]),
+        Err("plugin_manifest_not_allowed")
+    );
+    assert_eq!(
+        manifest::code_permissions(&held, Tier::T3, &table, &["jobs.run"]),
+        Ok(())
+    );
+    assert_eq!(
+        manifest::code_permissions(&held, Tier::T3, &table, &[]),
+        Err("plugin_manifest_not_allowed")
+    );
+    assert_eq!(
+        manifest::code_permissions(&["jobs.stop".to_owned()], Tier::T3, &table, &["jobs.stop"]),
+        Err("plugin_manifest_invalid")
+    );
+}
+
+#[test]
+fn wasm_manifest_declares_t2_or_t3_only() {
+    for (tier, expected) in [
+        ("t1", Err(("plugin_manifest_not_allowed", 2))),
+        ("t2", Ok("t2")),
+        ("t3", Ok("t3")),
+    ] {
+        let text = wasm_text("[]", "\"m.wasm\"", "[\"m.wasm\"]")
+            .replace("tier = \"t2\"", &format!("tier = \"{tier}\""));
+        assert_eq!(
+            manifest::parse(&text)
+                .as_ref()
+                .map(|read| read.tier.as_str())
+                .map_err(|refused| (refused.code, refused.line)),
+            expected,
+            "{tier}"
+        );
+    }
+}
+
+#[test]
+fn wasm_keys_refused_on_other_kinds() {
+    for extra in ["module = \"m.wasm\"\n", "files = [\"m.wasm\"]\n"] {
+        let text = format!("{}{extra}", manifest_text("agent-quit"));
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 6),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn wasm_manifest_refuses_essential_capabilities_and_net() {
+    let base = wasm_text("[]", "\"m.wasm\"", "[\"m.wasm\"]");
+    for extra in [
+        "essential = false\n",
+        "capabilities = [\"counter\"]\n",
+        "[net]\nhosts = [\"api.example\"]\n",
+    ] {
+        assert_eq!(
+            manifest::parse(&format!("{base}{extra}")),
+            wasm_refused("plugin_manifest_invalid", 8),
+            "{extra}"
+        );
+    }
 }
