@@ -1,6 +1,6 @@
 use super::{
     AggregateName, BODY_BYTES_MAX, Chunk, Draft, SNAPSHOT_CHUNK, SNAPSHOT_DONE,
-    TRANSACTION_EVENTS_MAX, check, ensure, error, snapshot_bodies,
+    TRANSACTION_EVENTS_MAX, check, check_bounds, ensure, error, plugin_kind, snapshot_bodies,
 };
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -197,6 +197,20 @@ impl<'a, 'c> Appender<'a, 'c> {
         self.push(draft)
     }
 
+    /// Appends one event a plugin emitted, stored under the kind `plugin.<id>.<Kind>`, which
+    /// only this path writes. Inputs: the plugin id as the gateway bound it and the draft,
+    /// whose kind is the plugin's Kind. Output: its `seq`, or `state_log_plugin_kind` or a
+    /// bound's refusal.
+    pub fn append_plugin(&mut self, plugin: &str, draft: &Draft<'_>) -> Result<u64, StorageError> {
+        let stored = plugin_kind(plugin, draft.kind)?;
+        let draft = Draft {
+            kind: &stored,
+            ..*draft
+        };
+        check_bounds(&draft)?;
+        self.insert(&draft)
+    }
+
     /// Appends a snapshot run of an aggregate: one chunk event per chunk, in order from 0,
     /// closed by an event holding the chunk count and the sha256 of the chunk bodies in
     /// order. Every chunk is checked under [`BODY_BYTES_MAX`] before any is appended.
@@ -237,6 +251,12 @@ impl<'a, 'c> Appender<'a, 'c> {
     /// (`state_log_revision_stale`). Input: the draft. Output: its `seq`.
     fn push(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         check(draft)?;
+        self.insert(draft)
+    }
+
+    /// Appends one draft whose bounds and kind were already checked, refusing as
+    /// [`Self::push`] does. Input: the draft. Output: its `seq`.
+    fn insert(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         if (self.known)(draft.aggregate.name()).is_none() {
             return Err(error("state_log_aggregate_unknown"));
         }
