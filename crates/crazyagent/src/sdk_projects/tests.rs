@@ -544,3 +544,73 @@ fn the_capped_page_read_equals_a_bound_limit_read() {
         "{steps:?}"
     );
 }
+
+/// Every logged kind, in seq order, none when the store has no log yet. Input: the store.
+/// Output: the kinds.
+fn logged_kinds(db: &Connection) -> Vec<String> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='state_log')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if !exists {
+        return Vec::new();
+    }
+    db.prepare("SELECT kind FROM state_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Both engine gateways carry the engine's emit sink, and no bundled plugin emits on base:
+/// a projects page read through its plugin logs nothing, and a quit save through its plugin
+/// logs only the owner's own quit event, no plugin kind.
+#[test]
+fn the_engine_gateways_carry_the_engine_sink_and_append_nothing_on_base() {
+    let mut db = engine_store();
+    put(&db, "p1", &body("p1", "One", 1));
+    let tx = db.transaction().unwrap();
+    let page = page_with(
+        projects::list,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        "",
+        10,
+    )
+    .unwrap();
+    assert_eq!(page.page.rows.len(), 1);
+    tx.commit().unwrap();
+    assert!(logged_kinds(&db).is_empty());
+
+    let tx = db.transaction().unwrap();
+    let revision: i64 = tx
+        .query_row("SELECT revision FROM state WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let settings = crate::quit_settings::QuitSettings {
+        on_quit: crate::quit_settings::OnQuit::Stop,
+        left_running: crate::quit_settings::LeftRunning::Never,
+        hours: 12,
+    };
+    let saved = crate::sdk_slice::save_quit_with(
+        crazyagent_plugin_agent_quit::save,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        u64::try_from(revision).unwrap(),
+        &settings,
+    );
+    assert_eq!(saved.unwrap(), crate::protocol::Outcome::Applied);
+    tx.commit().unwrap();
+    let kinds = logged_kinds(&db);
+    assert_eq!(kinds.len(), 1);
+    assert!(!kinds[0].starts_with("plugin."), "{kinds:?}");
+}

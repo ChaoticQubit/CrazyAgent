@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::engine::EngineError;
 use crate::projects_home::HomeWatch;
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::sdk_projects::PROJECTS_PLUGIN;
 use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::{Gateway, Grants, Switches};
@@ -138,7 +139,9 @@ pub(crate) fn found_with(
         sink: refusals,
         refused: Cell::new(false),
     };
-    let gateway = Gateway::new(grants, &record, switches);
+    let log = TxLog::new(tx, Append::Read);
+    let emits = EngineEmits::new(&log, 0);
+    let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,

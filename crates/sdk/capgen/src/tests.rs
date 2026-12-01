@@ -1049,3 +1049,16 @@ fn fixture_served_generates_the_checked_in_rust() {
         Vec::<String>::new()
     );
 }
+
+/// The batch enum takes the name `Emitted` in a stem's module, so a kind of that name is
+/// refused rather than written twice.
+#[test]
+fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
+    assert_eq!(
+        refused(&[(
+            "s",
+            "capability s.a() -> unit\n  tier: t1\n  needs: s.w\n  emits: Emitted { at: u64 }\n"
+        )]),
+        "capgen_name_collision"
+    );
+}

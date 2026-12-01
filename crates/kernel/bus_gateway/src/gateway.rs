@@ -9,6 +9,9 @@ use crate::Grants;
 /// served call its provider makes adds one.
 pub const HOPS_MAX: u8 = 4;
 
+/// The most events one emit call may hand the sink at once.
+pub const EMIT_BATCH_MAX: usize = 128;
+
 /// Where the gateway reports every call it refused, once per refused call.
 pub trait Refusals {
     /// Records one refused call. Inputs: the caller's plugin id, the capability's static
@@ -23,15 +26,16 @@ pub trait Switches {
     fn is_on(&self, plugin: &str) -> bool;
 }
 
-/// Where the gateway hands every event a serving plugin emitted after its checks passed.
+/// Where the gateway hands the events of one emit call after every event's checks passed.
 pub trait Emits {
-    /// Takes one checked event. Inputs: the serving plugin's id as the gateway bound it, the
-    /// declared kind and the closed body. Output: nothing, or the sink's refusal.
+    /// Takes the checked events of one emit call, all or none. Inputs: the serving plugin's
+    /// id as the gateway bound it and the events, 1 to [`EMIT_BATCH_MAX`] declared kinds
+    /// with their closed bodies, in order. Output: nothing, or the sink's refusal, after
+    /// which none of the events was kept.
     fn emitted(
         &self,
         provider: &'static str,
-        kind: &'static str,
-        body: &[u8],
+        events: &[(&'static str, &[u8])],
     ) -> Result<(), Refusal>;
 }
 
@@ -39,7 +43,7 @@ pub trait Emits {
 struct NoEmits;
 
 impl Emits for NoEmits {
-    fn emitted(&self, _: &'static str, _: &'static str, _: &[u8]) -> Result<(), Refusal> {
+    fn emitted(&self, _: &'static str, _: &[(&'static str, &[u8])]) -> Result<(), Refusal> {
         Err(failed("capability_emit_unsupported"))
     }
 }
@@ -81,9 +85,8 @@ impl<'p> Gateway<'p> {
         }
     }
 
-    /// The same gateway handing checked events to a test's emit sink. Input: the sink.
-    /// Output: the gateway.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The same gateway handing checked events to an emit sink. Input: the sink. Output:
+    /// the gateway.
     pub fn with_emits(self, emits: &'p dyn Emits) -> Self {
         Self { emits, ..self }
     }
@@ -97,6 +100,60 @@ impl<'p> Gateway<'p> {
             depth: 0,
             serving: None,
         }
+    }
+
+    /// Runs an exported call of a plugin as acting for one capability it serves: the call
+    /// gets a caller bound to the plugin one hop deep, active only while `run` runs, so
+    /// [`Caller::emit`] passes for that capability's declared kinds alone. Only engine code
+    /// holds a gateway, so a plugin never chooses the capability. Inputs: the plugin id, the
+    /// capability and the call. Output: the call's result, or `capability_provider_off`
+    /// for a switched-off plugin, whose call then never runs.
+    pub fn bind_for<T>(
+        &self,
+        plugin: &'static str,
+        capability: &'static Capability,
+        run: impl FnOnce(Caller<'_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        assert!(
+            capability.tier != Tier::Kernel,
+            "an exported call acts only for a plugin-tier capability"
+        );
+        let stem = capability.name.split_once('.').map(|(stem, _)| stem);
+        let stem = stem.expect("a capability name is dotted");
+        assert_eq!(
+            self.grants.provider_of(stem),
+            Some(plugin),
+            "an exported call emits only for a stem its plugin serves"
+        );
+        if !self.switches.is_on(plugin) {
+            return Err(failed("capability_provider_off"));
+        }
+        let call = self.next_call();
+        let slot = &self.active[0];
+        let active = Active {
+            slot,
+            outer: slot.replace(call),
+        };
+        let caller = Caller {
+            gateway: self,
+            plugin,
+            depth: 1,
+            serving: Some(Serving { capability, call }),
+        };
+        let result = run(caller);
+        drop(active);
+        result
+    }
+
+    /// Numbers the next served or bound call. Output: its number, never 0.
+    fn next_call(&self) -> u64 {
+        let call = self
+            .served
+            .get()
+            .checked_add(1)
+            .expect("served calls fit u64");
+        self.served.set(call);
+        call
     }
 
     /// Whether a plugin may call a capability: switched on, known to the table, the
@@ -233,12 +290,7 @@ impl<'g> Gateway<'g> {
             *provider_tier <= capability.tier,
             "a provider's tier is at or below the capability's"
         );
-        let call = self
-            .served
-            .get()
-            .checked_add(1)
-            .expect("served calls fit u64");
-        self.served.set(call);
+        let call = self.next_call();
         let slot = &self.active[usize::from(depth)];
         let active = Active {
             slot,
@@ -322,13 +374,21 @@ impl<'g> Caller<'g> {
         )
     }
 
-    /// Emits one event as the bound plugin. Only a provider's caller inside the served call
-    /// it was built for may emit, and only a kind that call's capability declares, never an
-    /// engine-owned kind, with a body of at most `EMIT_BODY_BYTES_MAX` bytes. No refusal
-    /// reaches the refusal sink. Inputs: the kind and the closed body. Output: nothing, or
-    /// `capability_emit_outside_serve`, `capability_emit_undeclared`,
-    /// `capability_emit_engine_kind`, `capability_emit_too_large` or the emit sink's refusal.
+    /// Emits one event as the bound plugin: [`Self::emit_batch`] of that one event. Inputs:
+    /// the kind and the closed body. Output: as [`Self::emit_batch`].
     pub fn emit(&self, kind: &'static str, body: &[u8]) -> Result<(), Refusal> {
+        self.emit_batch(&[(kind, body)])
+    }
+
+    /// Emits events as the bound plugin, all or none. Only a provider's caller inside the
+    /// served or bound call it was built for may emit, 1 to [`EMIT_BATCH_MAX`] events, each
+    /// a kind that call's capability declares, never an engine-owned kind, with a body of at
+    /// most `EMIT_BODY_BYTES_MAX` bytes; every event is checked before the sink sees any. No
+    /// refusal reaches the refusal sink. Input: the events in order. Output: nothing, or
+    /// `capability_emit_outside_serve`, `capability_emit_batch_empty`,
+    /// `capability_emit_batch_too_large`, `capability_emit_undeclared`,
+    /// `capability_emit_engine_kind`, `capability_emit_too_large` or the emit sink's refusal.
+    pub fn emit_batch(&self, events: &[(&'static str, &[u8])]) -> Result<(), Refusal> {
         let Some(serving) = self.serving else {
             return Err(failed("capability_emit_outside_serve"));
         };
@@ -336,14 +396,22 @@ impl<'g> Caller<'g> {
         if self.gateway.active[usize::from(self.depth - 1)].get() != serving.call {
             return Err(failed("capability_emit_outside_serve"));
         }
-        if !serving.capability.emits.contains(&kind) {
-            return Err(failed("capability_emit_undeclared"));
+        if events.is_empty() {
+            return Err(failed("capability_emit_batch_empty"));
         }
-        if ENGINE_PLUGIN_KINDS.contains(&kind) {
-            return Err(failed("capability_emit_engine_kind"));
+        if events.len() > EMIT_BATCH_MAX {
+            return Err(failed("capability_emit_batch_too_large"));
         }
-        if body.len() > EMIT_BODY_BYTES_MAX {
-            return Err(failed("capability_emit_too_large"));
+        for (kind, body) in events {
+            if !serving.capability.emits.contains(kind) {
+                return Err(failed("capability_emit_undeclared"));
+            }
+            if ENGINE_PLUGIN_KINDS.contains(kind) {
+                return Err(failed("capability_emit_engine_kind"));
+            }
+            if body.len() > EMIT_BODY_BYTES_MAX {
+                return Err(failed("capability_emit_too_large"));
+            }
         }
         let stem = serving
             .capability
@@ -356,6 +424,6 @@ impl<'g> Caller<'g> {
             Some(self.plugin),
             "only the stem's provider serves its calls"
         );
-        self.gateway.emits.emitted(self.plugin, kind, body)
+        self.gateway.emits.emitted(self.plugin, events)
     }
 }
