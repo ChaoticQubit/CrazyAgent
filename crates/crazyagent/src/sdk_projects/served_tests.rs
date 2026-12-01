@@ -101,6 +101,7 @@ fn list(
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &crate::security_caps::Absent,
         project_rows: rows,
         sandbox: &crate::security_caps::Absent,
         secrets: &crate::security_caps::Absent,
