@@ -2,7 +2,7 @@ use crate::engine::EngineError;
 use crate::engine::owner::{Admission, HostStamp};
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::sdk_slice::{CallRecord, EngineRefusals};
-use bus_gateway::Gateway;
+use bus_gateway::{Gateway, Grants};
 use kernel_storage::state_log::Clock;
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -241,8 +241,9 @@ impl Sessions {
         if call.phase == Phase::Render && facts.is_some_and(|facts| !facts.emits.is_empty()) {
             return Err(rejected(CALL_IN_RENDER));
         }
+        let served = crate::generated_served::served::served();
         let output = envelope::call_wire(
-            &Bound::new(gateway.bind(plugin), providers),
+            &Bound::serving(gateway.bind(plugin), providers, &served),
             call.capability,
             call.input,
         );
@@ -329,14 +330,16 @@ impl State {
 }
 
 /// Serves one plugin session request on the storage worker. A call runs in a transaction
-/// of its own through the bundled grants, the owner's plugin switches and every provider
-/// absent; it commits only an act call that may emit and returned output. Refusals the
-/// gateway queued are appended as `CallRefused` after the call's own commit or rollback.
-/// An open trusts only [`BUNDLED_UI`]. Inputs: the connection, the state, the refusal sink,
+/// of its own through the given grants, the owner's plugin switches, the engine's served
+/// code with a projects rows provider for any page, and every other provider absent; it
+/// commits only an act call that may emit and returned output. Refusals the gateway queued
+/// are appended as `CallRefused` after the call's own commit or rollback. An open trusts
+/// only [`BUNDLED_UI`]. Inputs: the connection, the state, the grants, the refusal sink,
 /// the admission and the request. Output: the answer, or the request's refusal code.
 pub(crate) fn serve_plugin_session(
     db: &mut Connection,
     state: &mut State,
+    grants: &Grants,
     sink: &EngineRefusals,
     admission: &Admission,
     action: Action,
@@ -369,7 +372,7 @@ pub(crate) fn serve_plugin_session(
                 input: input.as_bytes(),
                 phase,
             };
-            let outcome = run_call(db, &state.sessions, sink, &call);
+            let outcome = run_call(db, &state.sessions, grants, sink, &call);
             let host = HostStamp {
                 db_instance: admission.db_instance.clone(),
                 engine_epoch: admission.engine_epoch.clone(),
@@ -397,6 +400,7 @@ pub(crate) fn serve_plugin_session(
 fn run_call(
     db: &mut Connection,
     sessions: &Sessions,
+    grants: &Grants,
     sink: &EngineRefusals,
     call: &Call<'_>,
 ) -> Result<Result<Vec<u8>, Refusal>, EngineError> {
@@ -414,16 +418,16 @@ fn run_call(
     };
     let emits = EngineEmits::new(&log, Clock::System.now_ms());
     let switches = crate::app_plugins::switches();
-    let gateway =
-        Gateway::new(crate::sdk_slice::bundled_grants(), &record, switches).with_emits(&emits);
+    let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let none = &crate::security_caps::Absent;
+    let rows = crate::sdk_projects::RowsProvider::any_page(&tx);
     let providers = Providers {
         editor: none,
         events: none,
         fs: none,
         net: none,
         process: none,
-        project_rows: none,
+        project_rows: &rows,
         sandbox: none,
         secrets: none,
         settings: none,

@@ -2,7 +2,7 @@ use super::*;
 use crate::plugin_sessions::{
     Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State,
 };
-use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, call_refused_closed};
+use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, bundled_grants, call_refused_closed};
 use crate::state_log::fence;
 use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
@@ -60,7 +60,7 @@ fn opened(
         plugin: "keys-help".to_owned(),
         sha256: keys_sha(),
     };
-    match serve_plugin_session(&mut s.db, state, sink, admission, open) {
+    match serve_plugin_session(&mut s.db, state, bundled_grants(), sink, admission, open) {
         Ok(Answer::Opened { session }) => session,
         other => panic!("keys help opens: {other:?}"),
     }
@@ -106,7 +106,14 @@ fn an_open_needs_a_bundled_plugin_with_its_own_bundle_hash() {
             plugin: plugin.to_owned(),
             sha256,
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            &admission,
+            open,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(NOT_BUNDLED)
@@ -126,6 +133,7 @@ fn a_refused_call_answers_the_typed_refusal_and_logs_call_refused_once() {
         let answer = serve_plugin_session(
             &mut s.db,
             &mut state,
+            bundled_grants(),
             &sink,
             &admission,
             save_quit(&session),
@@ -158,14 +166,28 @@ fn a_newer_registration_of_the_same_owner_drops_its_older_sessions() {
         let close = Action::Close {
             session: id.clone(),
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, admission, close);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            admission,
+            close,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(SESSION_UNKNOWN)
         );
     }
     let close = Action::Close { session: fresh };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &newer, close);
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &newer,
+        close,
+    );
     assert!(matches!(answer, Ok(Answer::Closed)), "{answer:?}");
 }
 
@@ -190,7 +212,14 @@ fn a_call_in_render_that_may_emit_is_refused_before_any_event() {
         input,
         phase: Phase::Render,
     };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, render);
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        render,
+    );
     let Ok(Answer::Refused { refusal }) = answer else {
         panic!("the render call is refused: {answer:?}");
     };
@@ -213,7 +242,14 @@ fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusa
             plugin: stranger.to_owned(),
             sha256,
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            &admission,
+            open,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(NOT_BUNDLED)
@@ -330,7 +366,7 @@ fn a_session_call_of_a_served_stem_without_its_permission_is_refused_and_logged_
     let (mut state, sink) = (State::default(), EngineRefusals::new());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
-    let grants = crate::sdk_slice::bundled_grants();
+    let grants = bundled_grants();
     for _ in 0..2 {
         let call = list_call(&session, None, 1);
         let answer = serve_plugin_session(&mut s.db, &mut state, grants, &sink, &admission, call);
