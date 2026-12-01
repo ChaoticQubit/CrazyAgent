@@ -773,3 +773,48 @@ fn a_planted_link_at_a_check_server_folder_is_refused_before_any_clear() {
         "owner\n"
     );
 }
+
+/// The sandbox a server check runs in writes neither the check folder, its parent, the
+/// server's folder in it nor any folder above them, in either spelling of the data volume,
+/// so only the engine's user outside every sandbox could swap the server's folder for a link.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+    const ID: &str = "mcp-0123456789abcdef0123456e";
+    let engine = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let root = kernel_sandbox::paths::canonical(engine.path()).unwrap();
+    let checks = root.join(CHECK_FOLDER);
+    std::fs::create_dir(&checks).unwrap();
+    std::fs::create_dir(checks.join(CHECK_PROFILES)).unwrap();
+    let (project, folders) = check_folders::fresh_check_folders(&root, &checks, ID).unwrap();
+    let reach = check_folders::CheckReach {
+        network: kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
+        kept: &[],
+        reads: bin.path(),
+        install: None,
+    };
+    let profile = check_profile(&checks, ID);
+    let (calls, strict) = (LinuxSupervisor::On, LinuxStrict::Off);
+    let installed =
+        check_folders::check_sandbox(&root, &project, &folders, reach, &profile, calls, strict)
+            .unwrap();
+    let data =
+        |folder: &Path| Path::new("/System/Volumes/Data").join(folder.strip_prefix("/").unwrap());
+    let kept: Vec<PathBuf> = checks
+        .join(ID)
+        .ancestors()
+        .flat_map(|folder| [folder.to_path_buf(), data(folder)])
+        .collect();
+    assert!(kept.contains(&checks) && kept.contains(&root));
+    let written: Vec<&PathBuf> = installed.sandbox().writable_roots().collect();
+    assert!(!written.is_empty());
+    for root in written {
+        let real = kernel_sandbox::paths::canonical(root).unwrap();
+        for folder in &kept {
+            assert_ne!(root, folder, "{} is written", folder.display());
+            assert_ne!(&real, folder, "{} is written", folder.display());
+        }
+    }
+}

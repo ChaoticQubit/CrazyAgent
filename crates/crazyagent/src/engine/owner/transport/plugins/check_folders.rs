@@ -1,5 +1,9 @@
 use super::{CHECKS_MAX, EngineError, failure};
 use kernel_sandbox::engine_scratch::EngineScratch;
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -162,9 +166,15 @@ pub(super) fn fresh_check_folders(
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
     private.create(place).map_err(|e| cause(&e))?;
+    let plain = "check folder is not the plain folder the engine made";
+    for folder in [checks, place] {
+        engine_made(folder).map_err(|e| cause(&e))?;
+    }
+    if kernel_sandbox::paths::canonical(place).map_err(|e| cause(&e))? != place {
+        return Err(plain.into());
+    }
     clear_check_project(&project).map_err(|e| cause(&e))?;
     let made = crate::sandbox::engine_scratch(root, place, "project").map_err(|e| cause(&e))?;
-    let plain = "check folder is not the plain folder the engine made";
     if made.path() != project {
         return Err(plain.into());
     }
@@ -177,16 +187,11 @@ pub(super) fn fresh_check_folders(
     Ok((made, [home, tmp]))
 }
 
-/// Clears the project folder a server's last check left, so each check runs in a fresh
-/// one: only a real folder owned by this user is removed, never through a link, and a
-/// missing one is left as it is. Input: the check's project folder. Output: unit, or the
-/// error naming why it was not removed.
-pub(super) fn clear_check_project(project: &Path) -> std::io::Result<()> {
-    let metadata = match std::fs::symlink_metadata(project) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
+/// Refuses a folder the engine did not make: a link, no folder, or one another user owns.
+/// Input: the folder. Output: unit, the refusal, or the error reading it, `NotFound` for a
+/// missing one.
+fn engine_made(folder: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(folder)?;
     #[cfg(unix)]
     let owned =
         std::os::unix::fs::MetadataExt::uid(&metadata) == rustix::process::geteuid().as_raw();
@@ -194,8 +199,62 @@ pub(super) fn clear_check_project(project: &Path) -> std::io::Result<()> {
     let owned = true;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || !owned {
         return Err(std::io::Error::other(
-            "check project folder is not one the engine made",
+            "check folder is not one the engine made",
         ));
     }
-    std::fs::remove_dir_all(project)
+    Ok(())
+}
+
+/// Clears the project folder a server's last check left, so each check runs in a fresh
+/// one: only a real folder owned by this user is removed, never through a link, and a
+/// missing one is left as it is. Input: the check's project folder. Output: unit, or the
+/// error naming why it was not removed.
+pub(super) fn clear_check_project(project: &Path) -> std::io::Result<()> {
+    match engine_made(project) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(()) => std::fs::remove_dir_all(project),
+    }
+}
+
+/// What one server check's sandbox reaches beyond its own folders: its network, the local
+/// model ports it keeps, the command's folder and the server's shared install, both read.
+pub(super) struct CheckReach<'a> {
+    pub(super) network: kernel_sandbox::net::SandboxNetwork,
+    pub(super) kept: &'a [u16],
+    pub(super) reads: &'a Path,
+    pub(super) install: Option<&'a Path>,
+}
+
+/// Builds and installs the sandbox one server check runs in: its fresh project folder as a
+/// job folder with its home and temp, guarded against the engine folder, then its reach,
+/// at its profile under the call supervisor choice. Inputs: the engine folder, the check's
+/// project, home and temp folders, its reach, the profile and the supervisor choice.
+/// Output: the installed sandbox, or the boundary's refusal.
+pub(super) fn check_sandbox(
+    root: &Path,
+    project: &EngineScratch,
+    folders: &[PathBuf; 2],
+    reach: CheckReach<'_>,
+    profile: &Path,
+    calls: LinuxSupervisor,
+    strict: LinuxStrict,
+) -> Result<InstalledSandbox, SandboxError> {
+    let [home, tmp] = folders;
+    ProjectSandbox::in_engine_scratch(
+        &crate::sandbox::PROFILE_HOOKS,
+        project,
+        home,
+        tmp,
+        reach.network,
+    )
+    .map(ProjectSandbox::as_job_folder)
+    .and_then(|sandbox| sandbox.keep_ports(reach.kept))
+    .and_then(|sandbox| sandbox.guard_engine(root))
+    .and_then(|sandbox| sandbox.allow_read(reach.reads))
+    .and_then(|sandbox| match reach.install {
+        Some(install) => sandbox.allow_read(install),
+        None => Ok(sandbox),
+    })
+    .and_then(|sandbox| InstalledSandbox::install(sandbox, profile, calls, strict))
 }

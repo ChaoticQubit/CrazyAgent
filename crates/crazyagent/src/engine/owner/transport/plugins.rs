@@ -1456,8 +1456,6 @@ fn boundary_check(
     network: kernel_sandbox::net::SandboxNetwork,
 ) -> Result<Vec<String>, String> {
     use kernel_sandbox::error::SandboxError;
-    use kernel_sandbox::profile::ProjectSandbox;
-    use kernel_sandbox::profile::installed::InstalledSandbox;
     assert!(valid_id(id));
     use crate::context_mode::ForCheck;
     let approved = ServerSpec::Stdio {
@@ -1567,23 +1565,15 @@ fn boundary_check(
         eprintln!("plugin_check_boundary_refused cause=windows_network_limit");
         return Err(problem);
     }
-    let sandbox = ProjectSandbox::in_engine_scratch(
-        &crate::sandbox::PROFILE_HOOKS,
-        &project,
-        &folders[0],
-        &folders[1],
+    let reach = check_folders::CheckReach {
         network,
-    )
-    .map(ProjectSandbox::as_job_folder)
-    .and_then(|sandbox| sandbox.keep_ports(kept))
-    .and_then(|sandbox| sandbox.guard_engine(root))
-    .and_then(|sandbox| sandbox.allow_read(reads))
-    .and_then(|sandbox| match install {
-        Some(install) => sandbox.allow_read(install),
-        None => Ok(sandbox),
-    })
-    .and_then(|sandbox| InstalledSandbox::install(sandbox, &profile, calls, strict))
-    .map_err(boundary)?;
+        kept,
+        reads,
+        install,
+    };
+    let sandbox =
+        check_folders::check_sandbox(root, &project, &folders, reach, &profile, calls, strict)
+            .map_err(boundary)?;
     let mut server = std::process::Command::new(program);
     server.args(args).current_dir(project.path());
     let mut process = sandbox.wrap(&server).map_err(boundary)?;
