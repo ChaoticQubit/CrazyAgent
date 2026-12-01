@@ -17,6 +17,18 @@ echo $$ > leader.pid
 exec /bin/sleep 30
 "#;
 
+/// The most detached processes [`RESPAWNING_RUN`] starts in all, so a run that keeps
+/// respawning stays bounded in the test.
+pub const RESPAWNS_MAX: usize = 200;
+
+/// A run whose detached respawner, in a session of its own, starts a detached process, waits
+/// for it to end and starts the next, [`RESPAWNS_MAX`] times at most, each writing its id to
+/// `spawn-<n>.pid`; the respawner writes its own id to `respawner.pid`, then the leader sleeps.
+pub const RESPAWNING_RUN: &str = r#"/usr/bin/perl -mPOSIX -e 'POSIX::setsid() > 0 or exit 1; open(my $own, ">", "respawner.pid") or exit 1; print $own "$$\n"; close($own); for my $n (0 .. 199) { defined(my $child = fork()) or exit 1; if (!$child) { POSIX::setsid(); open(my $file, ">", "spawn-$n.pid") or POSIX::_exit(1); print $file "$$\n"; close($file); sleep 30; POSIX::_exit(0) } waitpid($child, 0) }' < /dev/null > /dev/null 2>&1 &
+echo $$ > leader.pid
+exec /bin/sleep 30
+"#;
+
 /// A private project, home and temp folder under the canonical `/tmp` with the agent profile every
 /// project agent gets installed for them, for tests that start a detaching run in it.
 pub struct DetachingRun {
@@ -31,6 +43,13 @@ impl DetachingRun {
     /// Makes the folders and installs the profile under the given profile hooks. Takes the
     /// hooks. Returns the run.
     pub fn new(hooks: &'static ProfileHooks) -> Self {
+        Self::named(hooks, "project")
+    }
+
+    /// Makes the folders, the project one under `name`, and installs the profile under the
+    /// given profile hooks. Takes the hooks and the project folder's name. Returns the run.
+    pub fn named(hooks: &'static ProfileHooks, name: &str) -> Self {
+        assert!(!name.is_empty() && !name.contains('/') && name != "home" && name != "tmp");
         let root = tempfile::Builder::new()
             .prefix("crazyagent-warden-")
             .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -41,7 +60,7 @@ impl DetachingRun {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
             std::fs::canonicalize(folder).unwrap()
         };
-        let (project, home, tmp) = (folder("project"), folder("home"), folder("tmp"));
+        let (project, home, tmp) = (folder(name), folder("home"), folder("tmp"));
         let profile = root.path().join("agent.sb");
         ProjectSandbox::new(
             hooks,
@@ -80,6 +99,12 @@ impl DetachingRun {
     /// The detaching run as the one sandboxed agent command, under `profile`, with null stdio.
     /// Takes the profile. Returns the command.
     pub fn command(&self, profile: &Path) -> Command {
+        self.command_running(profile, DETACHING_RUN)
+    }
+
+    /// A shell script as the one sandboxed agent command, under `profile`, with null stdio, in
+    /// the project. Takes the profile and the script. Returns the command.
+    pub fn command_running(&self, profile: &Path, script: &str) -> Command {
         let mut command = agent_command(
             profile,
             Path::new("/bin/sh"),
@@ -92,7 +117,7 @@ impl DetachingRun {
         )
         .unwrap();
         command
-            .args(["-c", DETACHING_RUN])
+            .args(["-c", script])
             .current_dir(&self.project)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -111,6 +136,16 @@ impl DetachingRun {
             assert!(Instant::now() < deadline, "{name} never written");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Reads every `spawn-<n>.pid` file [`RESPAWNING_RUN`] wrote. Takes nothing. Returns the
+    /// processes, at most [`RESPAWNS_MAX`] of them.
+    pub fn respawned(&self) -> Vec<Pid> {
+        let spawned: Vec<Pid> = (0..RESPAWNS_MAX)
+            .filter_map(|n| self.read(&format!("spawn-{n}.pid")))
+            .collect();
+        assert!(spawned.len() <= RESPAWNS_MAX);
+        spawned
     }
 
     /// Reads a process id file in the project. Takes its name. Returns the process, if any.
@@ -162,10 +197,17 @@ pub fn reaped_within(child: &mut Child, wait: Duration) -> bool {
 /// Waits up to `wait` for processes to be gone, then kills any left. Takes the processes and
 /// the wait. Returns those that were still alive.
 pub fn survivors(processes: [Pid; 3], wait: Duration) -> Vec<Pid> {
+    survivors_in(&processes, wait)
+}
+
+/// Waits up to `wait` for any number of processes to be gone, then kills any left. Takes the
+/// processes and the wait. Returns those that were still alive.
+pub fn survivors_in(processes: &[Pid], wait: Duration) -> Vec<Pid> {
     let deadline = Instant::now() + wait;
     loop {
         let alive: Vec<Pid> = processes
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|process| {
                 rustix::process::test_kill_process(*process) != Err(rustix::io::Errno::SRCH)
             })

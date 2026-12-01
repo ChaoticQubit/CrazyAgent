@@ -1,4 +1,6 @@
-use super::fixture::{DetachingRun, reaped_within, survivors};
+use super::fixture::{
+    DetachingRun, RESPAWNING_RUN, RESPAWNS_MAX, reaped_within, survivors, survivors_in,
+};
 use super::*;
 use crate::test_hooks::STAND_IN;
 use rustix::process::Pid;
@@ -43,6 +45,50 @@ fn a_fired_warden_stops_every_process_its_run_detached_and_reports_it() {
     assert_eq!(warden.fire(FIRE_TIME), Ok(()));
     assert!(reaped_within(&mut child, Duration::from_secs(2)));
     assert_eq!(survivors(processes, Duration::from_secs(1)), []);
+}
+
+/// A project whose path holds the word `signal` gets the same confining profile, so its path
+/// rules name `signal` while the one signal rule stays confined: the profile still confines
+/// its signals, the run still gets a warden, and the warden still ends it.
+#[test]
+fn a_profile_granting_a_path_that_holds_signal_still_arms_its_warden() {
+    let run = DetachingRun::named(&STAND_IN, "signal-app");
+    let generated = std::fs::read_to_string(&run.profile).unwrap();
+    assert!(generated.lines().any(|line| line.contains("signal-app")));
+    assert!(confines_signals(&generated));
+    let (mut child, warden) = spawn(&mut run.command(&run.profile)).unwrap();
+    let processes = run.processes();
+    let warden = warden.expect("a confining profile gets a warden");
+    assert_eq!(warden.fire(FIRE_TIME), Ok(()));
+    assert!(reaped_within(&mut child, Duration::from_secs(2)));
+    assert_eq!(survivors(processes, Duration::from_secs(1)), []);
+}
+
+/// A run that keeps respawning a detached process, at most `RESPAWNS_MAX` times, is ended by
+/// its warden's fire within `FIRE_TIME`, or the fire reports it unconfirmed: a confirmed fire
+/// never leaves one of the run's processes alive.
+#[test]
+fn a_fired_warden_never_confirms_a_run_whose_respawned_process_still_lives() {
+    assert!(RESPAWNING_RUN.contains(&format!("0 .. {}", RESPAWNS_MAX - 1)));
+    let run = DetachingRun::new(&STAND_IN);
+    let mut command = run.command_running(&run.profile, RESPAWNING_RUN);
+    let (mut child, warden) = spawn(&mut command).unwrap();
+    let mut processes = vec![run.written("leader.pid"), run.written("respawner.pid")];
+    run.written("spawn-0.pid");
+    let started = std::time::Instant::now();
+    let fired = warden
+        .expect("a confining profile gets a warden")
+        .fire(FIRE_TIME);
+    assert!(started.elapsed() <= FIRE_TIME + Duration::from_millis(500));
+    assert!(reaped_within(&mut child, Duration::from_secs(2)));
+    let respawned = run.respawned();
+    assert!(!respawned.is_empty() && respawned.len() <= RESPAWNS_MAX);
+    processes.extend(respawned);
+    let left = survivors_in(&processes, Duration::from_secs(1));
+    match fired {
+        Ok(()) => assert_eq!(left, []),
+        Err(code) => assert_eq!(code, "warden_unconfirmed"),
+    }
 }
 
 /// Starts a run whose session shim is forked by a process inside the run's own sandbox, so
