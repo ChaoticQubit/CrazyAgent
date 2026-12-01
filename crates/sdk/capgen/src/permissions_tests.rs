@@ -698,12 +698,14 @@ fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_ti
         ],
     )
     .expect("the tables generate");
-    let text = &files[0].1;
-    assert!(text.contains("pub const EVENT_PERMISSIONS: [EventPermission; 1] = ["));
+    let flat: String = files[0].1.split_whitespace().collect();
+    let flat = flat.replace(",}", "}");
+    assert!(flat.contains("pubconstEVENT_PERMISSIONS:[EventPermission;1]=["));
     assert!(
-        text.contains("EventPermission { name: \"note.events\", stem: \"note\", tier: Tier::T3 },")
+        flat.contains("EventPermission{name:\"note.events\",stem:\"note\",tier:Tier::T3},"),
+        "{flat}"
     );
-    assert!(!text.contains("quiet.events"));
+    assert!(!flat.contains("quiet.events"));
 }
 
 #[test]
