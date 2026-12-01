@@ -1402,3 +1402,62 @@ fn a_windows_launch_lock_taken_after_a_junction_repoint_stays_in_the_held_home()
     drop(lock);
     drop(root);
 }
+
+/// Lists every name below a folder, sorted, each as its path relative to the folder.
+/// Input: the folder. Output: the names.
+fn names_below(folder: &Path) -> Vec<PathBuf> {
+    let mut names = Vec::new();
+    let mut open = vec![folder.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+                open.push(path.clone());
+            }
+            names.push(path.strip_prefix(folder).unwrap().to_path_buf());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A listed harness, one the registry lists with no Claude Code or Codex driver, gets no
+/// Windows launch yet: its install, its context-less hold and the adopt of its pane are each
+/// refused with `launch_context_unavailable` after the home's checks, and the home keeps
+/// every name and byte, so no listed file is ever written there by path.
+#[test]
+fn a_windows_listed_install_is_refused_before_it_changes_the_home() {
+    let (_temp, base) = base();
+    let home = private_home(&base, "home");
+    std::fs::write(home.join("kept"), "listed").unwrap();
+    assert!(listed_home("aider"));
+    let before = names_below(&home);
+    assert_eq!(before, vec![PathBuf::from("kept")]);
+    let adopted = InstalledFiles {
+        home: home.clone(),
+        codex: false,
+        rendered: Vec::new(),
+        listed: true,
+    };
+    for case in ["install", "lock_only", "adopt"] {
+        let refused = match case {
+            "install" => context().install("aider", &home, false),
+            "lock_only" => lock_only(&home, "aider"),
+            "adopt" => Installed::adopt(&adopted),
+            other => unreachable!("{other}"),
+        };
+        match refused {
+            Ok(held) => {
+                drop(held);
+                panic!("{case}: a listed Windows launch was not refused");
+            }
+            Err(error) => assert_eq!(error.0, "launch_context_unavailable", "{case}"),
+        }
+        assert_eq!(names_below(&home), before, "{case}");
+        assert_eq!(
+            std::fs::read_to_string(home.join("kept")).unwrap(),
+            "listed",
+            "{case}"
+        );
+    }
+}
