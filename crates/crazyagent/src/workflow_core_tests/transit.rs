@@ -533,3 +533,43 @@ fn two_equal_item_texts_are_told_apart_by_index() {
     assert_eq!(head.unwrap().live, Some(MASTER));
     assert!(matches!(events[0], Event::Stepped { item: Some(0), .. }));
 }
+
+#[test]
+fn announces_rebuild_the_live_block_of_a_head() {
+    let g = fan_out_graph();
+    let head = started(&g);
+    let (_, events) = start(&g, HASH, "proj".into(), &no_input()).unwrap();
+    assert_eq!(announces(&g, &head), Ok(events[1..].to_vec()));
+}
+
+#[test]
+fn resume_re_announces_the_unset_items_of_a_pending_join() {
+    let g = fan_out_graph();
+    let head = started(&g);
+    let (head, fanned) = done(&g, &head, MASTER, None, &spawns(&["a", "b", "c"])).unwrap();
+    let head = head.unwrap();
+    let (head, _) = done(&g, &head, LEAD, Some(1), &nothing()).unwrap();
+    let head = head.unwrap();
+    let rebuilt = announces(&g, &head).unwrap();
+    let wanted: Vec<Event> = fanned
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::BlockStarted {
+                    index: Some(0 | 2),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(rebuilt, wanted);
+}
+
+#[test]
+fn an_ended_head_has_no_announces() {
+    let g = fan_out_graph();
+    let mut head = started(&g);
+    head.live = None;
+    assert_eq!(announces(&g, &head), Ok(Vec::new()));
+}
