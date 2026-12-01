@@ -30,26 +30,26 @@ type Intrinsics = (
     rquickjs::context::intrinsic::Promise,
 );
 
-/// The one global the host adds: `Host`, frozen, whose `call` answers every capability call
-/// with the transport refusal, since this host has no engine session.
-const PRELUDE: &str = r#"
-Object.defineProperty(globalThis, "Host", {
-  value: Object.freeze({
-    call() {
-      return Promise.resolve(Object.freeze({
-        refused: Object.freeze({ kind: "failed", code: "sdk_transport_failed" }),
-      }));
-    },
+/// Runs before any plugin code. Adds the one global the host gives a plugin: `Host`, frozen,
+/// whose `call` answers every capability call with the transport refusal, since this host
+/// has no engine session. Evaluates to the runner, which calls a plugin entry from a promise
+/// job so plugin code runs inside the pump with the time cap armed. Both keep the promise
+/// functions as they were before the plugin loaded, so a plugin that replaces them changes
+/// neither.
+const PRELUDE: &str = r#"(() => {
+  const P = Promise, resolve = P.resolve, then = P.prototype.then, freeze = Object.freeze;
+  const refused = freeze({
+    refused: freeze({ kind: "failed", code: "sdk_transport_failed" }),
+  });
+  const host = freeze({
+    call() { return resolve.call(P, refused); },
     subscribe() { return function stop() {}; },
-  }),
-  enumerable: false, writable: false, configurable: false,
-});
-"#;
-
-/// Calls a plugin entry from a promise job, so all plugin code runs inside the pump with the
-/// time cap armed.
-const RUNNER: &str =
-    "(entry, input) => Promise.resolve().then(() => entry(globalThis.Host, input))";
+  });
+  Object.defineProperty(globalThis, "Host", {
+    value: host, enumerable: false, writable: false, configurable: false,
+  });
+  return (entry, input) => then.call(resolve.call(P), () => entry(host, input));
+})()"#;
 
 /// The caps one plugin runs under: its memory and the wall-clock time of one render or act.
 #[derive(Clone, Copy, Debug)]
@@ -208,14 +208,21 @@ impl JsPlugin {
             Entry::Act => self.act.clone().expect("start_act checked the act"),
         };
         let runner = self.runner.clone();
-        let started = self.context.with(|ctx| -> rquickjs::Result<_> {
-            let input = ctx.json_parse(json)?;
-            let promise: Promise = runner
-                .restore(&ctx)?
-                .call((function.restore(&ctx)?, input))?;
-            Ok(Persistent::save(&ctx, promise))
+        self.deadline.set(Some(now + self.limits.wall));
+        let started = self.context.with(|ctx| {
+            let called = (|| -> rquickjs::Result<Promise<'_>> {
+                let input = ctx.json_parse(json)?;
+                runner.restore(&ctx)?.call((function.restore(&ctx)?, input))
+            })();
+            called
+                .map(|promise| Persistent::save(&ctx, promise))
+                .map_err(|_| message(&ctx))
         });
-        let promise = started.map_err(|_| self.stop(Stop::Threw))?;
+        self.deadline.set(None);
+        let promise = started.map_err(|reason| {
+            let stop = self.cause(&reason);
+            self.stop(stop)
+        })?;
         self.running = Some(Running {
             promise,
             entry,
@@ -265,12 +272,18 @@ impl JsPlugin {
             },
         };
         self.running = None;
+        assert!(self.deadline.get().is_none());
+        assert!(!self.running());
         pumped
     }
 
     /// Why a call failed: the interrupt fired, the runtime ran out of memory, or the plugin
     /// threw. Input: the rejection's message. Output: the stop.
     fn cause(&self, reason: &str) -> Stop {
+        assert!(
+            self.deadline.get().is_none(),
+            "the deadline is disarmed before a stop"
+        );
         if self.fired.get() {
             return Stop::Time;
         }
@@ -317,14 +330,15 @@ type Loaded = (
 /// anything fails, since the host installs no module loader. Inputs: the context, the
 /// module name and its source. Output: the handles, or the evaluation error.
 fn load(ctx: &Ctx<'_>, name: &str, source: &str) -> rquickjs::Result<Loaded> {
-    ctx.eval::<(), _>(PRELUDE)?;
+    let runner: Function = ctx.eval(PRELUDE)?;
+    assert!(ctx.globals().contains_key("Host")?);
     let (module, done) = Module::declare(ctx.clone(), name, source)?.eval()?;
     if done.state() != PromiseState::Resolved {
         return Err(rquickjs::Error::Exception);
     }
     let render: Function = module.get("render")?;
     let act: Option<Function> = module.get("act")?;
-    let runner: Function = ctx.eval(RUNNER)?;
+    assert!(ctx.globals().contains_key("Host")?);
     Ok((
         Persistent::save(ctx, render),
         act.map(|act| Persistent::save(ctx, act)),
