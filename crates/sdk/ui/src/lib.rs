@@ -2,7 +2,7 @@
 
 mod check;
 
-pub use check::{check, decode_reply};
+pub use check::{check, decode_reply, is_refused_control};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,42 @@ pub struct RenderInput {
 #[serde(deny_unknown_fields)]
 pub struct RenderReply {
     pub page: Page,
+    pub kinds: Vec<String>,
+}
+
+/// A page that passed [`check`]. Only [`check`] and [`decode_reply`] build one: the field is
+/// private and it has no `Deserialize`, so a client's drawing code that takes it can never
+/// see an unchecked page.
+///
+/// ```compile_fail
+/// let _ = ui::CheckedPage(ui::Page { nodes: Vec::new(), root: 0 });
+/// ```
+///
+/// ```compile_fail
+/// let _: ui::CheckedPage = serde_json::from_str("{}").unwrap();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPage(Page);
+
+impl CheckedPage {
+    /// Wraps a page that [`check`] passed. Input: the page. Output: the checked page.
+    pub(crate) fn passed(page: Page) -> Self {
+        assert!(!page.nodes.is_empty());
+        assert!(usize::from(page.root) < page.nodes.len());
+        Self(page)
+    }
+
+    /// The checked page. Output: the page, read only.
+    #[must_use]
+    pub fn page(&self) -> &Page {
+        &self.0
+    }
+}
+
+/// A reply that passed [`decode_reply`]: the checked page and its checked event kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedReply {
+    pub page: CheckedPage,
     pub kinds: Vec<String>,
 }
 
