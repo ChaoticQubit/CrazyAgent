@@ -365,6 +365,9 @@ fn drive(
         if shell.pace(now) {
             dirty = true;
         }
+        if shell.pump_plugin(now) {
+            dirty = true;
+        }
         if shell.busy() && now.duration_since(tick) >= TICK {
             shell.ctx.tick = shell.ctx.tick.wrapping_add(1);
             tick = now;
@@ -395,7 +398,7 @@ fn drive(
         let wait = wake(
             terminals.live(),
             replying(in_flight, asked, now),
-            shell.busy() || connection.busy() || waiting,
+            shell.busy() || shell.plugin_running() || connection.busy() || waiting,
         );
         if !event::poll(wait).map_err(|error| TuiError(error.to_string()))? {
             continue;
