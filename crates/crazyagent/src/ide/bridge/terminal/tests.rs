@@ -450,3 +450,33 @@ fn a_pane_whose_kill_failed_keeps_its_unfinished_processes_for_the_next_revoke()
     assert_eq!(grants.revoke(&alpha), Ok(()));
     assert!(grants.terminals.lock().unwrap().live.is_empty());
 }
+
+/// A lineage reader that cannot read any pane's session. Input: the pane's process id.
+/// Output: uncertain.
+fn unreadable(_: u32) -> Result<Lineage, Unstopped> {
+    Err(Unstopped::Uncertain)
+}
+
+#[test]
+fn a_pane_whose_session_could_not_be_read_refuses_every_revoke() {
+    let session = Session::start();
+    let grants = Grants::default();
+    let (stub, host) = stub("");
+    *stub.pane.lock().unwrap() = Some(session.pid);
+    grants.terminals.lock().unwrap().read = Some(unreadable);
+    let alpha = project("alpha");
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    assert_eq!(grants.terminals.lock().unwrap().live.len(), 1);
+}
