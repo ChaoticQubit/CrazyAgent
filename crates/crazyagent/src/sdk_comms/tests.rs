@@ -933,6 +933,24 @@ fn the_provider_refuses_an_id_over_i64() {
     );
 }
 
+/// A plugin time past i64 is refused at the provider with its code, whichever call carries
+/// it, and nothing is stored.
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_time_over_i64() {
+    let connection = db();
+    let rows = MessageRows::new(&connection);
+    assert_eq!(
+        rejected(rows.withdraw(COMMS_PLUGIN, 1, u64::MAX)),
+        "message_rows_time_invalid"
+    );
+    assert_eq!(
+        rejected(rows.send(COMMS_PLUGIN, sdk_prompt(1, PROJECT), u64::MAX)),
+        "message_rows_time_invalid"
+    );
+    assert_eq!(stored(&connection), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_provider_refuses_a_question_with_one_tag() {
