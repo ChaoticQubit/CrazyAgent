@@ -240,7 +240,8 @@ impl Case {
 }
 
 /// Every App plugins change leaves the three plugin store tables as replay of the
-/// logged plugin store events rebuilds them.
+/// logged plugin store events rebuilds them. A code approval has no App plugins request
+/// yet, so it is not among the kinds this case logs.
 #[test]
 fn replaying_the_plugin_events_rebuilds_the_three_tables_equal_to_live() {
     let mut case = case(true);
@@ -258,7 +259,7 @@ fn replaying_the_plugin_events_rebuilds_the_three_tables_equal_to_live() {
 
     let kinds: Vec<String> = case.logged().into_iter().map(|(kind, _)| kind).collect();
     for kind in kernel_plugin_host::store_log::KINDS {
-        if kind != "AppPluginForgotten" {
+        if !["AppPluginForgotten", "AppPluginCodeApproved"].contains(&kind) {
             assert!(kinds.iter().any(|logged| logged == kind), "{kind} logged");
         }
     }
