@@ -81,6 +81,7 @@ const REFUSALS: Record<string, string> = {
   instruction_settings_unavailable: "This project's agent settings couldn't be read. Try again.",
   instruction_settings_save_unavailable: "The engine couldn't save right now, so nothing was saved. Change it again.",
   process_adoption_unavailable: "Workflow adoption couldn't be read. Try again.",
+  plugin_call_refused: "The Context plugin is off. Turn it on in Advanced to see or change these settings.",
 };
 
 /** The refusal codes of the process protocol that have their own sentence. */

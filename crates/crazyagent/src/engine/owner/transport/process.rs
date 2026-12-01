@@ -65,6 +65,7 @@ pub const PROCESS_CODES: &[&str] = &[
     "owner_socket_replaced",
     "owner_socket_unsafe",
     "peer_owner_mismatch",
+    "plugin_call_refused",
     "process_adoption_unavailable",
     "process_agent_unknown",
     "process_agent_unsupported",
