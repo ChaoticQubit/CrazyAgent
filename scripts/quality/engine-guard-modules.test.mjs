@@ -55,7 +55,7 @@ test("a module a test-only module declares stays test code; one production reach
   }
 });
 
-test("a manifest turning test-support on outside dev-dependencies fails; tests may turn it on", () => {
+test("test-support turned on outside dev-dependencies fails; tests may turn it on", () => {
   const manifest = "crates/b/Cargo.toml";
   const allowed =
     '[features]\ntest-support = [\n  "a/test-support",\n]\n\n' +
@@ -65,7 +65,8 @@ test("a manifest turning test-support on outside dev-dependencies fails; tests m
   const root = repository({ [manifest]: allowed, "crates/a/Cargo.toml": own }, {});
   try {
     assert.deepEqual(run(root), []);
-    const enabled = `${allowed}\n[dependencies]\na = { path = "../a", features = ["test-support"] }\n`;
+    const normal = '[dependencies]\na = { path = "../a", features = ["test-support"] }\n';
+    const enabled = `${allowed}\n${normal}`;
     writeFileSync(path.join(root, manifest), enabled);
     const defaulted = '[features]\ndefault = ["test-support"]\ntest-support = []\n';
     writeFileSync(path.join(root, "crates/a/Cargo.toml"), defaulted);
