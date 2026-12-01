@@ -265,6 +265,80 @@ fn the_stored_kind_is_plugin_dot_provider_id_dot_kind_from_the_binding() {
     );
 }
 
+/// One log row in full: seq with its SQLite type, revision, aggregate, kind, schema, at_ms
+/// and body.
+type Row = (i64, String, i64, String, String, i64, i64, Vec<u8>);
+
+/// Every log row in full, in seq order. Input: the open transaction. Output: the rows.
+fn rows(tx: &Transaction<'_>) -> Vec<Row> {
+    tx.prepare(
+        "SELECT seq, typeof(seq), revision, aggregate, kind, schema, at_ms, body
+         FROM state_log ORDER BY seq",
+    )
+    .unwrap()
+    .query_map([], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+        ))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// The `ide` event these rows append. Output: the draft.
+fn tick() -> Draft<'static> {
+    Draft {
+        aggregate: AggregateName::new("ide"),
+        kind: "Tick",
+        schema: 2,
+        at_ms: 7,
+        body: b"{\"n\":1}",
+    }
+}
+
+#[test]
+fn an_append_writes_the_next_seq_after_the_last_and_every_column_as_drafted() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+
+    assert_eq!(log.append(&tick()).unwrap(), 2);
+
+    assert_eq!(
+        rows(&tx),
+        vec![
+            (
+                1,
+                "integer".into(),
+                3,
+                "worktrees".into(),
+                "Kept".into(),
+                1,
+                0,
+                vec![0]
+            ),
+            (
+                2,
+                "integer".into(),
+                4,
+                "ide".into(),
+                "Tick".into(),
+                2,
+                7,
+                b"{\"n\":1}".to_vec()
+            ),
+        ]
+    );
+}
+
 /// The general append keeps refusing any kind outside 1 to 64 letters and digits, so no
 /// engine writer can store a plugin-shaped kind and pose as a plugin.
 #[test]
@@ -328,4 +402,73 @@ fn the_plugin_append_refuses_a_kind_over_64_or_a_bad_id_or_kind_charset() {
         2
     );
     assert_eq!(kinds(&tx)[1].len(), KIND_BYTES_MAX);
+}
+
+#[test]
+fn the_first_append_to_an_empty_log_is_seq_one() {
+    let mut db = store();
+    db.execute("DELETE FROM state_log", []).unwrap();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+
+    assert_eq!(log.append(&tick()).unwrap(), 1);
+
+    assert_eq!(
+        rows(&tx),
+        vec![(
+            1,
+            "integer".into(),
+            4,
+            "ide".into(),
+            "Tick".into(),
+            2,
+            7,
+            b"{\"n\":1}".to_vec()
+        )]
+    );
+}
+
+#[test]
+fn an_append_past_the_last_seq_is_refused_and_writes_no_row() {
+    let mut db = store();
+    db.execute(
+        "INSERT INTO state_log VALUES (?1,3,'worktrees','Kept',1,0,x'00')",
+        [i64::MAX],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    let before = rows(&tx);
+
+    let appended = log.append(&tick());
+
+    assert_eq!(
+        appended.err(),
+        Some(StorageError("state_log_seq_exhausted".into()))
+    );
+    assert_eq!(rows(&tx), before);
+    assert!(
+        rows(&tx).iter().all(|row| row.1 == "integer"),
+        "no seq turned REAL"
+    );
+}
+
+#[test]
+fn the_read_before_an_append_never_scans_the_log() {
+    let db = store();
+    let plan: Vec<String> = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {LAST}"))
+        .unwrap()
+        .query_map([], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    assert!(!plan.is_empty(), "SQLite planned the read");
+    assert!(
+        !plan
+            .iter()
+            .any(|detail| detail.starts_with("SCAN state_log")),
+        "the read scans the whole log: {plan:#?}"
+    );
 }
