@@ -25,7 +25,10 @@ fn spawns(items: &[&str]) -> Vec<u8> {
 
 /// Starts a run of a graph with no input. Input: the graph. Output: the head.
 fn started(g: &Graph) -> Head {
-    start(g, HASH, "proj".into(), &no_input()).unwrap().0
+    start(g, HASH, "proj".into(), &no_input())
+        .unwrap()
+        .0
+        .unwrap()
 }
 
 /// Finishes a block as the engine with Done. Inputs: the graph, the head, the block, the
@@ -77,6 +80,7 @@ fn start_announces_the_first_block_and_holds_the_input() {
         sets: vec![(SPAWNS, Value::List(vec!["a".into()]))],
     };
     let (head, events) = start(&g, HASH, "proj".into(), &input).unwrap();
+    let head = head.unwrap();
     assert_eq!(head.project, "proj");
     assert_eq!(head.workflow, "test");
     assert_eq!(head.graph_hash, HASH);
@@ -97,6 +101,7 @@ fn start_announces_the_first_block_and_holds_the_input() {
                 step: 0,
                 block: MASTER,
                 kind: "agent",
+                index: None,
                 item: None
             },
         ]
@@ -194,6 +199,7 @@ fn an_engine_answer_lands_in_the_into_field_and_steps() {
             step: 0,
             block: APPROVE,
             kind: "ask_owner",
+            index: None,
             item: None
         }
     );
@@ -211,6 +217,7 @@ fn an_engine_answer_lands_in_the_into_field_and_steps() {
                 step: 1,
                 block: APPROVE,
                 outcome: Outcome::Done,
+                item: None,
                 delta: encode_delta(&delta)
             },
             Event::RunEnded { reason: "end" },
@@ -252,6 +259,7 @@ fn a_fan_out_of_3_announces_3_and_steps_once_after_the_third() {
                 step: 1,
                 block: LEAD,
                 kind: "agent",
+                index: Some(u8::try_from(at).unwrap()),
                 item: Some((*item).into())
             }
         );
@@ -292,6 +300,7 @@ fn a_fan_out_of_3_announces_3_and_steps_once_after_the_third() {
             step: 2,
             block: MASTER,
             kind: "agent",
+            index: None,
             item: None
         }
     );
@@ -325,8 +334,7 @@ fn an_empty_fan_out_steps_on_at_once() {
     let at_start = straight_fan_out_graph(true);
     assert_eq!(validate(&at_start), Ok(()));
     let (head, events) = start(&at_start, HASH, "proj".into(), &no_input()).unwrap();
-    assert_eq!(head.live, None);
-    assert_eq!(head.join, None);
+    assert_eq!(head, None);
     assert_eq!(
         events,
         vec![
@@ -416,7 +424,7 @@ fn one_call_returns_at_most_66_events() {
     let (head, events) = start(&g, HASH, "proj".into(), &input).unwrap();
     assert_eq!(events.len(), 1 + LIST_ITEMS_MAX);
     assert!(events.len() <= EVENTS_MAX);
-    assert_eq!(head.join.unwrap().items, 64);
+    assert_eq!(head.unwrap().join.unwrap().items, 64);
     let g = straight_fan_out_graph(false);
     let head = started(&g);
     let (_, events) = done(&g, &head, 0, None, &spawns(&items)).unwrap();
@@ -448,8 +456,74 @@ fn a_failed_or_refused_block_merges_nothing() {
                 step: 1,
                 block: IMPLEMENT,
                 outcome,
+                item: None,
                 delta: nothing()
             }
         );
     }
+}
+
+#[test]
+fn a_fan_out_announce_carries_each_items_index_in_order() {
+    let g = fan_out_graph();
+    let head = started(&g);
+    let (_, events) = done(&g, &head, MASTER, None, &spawns(&["a", "b", "c"])).unwrap();
+    let announced: Vec<(Option<u8>, Option<String>)> = events[1..]
+        .iter()
+        .map(|event| match event {
+            Event::BlockStarted { index, item, .. } => (*index, item.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        announced,
+        vec![
+            (Some(0), Some("a".into())),
+            (Some(1), Some("b".into())),
+            (Some(2), Some("c".into())),
+        ]
+    );
+}
+
+#[test]
+fn a_childs_stepped_names_its_item() {
+    let g = fan_out_graph();
+    let head = started(&g);
+    let (head, events) = done(&g, &head, MASTER, None, &spawns(&["a", "b", "c"])).unwrap();
+    assert!(matches!(events[0], Event::Stepped { item: None, .. }));
+    let (_, events) = done(&g, &head.unwrap(), LEAD, Some(2), &nothing()).unwrap();
+    assert_eq!(
+        events,
+        vec![Event::Stepped {
+            step: 1,
+            block: LEAD,
+            outcome: Outcome::Done,
+            item: Some(2),
+            delta: nothing()
+        }]
+    );
+}
+
+#[test]
+fn two_equal_item_texts_are_told_apart_by_index() {
+    let g = fan_out_graph();
+    let head = started(&g);
+    let (head, events) = done(&g, &head, MASTER, None, &spawns(&["x", "x"])).unwrap();
+    let indexes: Vec<Option<u8>> = events[1..]
+        .iter()
+        .map(|event| match event {
+            Event::BlockStarted { index, .. } => *index,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(indexes, vec![Some(0), Some(1)]);
+    let (head, _) = done(&g, &head.unwrap(), LEAD, Some(1), &nothing()).unwrap();
+    let head = head.unwrap();
+    assert_eq!(
+        done(&g, &head, LEAD, Some(1), &nothing()).err(),
+        Some("workflow_block_not_live")
+    );
+    let (head, events) = done(&g, &head, LEAD, Some(0), &nothing()).unwrap();
+    assert_eq!(head.unwrap().live, Some(MASTER));
+    assert!(matches!(events[0], Event::Stepped { item: Some(0), .. }));
 }
