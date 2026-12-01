@@ -9,6 +9,10 @@ mod appender;
 /// by default.
 pub mod compact;
 
+/// A bounded read of the Plugins aggregate's events of a given kind set after a seq, on the
+/// plugin kinds index.
+pub mod page;
+
 /// Replay of the log into projections, the compare of rebuilt tables, redaction in place and
 /// the process exit event (v2.5 L2), reading names through the engine's set.
 pub mod replay;
@@ -31,6 +35,13 @@ mod tests;
 pub const BODY_BYTES_MAX: usize = 65_536;
 /// The most bytes an event kind name may hold.
 pub const KIND_BYTES_MAX: usize = 64;
+/// The prefix of every kind a plugin emits, which no engine kind can carry, since an
+/// engine kind holds only letters and digits.
+pub const PLUGIN_KIND_PREFIX: &str = "plugin.";
+/// The most bytes a plugin id and its Kind may hold together, so that
+/// `plugin.<id>.<Kind>` fits [`KIND_BYTES_MAX`].
+pub const PLUGIN_ID_KIND_BYTES_MAX: usize = KIND_BYTES_MAX - PLUGIN_KIND_PREFIX.len() - 1;
+const _: () = assert!(PLUGIN_ID_KIND_BYTES_MAX == 56);
 /// The most events one appending transaction may hold, a snapshot run included.
 pub const TRANSACTION_EVENTS_MAX: usize = 65_536;
 /// The body a redacted event keeps in place of its own, so its seq and revision stay and
@@ -208,17 +219,50 @@ pub fn verify_snapshot(db: &Connection, done: u64) -> Result<(), StorageError> {
 /// [`TOMBSTONE`], a kind that is not 1 to [`KIND_BYTES_MAX`] ASCII letters and digits,
 /// schema 0, or a time past the largest `i64`. Input: the draft. Output: Ok, or the refusal.
 pub(crate) fn check(draft: &Draft<'_>) -> Result<(), StorageError> {
+    check_bounds(draft)?;
+    if !engine_kind(draft.kind) {
+        return Err(error("state_log_kind"));
+    }
+    Ok(())
+}
+
+/// Whether a kind has the engine shape: 1 to [`KIND_BYTES_MAX`] ASCII letters and digits.
+/// Input: the kind. Output: the answer.
+fn engine_kind(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= KIND_BYTES_MAX
+        && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The stored kind of a plugin's event, `plugin.<id>.<Kind>`: the id is 1 or more lowercase
+/// letters, digits and `-`, starting with a letter or digit, the Kind has the engine shape,
+/// and the whole fits [`KIND_BYTES_MAX`]. Inputs: the plugin id and its Kind. Output: the
+/// stored kind, or `state_log_plugin_kind`.
+pub(crate) fn plugin_kind(plugin: &str, kind: &str) -> Result<String, StorageError> {
+    let id = plugin
+        .bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && plugin
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !id || !engine_kind(kind) || plugin.len() + kind.len() > PLUGIN_ID_KIND_BYTES_MAX {
+        return Err(error("state_log_plugin_kind"));
+    }
+    let stored = format!("{PLUGIN_KIND_PREFIX}{plugin}.{kind}");
+    assert!(stored.len() <= KIND_BYTES_MAX && !engine_kind(&stored));
+    Ok(stored)
+}
+
+/// Refuses a draft out of the log's bounds other than its kind: a body over
+/// [`BODY_BYTES_MAX`] or equal to [`TOMBSTONE`], schema 0, or a time past the largest
+/// `i64`. Input: the draft. Output: Ok, or the refusal.
+pub(crate) fn check_bounds(draft: &Draft<'_>) -> Result<(), StorageError> {
     if draft.body.len() > BODY_BYTES_MAX {
         return Err(error("state_log_body_bounds"));
     }
     if draft.body == TOMBSTONE {
         return Err(error("state_log_body_reserved"));
-    }
-    if draft.kind.is_empty()
-        || draft.kind.len() > KIND_BYTES_MAX
-        || !draft.kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    {
-        return Err(error("state_log_kind"));
     }
     if draft.schema == 0 {
         return Err(error("state_log_schema"));
@@ -229,9 +273,9 @@ pub(crate) fn check(draft: &Draft<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Creates the log table inside the caller's transaction when it is absent, so it
-/// commits or rolls back with that transaction. The statement is built once and kept in
-/// the connection's statement cache, since every append runs it. Input: the connection.
+/// Creates the log table and its plugin kinds index inside the caller's transaction when
+/// they are absent, so they commit or roll back with that transaction. The table statement
+/// is built once and kept in the connection's statement cache. Input: the connection.
 /// Output: any SQLite failure.
 pub(crate) fn ensure(db: &Connection) -> Result<(), StorageError> {
     static CREATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -249,7 +293,8 @@ pub(crate) fn ensure(db: &Connection) -> Result<(), StorageError> {
     });
     db.prepare_cached(create)
         .and_then(|mut statement| statement.execute([]))
-        .map(|_| ())
+        .map_err(error)?;
+    db.execute_batch(page::PLUGIN_KINDS_INDEX_SQL)
         .map_err(error)
 }
 
