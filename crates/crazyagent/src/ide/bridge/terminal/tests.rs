@@ -209,3 +209,17 @@ fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
     });
     claim(&grants.terminals, &host, &pane(20), &beta).unwrap();
 }
+
+#[test]
+fn a_pane_its_viewer_could_not_end_on_close_is_tried_again_by_the_revoke() {
+    let grants = Grants::default();
+    let (stub, host) = stub("terminal_unavailable");
+    let alpha = project("alpha");
+    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    release(&grants.terminals, host.as_ref(), &pane(1));
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1), pane(1)]);
+}
