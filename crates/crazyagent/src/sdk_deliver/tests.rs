@@ -179,14 +179,24 @@ fn emit(db: &mut Connection, count: usize) {
     emit_at(db, count, 1_000 * MINUTE_MS);
 }
 
-/// Emits `count` events on day `day`, at most a minute's budget per minute. Inputs: the
-/// store, the count and the day. Output: none.
+/// Emits `count` events on day `day`, at most a minute's budget per minute, moving to
+/// the next hour whenever the next minute would pass the hour's budget. Inputs: the store,
+/// the count and the day. Output: none.
 fn emit_on(db: &mut Connection, count: usize, day: u64) {
+    let hour_max = kernel_storage::plugin_emits::EMITS_PER_HOUR_MAX as usize;
     let mut left = count;
     let mut minute = 0;
+    let mut window = 0;
+    let mut in_hour = 0;
     while left > 0 {
         let now = left.min(PER_MINUTE);
+        if in_hour + now > hour_max {
+            window += 60;
+            minute = window;
+            in_hour = 0;
+        }
         emit_at(db, now, day * DAY_MS + minute * MINUTE_MS);
+        in_hour += now;
         left -= now;
         minute += 1;
     }
@@ -546,7 +556,8 @@ fn a_returning_held_subscriber_gets_tombstones_without_bodies() {
 
 #[test]
 fn the_delivery_read_and_the_floor_use_state_log_plugin_kinds() {
-    let db = store();
+    let mut db = store();
+    emit(&mut db, 1);
     let mut statement = db
         .prepare(&format!("EXPLAIN QUERY PLAN {}", page::PAGE_SQL))
         .unwrap();
