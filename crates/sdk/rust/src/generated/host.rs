@@ -1,6 +1,6 @@
 use super::{
-    context_rows, editor, fs, net, process, project_rows, projects, sandbox, secrets, service,
-    settings, update,
+    context_rows, editor, events, fs, net, process, project_rows, projects, sandbox, secrets,
+    service, settings, storage, update,
 };
 use crate::Refusal;
 
@@ -30,6 +30,13 @@ pub trait Host {
 
     /// Calls editor.spawn (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: editor::EditorLaunch) -> Result<u32, Refusal>;
+
+    /// Calls events.read (events.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn events_read(
+        &self,
+        after: u64,
+        kinds: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<events::EventPage, Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(
@@ -100,6 +107,28 @@ pub trait Host {
 
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;
+
+    /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn storage_get(
+        &self,
+        key: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::vec::Vec<u8>>, Refusal>;
+
+    /// Calls storage.put (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn storage_put(
+        &self,
+        key: alloc::string::String,
+        value: alloc::vec::Vec<u8>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls storage.remove (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn storage_remove(&self, key: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls storage.keys (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn storage_keys(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<storage::KeyPage, Refusal>;
 
     /// Calls update.set_channel (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(&self, channel: update::UpdateChannel) -> Result<(), Refusal>;
