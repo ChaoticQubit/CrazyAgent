@@ -23,8 +23,21 @@ const FORGED: Capability = Capability {
     emits: &["RecordPut"],
 };
 
-/// The permission table of the two capabilities above.
-const TABLE: [Permission; 2] = [
+/// A served capability whose one kind, with the `note-p` id, is one byte over the 56 the
+/// stored kind holds, so the gateway passes it and the log refuses it.
+const LONG: Capability = Capability {
+    name: "note.long",
+    tier: Tier::T1,
+    needs: "note.call",
+    emits: &[LONG_KIND],
+};
+
+/// A Kind of 51 letters: 57 bytes with `note-p`.
+const LONG_KIND: &str = "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK";
+const _: () = assert!(LONG_KIND.len() == 51);
+
+/// The permission table of the three capabilities above.
+const TABLE: [Permission; 3] = [
     Permission {
         name: "note.write",
         tier: permission::Tier::T1,
@@ -36,6 +49,12 @@ const TABLE: [Permission; 2] = [
         tier: permission::Tier::T1,
         needs: "note.call",
         emits: &["RecordPut"],
+    },
+    Permission {
+        name: "note.long",
+        tier: permission::Tier::T1,
+        needs: "note.call",
+        emits: &[LONG_KIND],
     },
 ];
 
@@ -52,7 +71,10 @@ impl Refusals for Silent {
 /// The grant table: `note-p` serves the `note` stem.
 fn grants() -> Grants {
     Grants::new_serving(
-        &[("note-p", Tier::T1, &["note.call"])],
+        &[
+            ("caller-p", Tier::T1, &["note.call"]),
+            ("note-p", Tier::T1, &["note.call"]),
+        ],
         &[("note", "note-p")],
         &TABLE,
     )
@@ -386,4 +408,83 @@ fn an_emit_refused_on_the_first_append_leaves_the_log_open_for_a_later_one() {
     tx.commit().unwrap();
     assert_eq!(logged(&db).len(), 1);
     assert_eq!(counted(&db).0, 1);
+}
+
+#[test]
+fn an_append_refused_after_the_log_opened_undoes_the_open_and_a_later_append_reopens_it() {
+    for mode in [Append::Request { next: 1 }, Append::Own] {
+        let mut db = store();
+        let before = counted(&db);
+        let tx = db.transaction().unwrap();
+        let log = TxLog::new(&tx, mode);
+        assert_eq!(
+            call(&log, &LONG, |caller| caller.emit(LONG_KIND, b"{}")),
+            failed("capability_emit_log")
+        );
+        assert_eq!(counted(&tx), before, "{mode:?}");
+        log.with(|appender| Ok(appender.append(&engine_draft())?))
+            .unwrap();
+        drop(log);
+        tx.commit().unwrap();
+        assert_eq!(logged(&db).len(), 1, "{mode:?}");
+        assert_eq!(counted(&db).0, 1, "{mode:?}");
+        assert_eq!(counted(&db).1, i64::from(mode == Append::Own), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_provider_emit_one_hop_down_a_served_call_is_appended_under_the_provider_id() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 1 });
+    let grants = grants();
+    let sink = EngineEmits::new(&log, AT);
+    let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&sink);
+    let served = gateway.bind("caller-p").serve(
+        &WRITE,
+        (),
+        |_| Ok(()),
+        |provider, ()| provider.emit("NoteWritten", b"{}"),
+        |_| Ok(()),
+    );
+    assert_eq!(served, Ok(()));
+    drop(log);
+    tx.commit().unwrap();
+    assert_eq!(logged(&db), [note_row(1)]);
+}
+
+/// The quit settings the shared-request rows save.
+fn quit() -> crate::quit_settings::QuitSettings {
+    crate::quit_settings::QuitSettings {
+        on_quit: crate::quit_settings::OnQuit::Stop,
+        left_running: crate::quit_settings::LeftRunning::Never,
+        hours: 12,
+    }
+}
+
+#[test]
+fn an_owner_save_and_a_plugin_emit_in_one_request_share_its_revision_in_either_order() {
+    for save_first in [true, false] {
+        let mut db = store();
+        let tx = db.transaction().unwrap();
+        let log = TxLog::new(&tx, Append::Request { next: 1 });
+        let save = || crate::settings_log::save_quit_at(&tx, 0, &quit());
+        if save_first {
+            assert!(save().is_ok(), "{save_first}");
+        }
+        assert_eq!(
+            call(&log, &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+            Ok(()),
+            "{save_first}"
+        );
+        if !save_first {
+            assert!(save().is_ok(), "{save_first}");
+        }
+        drop(log);
+        tx.commit().unwrap();
+        let rows = logged(&db);
+        assert_eq!(rows.len(), 2, "{save_first}");
+        assert!(rows.iter().all(|row| row.3 == 1), "{save_first}");
+        assert_eq!(counted(&db).0, 1, "{save_first}");
+    }
 }
