@@ -54,6 +54,7 @@ impl sdk::generated::context_rows::Provide for NoContextRows {
         &self,
         _: &'static str,
         _: alloc::string::String,
+        _: Option<u64>,
     ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
         unreachable!("the overhead rows call no context capability")
     }

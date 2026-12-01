@@ -1095,7 +1095,7 @@ fn given_matches_the_2_4_4_text_for_every_mode_and_repeated() {
 }
 
 #[test]
-fn context_manifest_is_essential_t1_reading_and_saving_context_rows() {
+fn context_manifest_is_essential_t1_reading_saving_and_serving_context() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
     use kernel_plugin_host::permission::Tier;
     let grant = BUNDLED_GRANTS
@@ -1108,7 +1108,7 @@ fn context_manifest_is_essential_t1_reading_and_saving_context_rows() {
         ["context_rows.read", "context_rows.write"]
     );
     assert!(grant.essential);
-    assert!(grant.capabilities.is_empty());
+    assert_eq!(grant.capabilities, ["context"]);
 }
 
 #[test]

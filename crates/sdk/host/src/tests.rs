@@ -64,6 +64,7 @@ impl sdk::generated::context_rows::Provide for UnusedContextRows {
         &self,
         caller: &'static str,
         _: alloc::string::String,
+        _: Option<u64>,
     ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
         panic!("the context rows provider was reached by {caller}");
     }
