@@ -247,6 +247,8 @@ fn secrets_not_granted(name: &'static str) -> Refusal {
     Refusal::NotGranted { capability, needs }
 }
 
+mod wire_call;
+
 #[test]
 fn a_granted_call_reaches_the_provider_once() {
     let (grants, provider, refusals) = (
