@@ -7,11 +7,16 @@ use crate::coord::{
 };
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+#[cfg(test)]
 use crate::sdk_slice::EngineRefusals;
+#[cfg(test)]
 use crate::security_caps::Absent;
+#[cfg(test)]
 use bus_gateway::{Grants, Switches};
 use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(test)]
 use sdk::Refusal;
+#[cfg(test)]
 use sdk::generated::message_rows;
 
 /// Names the turn one delivered message went into, by id.
@@ -470,25 +475,30 @@ fn check_key(key: &str) -> Result<(), EngineError> {
 }
 
 /// The bundled plugin that holds the message reads and writes.
+#[cfg(test)]
 pub(crate) const COMMS_PLUGIN: &str = "comms";
 
 /// A comms plugin entry that sends one message through its bound host. Inputs: the host
 /// and the call's inputs. Output: the stored id, or the bus refusal.
+#[cfg(test)]
 pub(crate) type SendEntry =
     fn(&dyn sdk::Host, message_rows::NewMessage, u64) -> Result<u64, Refusal>;
 
 /// A comms plugin entry that answers one message through its bound host. Inputs: the
 /// host and the call's inputs. Output: the answer's id, or the bus refusal.
+#[cfg(test)]
 pub(crate) type ReplyEntry =
     fn(&dyn sdk::Host, message_rows::Party, u64, String, u64) -> Result<u64, Refusal>;
 
 /// A comms plugin entry that withdraws one message through its bound host. Inputs: the
 /// host and the call's inputs. Output: whether it ended, or the bus refusal.
+#[cfg(test)]
 pub(crate) type WithdrawEntry = fn(&dyn sdk::Host, u64, u64) -> Result<bool, Refusal>;
 
 /// Sends one message through a comms plugin entry with a given grant table, switches and
 /// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
 /// the message and the time in ms. Output: the id, or the engine refusal.
+#[cfg(test)]
 pub(crate) fn send_with(
     entry: SendEntry,
     grants: &Grants,
@@ -506,6 +516,7 @@ pub(crate) fn send_with(
 /// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
 /// who answers, the message answered, the text and the time in ms. Output: the answer's
 /// id, or the engine refusal.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reply_with(
     entry: ReplyEntry,
@@ -525,6 +536,7 @@ pub(crate) fn reply_with(
 /// Withdraws one message through a comms plugin entry with a given grant table, switches
 /// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
 /// the message and the time in ms. Output: whether it ended, or the engine refusal.
+#[cfg(test)]
 pub(crate) fn withdraw_with(
     entry: WithdrawEntry,
     grants: &Grants,
@@ -540,10 +552,12 @@ pub(crate) fn withdraw_with(
 
 /// The message reads and writes the gateway hands an admitted comms call to, over the
 /// caller's connection, so each write keeps its own change as the engine's direct calls do.
+#[cfg(test)]
 pub(crate) struct MessageRows<'c> {
     pub(crate) db: &'c Connection,
 }
 
+#[cfg(test)]
 impl message_rows::Provide for MessageRows<'_> {
     fn send(
         &self,
