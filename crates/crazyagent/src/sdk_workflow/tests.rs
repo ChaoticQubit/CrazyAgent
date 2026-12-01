@@ -197,3 +197,41 @@ fn a_refusal_is_an_engine_error_carrying_the_code() {
         Err(EngineError("workflow_file_toml".into()))
     );
 }
+
+/// A graph file of owner question blocks in a chain, each with a question of the most
+/// bytes. Input: the block count. Output: the file text.
+fn questions_file(count: usize) -> String {
+    let mut text =
+        String::from("workflow = \"big\"\n\n[state]\nok = { kind = \"bool\" }\n\n[blocks]\n");
+    let question = "q".repeat(crazyagent_plugin_workflow::QUESTION_BYTES_MAX);
+    for at in 0..count {
+        text.push_str(&format!(
+            "b{at:02} = {{ ask_owner = {{ question = \"{question}\", options = [\"Yes\", \"No\"], into = \"ok\" }} }}\n"
+        ));
+    }
+    text.push_str("\n[[edges]]\nfrom = \"start\"\nto = \"b00\"\n");
+    for at in 1..count {
+        text.push_str(&format!(
+            "\n[[edges]]\nfrom = \"b{:02}\"\nto = \"b{at:02}\"\n",
+            at - 1
+        ));
+    }
+    text.push_str(&format!(
+        "\n[[edges]]\nfrom = \"b{:02}\"\nto = \"end\"\n",
+        count - 1
+    ));
+    text
+}
+
+#[test]
+fn an_oversized_graph_file_is_refused_not_panicked() {
+    let over = questions_file(crazyagent_plugin_workflow::BLOCKS_MAX);
+    assert!(over.len() > FILE_BYTES_MAX);
+    assert_eq!(refused(&over), "workflow_file_too_large");
+    let near = questions_file(29);
+    assert!(near.len() <= FILE_BYTES_MAX);
+    match read_graph(&near) {
+        Ok(bytes) => assert!(bytes.len() <= crazyagent_plugin_workflow::GRAPH_BYTES_MAX),
+        Err(error) => assert_eq!(error.0, "workflow_graph_too_large"),
+    }
+}
