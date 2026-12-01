@@ -1,5 +1,6 @@
 use crate::engine::EngineError;
 use crate::engine::owner::failure;
+use crate::sdk_emit::{Append, TxLog};
 use crate::state_log::Aggregate;
 use kernel_storage::state_log::Appender;
 use kernel_storage::state_log::Clock;
@@ -518,26 +519,37 @@ pub(crate) fn record_at(
 /// the changes, at least one and at most `TRANSACTION_EVENTS_MAX`. Output: the last event's
 /// seq, `state_log_revision_stale`, or the refusal.
 fn record_all_at(tx: &Transaction<'_>, next: u64, changes: &[Change]) -> Result<u64, EngineError> {
-    let stale = || failure("state_log_revision_stale");
-    let before = next.checked_sub(1).ok_or_else(stale)?;
-    let next_signed = i64::try_from(next).map_err(|_| stale())?;
-    let moved = tx
-        .execute(
-            "UPDATE state SET revision=?1 WHERE id=1 AND revision=?2",
-            params![next_signed, i64::try_from(before).map_err(|_| stale())?],
-        )
-        .map_err(|_| failure("landing_log_unavailable"))?;
-    if moved != 1 {
-        return Err(stale());
-    }
-    let fence = crate::worktrees::log::store_fence(tx)?;
-    let mut appender = crate::state_log::owner(tx, next, fence)?;
-    let seq = append_all(&mut appender, changes)?;
-    assert_eq!(
-        appender.revision(),
-        next,
-        "the change is logged at the request's revision"
-    );
+    record_all_in(&TxLog::new(tx, Append::Request { next }), next, changes)
+}
+
+/// Logs a write group through the request's shared log: when no append of the request
+/// opened it yet, it moves `state` from one before next to it and opens there behind the
+/// store's engine host, as [`record_at`] always did; else it appends at the revision the
+/// open appender holds. Inputs: the request's log, its next revision and the changes.
+/// Output: the last event's seq, `state_log_revision_stale`, or the refusal.
+pub(crate) fn record_all_in(
+    log: &TxLog<'_, '_>,
+    next: u64,
+    changes: &[Change],
+) -> Result<u64, EngineError> {
+    let tx = log.tx();
+    let open = || {
+        let stale = || failure("state_log_revision_stale");
+        let before = next.checked_sub(1).ok_or_else(stale)?;
+        let next_signed = i64::try_from(next).map_err(|_| stale())?;
+        let moved = tx
+            .execute(
+                "UPDATE state SET revision=?1 WHERE id=1 AND revision=?2",
+                params![next_signed, i64::try_from(before).map_err(|_| stale())?],
+            )
+            .map_err(|_| failure("landing_log_unavailable"))?;
+        if moved != 1 {
+            return Err(stale());
+        }
+        let fence = crate::worktrees::log::store_fence(tx)?;
+        crate::state_log::owner(tx, next, fence)
+    };
+    let seq = log.with_open(open, |appender| append_all(appender, changes))?;
     Ok(seq)
 }
 

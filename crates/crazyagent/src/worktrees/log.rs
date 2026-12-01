@@ -2,6 +2,7 @@ use crate::engine::EngineError;
 use crate::engine::owner::HostStamp;
 use crate::project_setup::removed::event as removed;
 use crate::protocol::{ProjectId, TaskId};
+use crate::sdk_emit::{Append, TxLog};
 use crate::state_log::Aggregate;
 use crate::state_log::fence::Fence;
 use crate::storage::opening::Opening;
@@ -660,24 +661,37 @@ pub(crate) fn record_own(tx: &Transaction<'_>, event: &Event) -> Result<u64, Eng
 /// Inputs: the request's transaction, its next revision and the event. Output: Ok,
 /// `state_log_revision_stale` when `state` is not one before next, or the first refusal.
 pub(crate) fn record_at(tx: &Transaction<'_>, next: u64, event: &Event) -> Result<(), EngineError> {
-    let stale = || error("state_log_revision_stale");
-    let before = next.checked_sub(1).ok_or_else(stale)?;
-    let moved = tx
-        .execute(
-            "UPDATE state SET revision=?1 WHERE id=1 AND revision=?2",
-            params![
-                i64::try_from(next).map_err(error)?,
-                i64::try_from(before).map_err(error)?
-            ],
-        )
-        .map_err(error)?;
-    if moved != 1 {
-        return Err(stale());
-    }
-    let mut appender = crate::state_log::owner(tx, next, store_fence(tx)?)?;
-    let seq = record(&mut appender, Clock::System.now_ms(), event)?;
+    record_in(&TxLog::new(tx, Append::Request { next }), next, event)
+}
+
+/// Writes one worktrees event through the request's shared log: when no append of the
+/// request opened it yet, it moves `state` from one before next to it and opens there
+/// through `owner`, as [`record_at`] always did; else it appends at the revision the open
+/// appender holds. Inputs: the request's log, its next revision and the event. Output: Ok,
+/// `state_log_revision_stale`, or the first refusal.
+pub(crate) fn record_in(log: &TxLog<'_, '_>, next: u64, event: &Event) -> Result<(), EngineError> {
+    let tx = log.tx();
+    let open = || {
+        let stale = || error("state_log_revision_stale");
+        let before = next.checked_sub(1).ok_or_else(stale)?;
+        let moved = tx
+            .execute(
+                "UPDATE state SET revision=?1 WHERE id=1 AND revision=?2",
+                params![
+                    i64::try_from(next).map_err(error)?,
+                    i64::try_from(before).map_err(error)?
+                ],
+            )
+            .map_err(error)?;
+        if moved != 1 {
+            return Err(stale());
+        }
+        crate::state_log::owner(tx, next, store_fence(tx)?)
+    };
+    let seq = log.with_open(open, |appender| {
+        record(appender, Clock::System.now_ms(), event)
+    })?;
     assert!(seq > 0, "a recorded event has a seq");
-    assert_eq!(appender.revision(), next);
     Ok(())
 }
 
