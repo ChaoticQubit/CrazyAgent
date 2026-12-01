@@ -127,10 +127,14 @@ impl<'a, 'c> TxLog<'a, 'c> {
     /// writer moves `state` once. Output: the appender, or the fence's or the log's
     /// refusal.
     fn open(&self) -> Result<Appender<'a, 'c>, EngineError> {
-        let fence = crate::worktrees::log::store_fence(self.tx)?;
         match self.mode {
-            Append::Request { next } => crate::state_log::owner_moving(self.tx, next, fence),
-            Append::Own => crate::state_log::own(self.tx, fence),
+            Append::Request { next } => {
+                let store = crate::worktrees::log::read_store_fence(self.tx)?;
+                crate::state_log::owner_moving(self.tx, next, store)
+            }
+            Append::Own => {
+                crate::state_log::own(self.tx, crate::worktrees::log::store_fence(self.tx)?)
+            }
             Append::Read => unreachable!("a read transaction never opens an appender"),
         }
     }
