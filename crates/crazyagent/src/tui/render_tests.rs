@@ -289,7 +289,7 @@ const BIO_80: [(&str, &str); 2] = [
     ("TypeScript, learning Rust.", "Rust.                     "),
 ];
 
-fn old_date() -> String {
+pub(in crate::tui) fn old_date() -> String {
     clock::ago(
         clock::now_ms() - 4 * DAY_MS,
         clock::now_ms(),
@@ -297,7 +297,7 @@ fn old_date() -> String {
     )
 }
 
-fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
+pub(in crate::tui) fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
     vec![
         (
             "Research: 2 done, 1 running",
@@ -312,7 +312,9 @@ fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn swapped<'a>(swaps: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+pub(in crate::tui) fn swapped<'a>(
+    swaps: &'a [(&'static str, String)],
+) -> Vec<(&'static str, &'a str)> {
     swaps
         .iter()
         .map(|(from, to)| (*from, to.as_str()))
@@ -976,7 +978,7 @@ const POOL_ROWS: [(&str, &str, &str); 23] = [
     ("OpenRouter - shared", "OpenRouter", "Key saved"),
 ];
 
-fn accounts() -> Vec<super::seam::AccountRow> {
+pub(in crate::tui) fn accounts() -> Vec<super::seam::AccountRow> {
     (0..240)
         .map(|index| {
             let (name, provider, status) = POOL_ROWS

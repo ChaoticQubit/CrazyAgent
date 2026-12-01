@@ -13,7 +13,8 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith(".") && context.parentURL?.startsWith(sourceRoot)) {
       const platform = context.parentURL.match(platformQuery)?.[0] ?? "";
-      if (specifier.endsWith(".svg?raw") || specifier.endsWith(".css")) {
+      if (specifier.endsWith(".svg?raw") || specifier.endsWith(".css")
+        || specifier.endsWith("?worker&url")) {
         return { url: new URL(specifier, context.parentURL).href, shortCircuit: true };
       }
       for (const extension of ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]) {
@@ -32,6 +33,13 @@ registerHooks({
       return { format: "module", source: `export default ${JSON.stringify(text)};`, shortCircuit: true };
     }
     if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+    if (url.endsWith("?worker&url")) {
+      const file = url.slice(url.lastIndexOf("/") + 1, -"?worker&url".length);
+      const name = file.replace(/\.ts$/u, "");
+      const built = `/assets/${name}-nodetest.js`;
+      const source = `export default ${JSON.stringify(built)};`;
+      return { format: "module", source, shortCircuit: true };
+    }
     if (!/\.tsx?$/.test(url)) return nextLoad(url, context);
     const result = transformSync(fileURLToPath(url), readFileSync(new URL(url), "utf8"), {
       target: "es2022",
