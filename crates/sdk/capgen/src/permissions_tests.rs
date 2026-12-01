@@ -597,3 +597,42 @@ fn every_engine_plugin_dependency_points_at_its_provider_folder() {
         .count();
     assert_eq!(providers, served);
 }
+
+/// A served `note` stem whose one capability emits the given kind. Input: the kind.
+/// Output: the `.cap` source.
+fn note_emitting(kind: &str) -> String {
+    format!(
+        "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  emits: {kind} {{ text: text }}\n"
+    )
+}
+
+#[test]
+fn capgen_refuses_an_engine_kind_on_a_plugin_tier_capability() {
+    assert_eq!(kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.len(), 9);
+    for kind in kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS {
+        let source = note_emitting(kind);
+        let file = crazyagent_cap::parse_as("note", &source).expect("parses");
+        let refused = rust(&[("note", file)]).expect_err("an engine kind is refused");
+        assert_eq!(refused.code, "capgen_emits_engine_kind", "{kind}");
+        assert_eq!(refused.detail, kind);
+        let code = served_code(
+            &format!("engine-{kind}"),
+            &[("note", &source)],
+            &[("t1", "p", &serving("p", "t1", "[\"note\"]"))],
+        );
+        assert_eq!(code, "capgen_emits_engine_kind", "{kind}");
+    }
+}
+
+#[test]
+fn capgen_served_emits_still_refuses_in_the_permissions_mode() {
+    let source = note_emitting("NoteWritten");
+    let file = crazyagent_cap::parse_as("note", &source).expect("parses");
+    assert!(rust(&[("note", file)]).is_ok());
+    let code = served_code(
+        "emits-note",
+        &[("note", &source)],
+        &[("t1", "p", &serving("p", "t1", "[\"note\"]"))],
+    );
+    assert_eq!(code, "capgen_served_emits");
+}

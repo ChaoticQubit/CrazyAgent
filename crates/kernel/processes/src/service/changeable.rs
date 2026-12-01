@@ -58,17 +58,20 @@ fn changeable(path: &Path, open_stores: bool) -> Option<PathBuf> {
     let mut paths: Vec<&Path> = vec![path, resolved.as_path()];
     paths.extend(hops.iter().map(PathBuf::as_path));
     let mut entries: Vec<&Path> = Vec::new();
+    let mut index = Index::new();
     for entry in paths.iter().flat_map(|path| path.ancestors()) {
-        if !entries.contains(&entry) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = index.entry(place_key(entry)) {
+            slot.insert(entries.len());
             entries.push(entry);
         }
     }
+    assert_eq!(index.len(), entries.len());
     let read = read_parts_known(&entries, &known);
     assert_eq!(read.len(), entries.len());
     for path in &paths {
         let parts: Vec<Part> = path
             .ancestors()
-            .filter_map(|entry| entries.iter().position(|seen| *seen == entry))
+            .filter_map(|entry| index.get(place_key(entry).as_ref()).copied())
             .map(|index| read[index])
             .collect();
         assert_eq!(parts.len(), path.ancestors().count());
@@ -299,21 +302,28 @@ pub(super) fn read_parts(entries: &[&Path]) -> Vec<Part> {
 /// Reads the parts of a path for one check, each with one read by its absolute name that
 /// follows no link ([`read_place`]), or the read `known` holds for that same path from earlier
 /// in the call ([`link_chain_read`]); owner, mode, kind and access list come from that one
-/// reply ([`held_part`]), each volume asked once per device. Inputs: the parts and the reads
-/// already made. Output: the reads, in order.
+/// reply ([`held_part`]), each volume asked once per device and file system type. Inputs: the
+/// parts and the reads already made. Output: the reads, in order.
 #[cfg(target_os = "macos")]
 pub(super) fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
     let mut volumes = Volumes::default();
+    let index = known_index(known);
     let parts: Vec<Part> = entries
         .iter()
         .map(|entry| {
-            held_part(read_known(entry, known), &mut volumes, |device| {
-                place_name(entry)
-                    .and_then(|name| {
-                        crazyagent_macos_fs::held_volume_keeps_lists_at(None, &name, device)
-                    })
-                    .unwrap_or(false)
-            })
+            held_part(
+                read_known(entry, known, &index),
+                &mut volumes,
+                |device, fs_type| {
+                    place_name(entry)
+                        .and_then(|name| {
+                            crazyagent_macos_fs::held_volume_keeps_lists_at(
+                                None, &name, device, fs_type,
+                            )
+                        })
+                        .unwrap_or(false)
+                },
+            )
         })
         .collect();
     assert!(volumes.len <= VOLUMES_MAX && volumes.len <= parts.len());
@@ -333,17 +343,72 @@ fn read_parts(entries: &[&Path]) -> Vec<Part> {
 /// reads already made. Output: the reads, in order.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn read_parts_known(entries: &[&Path], known: &[(PathBuf, Read)]) -> Vec<Part> {
+    let index = known_index(known);
     entries
         .iter()
-        .map(|entry| read_part(entry, read_known(entry, known)))
+        .map(|entry| read_part(entry, read_known(entry, known, &index)))
         .collect()
 }
 
-/// What [`read_place`] reads of an entry: the read `known` holds for that exact path, else a
-/// new read. Inputs: the entry and the reads already made. Output: the read.
+/// The places of one walk, each by its [`place_key`], to its position in the walk's list.
 #[cfg(unix)]
-fn read_known(entry: &Path, known: &[(PathBuf, Read)]) -> std::io::Result<Read> {
-    match known.iter().find(|(place, _)| place.as_path() == entry) {
+type Index<'a> = std::collections::HashMap<std::borrow::Cow<'a, [u8]>, usize>;
+
+/// The key one place is looked up by in a walk's [`Index`]: its components as bytes, a
+/// leading `/` for the root and `/` between the others, so two paths share a key exactly when
+/// `Path` calls them equal (a name holds no `/`). A spelling already in that form is its own
+/// key, borrowed. Input: the place. Output: the key.
+#[cfg(unix)]
+fn place_key(place: &Path) -> std::borrow::Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let raw = place.as_os_str().as_bytes();
+    let plain = !raw.windows(2).any(|pair| pair == b"//")
+        && !raw.windows(3).any(|three| three == b"/./")
+        && !raw.ends_with(b"/.")
+        && (raw == b"/" || !raw.ends_with(b"/"));
+    if plain {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut key = Vec::with_capacity(raw.len());
+    for part in place.components() {
+        let name = match part {
+            Component::RootDir => {
+                key.push(b'/');
+                continue;
+            }
+            Component::CurDir => b".".as_slice(),
+            Component::ParentDir => b"..".as_slice(),
+            Component::Normal(name) => name.as_bytes(),
+            Component::Prefix(_) => unreachable!("a unix path has no prefix"),
+        };
+        if !(key.is_empty() || key == b"/") {
+            key.push(b'/');
+        }
+        key.extend_from_slice(name);
+    }
+    assert!(key.len() <= raw.len());
+    std::borrow::Cow::Owned(key)
+}
+
+/// The first position of each place in `known`, by [`place_key`], so a place the walk read
+/// twice answers with its first read. Input: the reads. Output: the index.
+#[cfg(unix)]
+fn known_index(known: &[(PathBuf, Read)]) -> Index<'_> {
+    let mut index = Index::with_capacity(known.len());
+    for (at, (place, _)) in known.iter().enumerate() {
+        index.entry(place_key(place)).or_insert(at);
+    }
+    assert!(index.len() <= known.len());
+    index
+}
+
+/// What [`read_place`] reads of an entry: the first read `known` holds for that same path,
+/// found through `index` ([`known_index`]), else a new read. Inputs: the entry, the reads
+/// already made and their index. Output: the read.
+#[cfg(unix)]
+fn read_known(entry: &Path, known: &[(PathBuf, Read)], index: &Index<'_>) -> std::io::Result<Read> {
+    match index.get(place_key(entry).as_ref()).map(|&at| &known[at]) {
         Some((place, read)) => {
             assert_eq!(place.as_path(), entry);
             Ok(read.clone())
@@ -481,15 +546,20 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
     let mut parts = Vec::with_capacity(places);
     let mut volumes = Volumes::default();
     let read = crazyagent_macos_fs::held_entry(held.as_fd());
-    parts.push(held_part(read, &mut volumes, |device| {
-        crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device).unwrap_or(false)
+    parts.push(held_part(read, &mut volumes, |device, fs_type| {
+        crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device, fs_type).unwrap_or(false)
     }));
     for (index, name) in names.enumerate() {
         let at = |held: &std::os::fd::OwnedFd, volumes: &mut Volumes| {
             let read = crazyagent_macos_fs::held_entry_at(Some(held.as_fd()), name);
-            held_part(read, volumes, |device| {
-                crazyagent_macos_fs::held_volume_keeps_lists_at(Some(held.as_fd()), name, device)
-                    .unwrap_or(false)
+            held_part(read, volumes, |device, fs_type| {
+                crazyagent_macos_fs::held_volume_keeps_lists_at(
+                    Some(held.as_fd()),
+                    name,
+                    device,
+                    fs_type,
+                )
+                .unwrap_or(false)
             })
         };
         if index + 1 == count {
@@ -499,8 +569,8 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
         let failed = match crazyagent_macos_fs::open_search(Some(held.as_fd()), name, false) {
             Ok(child) => {
                 let read = crazyagent_macos_fs::held_entry(child.as_fd());
-                parts.push(held_part(read, &mut volumes, |device| {
-                    crazyagent_macos_fs::held_volume_keeps_lists(child.as_fd(), device)
+                parts.push(held_part(read, &mut volumes, |device, fs_type| {
+                    crazyagent_macos_fs::held_volume_keeps_lists(child.as_fd(), device, fs_type)
                         .unwrap_or(false)
                 }));
                 held = child;
@@ -538,31 +608,38 @@ pub(super) fn held_parts(path: &Path) -> Option<Vec<Part>> {
 #[cfg(target_os = "macos")]
 pub(super) const VOLUMES_MAX: usize = 8;
 
-/// The volumes one held walk has asked about, by device, each with whether it keeps access
-/// lists, in a fixed table; it lives only for that walk.
+/// The volumes one held walk has asked about, by device and file system type, each with
+/// whether it keeps access lists, in a fixed table; it lives only for that walk. A device
+/// another volume of another type took over within the walk is never answered from the
+/// table.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(super) struct Volumes {
-    known: [(u64, bool); VOLUMES_MAX],
+    known: [((u64, u32), bool); VOLUMES_MAX],
     pub(super) len: usize,
 }
 
 #[cfg(target_os = "macos")]
 impl Volumes {
-    /// Whether a device's volume keeps access lists: the walk's earlier answer for it, or the
-    /// question asked now and kept while the table has room. Inputs: the device and the
-    /// question. Output: the answer.
-    pub(super) fn keeps(&mut self, device: u64, volume: impl FnOnce(u64) -> bool) -> bool {
+    /// Whether the volume a device and file system type name keeps access lists: the walk's
+    /// earlier answer for that same pair, or the question asked now and kept while the table
+    /// has room. Inputs: the device, the type and the question. Output: the answer.
+    pub(super) fn keeps(
+        &mut self,
+        device: u64,
+        fs_type: u32,
+        volume: impl FnOnce(u64, u32) -> bool,
+    ) -> bool {
         assert!(self.len <= VOLUMES_MAX);
         if let Some((_, keeps)) = self.known[..self.len]
             .iter()
-            .find(|(known, _)| *known == device)
+            .find(|(known, _)| *known == (device, fs_type))
         {
             return *keeps;
         }
-        let keeps = volume(device);
+        let keeps = volume(device, fs_type);
         if self.len < VOLUMES_MAX {
-            self.known[self.len] = (device, keeps);
+            self.known[self.len] = ((device, fs_type), keeps);
             self.len += 1;
         }
         keeps
@@ -572,13 +649,13 @@ impl Volumes {
 /// One part as a held read gives it: missing, unreadable, carrying an access list others can
 /// change it through ([`super::acl::held_shared`], never read for a link, as [`read_parts`]
 /// reads none), or its owner, group, permission bits and kind. The volume is asked once per
-/// device within the walk. Inputs: the read, the walk's volume answers and the volume
-/// question. Output: the part.
+/// device and file system type within the walk. Inputs: the read, the walk's volume answers
+/// and the volume question. Output: the part.
 #[cfg(target_os = "macos")]
 fn held_part(
     read: std::io::Result<crazyagent_macos_fs::HeldEntry>,
     volumes: &mut Volumes,
-    volume: impl FnOnce(u64) -> bool,
+    volume: impl FnOnce(u64, u32) -> bool,
 ) -> Part {
     let read = match read {
         Ok(read) => read,
@@ -587,7 +664,7 @@ fn held_part(
     };
     let link = read.link();
     if !link {
-        let keeps = volumes.keeps(read.device, volume);
+        let keeps = volumes.keeps(read.device, read.fs_type, volume);
         match super::acl::held_shared(&read, keeps) {
             None => return Part::Unreadable,
             Some(true) => return Part::Shared,

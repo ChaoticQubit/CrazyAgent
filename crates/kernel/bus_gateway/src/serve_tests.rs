@@ -10,6 +10,7 @@ const PING: Capability = Capability {
     name: "echo.ping",
     tier: Tier::T1,
     needs: "echo.call",
+    emits: &[],
 };
 
 /// A second capability of the served stem, tier t2, so a t1 caller is below it.
@@ -17,6 +18,7 @@ const LOUD: Capability = Capability {
     name: "echo.loud",
     tier: Tier::T2,
     needs: "echo.call",
+    emits: &[],
 };
 
 /// A t1 capability of a stem no plugin serves.
@@ -24,6 +26,7 @@ const LONE: Capability = Capability {
     name: "lone.ping",
     tier: Tier::T1,
     needs: "echo.call",
+    emits: &[],
 };
 
 /// The permission table of the rows: the two `echo` capabilities and `lone.ping`.
@@ -445,33 +448,35 @@ fn grants_too_many() {
 #[test]
 #[should_panic(expected = "serve runs only plugin-tier capabilities")]
 fn serve_on_a_kernel_capability_panics() {
-    let kernel = Capability {
+    const KERNEL: Capability = Capability {
         name: "echo.ping",
         tier: Tier::Kernel,
         needs: "echo.call",
+        emits: &[],
     };
     let grants = grants();
     let seen = Seen::default();
     let gateway = Gateway::new(&grants, &seen, &AllOn);
     let _ = gateway
         .bind("caller-p")
-        .serve(&kernel, (), pass, |_, ()| Ok(()), pass);
+        .serve(&KERNEL, (), pass, |_, ()| Ok(()), pass);
 }
 
 #[test]
 #[should_panic(expected = "a capability name is dotted")]
 fn serve_on_an_undotted_capability_panics() {
-    let undotted = Capability {
+    const UNDOTTED: Capability = Capability {
         name: "echoping",
         tier: Tier::T1,
         needs: "echo.call",
+        emits: &[],
     };
     let grants = grants();
     let seen = Seen::default();
     let gateway = Gateway::new(&grants, &seen, &AllOn);
     let _ = gateway
         .bind("caller-p")
-        .serve(&undotted, (), pass, |_, ()| Ok(()), pass);
+        .serve(&UNDOTTED, (), pass, |_, ()| Ok(()), pass);
 }
 
 #[test]
