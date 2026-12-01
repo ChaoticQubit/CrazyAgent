@@ -106,6 +106,9 @@ pub mod routing;
 pub mod sandbox;
 pub mod sandbox_settings;
 pub mod scheduling;
+/// The `message_rows.*` provider: the agent messages store, run on the caller's
+/// connection or transaction.
+mod sdk_comms;
 /// The dispatcher: plugin events handed to subscribing plugins after commit, in seq
 /// order, and the prune tick off the emit path.
 mod sdk_deliver;
