@@ -702,6 +702,15 @@ pub(crate) struct Grants {
     pub(crate) hidden: Vec<PathBuf>,
 }
 
+/// The folders a launch's Landlock rules let the agent write whole and as git folders, read
+/// as [`Grants::of`] reads them, for rows outside this crate. Input: the sandbox. Output: the
+/// written and the git-written roots, or the refusal.
+#[cfg(any(test, feature = "test-support"))]
+pub fn written_roots(sandbox: &ProjectSandbox) -> Result<[Vec<PathBuf>; 2], SandboxError> {
+    let grants = Grants::of(sandbox)?;
+    Ok([grants.write, grants.git_write])
+}
+
 impl Grants {
     pub(crate) fn of(sandbox: &ProjectSandbox) -> Result<Self, SandboxError> {
         mounts_hold(sandbox)?;
