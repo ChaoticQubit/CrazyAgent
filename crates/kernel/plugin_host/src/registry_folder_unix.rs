@@ -216,6 +216,14 @@ pub(super) fn write_manifest(directory: &Dir, name: &OsStr, bytes: &[u8]) -> Res
         .map_err(|_| ())
 }
 
+/// How many names an opened file has, read from its own descriptor. Input: the file.
+/// Output: the link count, or Err when it cannot be read.
+pub(crate) fn links(file: &std::fs::File) -> Result<u64, ()> {
+    file.metadata()
+        .map(|metadata| metadata.nlink())
+        .map_err(|_| ())
+}
+
 /// Creates a new 0600 file in a held folder, writes the bytes and syncs the file and the
 /// folder. Inputs: the folder, the name and the bytes. Output: Ok, or Err when the name is
 /// taken or the file cannot be written.

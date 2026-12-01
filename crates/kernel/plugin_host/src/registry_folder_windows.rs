@@ -241,6 +241,14 @@ pub(super) fn write_manifest(directory: &Dir, name: &OsStr, bytes: &[u8]) -> Res
     private::sync_folder(&folder).map_err(|_| ())
 }
 
+/// How many names an opened file has, read from its own handle. Input: the file. Output:
+/// the link count, or Err when it cannot be read.
+pub(crate) fn links(file: &File) -> Result<u64, ()> {
+    private::facts(file)
+        .map(|facts| u64::from(facts.links))
+        .map_err(|_| ())
+}
+
 /// Creates a new private file in a held folder, writes the bytes and syncs the file and the
 /// folder. Inputs: the folder, the name and the bytes. Output: Ok, or Err when the name is
 /// taken or the file cannot be written.

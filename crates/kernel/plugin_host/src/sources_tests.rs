@@ -426,3 +426,23 @@ fn load_refuses_copy_over_total_bound() {
     );
     assert!(within(manifest_len + 8 + 4).is_ok());
 }
+
+#[test]
+fn approve_refuses_hard_linked_file() {
+    let outside = fresh("hard-outside");
+    std::fs::write(outside.join("secret.bin"), b"secret").unwrap();
+    let (root, source, db) = setup("hard-file");
+    std::fs::remove_file(source.join("lib/data.bin")).unwrap();
+    std::fs::hard_link(outside.join("secret.bin"), source.join("lib/data.bin")).unwrap();
+    let (result, events) = approve(&db, &root, &source);
+    assert_eq!(code(result), Some("plugin_code_file_unsafe".into()));
+    assert!(events.is_empty());
+    assert!(!root.join(CODE_FOLDER).join("counter").exists());
+
+    let (root, source, db) = setup("hard-manifest");
+    std::fs::hard_link(source.join("plugin.toml"), outside.join("plugin.toml")).unwrap();
+    assert_eq!(
+        code(approve(&db, &root, &source).0),
+        Some("plugin_code_file_unsafe".into())
+    );
+}
