@@ -224,11 +224,12 @@ fn kinds(db: &Connection) -> Vec<String> {
     events(db).into_iter().map(|(kind, _)| kind).collect()
 }
 
-/// Fills the workflow plugin's emit budget for the rows' minute. Input: the store.
-/// Output: none.
+/// Fills the workflow plugin's emit budget for the rows' minute, over any count its earlier
+/// emits in that minute left. Input: the store. Output: none.
 fn budget_spent(db: &Connection) {
     db.execute(
-        "INSERT INTO plugin_emit_minutes VALUES (?1, ?2, 600)",
+        "INSERT INTO plugin_emit_minutes VALUES (?1, ?2, 600) \
+         ON CONFLICT(plugin, minute) DO UPDATE SET count = 600",
         rusqlite::params![PLUGIN, (AT / 60_000) as i64],
     )
     .unwrap();
