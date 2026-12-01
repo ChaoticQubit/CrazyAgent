@@ -166,11 +166,12 @@ fn platform_store(namespace: &str) -> Option<Arc<dyn Store>> {
     }
 }
 
-/// The in-memory store lib rows use for a namespace, so no lib row opens an OS store.
-/// Input: the namespace. Output: that namespace's store.
+/// The in-memory store lib rows use for a namespace, so no lib row opens an OS store, with
+/// the seams a row set for it. Input: the namespace. Output: that namespace's store, or none
+/// when a row marked it unopened.
 #[cfg(test)]
 fn platform_store(namespace: &str) -> Option<Arc<dyn Store>> {
-    Some(memory_store::for_namespace(namespace))
+    memory_store::open(namespace)
 }
 
 #[cfg(all(feature = "test-support", not(test)))]

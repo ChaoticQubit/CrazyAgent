@@ -1,7 +1,7 @@
 use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::store::{SecretRef, Store, reference};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// An in-memory credential store for lib rows, so no lib row opens an OS store. Holds
@@ -72,4 +72,60 @@ pub(crate) fn for_namespace(namespace: &str) -> Arc<dyn Store> {
         .or_default()
         .clone();
     store
+}
+
+/// What lib rows set for a namespace's store opens: namespaces whose store does not open,
+/// stores set in place of the memory store, and how many opens each namespace saw.
+#[derive(Default)]
+struct Seams {
+    unopened: BTreeSet<String>,
+    stores: BTreeMap<String, Arc<dyn Store>>,
+    opens: BTreeMap<String, usize>,
+}
+
+/// The seams of this test process. Output: them, locked.
+fn seams() -> std::sync::MutexGuard<'static, Seams> {
+    static SEAMS: OnceLock<Mutex<Seams>> = OnceLock::new();
+    SEAMS
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("the seams lock is never poisoned")
+}
+
+/// Opens a namespace's store the way the platform open would in a lib row, and counts the
+/// open. Input: the namespace. Output: none when the namespace is marked unopened, the
+/// store set for it, else its memory store.
+pub(crate) fn open(namespace: &str) -> Option<Arc<dyn Store>> {
+    let mut seams = seams();
+    *seams.opens.entry(namespace.to_owned()).or_default() += 1;
+    if seams.unopened.contains(namespace) {
+        return None;
+    }
+    if let Some(store) = seams.stores.get(namespace) {
+        return Some(store.clone());
+    }
+    drop(seams);
+    Some(for_namespace(namespace))
+}
+
+/// Marks whether a namespace's store opens. Inputs: the namespace and whether it opens.
+/// Output: none.
+pub(crate) fn set_opens(namespace: &str, opens: bool) {
+    let mut seams = seams();
+    if opens {
+        seams.unopened.remove(namespace);
+    } else {
+        seams.unopened.insert(namespace.to_owned());
+    }
+}
+
+/// Sets the store a namespace opens to, in place of its memory store. Inputs: the
+/// namespace and the store. Output: none.
+pub(crate) fn set_store(namespace: &str, store: Arc<dyn Store>) {
+    seams().stores.insert(namespace.to_owned(), store);
+}
+
+/// How many times a namespace's store was opened. Input: the namespace. Output: the count.
+pub(crate) fn opens(namespace: &str) -> usize {
+    seams().opens.get(namespace).copied().unwrap_or(0)
 }
