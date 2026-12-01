@@ -899,6 +899,7 @@ dependencies = [
  "crazyagent-plugin-projects",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "crazyagent-ui",
  "crazyagent-win-sandbox",
  "crossterm",
  "getrandom 0.4.3",
@@ -1168,6 +1169,14 @@ dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
  "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-ui"
+version = "2.4.4"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
