@@ -1,6 +1,6 @@
 use super::*;
 use crate::plugin_sessions::{
-    Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State,
+    Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State, serve_plugin_session,
 };
 use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, call_refused_closed};
 use crate::state_log::fence;

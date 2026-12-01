@@ -328,6 +328,20 @@ impl State {
     }
 }
 
+/// Serves one plugin session request on the storage worker and sends its answer to the
+/// requester. Inputs: the connection, the state, the refusal sink, the admission, the
+/// request and the reply channel. Output: none.
+pub(crate) fn answer_plugin_session(
+    db: &mut Connection,
+    state: &mut State,
+    sink: &EngineRefusals,
+    admission: &Admission,
+    action: Action,
+    reply: tokio::sync::oneshot::Sender<Result<Answer, EngineError>>,
+) {
+    let _ = reply.send(serve_plugin_session(db, state, sink, admission, action));
+}
+
 /// Serves one plugin session request on the storage worker. A call runs in a transaction
 /// of its own through the bundled grants, the owner's plugin switches and every provider
 /// absent; it commits only an act call that may emit and returned output. Refusals the
