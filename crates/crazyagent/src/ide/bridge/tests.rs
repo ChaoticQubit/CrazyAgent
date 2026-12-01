@@ -1926,15 +1926,6 @@ async fn a_settings_file_that_cannot_be_read_stops_the_terminal() {
     case.stop().await;
 }
 
-/// A level above the project's is refused.
-#[test]
-fn a_terminal_above_the_projects_level_is_refused() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Sandboxed, AgentAccess::OwnBranch),
-        Err("ide_terminal_above_project")
-    );
-}
-
 /// The engine never starts a Full access terminal, even for a Full access project.
 #[test]
 fn an_engine_terminal_is_never_full_access() {
@@ -2072,3 +2063,5 @@ fn an_ide_terminal_whose_cargo_name_walk_ran_past_its_budget_stops_with_the_walk
         "ide_terminal_unavailable"
     );
 }
+
+mod terminal_tests;

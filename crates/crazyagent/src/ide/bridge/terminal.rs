@@ -461,3 +461,69 @@ async fn send(
         .map_err(|_| failure("ide_reader_slow"))?
         .map_err(|_| failure("ide_connection_closed"))
 }
+
+#[cfg(test)]
+impl super::Grants {
+    /// Records a terminal pane of `project` as a start does, for a row that starts a pane the
+    /// bridge cannot, such as one under a fixture profile. Inputs: the project, the pane's
+    /// host and its name. Output: Ok, or `ide_terminals_busy` or the host's code.
+    pub(crate) fn claim_terminal_for_tests(
+        &self,
+        _project: &ProjectId,
+        host: &dyn Host,
+        name: &AgentId,
+    ) -> Result<(), EngineError> {
+        claim(&self.terminals, host, name)
+    }
+
+    /// Forgets a terminal pane and ends it as a closed terminal does. Inputs: the pane's host
+    /// and its name.
+    pub(crate) fn release_terminal_for_tests(&self, host: &dyn Host, name: &AgentId) {
+        release(&self.terminals, host, name);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl super::Grants {
+    /// Records a terminal pane of `project` and starts it as a kept pane whose sandbox
+    /// profile does not confine signals, so its warden cannot arm and its end is held
+    /// unconfirmed until the keeper's wait runs out. Its command is a 20 s sleep, which ends
+    /// on its own, as an unarmed warden cannot end it. Inputs: the project, the host, the
+    /// pane's name and a private folder for its profile. Output: Ok, or the claim's or host's
+    /// code.
+    pub(crate) fn claim_unarmed_terminal_for_tests(
+        &self,
+        project: &ProjectId,
+        host: &dyn Host,
+        name: &AgentId,
+        folder: &Path,
+    ) -> Result<(), EngineError> {
+        self.claim_terminal_for_tests(project, host, name)?;
+        let profile = folder.join(format!("{}.sb", name.as_str()));
+        std::fs::write(&profile, "(version 1)\n(allow default)\n")
+            .map_err(|_| failure("ide_terminal_unavailable"))?;
+        let plain = [
+            kernel_sandbox::profile::command::SANDBOX_EXEC,
+            "-f",
+            profile
+                .to_str()
+                .ok_or_else(|| failure("ide_terminal_unavailable"))?,
+            "/bin/sleep",
+            "20",
+        ];
+        let argv = kernel_sandbox::profile::command::kept_pane(
+            plain.iter().map(|part| (*part).to_owned()).collect(),
+            None,
+        )
+        .ok_or_else(|| failure("ide_terminal_unavailable"))?;
+        host.spawn(
+            name,
+            &kernel_processes::terminal::PaneCommand {
+                argv,
+                cwd: folder.to_path_buf(),
+                env: Vec::new(),
+            },
+        )?;
+        Ok(())
+    }
+}
