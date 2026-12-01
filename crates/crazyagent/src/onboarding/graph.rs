@@ -408,6 +408,7 @@ pub(crate) fn update(
     _graphify: &Path,
     _repo: &Path,
     _state: &Path,
+    _engine: &kernel_sandbox::engine_root::EngineRoot,
     _name: &str,
     _hidden: &[std::path::PathBuf],
     _limit: Duration,
