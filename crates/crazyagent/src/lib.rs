@@ -122,6 +122,9 @@ mod sdk_projects;
 /// owner read and settings log save the Settings screens use.
 pub mod sdk_sandbox;
 mod sdk_slice;
+/// The workflow graph files: the TOML reader that checks and encodes a graph for the
+/// workflow plugin, and the bundled `team` and `fix` graphs.
+pub mod sdk_workflow;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
