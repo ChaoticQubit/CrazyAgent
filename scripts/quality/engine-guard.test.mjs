@@ -479,3 +479,54 @@ test("the command exits 1 with the problems on a planted builder and 0 on a clea
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a module a production mod declares stays read when a test-only #[path] names it too", () => {
+  const files = {
+    "crates/a/src/lib.rs": 'mod launch;\n#[cfg(test)]\n#[path = "launch.rs"]\nmod twin;\n',
+    "crates/a/src/launch.rs": builder("planted", false),
+  };
+  const root = repository(files, {});
+  try {
+    assert.deepEqual(run(root), [
+      `crates/a/src/launch.rs:4: fn planted installs a sandbox with no guard_engine; ${ADVICE}`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a value read from a guarded sandbox and another one is not guarded", () => {
+  const mixed = [
+    "let kept = sandbox.guard_engine(engine)?;",
+    "let loose = ProjectSandbox::new(&HOOKS, root, root, root, network())?;",
+    "sandbox = Some(kept).and(Some(loose)).unwrap();",
+  ];
+  assert.equal(lastGuarded(installing(mixed)), false);
+  const alone = ["let kept = sandbox.guard_engine(engine)?;", "sandbox = kept;"];
+  assert.equal(lastGuarded(installing(alone)), true);
+});
+
+test("a loop that reassigns the sandbox after its install is not guarded", () => {
+  const looped = (body) =>
+    "pub fn launch(root: &Path, engine: &Path, profile: &Path) -> Result<(), Error> {\n" +
+    "    let mut sandbox = ProjectSandbox::new(&HOOKS, root, root, root, network())?;\n" +
+    "    sandbox = sandbox.guard_engine(engine)?;\n" +
+    "    for _ in 0..2 {\n" +
+    "        sandbox.install(profile)?;\n" +
+    body.map((line) => `        ${line}\n`).join("") +
+    "    }\n" +
+    "    Ok(())\n" +
+    "}\n";
+  const swapped = ["sandbox = ProjectSandbox::new(&HOOKS, root, root, root, network())?;"];
+  assert.equal(lastGuarded(looped(swapped)), false);
+  assert.equal(lastGuarded(looped([])), true);
+});
+
+test("a chain that swaps the sandbox after its guard is not guarded", () => {
+  const swapped = ["sandbox = sandbox.guard_engine(engine)?.and(Ok(other))?;"];
+  assert.equal(lastGuarded(installing(swapped)), false);
+  const passed = ["sandbox = sandbox.guard_engine(engine).map(|s| s)?;"];
+  assert.equal(lastGuarded(installing(passed)), true);
+  const kept = ["sandbox = sandbox.guard_engine(engine)?.allow_read(root)?;"];
+  assert.equal(lastGuarded(installing(kept)), true);
+});

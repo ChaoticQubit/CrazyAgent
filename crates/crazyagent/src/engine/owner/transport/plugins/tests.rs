@@ -750,3 +750,26 @@ fn a_planted_link_at_a_check_project_folder_is_refused_and_not_followed() {
             .is_symlink()
     );
 }
+
+/// A link planted at a server's folder in the check folder is refused before the last check's
+/// project is cleared, so the clear never deletes a project folder the link reaches outside
+/// the engine folder.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_at_a_check_server_folder_is_refused_before_any_clear() {
+    const ID: &str = "mcp-0123456789abcdef0123456d";
+    let engine = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("project");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("owner-file"), "owner\n").unwrap();
+    let checks = engine.path().join(CHECK_FOLDER);
+    std::fs::create_dir(&checks).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), checks.join(ID)).unwrap();
+    let made = check_folders::fresh_check_folders(engine.path(), &checks, ID);
+    assert!(made.is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("owner-file")).unwrap(),
+        "owner\n"
+    );
+}
