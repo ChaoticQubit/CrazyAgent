@@ -84,6 +84,15 @@ impl sdk::generated::fs::Provide for NoFs {
     ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
         unreachable!("the overhead rows call no fs capability")
     }
+
+    fn move_project(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<sdk::generated::fs::Moved, Refusal> {
+        unreachable!("the overhead rows call no fs capability")
+    }
 }
 
 /// The projects read provider of the overhead rows, which never call it.
