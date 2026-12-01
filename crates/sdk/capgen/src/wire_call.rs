@@ -16,7 +16,8 @@ pub(crate) fn call_wire(called: &[&&(&str, File)]) -> String {
          /// calling plugin is the host's own, never the wire's. Inputs: the host, the\n\
          /// capability name and the input JSON. Output: the output JSON, the host's refusal\n\
          /// unchanged, or `capability_unknown`, `capability_input_too_large`,\n\
-         /// `capability_input_invalid` or `capability_output_too_large`.\n\
+         /// `capability_input_invalid`, `capability_output_invalid` or\n\
+         /// `capability_output_too_large`.\n\
          pub fn call_wire<H: super::host::Host + ?Sized>(\n\
          \x20   host: &H,\n\
          \x20   capability: &str,\n\
