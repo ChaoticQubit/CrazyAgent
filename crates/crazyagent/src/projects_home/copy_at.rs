@@ -1,5 +1,9 @@
 use super::intake::Tally;
+#[cfg(unix)]
+use super::platform::Tree;
 use super::refused;
+#[cfg(unix)]
+use super::walk::{self, Spot};
 use crate::engine::EngineError;
 use std::path::{Path, PathBuf};
 
@@ -248,15 +252,33 @@ fn rename_between(
     rustix::fs::renameat_with(from, name, to, name, rustix::fs::RenameFlags::NOREPLACE)
 }
 
-/// Copies one folder into the new home with the 2.4.4 checked copy and clears its source
-/// once the check matched; a source the clear could not empty is made whole again. Inputs:
-/// both homes and the name. Output: Ok, or the code.
+/// Both held homes as trees a copy walks under. Inputs: both homes. Output: the trees, or
+/// `home_move_failed`.
+#[cfg(unix)]
+fn trees(from: &Held, to: &Held) -> Result<(Tree, Tree), EngineError> {
+    let tree =
+        |held: &Held| Tree::held(&held.fd, &held.path).map_err(|_| refused("home_move_failed"));
+    Ok((tree(from)?, tree(to)?))
+}
+
+/// Copies one folder into the held new home with the checked copy, every entry under the
+/// held homes, and clears its source once the check matched; a source the clear could not
+/// empty is made whole again. Inputs: both homes and the name. Output: Ok, or the code.
 #[cfg(unix)]
 fn copy_one(from: &Held, to: &Held, name: &str) -> Result<(), EngineError> {
-    let (source, landed) = (from.path.join(name), to.path.join(name));
-    match super::intake::move_by_copy(&source, &landed) {
+    let (home, next) = trees(from, to)?;
+    let name = std::ffi::OsStr::new(name);
+    let source = Spot {
+        folder: &home,
+        name,
+    };
+    let landed = Spot {
+        folder: &next,
+        name,
+    };
+    match walk::move_by_copy(source, landed) {
         Err(failure) if failure.0 == "home_move_source_left" => {
-            Err(match super::intake::restore(&landed, &source) {
+            Err(match walk::restore(landed, source) {
                 Ok(()) => refused("home_move_failed"),
                 Err(_) => refused("home_move_partial"),
             })
@@ -273,7 +295,20 @@ fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), Engine
         Went::Renamed => {
             rename_between(&to.fd, &from.fd, name).map_err(|_| refused("home_move_partial"))
         }
-        Went::Copied => super::intake::move_by_copy(&to.path.join(name), &from.path.join(name)),
+        Went::Copied => {
+            let (home, next) = trees(from, to)?;
+            let name = std::ffi::OsStr::new(name);
+            walk::move_by_copy(
+                Spot {
+                    folder: &next,
+                    name,
+                },
+                Spot {
+                    folder: &home,
+                    name,
+                },
+            )
+        }
     }
 }
 
@@ -290,8 +325,7 @@ fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), Engine
 /// home. Output: how many were removed.
 #[cfg(all(test, unix))]
 pub(crate) fn sweep_target(to: &Held) -> usize {
-    let _ = to;
-    0
+    Tree::held(&to.fd, &to.path).map_or(0, |home| walk::sweep(&home))
 }
 
 #[cfg(test)]

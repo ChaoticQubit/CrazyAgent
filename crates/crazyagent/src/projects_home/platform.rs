@@ -355,6 +355,16 @@ impl Tree {
         })
     }
 
+    /// Takes a folder a caller holds open, through a second handle on it. Inputs: the open
+    /// folder and its path. Output: the tree, or the I/O error.
+    #[cfg(unix)]
+    pub(super) fn held(folder: &std::os::fd::OwnedFd, path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            folder: TargetFolder(fs::File::from(folder.try_clone()?)),
+            path: path.to_path_buf(),
+        })
+    }
+
     /// Opens the real folder `name` in this one, never through a link. Input: the name.
     /// Output: the tree, or the I/O error, [`swapped`] for a link or not a folder.
     #[cfg(unix)]
