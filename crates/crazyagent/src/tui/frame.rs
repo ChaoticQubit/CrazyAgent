@@ -367,8 +367,7 @@ pub fn tab_strip(
 /// left-to-right and right-to-left marks, and the embedding, override and isolate controls.
 /// Input: the character. Output: true for those characters.
 pub fn bidi_control(character: char) -> bool {
-    matches!(character,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    ::ui::is_bidi_control(character)
 }
 
 /// Removes direction-changing characters from every cell of a drawn frame, so untrusted text
