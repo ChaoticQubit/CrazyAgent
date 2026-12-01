@@ -5,7 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 
 /// A sandbox profile that allows everything but signals to processes outside the sandbox,
 /// so the pane's warden is armed as under an agent profile.
-const CONFINED_SIGNALS: &str =
+pub(super) const CONFINED_SIGNALS: &str =
     "(version 1)\n(allow default)\n(deny signal)\n(allow signal (target same-sandbox))\n";
 
 /// How long a row watches a held port for a request from a frozen pane.

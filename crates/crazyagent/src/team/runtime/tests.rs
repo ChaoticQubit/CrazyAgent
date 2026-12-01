@@ -12881,7 +12881,7 @@ fn own_turn_outliving(
     std::fs::write(&executable, script).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile = base.join("agent.sb");
-    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    std::fs::write(&profile, freeze_tests::CONFINED_SIGNALS).unwrap();
     let request = LaunchRequest {
         harness: "claude-code".into(),
         executable,
@@ -13007,7 +13007,7 @@ fn a_stop_order_reaches_a_lead_whose_own_turn_runs_without_the_order_sleep() {
     .unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile = base.join("agent.sb");
-    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    std::fs::write(&profile, freeze_tests::CONFINED_SIGNALS).unwrap();
     let request = LaunchRequest {
         harness: "claude-code".into(),
         executable,
