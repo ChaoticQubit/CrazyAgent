@@ -2,7 +2,7 @@ use super::{IdeReply, hex, refusal};
 use crate::engine::EngineError;
 use crate::engine::owner::{OwnerRuntimeHandle, failure};
 use crate::harnesses::interactive::InteractiveCommand;
-use crate::harnesses::leftovers::Lineage;
+use crate::harnesses::leftovers::{Lineage, Unstopped};
 use crate::ipc::{OwnedWriteHalf, Stream};
 use crate::protocol::{ProjectId, encode_frame};
 use crate::terminal::{TerminalFrame, TerminalRequest};
@@ -32,6 +32,9 @@ const REQUESTS_QUEUED: usize = 16;
 
 const _: () = assert!(TERMINALS_MAX + super::SUBSCRIBERS_MAX < super::CONNECTIONS_MAX);
 
+/// Reads the processes of a pane's session, before any kill, from the pane's process id.
+type Reader = fn(u32) -> Result<Lineage, Unstopped>;
+
 /// The Sandboxed IDE terminals one owner server runs, each a pane of the engine's terminal
 /// host named `ide-<16 hex digits>` with the project it serves, the host they run on, the
 /// projects whose capability was revoked since their last grant, which start no terminal,
@@ -43,6 +46,26 @@ pub(super) struct Terminals {
     live: Vec<(AgentId, ProjectId)>,
     host: Option<Arc<dyn Host>>,
     revoked: std::collections::BTreeSet<ProjectId>,
+    #[cfg(test)]
+    read: Option<Reader>,
+}
+
+/// Reads a pane's session as the engine does: the sandboxed lineage of the pane's process,
+/// with no token, as an IDE shell carries none. Input: the pane's process id. Output: the
+/// lineage, or uncertain.
+fn sandboxed(pid: u32) -> Result<Lineage, Unstopped> {
+    Lineage::of_sandboxed(pid, None)
+}
+
+/// The reader the registry ends panes with: [`sandboxed`], or in a unit row the one the row
+/// set. Input: the registry. Output: the reader.
+fn reader(terminals: &Terminals) -> Reader {
+    #[cfg(test)]
+    if let Some(read) = terminals.read {
+        return read;
+    }
+    let _ = terminals;
+    sandboxed
 }
 
 /// Serves one Sandboxed IDE terminal: starts the owner's shell under the project's agent
@@ -115,16 +138,39 @@ async fn open(
     let (started_host, started_registry) = (host.clone(), registry.clone());
     let started = tokio::task::spawn_blocking(move || {
         let command = prepare(&root, &project, level, settings.as_ref())?;
-        claim(&started_registry, &started_host, &name, &project)?;
-        let viewer = start(started_host.as_ref(), &name, &command, size);
-        if viewer.is_err() {
-            release(&started_registry, started_host.as_ref(), &name);
-        }
-        viewer
+        let command = kernel_processes::terminal::PaneCommand::from(&command);
+        claim_and_start(
+            &started_registry,
+            &started_host,
+            &name,
+            &project,
+            &command,
+            size,
+        )
     })
     .await
     .map_err(|_| failure("ide_terminal_unavailable"))??;
     Ok((host, registry, started))
+}
+
+/// Claims a terminal slot for a new pane of a project and starts the pane command in it,
+/// releasing the slot when the pane does not start. Inputs: the registry, the host, the
+/// pane's name, its project, the command and the size. Output: the attached viewer, or the
+/// codes of [`claim`] and [`start`].
+fn claim_and_start(
+    registry: &Mutex<Terminals>,
+    host: &Arc<dyn Host>,
+    name: &AgentId,
+    project: &ProjectId,
+    command: &kernel_processes::terminal::PaneCommand,
+    size: (u16, u16),
+) -> Result<TerminalStream, EngineError> {
+    claim(registry, host, name, project)?;
+    let viewer = start(host.as_ref(), name, command, size);
+    if viewer.is_err() {
+        release(registry, host.as_ref(), name);
+    }
+    viewer
 }
 
 /// A fresh pane name: `ide-` and 16 random hex digits. Output: the name, or
@@ -178,7 +224,10 @@ fn claim(
 /// confirmed gone; a pane not ended stays recorded, so its project's next revoke tries it
 /// again. Inputs: the registry, the host and the pane's name.
 fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
-    if end_pane(host, name)
+    let Some(read) = registry.lock().ok().map(|terminals| reader(&terminals)) else {
+        return;
+    };
+    if end_pane(host, name, read)
         && let Ok(mut terminals) = registry.lock()
     {
         terminals.live.retain(|(live, _)| live != name);
@@ -192,8 +241,9 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
 /// in its session outside that group is ended through [`Lineage::end_now`], bounded by twice
 /// its grace. A pane the host no longer knows is ended; one whose processes cannot be read
 /// is not. A pane the host names no process for is ended once killed and no longer listed.
-/// Inputs: the host and the pane's name. Output: whether everything is confirmed gone.
-fn end_pane(host: &dyn Host, name: &AgentId) -> bool {
+/// Inputs: the host, the pane's name and the reader of its session. Output: whether
+/// everything is confirmed gone.
+fn end_pane(host: &dyn Host, name: &AgentId, read: Reader) -> bool {
     let not_ended = |code: &str| {
         eprintln!("ide_terminal_not_ended code={code}");
         false
@@ -204,7 +254,7 @@ fn end_pane(host: &dyn Host, name: &AgentId) -> bool {
         Err(problem) => return not_ended(&problem.0),
     };
     let held = pid.and_then(kernel_processes::group::Ending::claim);
-    let lineage = pid.map(|pid| Lineage::of_sandboxed(pid, None));
+    let lineage = pid.map(read);
     let killed = match host.kill(name) {
         Ok(()) => true,
         Err(problem) if problem.0 == "terminal_agent_unknown" => true,
@@ -236,7 +286,7 @@ pub(super) fn end_project(
     project: &ProjectId,
 ) -> Result<(), EngineError> {
     let not_ended = || failure("ide_terminal_not_ended");
-    let (names, host) = {
+    let (names, host, read) = {
         let mut terminals = registry.lock().map_err(|_| not_ended())?;
         terminals.revoked.insert(project.clone());
         let names: Vec<AgentId> = terminals
@@ -245,7 +295,7 @@ pub(super) fn end_project(
             .filter(|(_, owner)| owner == project)
             .map(|(name, _)| name.clone())
             .collect();
-        (names, terminals.host.clone())
+        (names, terminals.host.clone(), reader(&terminals))
     };
     assert!(names.len() <= TERMINALS_MAX);
     let Some(host) = host else {
@@ -254,7 +304,7 @@ pub(super) fn end_project(
     let mut gone = Vec::new();
     let mut left = false;
     for name in names {
-        if end_pane(host.as_ref(), &name) {
+        if end_pane(host.as_ref(), &name, read) {
             gone.push(name);
         } else {
             left = true;
@@ -383,13 +433,10 @@ pub(super) fn prepare(
 fn start(
     host: &dyn Host,
     name: &AgentId,
-    command: &InteractiveCommand,
+    command: &kernel_processes::terminal::PaneCommand,
     (cols, rows): (u16, u16),
 ) -> Result<TerminalStream, EngineError> {
-    host.spawn(
-        name,
-        &kernel_processes::terminal::PaneCommand::from(command),
-    )?;
+    host.spawn(name, command)?;
     let attached = host
         .resize(name, cols, rows)
         .and_then(|()| host.attach(name));
