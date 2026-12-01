@@ -690,3 +690,23 @@ fn the_owed_mark_stays_until_a_checkpoint_succeeds() {
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// A pass that tombstoned after `settle` read the watermark moved it, so the clear `settle`
+/// runs with the watermark it read leaves the new pass's mark owed; the read watermark
+/// clears it.
+#[test]
+fn a_clear_at_an_old_watermark_leaves_the_mark_owed() {
+    let mut db = store();
+    logged(&mut db, &[Row::Plugin(day(1)), Row::Plugin(day(1))]);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, Some(1), EMIT_PASS).tombstoned,
+        1
+    );
+    let read = swept(&db);
+    assert_eq!(pass(&mut db, day(40), 30, None), 1);
+    assert!(swept(&db) > read);
+    db.execute(OWED_CLEAR_SQL, [read]).unwrap();
+    assert_eq!(owed(&db), Some(1));
+    db.execute(OWED_CLEAR_SQL, [swept(&db)]).unwrap();
+    assert_eq!(owed(&db), Some(0));
+}
