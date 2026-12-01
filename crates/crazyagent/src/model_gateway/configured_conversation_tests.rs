@@ -4,6 +4,7 @@ use crate::protocol::Cursor;
 use crate::storage::{
     ConfiguredInitialConversationFixture as Fixture, configured_initial_conversation_fixture,
 };
+use crazyagent_plugin_model_access::gateway::{self as plugin, Reading};
 use std::os::unix::fs::PermissionsExt;
 
 fn reference(value: &str) -> CredentialRef {
@@ -240,14 +241,14 @@ async fn configured_initial_shared_eligibility_preserves_strict_quota_for_real_u
     assert_eq!(state.health, Health::Unknown);
     assert_eq!(state.quota, Quota::Unknown);
     assert_eq!(
-        initial_conversation_eligible(
-            &state,
-            &case.request.route,
-            ProviderQuotaPolicy::Strict,
+        plugin::initial_eligible(
+            &Reading::state(&state),
+            &case.request.route.required_capabilities,
+            plugin::Policy::Strict,
             100,
         )
         .unwrap_err()
-        .0,
+        .text(),
         "gateway_quota_unknown"
     );
     assert_eq!(counts(&case), (0, 0));
