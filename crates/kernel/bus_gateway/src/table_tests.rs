@@ -455,3 +455,31 @@ fn a_subscription_outside_the_grants_is_refused_at_load() {
         );
     }
 }
+
+#[test]
+fn a_provider_whose_two_stems_emit_one_kind_is_refused_at_load() {
+    let table = [
+        Permission {
+            name: "note.write",
+            tier: permission::Tier::T1,
+            needs: "note.call",
+            emits: &["NoteWritten"],
+        },
+        Permission {
+            name: "memo.write",
+            tier: permission::Tier::T1,
+            needs: "memo.call",
+            emits: &["NoteWritten"],
+        },
+    ];
+    let apart = [
+        serving("p", permission::Tier::T1, &["note"]),
+        serving("q", permission::Tier::T1, &["memo"]),
+    ];
+    assert!(Grants::from_table(&apart, &table).is_ok());
+    let both = [serving("p", permission::Tier::T1, &["note", "memo"])];
+    assert_eq!(
+        Grants::from_table(&both, &table).map(|_| ()),
+        Err("grants_kind_two_stems")
+    );
+}
