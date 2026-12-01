@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 #[cfg(all(test, unix))]
 #[path = "account_key_sync_tests.rs"]
 mod account_key_sync_tests;
+#[cfg(all(test, unix))]
+#[path = "account_store_block_tests.rs"]
+mod account_store_block_tests;
 
 const SECRET_MAX: usize = 8192;
 const _: () = assert!(SECRET_MAX as u64 == crate::storage::accounts::KEY_BYTES_MAX);
