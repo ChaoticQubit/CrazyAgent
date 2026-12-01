@@ -2,5 +2,5 @@ plugin = "context"
 tier = "t1"
 kind = "foundation"
 version = 1
-permissions = []
+permissions = ["context_rows.read"]
 essential = true

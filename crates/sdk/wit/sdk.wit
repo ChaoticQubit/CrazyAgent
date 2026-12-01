@@ -15,6 +15,33 @@ interface sdk-types {
   }
 }
 
+interface context-rows-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  record texts {
+    app: list<string>,
+    project: list<string>,
+    mode: mode,
+    repeated: repeated,
+  }
+}
+
+interface context-rows {
+  use sdk-types.{refusal};
+  use context-rows-types.{texts as context-rows-texts};
+
+  texts: func(project: string) -> result<context-rows-texts, refusal>;
+}
+
 interface editor-types {
   record editor-launch {
     project: string,
@@ -314,6 +341,7 @@ interface update {
 }
 
 world plugin {
+  import context-rows;
   import editor;
   import fs;
   import net;

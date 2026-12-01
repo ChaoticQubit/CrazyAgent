@@ -93,6 +93,7 @@ fn list(
     let gateway = Gateway::new(&grants, &refusals, switches);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,

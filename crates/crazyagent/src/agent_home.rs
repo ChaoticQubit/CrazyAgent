@@ -468,7 +468,7 @@ fn written_digest(text: &str) -> String {
 /// it is, and any other text, as a project onboarded before labels, a pull or another editor
 /// leaves it, under the Imported heading with its headings demoted (SA vid 7 residual).
 /// Inputs: the engine data root and the project folder. Output: the text, or a plain code.
-fn given_project(data: &Path, folder: &Path) -> Result<String, AgentHomeError> {
+pub(crate) fn given_project(data: &Path, folder: &Path) -> Result<String, AgentHomeError> {
     let own = read_project(folder)?;
     if !outside(data, folder, &own) {
         return Ok(own);
@@ -488,37 +488,14 @@ fn given_project(data: &Path, folder: &Path) -> Result<String, AgentHomeError> {
 /// `GIVEN_BYTES_MAX` bytes of markdown, or a code; past the limit it names the larger
 /// part, such as `agent_instructions_too_large_project`.
 pub fn text(project: &AgentProject) -> Result<Given, AgentHomeError> {
-    let app = match project.mode.app() {
-        true => read_app(&project.data)?,
-        false => String::new(),
-    };
-    let own = match (&project.folder, project.mode.project()) {
-        (Some(folder), true) => given_project(&project.data, folder)?,
-        _ => String::new(),
-    };
-    let text = render(&app, &own, project.repeated);
-    if text.len() > GIVEN_BYTES_MAX {
-        let largest = match app.trim().len() >= own.trim().len() {
-            true => "app",
-            false => "project",
-        };
-        return Err(too_large(largest));
-    }
-    assert!(text.len() <= GIVEN_BYTES_MAX && GIVEN_BYTES_MAX <= PROCESS_BYTES_MAX);
-    assert!(project.mode.app() || app.is_empty());
-    assert!(project.mode.project() || own.is_empty());
-    Ok(Given {
-        text,
-        files: Vec::new(),
-        section_bytes: 0,
-    })
+    crate::sdk_context::given(project)
 }
 
 /// Names the refusal for owner instructions past `GIVEN_BYTES_MAX` after the part that
 /// is largest or too large on its own, as a plain code the owner window shows.
 /// Input: "app", "project" or an instruction file name such as `~/.claude/CLAUDE.md`.
 /// Output: the error, such as `agent_instructions_too_large_home_claude_claude_md`.
-fn too_large(part: &str) -> AgentHomeError {
+pub(crate) fn too_large(part: &str) -> AgentHomeError {
     let mut slug = String::new();
     for word in part
         .replacen("~/", "home/", 1)

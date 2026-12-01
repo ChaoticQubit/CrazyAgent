@@ -46,6 +46,19 @@ impl sdk::secrets::Provide for NoSecrets {
 /// A net provider the row never reaches: it times only the quit save.
 struct NoNet;
 
+/// The context rows provider of the overhead rows, which never call it.
+struct NoContextRows;
+
+impl sdk::generated::context_rows::Provide for NoContextRows {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        unreachable!("the overhead rows call no context capability")
+    }
+}
+
 /// The editor provider of the overhead rows, which never call it.
 struct NoEditor;
 
@@ -227,6 +240,7 @@ fn overhead_per_sdk_call() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,
@@ -312,6 +326,7 @@ fn gateway_secrets_call_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,
@@ -368,6 +383,7 @@ fn gateway_update_set_channel_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,
@@ -439,6 +455,7 @@ fn gateway_service_status_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,
@@ -505,6 +522,7 @@ fn gateway_sandbox_save_settings_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,
@@ -584,6 +602,7 @@ fn projects_page_overhead() {
         more: true,
     });
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         fs: &NoFs,
         net: &NoNet,

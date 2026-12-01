@@ -1,7 +1,11 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 17] = [
+pub const WORDS: [(&str, &str); 18] = [
+    (
+        "context_rows.texts",
+        "Read your app and project instructions",
+    ),
     (
         "editor.spawn",
         "Open one of your projects in the code editor",

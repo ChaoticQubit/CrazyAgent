@@ -1019,8 +1019,83 @@ fn changed_sections_match_at_the_cut() {
     }
 }
 
+/// The 2.4.4 launch text of a project, kept verbatim but for the two reads, which stay in
+/// the engine unchanged. Input: the project. Output: the text, or the code it fails with.
+fn text_2_4_4(project: &crate::agent_home::AgentProject) -> Result<String, String> {
+    let app = match project.mode.app() {
+        true => crate::agent_home::read_app(&project.data).map_err(|problem| problem.0)?,
+        false => String::new(),
+    };
+    let own = match (&project.folder, project.mode.project()) {
+        (Some(folder), true) => {
+            crate::agent_home::given_project(&project.data, folder).map_err(|problem| problem.0)?
+        }
+        _ => String::new(),
+    };
+    let text = home::render(&app, &own, project.repeated);
+    if text.len() > home::TEXT_BYTES_MAX {
+        let largest = match app.trim().len() >= own.trim().len() {
+            true => "app",
+            false => "project",
+        };
+        return Err(["agent_instructions_too_large_", largest].concat());
+    }
+    Ok(text)
+}
+
 #[test]
-fn context_manifest_is_essential_t1_with_no_permissions() {
+fn given_matches_the_2_4_4_text_for_every_mode_and_repeated() {
+    use crate::instruction_files::Mode;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let folder = root.path().join("project");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(folder.join(".crazyagent")).unwrap();
+    let all = texts();
+    let mut pairs: Vec<(&String, &String)> = Vec::new();
+    for app in all.iter().step_by(11) {
+        pairs.extend(all.iter().step_by(13).map(|own| (app, own)));
+    }
+    let big = large();
+    pairs.extend(big.iter().zip(big.iter().rev()));
+    let mut refused = 0_usize;
+    for (app, own) in pairs {
+        std::fs::write(data.join(crate::agent_home::APP_FILE), app).unwrap();
+        std::fs::write(
+            folder
+                .join(".crazyagent")
+                .join(crate::agent_home::PROJECT_FILE),
+            own,
+        )
+        .unwrap();
+        for mode in [Mode::ProjectOnly, Mode::AppOnly, Mode::Both] {
+            for repeated in [Repeated::LeaveOut, Repeated::Keep] {
+                for place in [Some(folder.clone()), None] {
+                    let project = crate::agent_home::AgentProject {
+                        data: data.clone(),
+                        id: crate::protocol::ProjectId::new("process").unwrap(),
+                        folder: place,
+                        mode,
+                        repeated,
+                    };
+                    let expected = text_2_4_4(&project);
+                    refused += usize::from(expected.is_err());
+                    assert_eq!(
+                        crate::agent_home::text(&project)
+                            .map(|given| given.text)
+                            .map_err(|problem| problem.0),
+                        expected,
+                        "{mode:?} {repeated:?} {app:?} {own:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn context_manifest_is_essential_t1_reading_context_rows() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
     use kernel_plugin_host::permission::Tier;
     let grant = BUNDLED_GRANTS
@@ -1028,7 +1103,7 @@ fn context_manifest_is_essential_t1_with_no_permissions() {
         .find(|grant| grant.plugin == "context")
         .expect("the context plugin is bundled");
     assert_eq!(grant.tier, Tier::T1);
-    assert!(grant.permissions.is_empty());
+    assert_eq!(grant.permissions, ["context_rows.read"]);
     assert!(grant.essential);
     assert!(grant.capabilities.is_empty());
 }

@@ -53,6 +53,22 @@ impl Refusals for RecordingRefusals {
     }
 }
 
+/// The context rows provider of rows that never reach it.
+struct UnusedContextRows;
+
+/// The one `UnusedContextRows` the rows pass.
+const UNUSED_CONTEXT_ROWS: UnusedContextRows = UnusedContextRows;
+
+impl sdk::generated::context_rows::Provide for UnusedContextRows {
+    fn texts(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
+}
+
 /// The editor provider of rows that never reach it.
 struct UnusedEditor;
 
@@ -256,6 +272,7 @@ fn a_granted_call_reaches_the_provider_once() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -285,6 +302,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -320,6 +338,7 @@ fn an_unknown_plugin_is_refused() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -358,6 +377,7 @@ fn the_provider_rejection_comes_back_unchanged() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -386,6 +406,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -414,6 +435,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -447,6 +469,7 @@ fn each_secrets_call_needs_its_own_grant() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -480,6 +503,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -516,6 +540,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
@@ -639,6 +664,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
     let fetch = CountingNet::default();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &fetch,
@@ -680,6 +706,7 @@ fn net_inputs_over_their_bounds_are_refused() {
     let fetch = CountingNet::default();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         fs: &UNUSED_FS,
         net: &fetch,
