@@ -109,6 +109,12 @@ pub mod scheduling;
 /// The `editor.spawn` provider: a plugin names one project the engine knows, and gets back
 /// only the pid of the editor server the engine's spawner started for it.
 mod sdk_editor;
+/// The engine's emit sink: a plugin's checked events counted against its budget and
+/// appended under the plugins aggregate in the caller's transaction.
+mod sdk_emit;
+/// The `fs.watch_home` provider: the saved projects home's folders read through the
+/// projects plugin from the engine's one home watch.
+mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the engine's executor, with its output redacted and bounded.
 mod sdk_install;
@@ -122,6 +128,9 @@ mod sdk_projects;
 /// owner read and settings log save the Settings screens use.
 pub mod sdk_sandbox;
 mod sdk_slice;
+/// The `storage.*` and `events.read` provider: a plugin's own namespace and its own served
+/// event kinds, in the owner request that lends its appender.
+pub mod sdk_storage;
 /// The workflow graph files: the TOML reader that checks and encodes a graph for the
 /// workflow plugin, and the bundled `team` and `fix` graphs.
 pub mod sdk_workflow;
