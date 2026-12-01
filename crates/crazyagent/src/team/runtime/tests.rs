@@ -30433,8 +30433,8 @@ fn a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends() 
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
@@ -30667,8 +30667,8 @@ fn a_start_a_home_move_holds_back_waits_without_failing_the_task_or_turning_keep
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
