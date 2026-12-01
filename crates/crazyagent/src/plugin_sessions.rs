@@ -329,6 +329,41 @@ impl State {
     }
 }
 
+/// Serves one plugin session request on the storage worker and sends its answer to the
+/// requester. When the requester has gone, a session the request opened is closed before
+/// the next job, so a lost answer never holds a slot. Inputs: the connection, the state,
+/// the grants, the refusal sink, the admission, the request and the reply channel.
+/// Output: none.
+pub(crate) fn answer_plugin_session(
+    db: &mut Connection,
+    state: &mut State,
+    grants: &Grants,
+    sink: &EngineRefusals,
+    admission: &Admission,
+    action: Action,
+    reply: tokio::sync::oneshot::Sender<Result<Answer, EngineError>>,
+) {
+    let answer = serve_plugin_session(db, state, grants, sink, admission, action);
+    let opened = match &answer {
+        Ok(Answer::Opened { session }) => Some(session.clone()),
+        _ => None,
+    };
+    let Err(_) = reply.send(answer) else {
+        return;
+    };
+    let Some(session) = opened else {
+        return;
+    };
+    let owner = owner_key(admission);
+    let closed = state.sessions.close(&owner, &session);
+    assert_eq!(
+        closed,
+        Ok(()),
+        "a session opened in this job is held by its owner"
+    );
+    assert!(state.sessions.find(&session).is_none());
+}
+
 /// Serves one plugin session request on the storage worker. A call runs in a transaction
 /// of its own through the given grants, the owner's plugin switches, the engine's served
 /// code with a projects rows provider for any page, and every other provider absent; it
