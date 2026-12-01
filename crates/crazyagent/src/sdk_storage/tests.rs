@@ -101,7 +101,7 @@ fn call<T>(
     caller: &'static str,
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let grants = Grants::from_table(&TABLE, &PERMISSIONS).expect("the test grants build");
+    let grants = Grants::from_table(&TABLE, &facts()).expect("the test grants build");
     let refusals = crate::sdk_slice::EngineRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
