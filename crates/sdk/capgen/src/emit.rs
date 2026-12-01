@@ -408,11 +408,33 @@ pub(super) fn subscriber(
         ],
         ") -> Result<(), Refusal> {",
     ));
-    text.push_str(
-        "    let _ = (subscriber, host, seq, kind, body);\n\
-         \x20   Err(Refusal::Failed {\n\
-         \x20       code: \"subscriber_unimplemented\".into(),\n\
-         \x20   })\n}\n",
-    );
+    let kinds: Vec<String> = events
+        .iter()
+        .map(|event| format!("{:?}", event.kind))
+        .collect();
+    text.push_str(&format!(
+        "    let unknown = || {{\n\
+         \x20       Err(Refusal::Failed {{\n\
+         \x20           code: \"subscriber_kind_unknown\".into(),\n\
+         \x20       }})\n\
+         \x20   }};\n\
+         \x20   let Some(body) = body else {{\n\
+         \x20       return match kind {{\n\
+         \x20           {} => subscriber.on_pruned(host, seq, kind),\n\
+         \x20           _ => unknown(),\n\
+         \x20       }};\n\
+         \x20   }};\n\
+         \x20   match kind {{\n",
+        kinds.join(" | ")
+    ));
+    for event in &events {
+        text.push_str(&format!(
+            "        {:?} => subscriber.on_{}(host, seq, &crate::event_decode::<{}>(body)?),\n",
+            event.kind,
+            snake(&event.kind),
+            event.kind
+        ));
+    }
+    text.push_str("        _ => unknown(),\n    }\n}\n");
     Ok(())
 }
