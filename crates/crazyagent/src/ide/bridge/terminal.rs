@@ -92,13 +92,13 @@ pub(super) async fn serve(
         }
         Err(_) => "terminal_viewer_gone",
     };
-    let ending = tokio::task::spawn_blocking(move || release(&registry, &name));
+    let ended = tokio::task::spawn_blocking(move || release(&registry, &name)).await;
+    assert!(ended.is_ok());
     let closed = TerminalFrame::Closed {
         reason: reason.into(),
     };
     let _ = send(&mut writer, &closed).await;
     let _ = writer.shutdown().await;
-    assert!(ending.await.is_ok());
 }
 
 /// Builds the shell's sandboxed command, then claims a terminal slot and starts it, on a
