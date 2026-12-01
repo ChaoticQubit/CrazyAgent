@@ -362,9 +362,9 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
 
 /// Checks a code plugin's part of its `plugin.toml`: a `t2` or `t3` tier, every permission
 /// one the code ceiling and the generated table allow, a file list of 1 to [`FILES_MAX`]
-/// safe paths where no two name one file or a file and its folder, and a `.wasm` module that is one of them. Inputs: the table, the
-/// text, the tier word and the read permissions. Output: the code part, or the refusal with
-/// the line of its key.
+/// safe paths where no two name one file or a file and its folder, and a `.wasm` module
+/// that is one of them. Inputs: the table, the text, the tier word and the read
+/// permissions. Output: the code part, or the refusal with the line of its key.
 fn code_files(
     table: &Table,
     text: &str,
