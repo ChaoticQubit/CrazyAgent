@@ -85,6 +85,23 @@ impl sdk::process::Provide for UnusedProcess {
     }
 }
 
+/// The projects home watch provider of rows that never reach it.
+struct UnusedFs;
+
+/// The one `UnusedFs` the rows pass.
+const UNUSED_FS: UnusedFs = UnusedFs;
+
+impl sdk::generated::fs::Provide for UnusedFs {
+    fn watch_home(
+        &self,
+        caller: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+        panic!("the fs provider was reached by {caller}");
+    }
+}
+
 /// The projects read provider of rows that never reach it.
 struct UnusedProjectRows;
 
@@ -240,6 +257,7 @@ fn a_granted_call_reaches_the_provider_once() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -268,6 +286,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -302,6 +321,7 @@ fn an_unknown_plugin_is_refused() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -339,6 +359,7 @@ fn the_provider_rejection_comes_back_unchanged() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -366,6 +387,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -393,6 +415,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -425,6 +448,7 @@ fn each_secrets_call_needs_its_own_grant() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -457,6 +481,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -492,6 +517,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -614,6 +640,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -654,6 +681,7 @@ fn net_inputs_over_their_bounds_are_refused() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,

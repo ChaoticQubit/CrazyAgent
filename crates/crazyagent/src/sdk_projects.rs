@@ -183,6 +183,7 @@ pub(crate) fn page_with(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &provider,
