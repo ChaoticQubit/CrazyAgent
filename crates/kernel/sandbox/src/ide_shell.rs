@@ -277,3 +277,6 @@ fn private_folder(path: &Path) -> Result<(), SandboxError> {
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
