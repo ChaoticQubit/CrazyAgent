@@ -5,6 +5,7 @@ use super::refused;
 #[cfg(unix)]
 use super::walk::{self, Spot};
 use crate::engine::EngineError;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Where a test stops or bends a home move's copy, set on the thread that runs it.
@@ -154,6 +155,21 @@ pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<
         return Err(refused("home_move_other_drive"));
     }
     Ok(())
+}
+
+/// The planned folders a pending home move landed: each a real folder in the new home and
+/// gone from the old one, read by path as a settle reads them. Inputs: the old home, the
+/// new home and the planned names. Output: the names that arrived.
+pub(crate) fn arrived<'a>(origin: &Path, target: &Path, folders: &'a [String]) -> Vec<&'a OsStr> {
+    folders
+        .iter()
+        .map(OsStr::new)
+        .filter(|name| {
+            std::fs::symlink_metadata(target.join(name))
+                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+                && std::fs::symlink_metadata(origin.join(name)).is_err()
+        })
+        .collect()
 }
 
 /// How one folder of a home move went: renamed between the held homes, or copied.
