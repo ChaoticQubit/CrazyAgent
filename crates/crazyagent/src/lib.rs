@@ -163,6 +163,9 @@ pub mod worktrees;
 #[cfg(test)]
 mod workflow_core_tests;
 
+#[cfg(test)]
+mod workflow_serve_tests;
+
 #[cfg(all(test, unix))]
 #[path = "../tests/poll_support/mod.rs"]
 mod poll_support;
