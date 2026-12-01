@@ -3,9 +3,13 @@
 
 extern crate alloc;
 
+mod bundle;
+mod chunks;
 mod repeats;
 mod sections;
 
+pub use self::bundle::{GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, given};
+pub use self::chunks::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
 pub use self::repeats::{
     JOINED_BYTES_MAX, Repeated, TEXT_BYTES_MAX, render, repeated_line_numbers, repeated_lines,
     repeats_within, with_agent,

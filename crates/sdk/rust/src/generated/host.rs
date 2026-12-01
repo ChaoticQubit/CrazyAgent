@@ -1,5 +1,6 @@
 use super::{
-    editor, fs, net, process, project_rows, projects, sandbox, secrets, service, settings, update,
+    context_rows, editor, fs, net, process, project_rows, projects, sandbox, secrets, service,
+    settings, update,
 };
 use crate::Refusal;
 
@@ -7,6 +8,12 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_rows_texts(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<context_rows::Texts, Refusal>;
+
     /// Calls editor.spawn (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: editor::EditorLaunch) -> Result<u32, Refusal>;
 

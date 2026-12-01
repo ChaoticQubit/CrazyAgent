@@ -1,0 +1,6 @@
+enum Mode { project_only, app_only, both }
+enum Repeated { leave_out, keep }
+type Texts { app: list<text>, project: list<text>, mode: Mode, repeated: Repeated }
+capability context_rows.texts(project: text) -> Texts
+  tier: kernel
+  needs: context_rows.read
