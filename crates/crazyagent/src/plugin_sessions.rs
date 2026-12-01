@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// The most UI plugin sessions the engine holds open at once.
@@ -14,6 +15,19 @@ pub(crate) const SESSION_LIMIT: &str = "plugin_session_limit";
 
 /// The refusal of an open when the system has no random bytes to give.
 pub(crate) const SESSION_ENTROPY: &str = "plugin_session_entropy_unavailable";
+
+/// The refusal of an open for a plugin this engine build does not bundle, or whose bundle
+/// differs from the one built in; a changed bundle needs the owner's approval.
+pub(crate) const NOT_BUNDLED: &str = "plugin_ui_not_bundled";
+
+/// One UI plugin bundled with this engine build: its id and its module source as built in.
+pub(crate) struct BundledUi {
+    pub(crate) plugin: &'static str,
+    pub(crate) source: &'static str,
+}
+
+/// The UI plugins this engine build trusts, each only with its own built-in bundle.
+pub(crate) const BUNDLED_UI: [BundledUi; 0] = [];
 
 const _: () = assert!(SESSIONS_MAX > 0);
 const _: () = assert!(SESSION_ID_BYTES >= 16);
@@ -44,6 +58,30 @@ impl Sessions {
         }
         assert!(self.open.len() <= SESSIONS_MAX);
         Ok(id)
+    }
+
+    /// Opens a session for a bundled UI plugin whose client runs the very bundle built into
+    /// the engine. Inputs: the bundled list, the plugin id and the SHA-256 of the bundle the
+    /// client runs, lowercase hex. Output: the session id, `plugin_ui_not_bundled` for an
+    /// id not in the list or another bundle, or a refusal of [`Sessions::open`].
+    pub(crate) fn open_bundled(
+        &mut self,
+        bundled: &[BundledUi],
+        plugin: &str,
+        sha256: &str,
+    ) -> Result<String, &'static str> {
+        let entry = bundled
+            .iter()
+            .find(|entry| entry.plugin == plugin)
+            .ok_or(NOT_BUNDLED)?;
+        let built = format!("{:x}", Sha256::digest(entry.source.as_bytes()));
+        assert_eq!(built.len(), 64);
+        if sha256 != built {
+            return Err(NOT_BUNDLED);
+        }
+        let session = self.open(entry.plugin)?;
+        assert_eq!(self.plugin(&session), Ok(entry.plugin));
+        Ok(session)
     }
 
     /// The plugin a session was opened for. Input: the session id. Output: the plugin id,
