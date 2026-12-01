@@ -314,11 +314,14 @@ async fn a_slow_verify_times_out_and_refuses() {
     assert_eq!(code(panicked), "app_plugin_outcome_unknown");
 }
 
+#[cfg(unix)]
 const CANARY: &str = "pw-canary-7f3a9c2e51-row";
+#[cfg(unix)]
 const CANARY_CHILD: &str = "CRAZYAGENT_PW_CANARY_CHILD";
 
 /// A verifier that refuses the canary password. Inputs: as the owner check. Output:
 /// refused.
+#[cfg(unix)]
 fn wrong_verifier(
     _: kernel_security::owner_proof::Peer,
     _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
@@ -329,6 +332,7 @@ fn wrong_verifier(
 
 /// A verifier that accepts the canary password. Inputs: as the owner check. Output: a
 /// proof.
+#[cfg(unix)]
 fn right_verifier(
     _: kernel_security::owner_proof::Peer,
     _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
@@ -339,6 +343,7 @@ fn right_verifier(
 
 /// A verifier that panics while the canary password is in its hands. Inputs: as the owner
 /// check. Output: none, it panics.
+#[cfg(unix)]
 fn panicking_verifier(
     _: kernel_security::owner_proof::Peer,
     _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
