@@ -135,7 +135,8 @@ pub fn start(
         parent: None,
         depth: 0,
         paused: None,
-        unsent: Vec::new(),
+        gaps: 0,
+        pending: None,
         state,
     };
     let mut events = vec![Event::RunStarted {
