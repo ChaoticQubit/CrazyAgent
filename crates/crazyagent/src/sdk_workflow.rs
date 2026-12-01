@@ -7,7 +7,10 @@ use crazyagent_plugin_workflow::{
     BLOCKS_MAX, Block, BlockKind, EDGES_MAX, END, Edge, FIELDS_MAX, FieldSpec, GRAPH_BYTES_MAX,
     Graph, Kind, Merge, START, STEPS_DEFAULT, When, decode_graph, encode_graph, validate,
 };
+use sdk::Refusal;
+use sdk::generated::workflow_graphs::{LoadedGraph, Provide};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 /// The most bytes of one graph file, checked before it is parsed.
 pub const FILE_BYTES_MAX: usize = 65_536;
@@ -20,6 +23,12 @@ const BUNDLED_FILES: [&str; 2] = [
     include_str!("sdk_workflow/graphs/team.toml"),
     include_str!("sdk_workflow/graphs/fix.toml"),
 ];
+
+/// The plugin the graphs provider serves: the workflow runtime, and no other plugin.
+const WORKFLOW_PLUGIN: &str = "workflow";
+
+/// The most bytes of a graph name a plugin may ask for, the head's workflow bound.
+const GRAPH_NAME_BYTES_MAX: usize = crazyagent_plugin_workflow::HEAD_WORKFLOW_BYTES_MAX;
 
 /// The edge end name that stands for the start of a run.
 const START_NAME: &str = "start";
@@ -48,12 +57,58 @@ pub fn read_graph(text: &str) -> Result<Vec<u8>, EngineError> {
 /// One bundled graph, read and encoded once per engine run. Input: its name, `team` or
 /// `fix`. Output: the encoded graph, or none for another name.
 pub fn bundled(name: &str) -> Option<&'static [u8]> {
-    static GRAPHS: OnceLock<[Vec<u8>; 2]> = OnceLock::new();
+    bundled_with_hash(name).map(|(bytes, _)| bytes.as_slice())
+}
+
+/// One bundled graph with the SHA-256 of its encoding, both made once per engine run.
+/// Input: its name. Output: the encoded graph and its hash, or none for another name.
+fn bundled_with_hash(name: &str) -> Option<&'static (Vec<u8>, [u8; 32])> {
+    static GRAPHS: OnceLock<[(Vec<u8>, [u8; 32]); 2]> = OnceLock::new();
     let at = BUNDLED_NAMES.iter().position(|known| *known == name)?;
     let graphs = GRAPHS.get_or_init(|| {
-        BUNDLED_FILES.map(|text| read_graph(text).expect("a bundled graph reads and validates"))
+        BUNDLED_FILES.map(|text| {
+            let bytes = read_graph(text).expect("a bundled graph reads and validates");
+            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+            (bytes, hash)
+        })
     });
-    Some(graphs[at].as_slice())
+    Some(&graphs[at])
+}
+
+/// Whether a graph name is 1 to [`GRAPH_NAME_BYTES_MAX`] bytes of ASCII letters, digits,
+/// `-` and `_`, so no name can reach a path. Input: the name. Output: the answer.
+fn graph_name_ok(name: &str) -> bool {
+    (1..=GRAPH_NAME_BYTES_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The engine's provider of `workflow_graphs.load`: it hands the workflow runtime a graph by
+/// name, never by path, with the hash a run keeps to see its graph change.
+pub struct Graphs;
+
+impl Provide for Graphs {
+    fn load(&self, caller: &'static str, name: String) -> Result<Option<LoadedGraph>, Refusal> {
+        if caller != WORKFLOW_PLUGIN {
+            return Err(Refusal::Rejected {
+                code: "workflow_graphs_caller".to_owned(),
+            });
+        }
+        if !graph_name_ok(&name) {
+            return Err(Refusal::Rejected {
+                code: "workflow_graphs_name".to_owned(),
+            });
+        }
+        let Some((bytes, hash)) = bundled_with_hash(&name) else {
+            return Ok(None);
+        };
+        assert!(bytes.len() <= GRAPH_BYTES_MAX);
+        Ok(Some(LoadedGraph {
+            bytes: bytes.clone(),
+            hash: hash.to_vec(),
+        }))
+    }
 }
 
 /// A graph file as written.
