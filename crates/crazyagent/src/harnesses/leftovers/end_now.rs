@@ -8,10 +8,11 @@ impl Lineage {
     /// but on the caller's thread: SIGTERM once, then SIGKILL on each pass once `SETTLE`
     /// has passed, each signal only through [`Lineage::pass`], which sends it to one process
     /// at a time and only to one a fresh listing still shows with the start it was known by.
-    /// Bounded by `SETTLE` of grace plus `SETTLE` of SIGKILL passes. A lineage whose first read did not find its leader, so
-    /// whose session cannot be followed, is never taken as ended. Input: the lineage, read
-    /// before its pane was killed. Output: Ok once a checked pass finds none of its
-    /// processes, else the processes still running or, when a read failed, unchecked.
+    /// Bounded by `SETTLE` of grace plus `SETTLE` of SIGKILL passes. A lineage whose first
+    /// read did not find its leader, so whose session cannot be followed, is never taken as
+    /// ended. Input: the lineage, read before its pane was killed. Output: Ok once a checked
+    /// pass finds none of its processes, else the processes still running or, when a read
+    /// failed, unchecked.
     pub(crate) fn end_now(mut self) -> Result<(), Unstopped> {
         if self.leader_started.is_none() {
             self.unchecked = true;
