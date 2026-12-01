@@ -81,10 +81,11 @@ impl Grants {
     /// Builds the table from generated grants, checked against the generated permission
     /// table first: every granted permission is one some capability needs, or a
     /// `<stem>.events` of a served stem that emits, and none sits above the plugin's tier;
-    /// every subscription passes the shared subscription check. Inputs: the bundled grants
-    /// and the permission table. Each grant's capability stems become the stems it serves.
-    /// Output: the table, `grants_unknown_permission`, `grants_events_unknown_stem`,
-    /// `grants_tier_too_high`, a subscription refusal, or a refusal of the shared and
+    /// every subscription passes the shared subscription check; no Kind is emitted by two
+    /// stems one provider serves. Inputs: the bundled grants and the permission table. Each
+    /// grant's capability stems become the stems it serves. Output: the table,
+    /// `grants_unknown_permission`, `grants_events_unknown_stem`, `grants_tier_too_high`, a
+    /// subscription refusal, `grants_kind_two_stems`, or a refusal of the shared and
     /// served-stem checks.
     pub fn from_table(
         grants: &[BundledGrant],
@@ -127,7 +128,15 @@ impl Grants {
             entries.push((grant.plugin, sdk_tier(grant.tier), grant.permissions));
         }
         assert_eq!(entries.len(), grants.len());
-        Self::build(&entries, &served, permissions)
+        let table = Self::build(&entries, &served, permissions)?;
+        if table
+            .kinds
+            .values()
+            .any(|by_kind| by_kind.values().any(Option::is_none))
+        {
+            return Err("grants_kind_two_stems");
+        }
+        Ok(table)
     }
 
     /// Builds the table with no permission table check, for tests only; the engine builds
