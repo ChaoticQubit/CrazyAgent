@@ -3,6 +3,7 @@ use crate::state_log::fence;
 use bus_gateway::{AllOn, Gateway, Grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{BundledGrant, ENGINE_PLUGIN_KINDS, Permission, Tier};
+use kernel_storage::state_log::page::PAGE_KINDS_MAX;
 use kernel_storage::state_log::{Appender, Draft, TOMBSTONE};
 use rusqlite::{Connection, Transaction, params};
 use sdk::Refusal;
@@ -106,6 +107,7 @@ fn call<T>(
     let providers = Providers {
         editor: &crate::security_caps::Absent,
         events: provider,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &crate::security_caps::Absent,
@@ -620,4 +622,28 @@ fn events_read_plan_uses_state_log_plugin_kinds() {
         "{plan:?}"
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+}
+
+#[test]
+fn sixty_five_own_kinds_is_events_kinds_too_many() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let kinds: Vec<&'static str> = (0..=PAGE_KINDS_MAX)
+        .map(|n| &*Box::leak(format!("Kind{n}").into_boxed_str()))
+        .collect();
+    let mut facts = facts();
+    facts.push(Permission {
+        name: "flow.many",
+        tier: Tier::T1,
+        needs: "flow.run",
+        emits: Box::leak(kinds.into_boxed_slice()),
+    });
+    let provider = StorageProvider::reading(&tx, &TABLE, &facts);
+    let refused = call(&provider, FLOW, |host| events::read(host, 0, Vec::new()));
+    assert_eq!(
+        refused,
+        Err(Refusal::Rejected {
+            code: "events_kinds_too_many".into()
+        })
+    );
 }

@@ -2,7 +2,7 @@ use std::hint::black_box;
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use sdk::generated::{
-    editor, events, net, process, project_rows, sandbox, secrets, service, settings, storage,
+    editor, events, fs, net, process, project_rows, sandbox, secrets, service, settings, storage,
     update,
 };
 use sdk::{Capability, Refusal, Tier};
@@ -101,6 +101,17 @@ impl editor::Provide for Noop {
     fn spawn(&self, _: &'static str, launch: editor::EditorLaunch) -> Result<u32, Refusal> {
         black_box(launch);
         Ok(PID)
+    }
+}
+
+impl fs::Provide for Noop {
+    fn watch_home(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<fs::HomeFolders, Refusal> {
+        unreachable!("no perf row calls an fs capability")
     }
 }
 
@@ -282,6 +293,7 @@ fn capability_calls() {
     let providers = Providers {
         editor: &Noop,
         events: &Noop,
+        fs: &Noop,
         net: &Noop,
         process: &Noop,
         project_rows: &Noop,

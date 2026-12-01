@@ -1,7 +1,7 @@
 use bus_gateway::Caller;
 use sdk::Refusal;
 use sdk::generated::{
-    editor, events, net, process, project_rows, projects, sandbox, secrets, service, settings,
+    editor, events, fs, net, process, project_rows, projects, sandbox, secrets, service, settings,
     storage, update,
 };
 
@@ -10,6 +10,7 @@ use sdk::generated::{
 pub struct Providers<'p> {
     pub editor: &'p dyn editor::Provide,
     pub events: &'p dyn events::Provide,
+    pub fs: &'p dyn fs::Provide,
     pub net: &'p dyn net::Provide,
     pub process: &'p dyn process::Provide,
     pub project_rows: &'p dyn project_rows::Provide,
@@ -116,6 +117,26 @@ impl sdk::Host for Bound<'_, '_> {
                     .read(self.caller.plugin(), after, kinds)
             },
             events::check_read_output,
+        )
+    }
+
+    /// Calls fs.watch_home (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_watch_home(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
+        self.caller.call(
+            &fs::WATCH_HOME,
+            (after, limit),
+            |(after, limit)| fs::check_watch_home_input(after, limit),
+            |(after, limit)| {
+                self.providers
+                    .fs
+                    .watch_home(self.caller.plugin(), after, limit)
+            },
+            fs::check_watch_home_output,
         )
     }
 

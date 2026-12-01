@@ -1,5 +1,5 @@
 use super::{
-    editor, events, net, process, project_rows, projects, sandbox, secrets, service, settings,
+    editor, events, fs, net, process, project_rows, projects, sandbox, secrets, service, settings,
     storage, update,
 };
 use crate::Refusal;
@@ -17,6 +17,13 @@ pub trait Host {
         after: u64,
         kinds: alloc::vec::Vec<alloc::string::String>,
     ) -> Result<events::EventPage, Refusal>;
+
+    /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_watch_home(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<fs::HomeFolders, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

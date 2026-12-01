@@ -185,6 +185,7 @@ fn served_page(gateway: &Gateway<'_>, tx: &Transaction<'_>, after: Option<String
     let providers = Providers {
         editor: &editor,
         events: &crate::security_caps::Absent,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &provider,
