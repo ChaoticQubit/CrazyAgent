@@ -319,3 +319,75 @@ fn an_around_guard_refuses_a_runtime_folder_not_directly_in_its_engine_root() {
     }
     assert!(around(&runtime).is_ok(), "{:?}", around(&runtime));
 }
+
+const LEASE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Makes a folder with a mode, its parents first. Inputs: the folder and its mode. Output:
+/// the folder.
+fn folder_of(folder: PathBuf, mode: u32) -> PathBuf {
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    folder
+}
+
+/// A master's lease worktree, `<engine>/worktrees/<64 lowercase hex>` with both folders
+/// private, is the one project root the engine guard and the around guard of an owner
+/// generation let sit in the engine folder.
+#[test]
+fn a_lease_worktree_in_the_engine_worktrees_folder_passes_both_guards() {
+    let (_scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let lease = folder_of(folder_of(root.join("worktrees"), 0o700).join(LEASE), 0o700);
+    assert_eq!(guarded_code(&lease, &home, &tmp, &root), None);
+    let generation = folder_of(root.join("o0123abcd"), 0o700);
+    let engine = crate::engine_root::EngineRoot::of_database(&root.join("engine.db")).unwrap();
+    let network = super::SandboxNetwork::Only(Vec::new());
+    let around = super::ProjectSandbox::new(&STAND_IN, &lease, &home, &tmp, network)
+        .and_then(|sandbox| sandbox.guard_engine_around(&engine, &generation));
+    assert!(around.is_ok(), "{around:?}");
+}
+
+/// Every other place in the engine folder stays refused by the project folder code: the
+/// worktrees folder itself, a name of 63 characters or with an uppercase letter, a folder
+/// below a lease, a lease-named folder beside the worktrees folder, a lease others may read
+/// and a lease name that is a link.
+#[test]
+fn every_other_engine_place_than_a_private_lease_worktree_stays_refused() {
+    let (scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let worktrees = folder_of(root.join("worktrees"), 0o700);
+    let lease = folder_of(worktrees.join(LEASE), 0o700);
+    let refused = [
+        worktrees.clone(),
+        folder_of(worktrees.join(&LEASE[1..]), 0o700),
+        folder_of(worktrees.join(LEASE.to_uppercase()), 0o700),
+        folder_of(lease.join("x"), 0o700),
+        folder_of(root.join("backups").join(LEASE), 0o700),
+        folder_of(worktrees.join(LEASE.replace('0', "f")), 0o755),
+    ];
+    for project in &refused {
+        assert_eq!(
+            guarded_code(project, &home, &tmp, &root),
+            Some("project_in_engine_folder"),
+            "{}",
+            project.display()
+        );
+    }
+    let target = folder_of(scratch.path().canonicalize().unwrap().join("target"), 0o700);
+    let linked = worktrees.join(LEASE.replace('1', "e"));
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+    assert!(guarded_code(&linked, &home, &tmp, &root).is_some());
+}
+
+/// A lease in a worktrees folder others may read stays refused: both folders on the way
+/// must be private to this user.
+#[test]
+fn a_lease_in_a_worktrees_folder_others_may_read_stays_refused() {
+    let (_scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let lease = folder_of(folder_of(root.join("worktrees"), 0o755).join(LEASE), 0o700);
+    assert_eq!(
+        guarded_code(&lease, &home, &tmp, &root),
+        Some("project_in_engine_folder")
+    );
+}
