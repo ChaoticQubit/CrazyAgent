@@ -338,9 +338,9 @@ pub fn eligible(
 }
 
 /// Whether a connection may take an initial conversation attempt: as an ordinary one
-/// once its health is known, else with no newer reading, quota allowed and no cooldown.
-/// Inputs: its state, the capabilities, the policy and the clock. Output: nothing, or
-/// why not.
+/// once its health is known, else with no newer reading, quota allowed, no cooldown and
+/// no capability asked for. Inputs: its state, the capabilities, the policy and the
+/// clock. Output: nothing, or why not.
 #[inline]
 pub fn initial_eligible(
     state: &State<'_>,
@@ -363,6 +363,9 @@ pub fn initial_eligible(
     }
     if state.cooldown_until_ms.is_some() {
         return Err(GatewayFailure::Cooldown);
+    }
+    if !required.is_empty() {
+        return Err(GatewayFailure::CapabilityUnavailable);
     }
     assert_eq!(state.health, Health::Unknown);
     assert!(required.is_empty());
