@@ -1,5 +1,5 @@
 use super::super::Grants;
-use super::{TERMINALS_MAX, Terminals, claim, claim_and_start, release, started};
+use super::{TERMINALS_MAX, Terminals, claim, claim_and_start, release, start_checked};
 use crate::engine::owner::failure;
 use crate::harnesses::leftovers::{Lineage, Unstopped};
 use crate::protocol::ProjectId;
@@ -101,7 +101,7 @@ fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
 /// registry, the host, the pane's name and its project.
 fn claimed(registry: &Mutex<Terminals>, host: &Arc<dyn Host>, name: &AgentId, project: &ProjectId) {
     claim(registry, host, name, project).unwrap();
-    started(registry, name, project).unwrap();
+    start_checked(registry, name, project).unwrap();
 }
 
 fn pane(number: u8) -> AgentId {
@@ -217,7 +217,7 @@ fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
         for number in 2..=u8::try_from(TERMINALS_MAX + 1).unwrap() {
             match claim(&grants.terminals, &host, &pane(number), &beta) {
                 Ok(()) => {
-                    started(&grants.terminals, &pane(number), &beta).unwrap();
+                    start_checked(&grants.terminals, &pane(number), &beta).unwrap();
                     claimed.push(pane(number));
                 }
                 Err(refused) => {

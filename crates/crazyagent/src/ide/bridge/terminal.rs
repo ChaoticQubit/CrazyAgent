@@ -174,7 +174,7 @@ fn claim_and_start(
 ) -> Result<TerminalStream, EngineError> {
     claim(registry, host, name, project)?;
     let viewer = start(host.as_ref(), name, command, size);
-    let begun = started(registry, name, project);
+    let begun = start_checked(registry, name, project);
     match (viewer, begun) {
         (Ok(viewer), Ok(())) => Ok(viewer),
         (viewer, begun) => {
@@ -191,7 +191,7 @@ fn claim_and_start(
 /// revoked meanwhile. Inputs: the registry, the pane's name and its project. Output: Ok, or
 /// `ide_capability_revoked`, or `ide_terminal_unavailable` for a registry that cannot be
 /// read.
-fn started(
+fn start_checked(
     registry: &Mutex<Terminals>,
     name: &AgentId,
     project: &ProjectId,
@@ -220,7 +220,7 @@ fn pane_name() -> Result<AgentId, EngineError> {
 /// Records a new terminal of a project, at most `TERMINALS_MAX` at once, refused for a
 /// project revoked since its last grant; the first claim of an owner server first ends
 /// every `ide-` pane an earlier engine left. The pane is recorded as starting until
-/// [`started`] checks it. Inputs: the registry, the host, the new pane's name and its
+/// [`start_checked`] checks it. Inputs: the registry, the host, the new pane's name and its
 /// project. Output: Ok, or `ide_capability_revoked`, `ide_terminals_busy` or the host's code.
 fn claim(
     registry: &Mutex<Terminals>,
