@@ -179,6 +179,7 @@ fn the_owner_read_lists_plugin_grants() {
         ids,
         [
             "agent-quit",
+            "comms",
             "model-access",
             "ollama",
             "openai",
