@@ -455,6 +455,14 @@ fn a_forgotten_plugin_needs_approval_again() {
         sources::load(&db, &root, "counter").unwrap().sha256,
         first.sha256
     );
+    crate::store_log::apply(
+        &db,
+        &Event::CodeSwitched {
+            plugin: "counter".into(),
+            enabled: true,
+        },
+    )
+    .unwrap();
     let ((), _) = captured(&db, || {
         crate::store_log::record(
             &db,
@@ -469,4 +477,14 @@ fn a_forgotten_plugin_needs_approval_again() {
         Some("plugin_code_needs_approval".into()),
         "the same bytes added again ask again"
     );
+    for table in ["app_plugin_trust", "app_plugin_state"] {
+        let left: i64 = db
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE name='code:counter'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "{table} keeps no code:counter row");
+    }
 }
