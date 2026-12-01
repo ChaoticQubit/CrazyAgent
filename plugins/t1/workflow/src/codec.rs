@@ -35,6 +35,8 @@ pub fn encode_graph(graph: &Graph) -> Vec<u8> {
         out.push(edge.to);
         put_when(&mut out, &edge.when);
     }
+    assert_eq!(out.len(), graph_len(graph));
+    assert!(out.len() <= GRAPH_BYTES_MAX);
     out
 }
 
@@ -188,6 +190,60 @@ pub(crate) fn state_len(state: &State) -> usize {
         .iter()
         .map(|slot| slot_len(slot.as_ref()))
         .sum::<usize>()
+}
+
+/// The encoded size of a graph, counted without encoding it. Input: a graph whose
+/// conditions are within the depth bound. Output: the byte count `encode_graph` writes.
+pub(crate) fn graph_len(graph: &Graph) -> usize {
+    let text = |text: &str| 4 + text.len();
+    let fields: usize = graph.fields.iter().map(|field| text(&field.name) + 2).sum();
+    let blocks: usize = graph
+        .blocks
+        .iter()
+        .map(|block| text(&block.name) + block_kind_len(&block.kind))
+        .sum();
+    let edges: usize = graph
+        .edges
+        .iter()
+        .map(|edge| 2 + when_len(&edge.when))
+        .sum();
+    text(&graph.name) + 2 + 4 + fields + 4 + blocks + 4 + edges
+}
+
+/// The encoded size of a block kind with its tag. Input: the kind. Output: the byte count.
+fn block_kind_len(kind: &BlockKind) -> usize {
+    1 + match kind {
+        BlockKind::Agent { role: text }
+        | BlockKind::Tool { name: text }
+        | BlockKind::Check { profile: text }
+        | BlockKind::Landing { strategy: text }
+        | BlockKind::Sub { workflow: text } => 4 + text.len(),
+        BlockKind::AskOwner {
+            question,
+            options,
+            comment_into,
+            ..
+        } => {
+            4 + question.len()
+                + 4
+                + options.iter().map(|option| 4 + option.len()).sum::<usize>()
+                + 1
+                + 1
+                + usize::from(comment_into.is_some())
+        }
+        BlockKind::FanOut { .. } => 2,
+    }
+}
+
+/// The encoded size of a condition with its tag and terms. Input: the condition. Output:
+/// the byte count.
+fn when_len(when: &When) -> usize {
+    1 + match when {
+        When::Always => 0,
+        When::IsTrue(_) | When::IsFalse(_) | When::NonEmpty(_) | When::Empty(_) => 1,
+        When::Lt(..) | When::Ge(..) => 1 + 8,
+        When::And(terms) => 4 + terms.iter().map(when_len).sum::<usize>(),
+    }
 }
 
 /// The encoded size of one state slot. Input: the value, none when unset. Output: the
