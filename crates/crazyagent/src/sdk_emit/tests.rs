@@ -680,6 +680,8 @@ fn the_keep_days_the_owner_saves_is_logged_used_and_bounded() {
 
     emitted_at(&mut db, 8 * DAY + 60_000);
     assert_eq!(bodies_gone(&db), [true, false, false]);
+}
+
 /// A savepoint close that fails whatever it is asked, as a lost savepoint would.
 fn failing_close(_: &rusqlite::Transaction<'_>, _: bool) -> rusqlite::Result<()> {
     Err(rusqlite::Error::InvalidQuery)
