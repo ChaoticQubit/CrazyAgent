@@ -54,6 +54,22 @@ pub struct SecretField {
     pub secret: u64,
 }
 
+/// The fixed name a secret request header goes out under; a plugin picks one of these and
+/// never writes the name itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretHeader {
+    XApiKey,
+    XGoogApiKey,
+}
+
+/// One request header whose value is the secret behind a handle id, sent under its fixed
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretHeaderField {
+    pub name: SecretHeader,
+    pub secret: u64,
+}
+
 /// One reply field a request asks the kernel to capture, kept under a name when
 /// `keep_as` is set, else held for this engine run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +87,7 @@ pub struct Request {
     pub bearer: Option<u64>,
     pub form: Vec<Field>,
     pub secret_form: Vec<SecretField>,
+    pub secret_headers: Vec<SecretHeaderField>,
     pub json: Option<Vec<u8>>,
     pub reply_headers: Vec<String>,
     pub capture: Vec<Capture>,

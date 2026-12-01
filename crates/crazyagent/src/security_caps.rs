@@ -97,6 +97,7 @@ fn kernel_request(request: net::Request) -> kernel_net::Request {
                 secret: found.secret.kernel_id(),
             })
             .collect(),
+        secret_headers: Vec::new(),
         json: request.json,
         reply_headers: request.reply_headers,
         capture: request

@@ -147,6 +147,7 @@ fn net_calls() {
         bearer: Some(token),
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: vec!["X-OAuth-Scopes".to_owned()],
         capture: Vec::new(),
