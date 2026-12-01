@@ -571,7 +571,7 @@ impl<'b> Reader<'b> {
     }
 
     /// Refuses bytes left after the last read. Output: Ok, or `workflow_codec_trailing`.
-    fn finish(self) -> Result<(), &'static str> {
+    pub(crate) fn finish(self) -> Result<(), &'static str> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {

@@ -8,6 +8,7 @@ mod graph;
 mod head;
 mod state;
 mod step;
+mod transit;
 
 pub use crate::codec::{
     decode_delta, decode_graph, decode_state, encode_delta, encode_graph, encode_state,
@@ -19,6 +20,10 @@ pub use crate::head::{
 };
 pub use crate::state::{Delta, State, Value, answer_delta, merge};
 pub use crate::step::{Next, Run, step};
+pub use crate::transit::{
+    Answer, Caller, EVENTS_MAX, Event, FAN_OUT_ITEM_BYTES_MAX, Outcome, decode_answer,
+    encode_answer, finish, start,
+};
 pub use sdk::LIST_ITEMS_MAX;
 
 /// The most bytes one plugin record holds in kernel storage; a run's head record is one.
