@@ -1,4 +1,4 @@
-use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_plugin_host::generated::permissions::{EVENT_PERMISSIONS, PERMISSIONS};
 
 use super::words::{WORDS, words};
 
@@ -16,9 +16,24 @@ fn every_permission_has_plain_words_and_no_row_is_stale() {
     }
     for (name, _) in WORDS {
         assert!(
-            PERMISSIONS.iter().any(|permission| permission.name == name),
+            PERMISSIONS.iter().any(|permission| permission.name == name)
+                || EVENT_PERMISSIONS.iter().any(|events| events.name == name),
             "{name} is no permission"
         );
     }
-    assert_eq!(WORDS.len(), PERMISSIONS.len());
+    assert_eq!(WORDS.len(), PERMISSIONS.len() + EVENT_PERMISSIONS.len());
+}
+
+/// Every `<stem>.events` permission has the owner's words, naming what the plugin sees.
+#[test]
+fn every_event_permission_has_owner_words() {
+    for events in EVENT_PERMISSIONS {
+        assert_eq!(events.name, format!("{}.events", events.stem));
+        let said = words(events.name);
+        assert!(
+            said.is_some_and(|said| !said.trim().is_empty()),
+            "{} has no words",
+            events.name
+        );
+    }
 }
