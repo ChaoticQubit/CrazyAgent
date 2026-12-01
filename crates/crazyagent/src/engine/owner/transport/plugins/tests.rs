@@ -790,8 +790,10 @@ fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
     let bin = tempfile::tempdir().unwrap();
     let root = kernel_sandbox::paths::canonical(engine.path()).unwrap();
     let checks = root.join(CHECK_FOLDER);
-    std::fs::create_dir(&checks).unwrap();
-    std::fs::create_dir(checks.join(CHECK_PROFILES)).unwrap();
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&checks).unwrap();
+    private.create(checks.join(CHECK_PROFILES)).unwrap();
     let (project, folders) = check_folders::fresh_check_folders(&root, &checks, ID).unwrap();
     let reach = check_folders::CheckReach {
         network: kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
