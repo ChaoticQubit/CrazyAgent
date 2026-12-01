@@ -67,6 +67,24 @@ impl sdk::generated::context_rows::Provide for UnusedContextRows {
     ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
         panic!("the context rows provider was reached by {caller}");
     }
+
+    fn settings(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
+
+    fn save_settings(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
 }
 
 /// The editor provider of rows that never reach it.

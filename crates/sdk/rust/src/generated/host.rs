@@ -14,6 +14,20 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<context_rows::Texts, Refusal>;
 
+    /// Calls context_rows.settings (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_rows_settings(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<context_rows::StoredOrder, Refusal>;
+
+    /// Calls context_rows.save_settings (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_rows_save_settings(
+        &self,
+        project: alloc::string::String,
+        order: context_rows::Order,
+        version: core::option::Option<u64>,
+    ) -> Result<(), Refusal>;
+
     /// Calls editor.spawn (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: editor::EditorLaunch) -> Result<u32, Refusal>;
 

@@ -106,6 +106,51 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls context_rows.settings (context_rows.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_rows_settings(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        self.caller.call(
+            &context_rows::SETTINGS,
+            project,
+            |project| context_rows::check_settings_input(project),
+            |project| {
+                self.providers
+                    .context_rows
+                    .settings(self.caller.plugin(), project)
+            },
+            context_rows::check_settings_output,
+        )
+    }
+
+    /// Calls context_rows.save_settings (context_rows.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_rows_save_settings(
+        &self,
+        project: alloc::string::String,
+        order: sdk::generated::context_rows::Order,
+        version: core::option::Option<u64>,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &context_rows::SAVE_SETTINGS,
+            (project, order, version),
+            |(project, order, version)| {
+                context_rows::check_save_settings_input(project, order, version)
+            },
+            |(project, order, version)| {
+                self.providers.context_rows.save_settings(
+                    self.caller.plugin(),
+                    project,
+                    order,
+                    version,
+                )
+            },
+            context_rows::check_save_settings_output,
+        )
+    }
+
     /// Calls editor.spawn (editor.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: sdk::generated::editor::EditorLaunch) -> Result<u32, Refusal> {

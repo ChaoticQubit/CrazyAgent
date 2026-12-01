@@ -7,6 +7,7 @@ mod bundle;
 mod chunks;
 mod repeats;
 mod sections;
+mod settings;
 
 pub use self::bundle::{GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, given};
 pub use self::chunks::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
@@ -15,3 +16,4 @@ pub use self::repeats::{
     repeats_within, with_agent,
 };
 pub use self::sections::{changed_block, changed_sections};
+pub use self::settings::{BUDGET, BUDGET_FIXED, save, settings};
