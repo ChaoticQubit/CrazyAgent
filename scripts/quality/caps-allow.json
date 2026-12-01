@@ -29,7 +29,7 @@
   "apps/desktop/test/native/recovery-flow.mjs": 797,
   "apps/desktop/test/native/remove-project.e2e.mjs": 711,
   "apps/desktop/test/overview-tabs.test.mjs": 853,
-  "apps/desktop/test/process.test.mjs": 1008,
+  "apps/desktop/test/process.test.mjs": 995,
   "apps/desktop/test/project-page.test.mjs": 1298,
   "crates/crazyagent-win-sandbox/src/dacl.rs": 1980,
   "crates/crazyagent-win-sandbox/tests/boundary.rs": 1638,
