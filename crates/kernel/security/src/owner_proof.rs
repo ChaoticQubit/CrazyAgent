@@ -5,6 +5,10 @@ use std::time::Duration;
 /// The longest the engine waits for the owner to answer the system's prompt.
 pub const PROOF_WAIT: Duration = Duration::from_secs(120);
 
+/// How much longer than the system's own wait the caller waits, so a prompt that the
+/// system closed at its wait has freed the one proof slot before the caller answers.
+const PROOF_GRACE: Duration = Duration::from_secs(5);
+
 /// What the system's prompt says the proof is for, after the app's name.
 pub const REASON: &str = "turn on Advanced features, which let added plugins run code";
 
@@ -63,6 +67,7 @@ enum Answer {
     Yes,
     No,
     Unavailable,
+    Timeout,
 }
 
 /// Whether a proof is being asked for in this engine.
@@ -83,7 +88,14 @@ impl Drop for Flight {
 /// through the credential prompt on Windows. One proof at a time; it never falls back.
 /// Input: whose session to ask in. Output: the proof, or why there is none.
 pub fn prove(subject: Subject) -> Result<Proof, Refusal> {
-    prove_within(&PENDING, PROOF_WAIT, move || os::ask(subject))
+    prove_within(&PENDING, caller_wait(PROOF_WAIT), move || os::ask(subject))
+}
+
+/// How long the caller waits for a system prompt bounded by `os_wait`: past it by the
+/// grace, so the bounded prompt has returned first. Input: the system's wait. Output: the
+/// caller's.
+fn caller_wait(os_wait: Duration) -> Duration {
+    os_wait.saturating_add(PROOF_GRACE)
 }
 
 /// Runs one ask on its own thread and waits at most `wait` for it. A second call while an
@@ -114,6 +126,7 @@ fn prove_within(
     match receive.recv_timeout(wait) {
         Ok(Answer::Yes) => Ok(Proof(())),
         Ok(Answer::No) => Err(Refusal::Refused),
+        Ok(Answer::Timeout) => Err(Refusal::Timeout),
         Ok(Answer::Unavailable) | Err(mpsc::RecvTimeoutError::Disconnected) => {
             Err(Refusal::Unavailable)
         }
@@ -139,10 +152,17 @@ mod os {
     /// no session, so only a client of the same user can be the subject. Input: the
     /// subject. Output: the answer.
     pub(super) fn ask(subject: Subject) -> Answer {
+        ask_with(subject, std::path::Path::new(POLICY))
+    }
+
+    /// As [`ask`], with the action's policy file at `policy`: without that file installed
+    /// by the system package, polkit has no such action and the answer is unavailable.
+    /// Inputs: the subject and the policy path. Output: the answer.
+    pub(super) fn ask_with(subject: Subject, policy: &std::path::Path) -> Answer {
         let Subject::Client { pid } = subject else {
             return Answer::Unavailable;
         };
-        if !std::path::Path::new(POLICY).is_file() {
+        if !policy.is_file() {
             return Answer::Unavailable;
         }
         let Some((start, uid)) = process(pid) else {
@@ -177,10 +197,13 @@ mod os {
                     };
                 }
                 Ok(None) if started.elapsed() < PROOF_WAIT => std::thread::sleep(POLL),
-                Ok(None) | Err(_) => {
+                waited => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Answer::No;
+                    return match waited {
+                        Ok(_) => Answer::Timeout,
+                        Err(_) => Answer::Unavailable,
+                    };
                 }
             }
         }
@@ -209,6 +232,7 @@ mod os {
         match crazyagent_macos_fs::owner_check(REASON, PROOF_WAIT) {
             OwnerCheck::Passed => Answer::Yes,
             OwnerCheck::Failed => Answer::No,
+            OwnerCheck::TimedOut => Answer::Timeout,
             OwnerCheck::Unavailable => Answer::Unavailable,
         }
     }
@@ -286,6 +310,21 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_out_prompt_frees_the_slot_before_the_caller_answers() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let os_wait = Duration::from_millis(30);
+        let first = prove_within(&FLAG, caller_wait(os_wait), move || {
+            std::thread::sleep(os_wait + Duration::from_millis(5));
+            Answer::Timeout
+        });
+        assert_eq!(first.unwrap_err(), Refusal::Timeout);
+        assert!(
+            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok(),
+            "a prompt the system closed at its wait is not busy"
+        );
+    }
+
+    #[test]
     fn late_answer_after_timeout_is_dropped() {
         static FLAG: AtomicBool = AtomicBool::new(false);
         let (answered, seen) = mpsc::channel();
@@ -332,12 +371,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_cannot_prove_for_the_engine_or_without_the_policy() {
+    fn linux_without_the_policy_file_is_refused() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let missing = std::env::temp_dir().join(format!(
+            "owner-proof-no-policy-{}.policy",
+            std::process::id()
+        ));
+        assert!(!missing.exists());
+        let pid = std::process::id();
+        let refused = prove_within(&FLAG, PROOF_WAIT, move || {
+            os::ask_with(Subject::Client { pid }, &missing)
+        });
+        assert_eq!(refused.unwrap_err(), Refusal::Unavailable);
+        assert_eq!(
+            Refusal::Unavailable.code(),
+            "plugin_owner_proof_unavailable"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_cannot_prove_for_the_engine() {
         assert_eq!(os::ask(Subject::Engine), Answer::Unavailable);
-        if !std::path::Path::new(os::POLICY).exists() {
-            let pid = std::process::id();
-            assert_eq!(os::ask(Subject::Client { pid }), Answer::Unavailable);
-        }
         let (start, uid) = os::process(std::process::id()).expect("this process reads");
         assert!(start > 0);
         assert_eq!(

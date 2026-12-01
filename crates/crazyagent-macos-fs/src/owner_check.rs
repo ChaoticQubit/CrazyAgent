@@ -10,15 +10,16 @@ use std::time::Duration;
 pub enum OwnerCheck {
     Passed,
     Failed,
+    TimedOut,
     Unavailable,
 }
 
 /// Shows the system's device owner prompt, Touch ID or the account password, with the
-/// reason after the app's name, and closes it when nobody answers within `wait`. Safety
-/// contract of its unsafe calls: the context is created, used and invalidated on this one
-/// thread and outlives every call; the policy is a defined constant; the reason string and
-/// the reply block are retained locals that outlive the call, and the block only sends on a
-/// channel. Inputs: the reason and the wait. Output: the answer.
+/// reason after the app's name, and closes it as timed out when nobody answers within
+/// `wait`. Safety contract of its unsafe calls: the context is created, used and invalidated
+/// on this one thread and outlives every call; the policy is a defined constant; the reason
+/// string and the reply block are retained locals that outlive the call, and the block only
+/// sends on a channel. Inputs: the reason and the wait. Output: the answer.
 #[allow(unsafe_code)]
 pub fn owner_check(reason: &str, wait: Duration) -> OwnerCheck {
     let policy = LAPolicy::DeviceOwnerAuthentication;
@@ -37,7 +38,7 @@ pub fn owner_check(reason: &str, wait: Duration) -> OwnerCheck {
         Ok(false) => OwnerCheck::Failed,
         Err(_) => {
             unsafe { context.invalidate() };
-            OwnerCheck::Failed
+            OwnerCheck::TimedOut
         }
     }
 }
