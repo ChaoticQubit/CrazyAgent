@@ -75,6 +75,7 @@ pub enum Refusal {
     Busy,
     UnsignedClient,
     Backoff,
+    AccountRefused,
 }
 
 impl Refusal {
@@ -87,6 +88,7 @@ impl Refusal {
             Self::Busy => "plugin_owner_proof_busy",
             Self::UnsignedClient => "plugin_owner_proof_unsigned_client",
             Self::Backoff => "plugin_owner_proof_backoff",
+            Self::AccountRefused => "plugin_owner_proof_account_refused",
         }
     }
 }
@@ -105,6 +107,8 @@ pub enum Response<'a> {
 enum Answer {
     Yes,
     No,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    AccountRefused,
     Unavailable,
     Timeout,
 }
@@ -231,9 +235,10 @@ impl Flights {
     }
 
     /// Frees the slot once an answer's check returned and counts the outcome: a wrong
-    /// password adds to the run and may start a wait, a pass ends the run, and a timeout,
-    /// an unavailable check, a panic or any polkit answer leave it as it was. Inputs: the
-    /// answer, none after a panic, whether a password was checked, and now.
+    /// password or an account refused adds to the run and may start a wait, a pass ends
+    /// the run, and a timeout, an unavailable check, a panic or any polkit answer leave it
+    /// as it was. Inputs: the answer, none after a panic, whether a password was checked,
+    /// and now.
     fn checked(&self, answer: Option<Answer>, password: bool, now: Instant) {
         let mut state = self.state();
         assert!(
@@ -246,11 +251,12 @@ impl Flights {
                 state.failures = 0;
                 state.wait_until = None;
             }
-            Some(Answer::No) if password => {
+            Some(Answer::No | Answer::AccountRefused) if password => {
                 state.failures = state.failures.saturating_add(1);
                 state.wait_until = backoff_after(state.failures).map(|wait| now + wait);
             }
-            Some(Answer::No | Answer::Timeout | Answer::Unavailable) | None => {}
+            Some(Answer::No | Answer::AccountRefused | Answer::Timeout | Answer::Unavailable)
+            | None => {}
         }
     }
 }
@@ -327,6 +333,7 @@ pub fn verify(
     match answer {
         Answer::Yes => Ok(Proof(())),
         Answer::No => Err(Refusal::Refused),
+        Answer::AccountRefused => Err(Refusal::AccountRefused),
         Answer::Timeout => Err(Refusal::Timeout),
         Answer::Unavailable => Err(Refusal::Unavailable),
     }
@@ -483,6 +490,7 @@ mod os {
             Response::Credentials(packed) => match crazyagent_win_sandbox::check_packed(packed) {
                 OwnerCheck::Passed => Answer::Yes,
                 OwnerCheck::Failed => Answer::No,
+                OwnerCheck::AccountRefused => Answer::AccountRefused,
                 OwnerCheck::Unavailable => Answer::Unavailable,
             },
             Response::Polkit => Answer::No,

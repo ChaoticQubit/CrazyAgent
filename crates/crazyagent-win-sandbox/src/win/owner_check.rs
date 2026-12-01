@@ -1,6 +1,7 @@
+use super::last_error;
 use super::owner::{token_user, user_sid};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_LOGON_FAILURE, HANDLE};
 use windows_sys::Win32::Security::Credentials::{
     CREDUI_INFOW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUIWIN_GENERIC,
     CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
@@ -11,12 +12,25 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 const NAME_MAX: usize = 514;
 const SECRET_MAX: usize = 1024;
 
-/// What the system's device owner check answered.
+/// What the system's device owner check answered: passed, a wrong name or password, an
+/// account the system will not log on here, or no check could run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerCheck {
     Passed,
     Failed,
+    AccountRefused,
     Unavailable,
+}
+
+/// Names a failed logon by its error: a wrong name or password, or any other refusal of
+/// the account. Both are counted the same way by the caller. Input: the logon's last
+/// error. Output: `Failed` or `AccountRefused`.
+fn logon_failure(code: u32) -> OwnerCheck {
+    if code == ERROR_LOGON_FAILURE {
+        OwnerCheck::Failed
+    } else {
+        OwnerCheck::AccountRefused
+    }
 }
 
 /// Zeroes a buffer with writes the compiler keeps. Safety contract: each write goes to an
@@ -151,7 +165,7 @@ fn same_user(name: &[u16], domain: &[u16], secret: &[u16]) -> OwnerCheck {
         )
     };
     if logged == 0 {
-        return OwnerCheck::Failed;
+        return logon_failure(last_error());
     }
     let logon = unsafe { OwnedHandle::from_raw_handle(logon) };
     match (token_user(&logon), user_sid()) {
