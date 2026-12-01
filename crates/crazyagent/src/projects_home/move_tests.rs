@@ -66,25 +66,25 @@ fn text(path: &Path) -> &str {
 /// One project kept where the owner made it, outside the projects home, with an engine
 /// database beside the home: the temp folder, the home, the engine data folder, its
 /// database, the project's repository and the open connection.
-struct Case {
+pub(super) struct Case {
     _root: tempfile::TempDir,
-    home: PathBuf,
+    pub(super) home: PathBuf,
     engine: PathBuf,
     database: PathBuf,
-    repo: PathBuf,
-    db: Connection,
+    pub(super) repo: PathBuf,
+    pub(super) db: Connection,
 }
 
 impl Case {
     /// A committed repository at `<temp>/work/app`, registered and set up as project `app`,
     /// with every engine table made. Output: the case.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(|base| base.join("work"))
     }
 
     /// The same project with its repository made in the folder `parent` picks. Input: the
     /// choice from the temp base. Output: the case.
-    fn at(parent: impl Fn(&Path) -> PathBuf) -> Self {
+    pub(super) fn at(parent: impl Fn(&Path) -> PathBuf) -> Self {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
         let home = base.join("CrazyAgent");
@@ -150,7 +150,7 @@ impl Case {
         }
     }
 
-    fn target(&self) -> PathBuf {
+    pub(super) fn target(&self) -> PathBuf {
         self.home.join(PROJECT)
     }
 
@@ -309,7 +309,7 @@ impl Case {
         }]
     }
 
-    fn stored_folder(&self) -> PathBuf {
+    pub(super) fn stored_folder(&self) -> PathBuf {
         let body: String = self
             .db
             .query_row(
@@ -336,7 +336,7 @@ impl Case {
     /// Plans the move in its own write, as the storage actor does. Inputs: Move or Copy and
     /// the owner's overrides. Output: the plan, with the pending row committed, or the
     /// refusal with nothing written.
-    fn plan(
+    pub(super) fn plan(
         &self,
         mode: AddMode,
         overrides: &[AddOverride],
@@ -362,7 +362,7 @@ impl Case {
 
     /// Finishes the pending move in its own write. Input: whether the disk work reported
     /// success. Output: what the finish found.
-    fn finish(&self, verified: bool) -> Option<Finished> {
+    pub(super) fn finish(&self, verified: bool) -> Option<Finished> {
         let tx = self.db.unchecked_transaction().unwrap();
         let finished = finish(&tx, |pending| pending.exchange == EXCHANGE, verified).unwrap();
         tx.commit().unwrap();
@@ -373,7 +373,7 @@ impl Case {
     /// actor, in one call: plan, disk work with no wait for the team, then the record, or
     /// the settle of a move whose work failed. Output: what the finish found, or the
     /// refusal.
-    fn move_project(
+    pub(super) fn move_project(
         &self,
         mode: AddMode,
         overrides: &[AddOverride],
