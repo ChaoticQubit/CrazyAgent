@@ -235,43 +235,59 @@ fn a_link_swapped_in_for_the_picked_folder_after_the_mint_is_refused_and_never_w
     assert!(case.untouched());
 }
 
+/// Calls the home move with a pick of `target` and asserts the use-time scope refusal,
+/// no path in it and the home untouched. Inputs: the case and the target.
+#[cfg(unix)]
+fn refused_at_use(case: &Case, target: &Path) {
+    case.pending(target);
+    let picks = Picks::new();
+    let held = picks
+        .mint(
+            PROJECTS_PLUGIN,
+            PickKind::HomeTarget,
+            EXCHANGE,
+            target.to_path_buf(),
+        )
+        .unwrap();
+    let moved = case.call(&picks, held.id());
+    assert_eq!(moved, Err(EngineError("fs_scope".to_owned())));
+    names_no_path(&moved, &[target]);
+    assert!(case.untouched(), "the home is untouched");
+}
+
 #[cfg(unix)]
 #[test]
-fn a_picked_folder_that_meets_the_engine_data_or_the_home_is_refused_at_use() {
+fn a_picked_folder_inside_the_engine_data_is_refused_at_use() {
     let case = Case::new();
     let inside_engine = case.engine.join("inner");
-    let inside_home = case.home.join("inner");
     std::fs::create_dir(&inside_engine).unwrap();
-    std::fs::create_dir(&inside_home).unwrap();
-    for (case_name, target) in [
-        ("inside the engine data", inside_engine.clone()),
-        ("the home itself", case.home.clone()),
-        ("inside the home", inside_home.clone()),
-        ("holding the home", case.root.clone()),
-    ] {
-        case.db
-            .execute("DELETE FROM projects_home_move", [])
-            .unwrap();
-        case.pending(&target);
-        let picks = Picks::new();
-        let held = picks
-            .mint(
-                PROJECTS_PLUGIN,
-                PickKind::HomeTarget,
-                EXCHANGE,
-                target.clone(),
-            )
-            .unwrap();
-        let moved = case.call(&picks, held.id());
-        assert_eq!(
-            moved,
-            Err(EngineError("fs_scope".to_owned())),
-            "{case_name}"
-        );
-        names_no_path(&moved, &[&target]);
-        assert!(case.untouched(), "{case_name}: the home is untouched");
-    }
+    refused_at_use(&case, &inside_engine);
     assert!(Case::names(&inside_engine).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picked_folder_that_is_the_home_itself_is_refused_at_use() {
+    let case = Case::new();
+    let home = case.home.clone();
+    refused_at_use(&case, &home);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picked_folder_inside_the_home_is_refused_at_use() {
+    let case = Case::new();
+    let inside_home = case.home.join("inner");
+    std::fs::create_dir(&inside_home).unwrap();
+    refused_at_use(&case, &inside_home);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picked_folder_holding_the_home_is_refused_at_use() {
+    let case = Case::new();
+    let root = case.root.clone();
+    refused_at_use(&case, &root);
 }
 
 #[test]
