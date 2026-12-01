@@ -3,8 +3,6 @@ name: Tests
 on:
   push:
     branches:
-      - "chore/v242-batch*"
-      - "chore/v25*"
       - "test-farm/**"
   workflow_dispatch:
 
@@ -18,88 +16,394 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.12.1"
-  BUN_VERSION: "1.4.3"
-  RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
-  RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
   TMUX_VERSION: "3.8"
-  TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
+  UV_VERSION: "0.13.5"
   CLAUDE_CODE_VERSION: "2.1.309"
   CODEX_VERSION: "0.164.0"
-  UV_VERSION: "0.13.5"
-  NEXTEST_VERSION: "0.9.152"
-  NEXTEST_PROFILE: farm
-  CHROME_VERSION: "151.0.7922.34"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
-  FARM_ENGINE_EXCLUDE: >-
-    agents_live codex_app_server_live codex_bridge_live launch_context_live
-    acceptance_v2_rcli_usage accounts_binary harness_catalog_bundled_rcli
-    worker_engine_boundary qualification_boundary/boundary_denies_escape_and_trusted_writes
-    accounts/local_model_discovery_reads_the_real_ollama accounts/an_openai_compatible_account_check_lists_the_real_ollama_models
-    harness_launch/live_codex_and_claude_reply_from_the_local_model_and_stop_their_process_groups
-    harness_launch/live_keyed_codex_and_claude_reach_the_model_through_the_relay_with_their_key_file
-    harness_launch/live_tools_on_turn_completes_inside_the_project_sandbox
-    github::tests::signed_in_gh_cli_token_is_reused_through_the_real_gh
-    project_sandbox/an_agent_cannot_exec_an_app_bundle_binary_in_any_case_but_bundle_tools_still_run
-    snapshot_v242/every_model_server_scenario_matches_its_2_4_2_capture
-  FARM_DESKTOP_EXCLUDE: accounts_bridge/desktop_accounts_commands_reach_the_real_engine
-  NODE_TESTS_EXCLUDE: apps/desktop/test/native/zero-retry-tauri-service.test.mjs apps/desktop/test/native/zero-retry-tauri-service-constructor.test.mjs
-  BUN_TESTS_EXCLUDE: scripts/rcli/host.construction.test.ts
-  NODE_TEST_TIMEOUT_MACOS_MS: "60000"
-  FARM_PARTS: >-
-    linux-rust-1 linux-rust-2 linux-rust-3 linux-rust-4 macos-rust-1 macos-rust-2 macos-rust-3 macos-model-servers
-    windows-rust-1 windows-rust-2 windows-rust-3 linux-node-1 linux-node-2 macos-node-1 linux-bun-1
+  TIP_FULL: "818432fb077ce6cc7b56ef4af64e85f3da8277f5"
+  BASE_FULL: "4f5db2c8e5f0ad150872348ab7040f433ec773b3"
+  ROWS_AB: |
+    engine::native_auth_host::claude_auth::dec_090_tests::the_claude_custodian_status_never_loads_what_a_tools_on_agent_wrote
+    engine::owner::transport::master_host_launch::dec_090_tests::a_codex_master_loads_no_instructions_or_skills_from_where_a_tools_on_agent_writes
+    engine::owner::transport::native_auth_restart_tests::an_idle_team_agent_whose_account_sign_in_is_rejected_stops_and_the_next_account_takes_over
+    engine::owner::transport::native_auth_restart_tests::live_master_says_it_waits_while_another_process_holds_its_profile
+    engine::owner::transport::native_auth_restart_tests::team_agents_pass_over_an_account_whose_sign_in_was_rejected_to_the_next_one
+    team::runtime::dec_090_tests::a_tools_on_claude_agent_cannot_change_its_managed_profile_home
+    team::runtime::dec_090_tests::a_tools_on_claude_agent_cannot_change_its_own_launch_files
+    team::runtime::dec_090_tests::a_tools_on_claude_agent_starts_its_harness_and_reaches_the_provider
+    team::runtime::dec_090_tests::a_tools_on_codex_agent_cannot_change_its_managed_profile_home
+    team::runtime::dec_090_tests::a_tools_on_codex_agent_cannot_change_its_own_launch_files
+    team::runtime::dec_090_tests::a_tools_on_codex_agent_starts_its_harness_and_reaches_the_provider
+    team::runtime::task_prompt_lines::uncommitted_note_tests::a_linked_turn_still_lands_its_edits_as_a_change_set
+    team::runtime::task_prompt_lines::uncommitted_note_tests::a_turn_with_many_odd_names_names_what_fits_and_counts_the_rest
+    team::runtime::task_prompt_lines::uncommitted_note_tests::a_worker_turn_that_leaves_edits_uncommitted_tells_its_lead_only
+    team::runtime::task_prompt_lines::uncommitted_note_tests::an_own_clone_turn_that_changes_nothing_writes_no_note
+    team::runtime::task_prompt_lines::uncommitted_note_tests::an_own_clone_turn_that_leaves_edits_uncommitted_names_them_in_a_project_note
+    team::runtime::task_prompt_lines::uncommitted_note_tests::with_the_reminder_off_the_next_task_turn_has_no_line_and_the_owner_is_still_told
+    team::runtime::task_prompt_lines::uncommitted_note_tests::with_the_reminder_on_by_default_the_next_task_turn_names_the_uncommitted_edits
+    team::runtime::tests::a_child_task_of_another_project_does_not_hold_its_lead_when_room_is_made
+    team::runtime::tests::a_clone_lead_with_no_recorded_agent_branch_gives_its_teammates_no_ref_write
+    team::runtime::tests::a_codex_live_master_gets_its_instructions_as_developer_instructions
+    team::runtime::tests::a_coordination_message_forges_no_owner_line_at_the_live_master
+    team::runtime::tests::a_done_report_posts_the_change_set_before_the_turn_ends
+    team::runtime::tests::a_dropped_live_master_turn_on_an_idle_prompt_releases_engine_input
+    team::runtime::tests::a_dropped_live_master_turn_on_an_unknown_screen_is_idle_and_holds_engine_input
+    team::runtime::tests::a_finished_sub_agent_wakes_by_name_in_its_own_worktree_and_conversation
+    team::runtime::tests::a_fresh_switch_whose_new_harness_ends_before_reporting_starts_fresh_again
+    team::runtime::tests::a_full_access_agent_commits_builds_and_writes_outside_with_no_seatbelt
+    team::runtime::tests::a_harness_installed_after_engine_start_is_prepared_only_through_the_engines_lookup
+    team::runtime::tests::a_held_agent_shows_working_and_its_worktree_stays_locked_in_the_ide
+    team::runtime::tests::a_kept_lead_with_a_working_teammate_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::a_kept_master_hears_of_a_sub_agent_that_finished_after_its_briefing
+    team::runtime::tests::a_lead_and_a_worker_at_full_access_never_get_the_free_copy_of_their_git
+    team::runtime::tests::a_lead_delegates_and_its_worker_starts_at_the_lead_commit
+    team::runtime::tests::a_lead_hears_who_stopped_its_sub_agent_and_nothing_of_a_stop_it_made
+    team::runtime::tests::a_lead_with_a_child_task_in_needs_pool_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::a_lead_with_a_queued_child_task_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::a_lead_worker_change_set_is_told_to_the_lead_only
+    team::runtime::tests::a_lead_worker_change_set_stays_the_owners_while_lands_is_owner
+    team::runtime::tests::a_left_native_lead_on_a_server_with_no_keeper_is_not_confirmed_while_its_process_runs
+    team::runtime::tests::a_left_native_lead_s_end_ends_a_process_it_started_on_its_own_and_is_confirmed
+    team::runtime::tests::a_live_agent_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::a_live_claude_master_whose_terminal_ends_resumes_its_conversation_and_logs_each_end
+    team::runtime::tests::a_live_harness_that_closes_with_a_command_left_reports_both_with_the_close_last
+    team::runtime::tests::a_live_master_counts_and_lands_every_turn_and_a_restarted_engine_keeps_its_pane
+    team::runtime::tests::a_live_master_is_not_stopped_as_idle_while_the_owner_holds_a_draft
+    team::runtime::tests::a_live_master_is_not_stopped_as_idle_while_work_or_its_turn_is_open
+    team::runtime::tests::a_live_master_on_a_chosen_idle_stop_is_not_ended_by_the_session_limit
+    team::runtime::tests::a_live_master_on_no_limit_runs_on_without_the_owner
+    team::runtime::tests::a_live_master_on_off_keeps_running
+    team::runtime::tests::a_live_master_on_the_fifteen_minute_choice_stops_and_stays_stopped
+    team::runtime::tests::a_live_master_on_the_one_hour_choice_stops_at_four_idle_bounds
+    team::runtime::tests::a_live_master_s_question_box_is_logged_once_and_answered_in_its_terminal
+    team::runtime::tests::a_live_master_s_question_box_leaving_without_an_owner_key_is_dismissed
+    team::runtime::tests::a_live_master_s_reminder_is_left_out_when_only_the_owner_message_and_its_edit_fit
+    team::runtime::tests::a_live_master_that_cannot_start_turns_off_after_one_try
+    team::runtime::tests::a_live_master_turn_cut_short_by_its_pane_ending_still_lands
+    team::runtime::tests::a_live_master_types_nothing_before_the_owners_first_line
+    team::runtime::tests::a_live_master_waiting_on_the_owner_is_not_stopped_past_its_run_time
+    team::runtime::tests::a_live_master_whose_terminal_ends_starts_again_in_its_own_conversation_and_worktree
+    team::runtime::tests::a_live_master_with_no_idle_stop_choice_keeps_running
+    team::runtime::tests::a_live_master_with_tools_under_no_network_reaches_the_network_only_through_its_model_proxy
+    team::runtime::tests::a_managed_agent_runs_in_its_own_home_and_never_reaches_the_account_home
+    team::runtime::tests::a_managed_lead_in_a_pane_is_prepared_with_its_sub_agent_mode_fixed
+    team::runtime::tests::a_managed_tools_on_agent_under_no_network_cannot_reach_a_non_model_host_on_443
+    team::runtime::tests::a_managed_tools_on_agent_under_no_network_reaches_the_network_only_through_its_model_proxy
+    team::runtime::tests::a_master_harness_switch_carries_the_conversation_over_by_default
+    team::runtime::tests::a_master_harness_switch_starts_fresh_when_the_owner_chose_it
+    team::runtime::tests::a_master_is_not_stopped_as_idle_while_a_sub_agent_works
+    team::runtime::tests::a_master_on_off_is_not_stopped_as_idle_until_the_owner_chooses_a_time
+    team::runtime::tests::a_master_on_the_fifteen_minute_choice_stops_at_the_idle_bound
+    team::runtime::tests::a_master_on_the_one_hour_choice_stops_at_four_idle_bounds
+    team::runtime::tests::a_master_prepared_again_after_access_drops_below_full_gets_the_worker_copy_back
+    team::runtime::tests::a_master_turn_cut_by_the_task_limit_names_the_limit_and_the_setting
+    team::runtime::tests::a_master_wake_of_a_lead_leaves_its_owner_stopped_worker_stopped
+    team::runtime::tests::a_message_to_an_agent_held_for_its_background_command_is_typed_into_its_pane
+    team::runtime::tests::a_message_to_an_agent_in_a_running_turn_is_not_typed_into_it
+    team::runtime::tests::a_message_waiting_as_the_live_switch_goes_off_waits_for_the_stopping_master
+    team::runtime::tests::a_message_waiting_for_the_live_master_has_no_open_intent_until_it_is_typed
+    team::runtime::tests::a_mode_change_whose_kept_conversation_cannot_continue_says_a_new_conversation_began
+    team::runtime::tests::a_move_between_endpoint_accounts_starts_a_conversation_seeded_with_the_earlier_turns
+    team::runtime::tests::a_native_lead_is_refused_when_its_teammates_can_write_the_delegate_engine
+    team::runtime::tests::a_native_lead_on_a_server_with_no_keeper_still_names_a_process_it_started_on_its_own
+    team::runtime::tests::a_native_lead_on_a_server_with_no_keeper_whose_pane_ended_first_still_names_its_process
+    team::runtime::tests::a_native_lead_s_stop_ends_a_process_it_started_on_its_own_and_is_confirmed
+    team::runtime::tests::a_native_lead_s_stop_has_ended_its_running_teammate_when_it_returns
+    team::runtime::tests::a_native_lead_s_stop_that_leaves_nothing_running_is_clean
+    team::runtime::tests::a_native_lead_s_teammate_starts_through_the_command_its_lead_s_app_runs
+    team::runtime::tests::a_native_lead_started_after_the_last_renewal_still_ends_at_its_deadline
+    team::runtime::tests::a_native_lead_that_ends_its_holder_window_still_ends_at_its_deadline
+    team::runtime::tests::a_native_lead_that_exits_on_its_own_has_its_stop_end_what_it_started
+    team::runtime::tests::a_native_lead_that_kills_its_warden_still_ends_at_its_deadline
+    team::runtime::tests::a_native_lead_that_moves_its_socket_times_ahead_still_ends_at_its_deadline
+    team::runtime::tests::a_native_lead_whose_pane_ended_first_has_a_process_it_started_on_its_own_ended
+    team::runtime::tests::a_native_teammate_cannot_change_a_hook_its_lead_runs
+    team::runtime::tests::a_native_teammate_cannot_change_its_lead_s_skills_or_relay_plugin
+    team::runtime::tests::a_native_teammate_cannot_move_or_replace_its_lead_s_home
+    team::runtime::tests::a_native_teammate_cannot_plant_a_command_in_its_lead_s_shell_snapshot_or_session_env
+    team::runtime::tests::a_native_teammate_cannot_read_or_plant_in_its_lead_s_own_temp_folder
+    team::runtime::tests::a_native_teammate_cannot_type_into_its_lead_s_pane
+    team::runtime::tests::a_native_teammate_writes_only_its_own_home_and_the_team_folders_its_lead_shares
+    team::runtime::tests::a_new_agent_s_worktree_starts_from_the_land_on_branch_tip
+    team::runtime::tests::a_one_turn_turn_between_live_starts_resumes_the_kept_conversation_and_carries_the_turn
+    team::runtime::tests::a_prepared_agent_renews_its_credential_through_the_harness_entry_after_an_update
+    team::runtime::tests::a_proxied_agent_s_headless_launch_names_its_model_proxy
+    team::runtime::tests::a_proxied_agent_s_pane_launch_names_its_model_proxy
+    team::runtime::tests::a_proxied_agent_s_pane_record_keeps_its_model_proxy_port
+    team::runtime::tests::a_rate_limited_live_master_stops_and_starts_again_on_another_pool_account
+    team::runtime::tests::a_restarted_engine_gives_the_adopted_live_master_a_fresh_run_time
+    team::runtime::tests::a_result_line_posing_as_the_owner_reaches_the_live_master_only_as_quoted_text
+    team::runtime::tests::a_resume_the_reader_refuses_starts_fresh_with_the_lost_note
+    team::runtime::tests::a_resume_whose_revive_fails_leaves_no_resume_for_the_next_session
+    team::runtime::tests::a_resumed_master_that_ends_before_reading_keys_starts_fresh_next_time
+    team::runtime::tests::a_resumed_session_continues_its_own_harness_conversation_or_says_why_not
+    team::runtime::tests::a_sandboxed_agent_cannot_move_its_home_or_worktree_away_but_still_works_in_them
+    team::runtime::tests::a_sandboxed_agent_edits_and_builds_but_cannot_commit_or_reach_owner_secrets
+    team::runtime::tests::a_saved_master_harness_switch_no_pool_account_can_run_leaves_the_master_running
+    team::runtime::tests::a_saved_master_harness_switch_reaches_the_live_master_once_it_is_idle
+    team::runtime::tests::a_saved_master_harness_switch_waits_for_the_next_start_when_the_owner_chose_it
+    team::runtime::tests::a_saved_master_harness_switch_waits_until_the_live_masters_turn_ends
+    team::runtime::tests::a_saved_master_harness_switch_waits_while_the_owner_holds_an_unsent_line
+    team::runtime::tests::a_saved_master_switch_to_rcli_stops_the_idle_live_master_and_turns_live_off
+    team::runtime::tests::a_saved_master_switch_to_rcli_waits_for_the_next_start_when_the_owner_chose_it
+    team::runtime::tests::a_signed_in_agent_continues_its_conversation_across_turns_and_after_a_wake
+    team::runtime::tests::a_signed_in_master_starts_each_turn_fresh_so_its_briefing_is_not_repeated
+    team::runtime::tests::a_start_a_home_move_holds_back_waits_without_failing_the_task_or_turning_keep_warm_off
+    team::runtime::tests::a_stop_by_the_master_or_a_lead_fails_the_held_task_and_leaves_the_agent_wakeable
+    team::runtime::tests::a_stored_not_reading_line_goes_once_a_restarted_engine_types_into_its_master
+    team::runtime::tests::a_sub_agent_s_own_git_merges_main_only_while_catch_up_with_main_is_on
+    team::runtime::tests::a_sub_agent_task_that_edits_a_file_ends_with_a_pending_change_set_and_a_team_note
+    team::runtime::tests::a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends
+    team::runtime::tests::a_task_for_a_retired_sub_agent_waits_while_it_retires_then_starts_it_fresh_under_its_name
+    team::runtime::tests::a_task_held_for_an_own_branch_agent_goes_to_the_next_agent_once_the_project_is_sandboxed
+    team::runtime::tests::a_task_passes_an_idle_agent_past_its_session_and_goes_to_another_idle_agent_at_once
+    team::runtime::tests::a_task_reported_done_ends_once_its_turn_stays_quiet_for_the_after_done_time
+    team::runtime::tests::a_task_running_at_shutdown_is_told_back_in_the_queue
+    team::runtime::tests::a_task_start_is_recorded_in_the_project_activity
+    team::runtime::tests::a_task_whose_agent_stopped_its_background_command_ends_with_its_reply
+    team::runtime::tests::a_team_agent_starts_the_delegation_engine_from_its_app_bundle_but_no_other_bundle
+    team::runtime::tests::a_team_agent_starts_with_the_tool_cache_its_policy_gives
+    team::runtime::tests::a_team_claude_code_terminal_gets_the_display_the_owner_chose_last
+    team::runtime::tests::a_team_claude_code_terminal_starts_fullscreen_by_default
+    team::runtime::tests::a_tick_that_ends_a_stopped_teammate_completes_and_keeps_the_notice_as_the_engines
+    team::runtime::tests::a_time_chosen_after_off_counts_from_the_choice_not_from_the_last_turn
+    team::runtime::tests::a_tools_off_claude_code_master_delegates_through_the_task_block_only
+    team::runtime::tests::a_tools_off_codex_master_delegates_through_the_task_block_only
+    team::runtime::tests::a_tools_on_live_master_s_relayed_owner_answer_carries_no_task_start_reminder
+    team::runtime::tests::a_tools_on_live_master_s_typed_owner_message_carries_the_task_start_reminder_only_while_it_is_on
+    team::runtime::tests::a_tools_on_master_s_owner_turn_carries_the_task_start_reminder_only_while_it_is_on
+    team::runtime::tests::a_tools_on_master_s_turn_for_an_owner_answer_carries_no_task_start_reminder
+    team::runtime::tests::a_tools_on_sub_agent_s_task_turn_carries_the_task_start_reminder_only_while_it_is_on
+    team::runtime::tests::a_turn_in_the_live_master_s_terminal_marks_its_session_used_and_listed
+    team::runtime::tests::a_turn_past_the_session_limit_is_stopped_and_names_the_limit
+    team::runtime::tests::a_turn_past_the_task_limit_is_stopped_and_names_the_limit
+    team::runtime::tests::a_woken_agent_never_shows_the_process_group_its_stop_ended
+    team::runtime::tests::a_woken_sub_agent_s_row_and_native_only_sentence_follow_the_tools_switch_it_wakes_with
+    team::runtime::tests::a_worker_writes_only_its_own_worktree_home_and_tmp
+    team::runtime::tests::an_adopted_live_master_names_its_terminal_only_once_its_pane_reports_ready
+    team::runtime::tests::an_adopted_live_master_past_a_day_with_a_long_record_takes_no_earlier_turn_as_new
+    team::runtime::tests::an_agent_commit_posts_the_change_set_before_the_turn_ends
+    team::runtime::tests::an_agent_leaves_no_cargo_or_git_config_and_no_file_flag_in_its_own_home
+    team::runtime::tests::an_agent_leaves_no_shell_code_in_its_own_home_for_its_next_start
+    team::runtime::tests::an_agent_on_its_own_turn_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::an_agent_reserved_for_recovery_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::an_agent_the_owner_keeps_warm_still_takes_the_next_task
+    team::runtime::tests::an_agent_the_owner_stopped_wakes_only_by_the_owner
+    team::runtime::tests::an_agent_with_a_queued_pinned_task_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::an_agent_with_agents_of_its_own_stays_when_an_idle_agent_makes_room
+    team::runtime::tests::an_endpoint_agent_under_no_network_gets_a_proxy_only_for_its_named_https_endpoint
+    team::runtime::tests::an_idle_agent_past_a_session_limit_set_after_it_started_is_stopped
+    team::runtime::tests::an_idle_stop_set_after_off_counts_from_the_change_for_a_sub_agent
+    team::runtime::tests::an_idle_stopped_live_master_starts_again_on_the_same_conversation
+    team::runtime::tests::an_idle_stopped_live_master_with_no_owner_turn_starts_again
+    team::runtime::tests::an_idle_sub_agent_is_stopped_by_the_idle_setting_and_never_while_it_is_off
+    team::runtime::tests::an_interrupted_master_run_waits_when_its_live_master_s_pane_has_just_ended
+    team::runtime::tests::an_overlap_note_rides_with_the_master_s_next_owner_message_turn
+    team::runtime::tests::an_own_branch_agent_cannot_move_its_home_or_clone_away_but_still_works_in_them
+    team::runtime::tests::an_own_branch_agent_commits_and_builds_and_accept_lands_its_commit
+    team::runtime::tests::an_own_branch_agent_lowered_to_sandboxed_is_stopped_and_never_woken_in_its_clone
+    team::runtime::tests::an_owner_answer_to_an_agents_question_renews_the_live_masters_run_time
+    team::runtime::tests::an_owner_interrupt_ends_a_held_task_and_stops_its_background_command
+    team::runtime::tests::an_owner_line_reaches_a_live_master_once_its_first_screen_can_be_watched
+    team::runtime::tests::an_owner_line_waiting_long_for_the_masters_app_says_so_once
+    team::runtime::tests::an_owner_line_waits_until_the_live_masters_app_reads_keys
+    team::runtime::tests::an_owner_line_waits_until_the_live_masters_screen_is_quiet
+    team::runtime::tests::an_owner_message_renews_the_live_masters_run_time
+    team::runtime::tests::an_owner_stop_ends_an_agent_whose_harness_has_not_drawn_its_screen_yet
+    team::runtime::tests::an_owner_stop_ends_every_process_the_pane_agent_left_in_its_group
+    team::runtime::tests::an_owner_stop_of_a_clashing_sub_agent_leaves_its_set_for_the_owner
+    team::runtime::tests::an_owner_update_of_a_lead_leaves_its_owner_stopped_worker_stopped
+    team::runtime::tests::asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree
+    team::runtime::tests::at_a_full_harness_slot_an_idle_agent_of_another_harness_stays
+    team::runtime::tests::at_a_full_limit_a_busy_agent_keeps_running_and_the_idle_one_stops
+    team::runtime::tests::at_a_full_limit_a_task_of_another_harness_stops_one_idle_agent
+    team::runtime::tests::at_a_full_limit_an_idle_agent_of_the_tasks_own_harness_stops_first
+    team::runtime::tests::at_a_leads_own_cap_only_its_own_idle_worker_stops
+    team::runtime::tests::endpoint_claude_agent_is_hookless_and_refused_under_block
+    team::runtime::tests::freeze_tests::a_frozen_native_lead_the_next_engine_admits_runs_again
+    team::runtime::tests::freeze_tests::a_frozen_native_lead_the_next_engine_refuses_ends_without_running_again
+    team::runtime::tests::freeze_tests::a_kept_proxied_native_lead_is_stopped_in_both_servers_when_frozen
+    team::runtime::tests::freeze_tests::a_native_lead_whose_frozen_record_cannot_be_stored_is_ended
+    team::runtime::tests::freeze_tests::a_proxied_agent_s_pane_record_says_its_keeper_can_freeze_it
+    team::runtime::tests::freeze_tests::an_engine_start_does_not_wait_on_a_frozen_native_lead_and_leaves_it_unfrozen
+    team::runtime::tests::freeze_tests::an_unrecorded_native_lead_whose_teammates_server_ended_is_ended_by_a_next_engine
+    team::runtime::tests::idle_worker_reused_only_within_its_lead
+    team::runtime::tests::keep_start_account_leaves_an_idle_live_master_on_its_account_when_the_order_changes
+    team::runtime::tests::keyed_relay_tests::a_full_access_claude_agent_on_a_key_account_gets_its_own_default_keychain
+    team::runtime::tests::keyed_relay_tests::a_full_access_claude_agent_on_a_url_account_gets_its_own_default_keychain
+    team::runtime::tests::keyed_relay_tests::a_keyed_endpoint_agent_reaches_its_model_only_through_the_key_relay
+    team::runtime::tests::keyed_relay_tests::a_keyed_live_master_is_stopped_at_quit_so_nothing_dials_its_ended_relay_port
+    team::runtime::tests::launch_home_hooks_tests::a_project_stored_under_the_long_name_launches_an_agent_on_the_short_one
+    team::runtime::tests::lead_takeover_tests::a_native_lead_taken_over_past_its_run_time_ends_at_the_deadline_before_any_handoff
+    team::runtime::tests::lead_takeover_tests::a_per_turn_agent_given_no_time_left_times_out_without_a_handoff
+    team::runtime::tests::listed_agent_tests::a_listed_master_delegates_to_a_listed_sub_agent_and_its_next_turn_carries_the_report
+    team::runtime::tests::listed_agent_tests::a_listed_team_master_starts_and_answers_the_owners_message
+    team::runtime::tests::listed_agent_tests::a_team_agent_of_a_listed_harness_hides_and_records_the_saved_hidden_folders
+    team::runtime::tests::listed_agent_tests::a_team_agent_of_a_listed_harness_runs_in_its_private_home_inside_the_agent_home
+    team::runtime::tests::listed_agent_tests::a_team_agent_of_a_listed_harness_starts_with_its_accounts_hand_over
+    team::runtime::tests::listed_agent_tests::a_tools_on_listed_team_agent_launches_with_the_agent_homes_temp_folder_and_cargo_home
+    team::runtime::tests::live_terminal_off_ends_a_running_live_master_at_its_next_stop_and_it_stays_stopped
+    team::runtime::tests::live_terminal_off_runs_the_owners_message_in_the_conversation_and_starts_no_terminal
+    team::runtime::tests::live_terminal_off_waits_for_the_open_turn_and_answers_a_message_sent_meanwhile
+    team::runtime::tests::live_terminal_on_brings_the_live_master_back_after_off
+    team::runtime::tests::live_terminal_probe_tests::a_live_master_starts_once_tmux_is_installed_with_no_engine_restart
+    team::runtime::tests::live_terminal_probe_tests::an_overdue_try_again_looks_for_tools_again_and_restarts_the_master_once
+    team::runtime::tests::live_terminal_probe_tests::an_owner_try_again_is_never_refused_by_the_start_limit
+    team::runtime::tests::lowering_full_access_stops_the_running_agent_and_its_next_start_is_confined
+    team::runtime::tests::max_harnesses_does_not_count_a_leads_sub_agents
+    team::runtime::tests::max_harnesses_each_choice_holds_the_next_harness_until_the_cap_rises
+    team::runtime::tests::max_harnesses_holds_a_woken_harness_until_the_cap_rises
+    team::runtime::tests::max_harnesses_holds_keep_warm_at_each_choice_and_no_limit_fills_the_floor
+    team::runtime::tests::max_harnesses_refuses_the_owners_wake_at_the_cap_and_starts_it_once_raised
+    team::runtime::tests::max_teammates_each_choice_closes_newest_over_cap_and_keeps_32_rows
+    team::runtime::tests::message_interrupted_after_send_is_not_sent_again
+    team::runtime::tests::message_interrupted_before_send_is_sent_once
+    team::runtime::tests::move_when_idle_moves_an_idle_live_master_to_the_top_account_once_and_never_on_a_tie
+    team::runtime::tests::move_when_idle_under_balanced_needs_the_margin_and_moves_once_per_dwell
+    team::runtime::tests::move_when_idle_waits_until_the_live_masters_turn_ends
+    team::runtime::tests::move_when_idle_waits_while_the_owner_holds_an_unsent_line_however_old
+    team::runtime::tests::move_when_idle_waits_while_work_of_the_project_is_in_flight
+    team::runtime::tests::native_lead_own_turn_reports_result_and_lands
+    team::runtime::tests::neither_a_native_lead_nor_a_teammate_moves_its_home_away_but_both_still_work_in_it
+    team::runtime::tests::no_idle_agent_stops_while_another_is_stopping
+    team::runtime::tests::one_idle_agent_stops_at_a_time_to_make_room
+    team::runtime::tests::only_a_launch_with_no_conversation_to_continue_starts_its_worker_fresh
+    team::runtime::tests::reask_off_finishes_a_quiet_task_at_once
+    team::runtime::tests::reask_on_asks_a_quiet_sub_agent_once_and_its_reply_is_the_result
+    team::runtime::tests::reask_on_reports_a_second_empty_reply_without_asking_again
+    team::runtime::tests::renaming_the_master_harness_to_its_catalog_id_keeps_the_same_master
+    team::runtime::tests::repeated_live_terminal_off_and_on_never_trips_the_start_guard
+    team::runtime::tests::run_time::a_fourteen_day_run_time_stops_the_live_master_after_fourteen_days_without_the_owner
+    team::runtime::tests::run_time::a_one_day_run_time_stops_the_live_master_after_a_day_without_the_owner
+    team::runtime::tests::run_time::a_seven_day_run_time_stops_the_live_master_after_seven_days_without_the_owner
+    team::runtime::tests::run_time::a_thirty_day_run_time_stops_the_live_master_after_thirty_days_without_the_owner
+    team::runtime::tests::run_time::a_three_day_run_time_stops_the_live_master_after_three_days_without_the_owner
+    team::runtime::tests::run_time::an_unset_run_time_stops_the_live_master_after_seven_days_without_the_owner
+    team::runtime::tests::spread_accounts_puts_the_next_harness_on_an_unused_account_and_falls_back
+    team::runtime::tests::stop_all_persists_across_engine_restart_and_resume_wakes_the_same_agent_in_its_worktree
+    team::runtime::tests::stop_harness_persists_across_restart_task_waits_and_owner_wake_resumes_it
+    team::runtime::tests::stop_race_tests::a_run_time_switched_to_no_limit_while_the_master_run_ends_never_panics
+    team::runtime::tests::stop_race_tests::a_stopped_lead_is_refused_a_new_worker
+    team::runtime::tests::stop_race_tests::a_task_queued_by_a_lead_the_owner_stopped_waits_for_the_lead
+    team::runtime::tests::stop_race_tests::an_owner_stop_during_an_instruction_restart_keeps_the_agent_stopped
+    team::runtime::tests::stop_race_tests::tasks_held_for_an_owner_stopped_lead_never_fill_the_dispatch_window
+    team::runtime::tests::stop_teammate_kills_only_that_pane_and_tells_the_lead
+    team::runtime::tests::teammates_git::a_linked_leads_teammates_setup_over_a_project_holding_an_engine_secret_is_refused
+    team::runtime::tests::teammates_git::a_linked_leads_teammates_setup_over_a_project_holding_the_engine_root_is_refused
+    team::runtime::tests::teammates_git::the_teammate_ref_rules_name_the_lead_s_recorded_branch
+    team::runtime::tests::the_live_master_instructions_file_holds_the_rules_and_brief_but_no_team_list
+    team::runtime::tests::the_master_cannot_merge_an_agent_held_for_its_background_command
+    team::runtime::tests::the_master_s_own_git_is_the_free_copy_only_at_full_access
+    team::runtime::tests::the_next_task_after_a_session_limit_passed_goes_to_a_fresh_agent
+    team::runtime::tests::the_owner_restart_of_a_finished_sub_agent_wakes_the_same_agent
+    team::runtime::tests::the_owners_restart_of_a_lead_clears_its_workers_stops_and_their_held_tasks_start_them
+    team::runtime::tests::the_owners_wake_brings_back_the_same_agent_and_session_and_a_stale_wake_stops_nothing
+    team::runtime::tests::the_owners_wake_of_a_lead_clears_its_workers_stops_and_their_held_tasks_start_them
+    team::runtime::tests::the_owners_wake_without_a_conversation_hands_the_last_result_to_the_next_task
+    team::runtime::tests::turning_a_toolchain_off_stops_the_agent_running_with_it_and_its_next_start_goes_without_it
+    team::runtime::tests::under_native_only_a_message_for_a_tools_off_codex_agent_reaches_it_once_it_wakes_tools_on
+    team::runtime::tests::under_stop_a_kept_codex_agent_is_told_its_background_commands_stop
+    team::runtime::tests::under_stop_a_per_turn_agent_is_told_its_background_commands_stop
+    team::runtime::tests::under_stop_a_piped_agent_is_not_told_its_background_commands_stop
+    team::runtime::tests::with_badge_nothing_is_sent_and_the_status_shows_instructions_changed
+    team::runtime::tests::with_badge_the_master_gets_nothing_and_shows_instructions_changed_until_it_starts_again
+    team::runtime::tests::with_end_a_turn_after_done_at_10_min_a_short_quiet_turn_runs_on
+    team::runtime::tests::with_end_a_turn_after_done_at_1_h_a_short_quiet_turn_runs_on
+    team::runtime::tests::with_end_a_turn_after_done_at_2_min_a_short_quiet_turn_runs_on
+    team::runtime::tests::with_end_a_turn_after_done_off_a_quiet_turn_runs_on
+    team::runtime::tests::with_next_message_a_large_edit_is_cut_to_fit_a_piped_agents_next_task
+    team::runtime::tests::with_next_message_a_large_edit_is_cut_to_fit_a_piped_masters_next_message
+    team::runtime::tests::with_next_message_a_large_edit_reaches_a_pane_master_whole
+    team::runtime::tests::with_next_message_an_edit_past_the_input_limit_reaches_the_live_master_once_cut
+    team::runtime::tests::with_next_message_an_edit_reaches_a_running_agent_once_in_its_next_task
+    team::runtime::tests::with_next_message_an_edit_reaches_the_live_masters_next_typed_message_once
+    team::runtime::tests::with_next_message_an_edit_reaches_the_masters_next_message_once
+    team::runtime::tests::with_next_message_full_inputs_note_the_waiting_edit_once_per_edited_text
+    team::runtime::tests::with_no_room_left_an_edit_stays_for_a_later_turn
+    team::runtime::tests::with_restart_a_live_master_restarts_once_per_edit_even_when_its_record_stays_behind
+    team::runtime::tests::with_restart_an_idle_live_master_restarts_in_its_own_conversation_with_the_new_text
+    team::runtime::tests::with_restart_an_idle_master_stops_and_its_next_message_starts_it_with_the_new_text
+    team::runtime::tests::with_restart_the_agent_restarts_at_its_next_idle_with_the_new_text
+    team::runtime::tests::with_reuse_idle_off_a_new_task_starts_a_new_agent_and_the_idle_one_keeps_its_handle
+    team::runtime::tests::with_reuse_idle_off_at_the_limit_the_idle_agent_stops_and_a_new_one_starts
+    team::runtime::tests::with_reuse_idle_on_an_idle_agent_takes_the_next_task
+    team::runtime::tests::with_the_task_limit_off_a_turn_runs_past_where_a_limit_would_stop_it
+    team::runtime::tests::worker_results_go_to_the_lead_not_the_master
+    team::runtime::turn_end::tests::a_task_turn_that_completes_after_a_retried_limit_is_done
+    team::runtime::turn_end::tests::a_task_turn_that_hits_its_limit_and_then_aborts_goes_back_to_the_queue
+    team::runtime::turn_end::tests::a_task_turn_that_hits_its_limit_and_then_completes_goes_back_to_the_queue
+    team::runtime::tests::a_clone_launch_that_fails_after_making_the_clone_leaves_no_clone_behind
+    team::runtime::tests::a_held_own_branch_task_posts_the_commit_its_agent_made
+    team::runtime::tests::a_held_task_that_ends_posts_its_change_set_with_its_background_work_and_no_stop
+    team::runtime::tests::a_held_teammate_lands_once_its_open_worker_is_no_longer_below_it
+    team::runtime::tests::a_lasting_refusal_of_a_linked_lead_s_record_is_told_pending_once_then_given_up_once
+    team::runtime::tests::a_linked_lead_is_told_once_when_its_teammates_folder_cannot_be_read
+    team::runtime::tests::a_linked_lead_s_record_of_landed_teammate_work_is_tried_again_until_it_is_kept
+    team::runtime::tests::a_linked_lead_s_turn_is_committed_whatever_hides_its_teammates_folder
+    team::runtime::tests::a_linked_lead_with_unlanded_teammate_work_is_never_retired_whatever_hides_its_teammates
+    team::runtime::tests::a_linked_teammate_s_conflicting_file_names_reach_the_lead_quoted_one_per_line
+    team::runtime::tests::a_linked_teammate_s_conflicting_work_stays_on_its_branch_and_the_lead_is_told_the_files
+    team::runtime::tests::a_linked_teammate_s_turn_git_could_not_commit_is_tried_again
+    team::runtime::tests::a_linked_teammate_s_update_merges_its_lead_s_branch
+    team::runtime::tests::a_linked_teammate_with_an_open_worker_set_waits_and_its_lead_is_told_once
+    team::runtime::tests::a_message_is_not_typed_into_the_running_turn_after_a_held_turn_ended
+    team::runtime::tests::a_resting_linked_teammate_s_turn_is_committed_on_its_own_branch
+    team::runtime::tests::a_stopped_or_failed_linked_teammate_s_edits_are_saved_and_land_with_a_partial_note
+    team::runtime::tests::a_task_cut_by_its_time_limit_says_its_background_command_was_stopped
+    team::runtime::tests::a_task_stays_open_until_the_background_command_it_started_ends
+    team::runtime::tests::a_task_whose_background_command_ends_during_its_turn_ends_with_that_turn
+    team::runtime::tests::a_team_agent_never_gets_a_delegate_engine_inside_a_folder_it_can_write
+    team::runtime::tests::a_tools_on_launch_whose_settings_do_not_read_is_refused
+    team::runtime::tests::an_ended_teammate_s_refused_save_keeps_its_cause_and_is_tried_again_when_finish_asks
+    team::runtime::tests::an_idle_linked_lead_gets_each_resting_teammate_s_work_on_its_task_branch
+    team::runtime::tests::live_terminal_probe_tests::a_live_master_switched_off_while_it_starts_never_ends_the_team_thread
+    team::runtime::tests::on_git_2_39_an_idle_lead_leaves_a_resting_teammate_s_work_for_the_owner
+    team::runtime::tests::the_engine_makes_each_native_teammate_s_linked_worktree_on_its_own_branch
+    team::runtime::tests::the_engine_makes_each_native_teammate_s_own_worktree_on_its_own_branch
+    team::runtime::tests::with_grace_a_background_command_that_ends_in_time_ends_its_task_with_its_result
+    team::runtime::tests::with_grace_a_task_ends_after_the_grace_time_and_its_background_command_is_stopped
+    team::runtime::tests::with_no_wait_a_task_ends_with_its_turn_and_its_agent_was_told
+  ROWS_C: |
+    team::tests::a_sub_agent_whose_harness_breaks_its_protocol_names_the_launch_code
+    team::tests::an_empty_plan_runs_more_than_one_sub_agent_at_once
+    team::tests::keeping_agents_warm_stops_when_a_warm_agent_dies_before_any_work
+  ROWS_G: |
+    profile::engine_entries_tests::profile::engine_entries_tests::a_record_folder_past_the_entry_bound_keeps_the_engine_guard
+    profile::engine_entries_tests::profile::engine_entries_tests::an_engine_folder_past_the_entry_bound_is_refused_by_name
+    profile::engine_entries_tests::profile::engine_entries_tests::a_record_named_folder_others_may_write_is_still_searched_for_sockets
+    profile::engine_entries_tests::profile::engine_entries_tests::a_record_named_link_is_checked_as_any_entry
+    profile::engine_entries_tests::profile::engine_entries_tests::a_full_engine_folder_names_its_own_code_and_the_owner_s_step
+    profile::engine_entries_tests::profile::engine_entries_tests::a_project_folder_in_or_at_the_engine_root_is_refused_by_its_own_code
+    profile::engine_entries_tests::profile::engine_entries_tests::a_project_folder_linked_into_the_engine_root_is_refused
+    profile::engine_entries_tests::profile::engine_entries_tests::an_engine_scratch_passes_its_own_guard_and_the_same_folder_as_a_plain_root_does_not
+    profile::engine_entries_tests::profile::engine_entries_tests::an_engine_scratch_guarded_against_another_engine_folder_is_refused
+    profile::engine_entries_tests::profile::engine_entries_tests::an_engine_folder_swapped_for_a_link_to_the_project_after_the_guard_refuses_the_install
+    profile::engine_entries_tests::profile::engine_entries_tests::a_project_folder_swapped_for_a_link_into_the_engine_after_the_guard_refuses_the_install
+    profile::engine_entries_tests::profile::engine_entries_tests::a_project_check_with_no_held_engine_walk_fails_closed
+    profile::engine_entries_tests::profile::engine_entries_tests::an_around_guard_refuses_a_runtime_folder_not_directly_in_its_engine_root
+    profile::engine_entries_tests::profile::engine_entries_tests::a_lease_worktree_in_the_engine_worktrees_folder_passes_both_guards
+    profile::engine_entries_tests::profile::engine_entries_tests::every_other_engine_place_than_a_private_lease_worktree_stays_refused
+    profile::engine_entries_tests::profile::engine_entries_tests::a_lease_in_a_worktrees_folder_others_may_read_stays_refused
+    profile::engine_entries_tests::profile::engine_entries_tests::both_guards_refuse_an_engine_root_swapped_after_it_was_named
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  build-linux:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - name: Free disk on the Linux runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux build packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-macos:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
+  macos:
+    name: b47 engine fixture rows on macos-15
+    runs-on: macos-15
     timeout-minutes: 330
-    strategy:
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
+    env:
+      FARM_OS: macos-15
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners"; exit 1; }
       - name: Free disk on the macOS runner
         run: |
           set -euo pipefail
@@ -109,121 +413,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  build-windows:
-    name: Build the ${{ matrix.os }} test archive
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+          fetch-depth: 3
+      - name: Restore the ticket tip's tests.yml under the farm one
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-archive
-        with:
-          os: ${{ matrix.os }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-linux:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-linux
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 3
-            parts: 4
-          - os: linux
-            runner: ubuntu-22.04
-            part: 4
-            parts: 4
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Linux packages
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-macos:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 2
-            parts: 3
-          - os: macos
-            runner: macos-15
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+          for k in TIP_FULL BASE_FULL; do v="${!k}"; [[ "$v" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$k is not a 40-hex sha: $v"; exit 1; }; done
+          git log -1 --format='farm %H %s'
+          [ "$(git rev-parse HEAD^)" = "$TIP_FULL" ] || { echo "::error::the parent is not the ticket tip"; exit 1; }
+          [ "$(git rev-parse HEAD~2)" = "$BASE_FULL" ] || { echo "::error::HEAD~2 is not the ticket base"; exit 1; }
+          [ "$(git rev-parse --verify -q 'HEAD^2' || true)" = "" ] || { echo "::error::more than one parent"; exit 1; }
+          [ "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/tests.yml ] || { echo "::error::the farm commit changes more than tests.yml"; exit 1; }
+          git checkout HEAD^ -- .github/workflows/tests.yml
+          git diff --quiet HEAD^ || { echo "::error::the tree is not the ticket tip"; exit 1; }
       - name: Install tmux on macOS
         timeout-minutes: 20
         run: |
@@ -245,566 +446,95 @@ jobs:
           echo "engine git $git: $version"
           IFS=. read -r major minor _ <<< "${version#git version }"
           (( major > 2 || (major == 2 && minor >= 40) )) || { echo "::error::the engine's landing needs git 2.40 or newer and xcrun finds $version"; exit 1; }
-          echo "confined-step git, which xcode-select does not move: $(/Library/Developer/CommandLineTools/usr/bin/git --version || echo missing)"
-      - uses: ./.github/actions/rust-shard
-        with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
-          node-version: ${{ env.NODE_VERSION }}
-
-  rust-windows:
-    name: Rust ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    needs: build-windows
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            runner: windows-2022
-            part: 1
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 2
-            parts: 3
-          - os: windows
-            runner: windows-2022
-            part: 3
-            parts: 3
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-      FARM_PART: ${{ matrix.os }}-rust-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Rust toolchain, target outside the repo
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install SQLite for Windows
-        run: |
-          set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
+          for attempt in 1 2 3; do
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 20
+          done
+          [ "$(rustup run "$RUST_TOOLCHAIN" rustc -V | cut -d' ' -f2)" = "$RUST_TOOLCHAIN" ] || { echo "::error::rustc is not $RUST_TOOLCHAIN"; exit 1; }
           {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
+            echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN"
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_TEST_DEBUG=0"
+            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target"
           } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/rust-shard
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          os: ${{ matrix.os }}
-          part: ${{ matrix.part }}
-          parts: ${{ matrix.parts }}
           node-version: ${{ env.NODE_VERSION }}
-
-  windows-standard-user:
-    name: Windows standard-user harness rows
-    runs-on: windows-2022
-    timeout-minutes: 150
-    env:
-      GATE_USER: cagate
-      ROW_ONE: a_standard_user_is_not_elevated_and_owns_what_it_makes
-      ROW_TWO: a_standard_user_installs_checks_and_updates_an_npm_harness_into_the_engine_prefix
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
+      - name: Install Claude Code and Codex
+        run: bash scripts/ci/install-harnesses.sh
+      - name: Install the pinned context-mode for the shared-install rows
         run: |
           set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Create the gate standard user and prove it before any build
-        shell: pwsh
-        env:
-          GATE_STAGE: create
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bytes = [byte[]]::new(24)
-          [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-          $plain = 'Ca' + [Convert]::ToHexString($bytes) + 'z1!'
-          Write-Output "::add-mask::$plain"
-          $machine = "WinNT://$env:COMPUTERNAME"
-          try {
-            if ($env:GATE_STAGE -eq 'create') {
-              $account = ([ADSI]$machine).Create('User', $env:GATE_USER)
-              $account.SetPassword($plain)
-              $account.SetInfo()
-              ([ADSI]"$machine/Users,group").Add("$machine/$($env:GATE_USER),user")
-            } else {
-              ([ADSI]"$machine/$($env:GATE_USER),user").SetPassword($plain)
-            }
-          } catch {
-            throw "the gate user's $($env:GATE_STAGE) step failed: $($_.Exception.InnerException.Message) $($_.Exception.Message)"
-          }
-          if ($env:GATE_STAGE -eq 'create') {
-            New-Item -ItemType Directory -Force C:\gate | Out-Null
-            icacls C:\gate /grant "$($env:GATE_USER):(OI)(CI)M" | Out-Null
-          }
-          $admins = (net localgroup Administrators) -join ' '
-          Write-Output "CASE administrators $admins"
-          if ($admins -match "(^|\s|\\)$($env:GATE_USER)(\s|$)") { throw "$env:GATE_USER is an administrator" }
-          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
-          $cred = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$env:GATE_USER", $secure)
-          function Invoke-AsGateUser([string]$program, [string[]]$arguments, [string]$name) {
-            $out = "C:\gate\$name.out"
-            $err = "C:\gate\$name.err"
-            $started = Get-Date
-            $run = Start-Process -FilePath $program -ArgumentList $arguments -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory C:\gate -RedirectStandardOutput $out -RedirectStandardError $err -Wait -PassThru
-            foreach ($file in @($out, $err)) {
-              if (Test-Path $file) { Get-Content $file | ForEach-Object { Write-Host "CASE $name $_" } }
-            }
-            Write-Host "ROW $name rc=$($run.ExitCode) seconds=$([int]((Get-Date) - $started).TotalSeconds)"
-            $run.ExitCode
-          }
-          $code = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'exit 7') 'exit-code'
-          if ($code -ne 7) { throw "an exit code read back from the gate user is $code, not 7" }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\whoami.exe' @('/groups') 'whoami'
-          $groups = Get-Content C:\gate\whoami.out -Raw
-          if ($groups -notmatch 'Medium Mandatory Level') { throw 'the gate user does not run at medium integrity' }
-          if ($groups -match 'S-1-5-32-544') { throw 'the gate user holds the Administrators group' }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'set') 'environment'
-          $lines = Get-Content C:\gate\environment.out
-          $userHome = ($lines | Where-Object { $_ -like 'USERPROFILE=*' }) -replace '^USERPROFILE=', ''
-          $temp = ($lines | Where-Object { $_ -like 'TEMP=*' }) -replace '^TEMP=', ''
-          $local = ($lines | Where-Object { $_ -like 'LOCALAPPDATA=*' }) -replace '^LOCALAPPDATA=', ''
-          Write-Host "CASE gate profile=$userHome temp=$temp localappdata=$local"
-          if (-not $userHome -or $userHome -notmatch "\\$($env:GATE_USER)") { throw 'the gate user runs with another account''s profile' }
-          foreach ($folder in @($temp, $local)) {
-            if (-not $folder.StartsWith($userHome, [StringComparison]::OrdinalIgnoreCase)) { throw "the gate user's $folder lies outside its profile" }
-          }
-          if ($env:GATE_STAGE -eq 'create') { exit 0 }
-          $failed = $false
-          foreach ($row in @($env:ROW_ONE, $env:ROW_TWO)) {
-            $rc = Invoke-AsGateUser 'C:\gate\rows.exe' @('--ignored', '--exact', $row, '--test-threads=1', '--nocapture') $row
-            $ran = Select-String -Path "C:\gate\$row.out" -Pattern '^test result: ok\. 1 passed' -Quiet
-            if ($rc -ne 0 -or -not $ran) { Write-Host "::error::$row failed as the gate user (rc $rc)"; $failed = $true }
-          }
-          & C:\gate\rows.exe --ignored --exact $env:ROW_ONE --test-threads=1 *> C:\gate\control.log
-          $control = $LASTEXITCODE
-          Get-Content C:\gate\control.log | ForEach-Object { Write-Host "CASE control $_" }
-          $refused = Select-String -Path C:\gate\control.log -Pattern 'this row runs only as a standard user' -Quiet
-          Write-Host "ROW elevated-control $($env:ROW_ONE) rc=$control refused=$refused (must fail with the refusal)"
-          if ($control -eq 0 -or -not $refused) { Write-Host '::error::the elevated control did not fail with its refusal, so the gate cannot read red'; $failed = $true }
-          if ($failed) { exit 1 }
-          exit 0
-      - name: Install SQLite for Windows
+          read -r version integrity < <(node -e '
+            const text = require("node:fs").readFileSync(process.argv[1], "utf8");
+            const entry = text.split("[[entries]]").find((block) => /^id = "context-mode"$/m.test(block));
+            const version = entry?.match(/^install = ".*\bcontext-mode@([0-9]+\.[0-9]+\.[0-9]+) /m)?.[1];
+            const integrity = entry?.match(/^integrity = "(sha512-[A-Za-z0-9+\/]+=*)"$/m)?.[1];
+            if (!version || !integrity) throw new Error("the default pack does not pin an exact context-mode");
+            console.log(version, integrity);
+          ' crates/crazyagent/src/setup/pack.toml)
+          test -n "$version" && test -n "$integrity"
+          install="$RUNNER_TEMP/context-mode"
+          mkdir -p "$install"
+          cp .github/ci/context-mode/package.json .github/ci/context-mode/package-lock.json "$install/"
+          locked="$(node -p 'const entry = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).packages["node_modules/context-mode"]; entry.version + " " + entry.integrity' "$install/package-lock.json")"
+          test "$locked" = "$version $integrity"
+          npm ci --prefix "$install" --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error
+          recorded="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).packages["node_modules/context-mode"].integrity' "$install/node_modules/.package-lock.json")"
+          test "$recorded" = "$integrity"
+          npm_config_build_from_source=true npm_config_nodedir="$(dirname "$(dirname "$(command -v node)")")" \
+            npm rebuild better-sqlite3 --prefix "$install" --no-audit --no-fund --no-update-notifier --loglevel=error
+          test -f "$install/node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+          test "$(node -p 'require(process.argv[1]).version' "$install/node_modules/context-mode/package.json")" = "$version"
+          echo "CRAZYAGENT_CONTEXT_MODE_INSTALL=$install" >> "$GITHUB_ENV"
+      - name: Build the engine binaries the tests run and point the custodian rows at them
+        timeout-minutes: 60
         run: |
           set -euo pipefail
-          vcpkg install sqlite3:x64-windows-static-md
-          {
-            echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT"
-            echo "VCPKGRS_TRIPLET=x64-windows-static-md"
-          } >> "$GITHUB_ENV"
-      - name: Install Rust toolchain
+          t="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          cargo build -p crazyagent --bin crazyagent --bin crazyagent-landlock --locked
+          mkdir -p "$t/debug/deps"
+          [ "$RUNNER_OS" != Linux ] || cp "$t/debug/crazyagent-landlock" "$t/debug/deps/crazyagent-landlock"
+          ls -l "$t/debug/crazyagent"
+          echo "CRAZYAGENT_TEST_NATIVE_AUTH_HOST=$t/debug/crazyagent" >> "$GITHUB_ENV"
+      - name: Setup done
+        id: setup
         run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
+          echo "setup done on $FARM_OS"
+      - name: Fetch every locked crate for every target
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 20
         run: cargo fetch --locked
-      - name: Build the rows into a folder the gate user can read
+      - name: the b47 fixture rows by exact name, list count eq, no engine folder refusal
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 150
         run: |
           set +e
-          set -uo pipefail
-          started=$(date +%s)
-          cargo test --locked -p crazyagent --test windows_standard_user --no-run --message-format=json > build.json 2> build.log
-          rc=$?
-          tail -20 build.log
-          jq -r 'select(.reason == "compiler-message") | .message.rendered' build.json | head -200
-          built=$(grep -c -E "^ *Compiling crazyagent v" build.log)
-          echo "CASE build rc=$rc built=$built seconds=$(( $(date +%s) - started ))"
-          [ "$rc" = 0 ] || exit 1
-          exe=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "windows_standard_user" and .executable != null) | .executable' build.json | tail -1)
-          [ -n "$exe" ] || { echo "::error::no rows executable in the build output"; exit 1; }
-          mkdir -p /c/gate
-          cp "$(cygpath -u "$exe")" /c/gate/rows.exe
-          listed=$(/c/gate/rows.exe --list --ignored 2>/dev/null | grep -c -E ': test$')
-          /c/gate/rows.exe --list --ignored
-          echo "CASE listed ignored rows=$listed"
-          [ "$listed" = 2 ] || { echo "::error::expected 2 ignored rows, listed $listed"; exit 1; }
-      - name: Run the rows as the gate standard user, with an elevated control
-        shell: pwsh
-        env:
-          GATE_STAGE: run
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bytes = [byte[]]::new(24)
-          [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-          $plain = 'Ca' + [Convert]::ToHexString($bytes) + 'z1!'
-          Write-Output "::add-mask::$plain"
-          $machine = "WinNT://$env:COMPUTERNAME"
-          try {
-            if ($env:GATE_STAGE -eq 'create') {
-              $account = ([ADSI]$machine).Create('User', $env:GATE_USER)
-              $account.SetPassword($plain)
-              $account.SetInfo()
-              ([ADSI]"$machine/Users,group").Add("$machine/$($env:GATE_USER),user")
-            } else {
-              ([ADSI]"$machine/$($env:GATE_USER),user").SetPassword($plain)
-            }
-          } catch {
-            throw "the gate user's $($env:GATE_STAGE) step failed: $($_.Exception.InnerException.Message) $($_.Exception.Message)"
+          sum() { grep -E '^test result:' "$1" | awk -v col="$2" '{n+=$col} END {print n+0}'; }
+          group() {
+            local label="$1" want="$2" must="$3" pkg="$4" rows="$5" log="$RUNNER_TEMP/$1.log" listed code passed failed ignored
+            local -a names=()
+            while IFS= read -r n; do [ -n "$n" ] && names+=("$n"); done <<<"$rows"
+            [ "${#names[@]}" = "$want" ] || { echo "::error::$label names ${#names[@]} want $want"; return 1; }
+            listed="$(cargo test -p "$pkg" --lib --locked -- "${names[@]}" --exact --list 2>/dev/null | grep -cE ': test$')"
+            cargo test -p "$pkg" --lib --locked -- "${names[@]}" --exact > "$log" 2>&1
+            code=$?
+            grep -E '^test .* FAILED$|panicked at' "$log" | head -n 40
+            passed="$(sum "$log" 4)"; failed="$(sum "$log" 6)"; ignored="$(sum "$log" 8)"
+            echo "$label macos-15 rc $code listed $listed want $want passed $passed ignored $ignored failed $failed refusals $(grep -cE 'project_in_engine_folder|own engine folder' "$log")"
+            [ "$listed" = "$want" ] || return 1
+            [ "$must" = report ] && return 0
+            [ "$code" = 0 ] && [ "$failed" = 0 ] && [ "$passed" = "$((listed - ignored))" ]
           }
-          if ($env:GATE_STAGE -eq 'create') {
-            New-Item -ItemType Directory -Force C:\gate | Out-Null
-            icacls C:\gate /grant "$($env:GATE_USER):(OI)(CI)M" | Out-Null
-          }
-          $admins = (net localgroup Administrators) -join ' '
-          Write-Output "CASE administrators $admins"
-          if ($admins -match "(^|\s|\\)$($env:GATE_USER)(\s|$)") { throw "$env:GATE_USER is an administrator" }
-          $secure = ConvertTo-SecureString $plain -AsPlainText -Force
-          $cred = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$env:GATE_USER", $secure)
-          function Invoke-AsGateUser([string]$program, [string[]]$arguments, [string]$name) {
-            $out = "C:\gate\$name.out"
-            $err = "C:\gate\$name.err"
-            $started = Get-Date
-            $run = Start-Process -FilePath $program -ArgumentList $arguments -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory C:\gate -RedirectStandardOutput $out -RedirectStandardError $err -Wait -PassThru
-            foreach ($file in @($out, $err)) {
-              if (Test-Path $file) { Get-Content $file | ForEach-Object { Write-Host "CASE $name $_" } }
-            }
-            Write-Host "ROW $name rc=$($run.ExitCode) seconds=$([int]((Get-Date) - $started).TotalSeconds)"
-            $run.ExitCode
-          }
-          $code = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'exit 7') 'exit-code'
-          if ($code -ne 7) { throw "an exit code read back from the gate user is $code, not 7" }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\whoami.exe' @('/groups') 'whoami'
-          $groups = Get-Content C:\gate\whoami.out -Raw
-          if ($groups -notmatch 'Medium Mandatory Level') { throw 'the gate user does not run at medium integrity' }
-          if ($groups -match 'S-1-5-32-544') { throw 'the gate user holds the Administrators group' }
-          $null = Invoke-AsGateUser 'C:\Windows\System32\cmd.exe' @('/d', '/c', 'set') 'environment'
-          $lines = Get-Content C:\gate\environment.out
-          $userHome = ($lines | Where-Object { $_ -like 'USERPROFILE=*' }) -replace '^USERPROFILE=', ''
-          $temp = ($lines | Where-Object { $_ -like 'TEMP=*' }) -replace '^TEMP=', ''
-          $local = ($lines | Where-Object { $_ -like 'LOCALAPPDATA=*' }) -replace '^LOCALAPPDATA=', ''
-          Write-Host "CASE gate profile=$userHome temp=$temp localappdata=$local"
-          if (-not $userHome -or $userHome -notmatch "\\$($env:GATE_USER)") { throw 'the gate user runs with another account''s profile' }
-          foreach ($folder in @($temp, $local)) {
-            if (-not $folder.StartsWith($userHome, [StringComparison]::OrdinalIgnoreCase)) { throw "the gate user's $folder lies outside its profile" }
-          }
-          if ($env:GATE_STAGE -eq 'create') { exit 0 }
-          $failed = $false
-          foreach ($row in @($env:ROW_ONE, $env:ROW_TWO)) {
-            $rc = Invoke-AsGateUser 'C:\gate\rows.exe' @('--ignored', '--exact', $row, '--test-threads=1', '--nocapture') $row
-            $ran = Select-String -Path "C:\gate\$row.out" -Pattern '^test result: ok\. 1 passed' -Quiet
-            if ($rc -ne 0 -or -not $ran) { Write-Host "::error::$row failed as the gate user (rc $rc)"; $failed = $true }
-          }
-          & C:\gate\rows.exe --ignored --exact $env:ROW_ONE --test-threads=1 *> C:\gate\control.log
-          $control = $LASTEXITCODE
-          Get-Content C:\gate\control.log | ForEach-Object { Write-Host "CASE control $_" }
-          $refused = Select-String -Path C:\gate\control.log -Pattern 'this row runs only as a standard user' -Quiet
-          Write-Host "ROW elevated-control $($env:ROW_ONE) rc=$control refused=$refused (must fail with the refusal)"
-          if ($control -eq 0 -or -not $refused) { Write-Host '::error::the elevated control did not fail with its refusal, so the gate cannot read red'; $failed = $true }
-          if ($failed) { exit 1 }
-          exit 0
-
-  rust-model-servers:
-    name: Rust macos model-server rows
-    needs: build-macos
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      FARM_JUNIT: target/nextest/farm/junit.xml
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
-        run: bash scripts/ci/install-nextest.sh
-      - uses: ./.github/actions/model-servers
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        continue-on-error: true
-        with:
-          name: farm-archive-macos
-          path: ${{ runner.temp }}/archive
-      - name: Run the model-server rows
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/archive/farm-macos.tar.zst"
-          [ -f "$archive" ] || { echo "::error::no test archive at $archive; the build job for this platform failed"; exit 1; }
-          cargo nextest run --archive-file "$archive" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --no-tests=fail \
-            -E 'binary_id(=crazyagent::snapshot_v242) & test(=every_model_server_scenario_matches_its_2_4_2_capture)'
-      - name: Keep a JUnit report for the model-server rows
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="macos model-server rows wrote no JUnit report"><failure/></testcase></testsuites>\n' > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-macos-model-servers
-          path: target/nextest/farm/junit.xml
-          if-no-files-found: error
-          retention-days: 14
-
-  node:
-    name: Node ${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: ubuntu-22.04
-            part: 1
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: linux
-            runner: ubuntu-22.04
-            part: 2
-            parts: 2
-            chrome: linux64
-            chrome_sha256: ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
-            headless_sha256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
-          - os: macos
-            runner: macos-15
-            part: 1
-            parts: 1
-            chrome: mac-arm64
-            chrome_sha256: 01a23ef9501b2745e0c2944c2e583207e6f6132d8d91c3a87ff65b5079e438ef
-            headless_sha256: cb46a336dbe3d6f1339c5039c3083e4e5dd8e4379710790e34f8f4a865e2452d
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/node.xml
-      FARM_PART: ${{ matrix.os }}-node-${{ matrix.part }}
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install IDE extension dependencies
-        working-directory: apps/ide-extension
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install rcli source dependencies
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Build desktop frontend
-        working-directory: apps/desktop
-        run: npm run build
-      - name: Install the pinned Chrome for Testing
-        env:
-          CHROME_PLATFORM: ${{ matrix.chrome }}
-          CHROME_SHA256: ${{ matrix.chrome_sha256 }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$CHROME_PLATFORM/chrome-$CHROME_PLATFORM.zip"
-          echo "$CHROME_SHA256  $work/chrome.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then
-            ditto -x -k "$work/chrome.zip" "$work"
-            chrome="$work/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-          else
-            unzip -q "$work/chrome.zip" -d "$work"
-            chrome="$work/chrome-linux64/chrome"
-          fi
-          "$chrome" --version
-          echo "CRAZYAGENT_CHROME=$chrome" >> "$GITHUB_ENV"
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Fetch Rust dependencies
-        run: cargo fetch --locked
-      - name: Install Linux packages
-        if: matrix.os == 'linux'
-        timeout-minutes: 10
-        run: bash scripts/ci/linux-packages.sh
-      - name: Install tmux on Linux
-        if: matrix.os == 'linux'
-        run: |
-          set -euo pipefail
-          sudo chmod go-w /usr/local/bin
-          test -z "$(find /usr/local/bin -maxdepth 0 -perm /022)"
-          work="$RUNNER_TEMP/tmux"
-          prefix="$RUNNER_TEMP/tmux-$TMUX_VERSION"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/tmux.tar.gz" "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz"
-          echo "$TMUX_SHA256  $work/tmux.tar.gz" | sha256sum -c -
-          tar -xzf "$work/tmux.tar.gz" -C "$work"
-          (cd "$work/tmux-$TMUX_VERSION" && ./configure --prefix="$prefix" && make -j"$(nproc)" && make install)
-          sudo install -m 0755 "$prefix/bin/tmux" /usr/local/bin/tmux
-          test "$(/usr/local/bin/tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install tmux on macOS
-        if: matrix.os == 'macos'
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          work="$RUNNER_TEMP/tmux"
-          mkdir -p "$work"
-          scripts/release/build-tmux.sh --target aarch64-apple-darwin --work "$work/build" --out "$work/tmux"
-          sudo mkdir -p /usr/local/bin
-          sudo install -m 0755 "$work/tmux" /usr/local/bin/tmux
-          test "$(command -v tmux)" = /usr/local/bin/tmux
-          test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - name: Install the pinned Chrome headless shell for the PDF rows
-        env:
-          HEADLESS_PLATFORM: ${{ matrix.chrome }}
-          HEADLESS_SHA256: ${{ matrix.headless_sha256 }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/chrome-headless-shell"
-          mkdir -p "$work"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$work/headless.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/$HEADLESS_PLATFORM/chrome-headless-shell-$HEADLESS_PLATFORM.zip"
-          echo "$HEADLESS_SHA256  $work/headless.zip" | shasum -a 256 -c -
-          if [ "$RUNNER_OS" = macOS ]; then ditto -x -k "$work/headless.zip" "$work"; else unzip -q "$work/headless.zip" -d "$work"; fi
-          shell="$work/chrome-headless-shell-$HEADLESS_PLATFORM/chrome-headless-shell"
-          "$shell" --version
-          echo "CRAZYAGENT_PDF_CHROME=$shell" >> "$GITHUB_ENV"
-      - name: Run this share of the node suites
-        timeout-minutes: 60
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          limit=""
-          if [ "$RUNNER_OS" = macOS ]; then limit="--test-timeout=$NODE_TEST_TIMEOUT_MACOS_MS"; fi
-          make test-node BUN="$BUN" NODE_TEST_ARGS="--test-shard=${{ matrix.part }}/${{ matrix.parts }} --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$FARM_JUNIT $limit"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  typecheck:
-    name: Desktop typecheck and Bun suites
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    env:
-      FARM_JUNIT: ${{ github.workspace }}/farm-junit/bun.xml
-      FARM_PART: linux-bun-1
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ env.RCLI_SOURCE_REPOSITORY }}
-          ref: ${{ env.RCLI_SOURCE_REVISION }}
-          path: .local-state/tools/rcli-source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - id: bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Typecheck desktop
-        working-directory: apps/desktop
-        run: npm run typecheck
-      - name: Install rcli source dependencies
-        if: always()
-        working-directory: .local-state/tools/rcli-source
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run the Bun suites
-        if: always()
-        env:
-          BUN: ${{ steps.bun.outputs.bun-path }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          make test-bun BUN="$BUN" BUN_TEST_ARGS="--reporter=junit --reporter-outfile=$FARM_JUNIT"
-      - name: Keep a JUnit report for this part
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$(dirname "$FARM_JUNIT")"
-          if [ ! -s "$FARM_JUNIT" ]; then
-            printf '<testsuites><testcase classname="farm" name="%s wrote no JUnit report"><failure/></testcase></testsuites>\n' "$FARM_PART" > "$FARM_JUNIT"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: farm-junit-${{ env.FARM_PART }}
-          path: ${{ env.FARM_JUNIT }}
-          if-no-files-found: error
-          retention-days: 14
-
-  report:
-    name: Test farm report
-    needs: [build-linux, build-macos, build-windows, rust-linux, rust-macos, rust-windows, windows-standard-user, rust-model-servers, node, typecheck]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Refuse a runner that is not GitHub-hosted
-        run: |
-          set -euo pipefail
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::the test farm runs only on GitHub-hosted runners, never on badal or another self-hosted runner"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: farm-junit-*
-          path: ${{ runner.temp }}/junit
-      - name: Write the summary table
-        env:
-          FARM_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/junit"
-          node scripts/ci/junit-summary.mjs "$RUNNER_TEMP/junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          fail=0
+          group ab 340 pass crazyagent "$ROWS_AB" || fail=1
+          group c 3 report crazyagent "$ROWS_C" || fail=1
+          group g 17 pass crazyagent-kernel-sandbox "$ROWS_G" || fail=1
+          refusals="$(cat "$RUNNER_TEMP"/ab.log "$RUNNER_TEMP"/c.log "$RUNNER_TEMP"/g.log 2>/dev/null | grep -cE 'project_in_engine_folder|own engine folder')"
+          echo "REFUSALS $refusals"
+          [ "$refusals" = 0 ] || fail=1
+          exit "$fail"
