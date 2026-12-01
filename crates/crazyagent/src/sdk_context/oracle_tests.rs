@@ -316,9 +316,9 @@ mod home {
     }
 
     /// Numbers the project lines a joined text leaves out because the app text already has
-    /// them, by the rule of `without_repeats`, for Edit with AI's check (DEC-172). Inputs: both
-    /// texts, each at most `TEXT_BYTES_MAX` bytes. Output: the line numbers, counted from 1, in
-    /// order; as many as `repeated_lines` counts.
+    /// them, by the rule of `without_repeats`, for Edit with AI's check. Inputs: both texts,
+    /// each at most `TEXT_BYTES_MAX` bytes. Output: the line numbers, counted from 1, in order;
+    /// as many as `repeated_lines` counts.
     pub(crate) fn repeated_line_numbers(app: &str, project: &str) -> Vec<usize> {
         let (lines, gone, _, _) = repeat_marks(app, project);
         let numbers: Vec<usize> = (1..=lines.len()).filter(|line| gone[line - 1]).collect();
@@ -328,7 +328,7 @@ mod home {
 
     /// Pairs each plain line of one text with the earlier line it repeats in the same place, by
     /// the rule `without_repeats` uses between the app and project texts, for Edit with AI's
-    /// check (DEC-172). Input: the text, at most `TEXT_BYTES_MAX` bytes. Output: (repeat, first)
+    /// check. Input: the text, at most `TEXT_BYTES_MAX` bytes. Output: (repeat, first)
     /// line numbers, counted from 1, in reading order.
     pub(crate) fn repeats_within(text: &str) -> Vec<(usize, usize)> {
         let mut places = Places::default();
