@@ -157,6 +157,7 @@ fn agent_profile_denies_the_keychain_daemons_and_the_keychain_files() {
 }
 
 #[test]
+#[ignore = "farm only: opens the real secret store"]
 fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     let namespace = format!("dev.crazyagent.test-{}", random_hex(6));
     let keychain = TemporaryKeychain::create();
