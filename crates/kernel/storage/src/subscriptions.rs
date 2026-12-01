@@ -86,8 +86,19 @@ pub fn read(db: &Connection, plugin: &str, stem: &str) -> Result<Option<Cursor>,
 /// plugin and the stem. Output: the cursor's seq, or the store's refusal.
 pub fn start(tx: &Transaction<'_>, plugin: &str, stem: &str) -> Result<u64, StorageError> {
     check_names(plugin, stem)?;
-    let _ = (tx, START_SQL, LAST_SEQ_SQL);
-    Ok(0)
+    if let Some(cursor) = read(tx, plugin, stem)? {
+        return Ok(cursor.seq);
+    }
+    let last: i64 = tx
+        .prepare_cached(LAST_SEQ_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+        .map_err(error)?;
+    let written = tx
+        .prepare_cached(START_SQL)
+        .and_then(|mut statement| statement.execute(params![plugin, stem, last]))
+        .map_err(error)?;
+    assert_eq!(written, 1, "a missing cursor takes one row");
+    u64::try_from(last).map_err(error)
 }
 
 /// Moves a subscriber's cursor forward to `seq`, adding `skipped` records passed without a
@@ -102,7 +113,19 @@ pub fn advance(
     skipped: u64,
 ) -> Result<(), StorageError> {
     check_names(plugin, stem)?;
-    let _ = (tx, seq, skipped, ADVANCE_SQL);
+    let Some(cursor) = read(tx, plugin, stem)? else {
+        return Err(error("plugin_cursor_missing"));
+    };
+    if seq <= cursor.seq {
+        return Err(error("plugin_cursor_backwards"));
+    }
+    let seq = i64::try_from(seq).map_err(|_| error("plugin_cursor_bounds"))?;
+    let skipped = i64::try_from(skipped).map_err(|_| error("plugin_cursor_bounds"))?;
+    let written = tx
+        .prepare_cached(ADVANCE_SQL)
+        .and_then(|mut statement| statement.execute(params![plugin, stem, seq, skipped]))
+        .map_err(error)?;
+    assert_eq!(written, 1, "a read cursor moves forward in one row");
     Ok(())
 }
 
@@ -111,13 +134,37 @@ pub fn advance(
 /// or the store's refusal.
 pub fn drop_cursor(tx: &Transaction<'_>, plugin: &str, stem: &str) -> Result<bool, StorageError> {
     check_names(plugin, stem)?;
-    let _ = (tx, DROP_SQL);
-    Ok(false)
+    let dropped = tx
+        .prepare_cached(DROP_SQL)
+        .and_then(|mut statement| statement.execute(params![plugin, stem]))
+        .map_err(error)?;
+    assert!(dropped <= 1, "one row per key");
+    Ok(dropped == 1)
 }
 
 /// Every cursor, in key order: the table holds one row per subscribed (plugin, stem).
 /// Input: the connection. Output: the cursors, or the store's refusal.
 pub fn all(db: &Connection) -> Result<Vec<Cursor>, StorageError> {
-    let _ = (db, ALL_SQL);
-    Ok(Vec::new())
+    let mut statement = db.prepare_cached(ALL_SQL).map_err(error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(error)?;
+    let mut cursors = Vec::new();
+    for row in rows {
+        let (plugin, stem, seq, skipped) = row.map_err(error)?;
+        cursors.push(Cursor {
+            plugin,
+            stem,
+            seq: u64::try_from(seq).map_err(error)?,
+            skipped: u64::try_from(skipped).map_err(error)?,
+        });
+    }
+    Ok(cursors)
 }

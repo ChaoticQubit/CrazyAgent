@@ -91,10 +91,12 @@ const SWEPT_READ_SQL: &str = "SELECT last_seq FROM plugin_events_swept WHERE sin
 const SWEPT_UPSERT_SQL: &str = "INSERT INTO plugin_events_swept(singleton, last_seq, owed) \
     VALUES (1, ?1, ?2) ON CONFLICT(singleton) DO UPDATE SET last_seq = excluded.last_seq, \
     owed = max(owed, excluded.owed)";
-/// Reads whether a checkpoint is owed.
-const OWED_READ_SQL: &str = "SELECT owed FROM plugin_events_swept WHERE singleton = 1";
-/// Sets or clears the owed checkpoint.
-const OWED_SET_SQL: &str = "UPDATE plugin_events_swept SET owed = ?1 WHERE singleton = 1";
+/// Reads whether a checkpoint is owed, and the watermark it was owed at.
+const OWED_READ_SQL: &str = "SELECT owed, last_seq FROM plugin_events_swept WHERE singleton = 1";
+/// Clears the owed checkpoint while the watermark is the one read before the checkpoint: a
+/// pass that tombstoned after that read moved the watermark, so its mark stays.
+const OWED_CLEAR_SQL: &str =
+    "UPDATE plugin_events_swept SET owed = 0 WHERE singleton = 1 AND last_seq = ?1";
 /// The log rows after the watermark, in seq order, at most one pass of them.
 const WALK_SQL: &str =
     "SELECT seq, at_ms, aggregate, kind FROM state_log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
@@ -175,7 +177,7 @@ pub fn prune(
     cursor: Option<u64>,
     caps: PruneCaps,
 ) -> Result<Pruned, StorageError> {
-    let caps = if caps == TICK_PASS { EMIT_PASS } else { caps };
+    assert!(caps.tombstones >= 1 && caps.tombstones <= caps.walk);
     check_keep_days(days)?;
     let cutoff = now_ms.saturating_sub(u64::from(days) * DAY_MS);
     let swept: i64 = tx
@@ -186,6 +188,8 @@ pub fn prune(
     let mut stop = swept;
     let mut plugin_rows = 0_usize;
     let mut walked = 0_usize;
+    let mut stopped = false;
+    let mut full = false;
     let mut statement = tx.prepare_cached(WALK_SQL).map_err(error)?;
     let mut rows = statement
         .query(params![swept, caps.walk as i64])
@@ -198,6 +202,7 @@ pub fn prune(
         let past_cursor =
             cursor.is_some_and(|cursor| u64::try_from(seq).is_ok_and(|seq| seq > cursor));
         if u64::try_from(at_ms).map_or(true, |at_ms| at_ms >= cutoff) || past_cursor {
+            stopped = true;
             break;
         }
         let aggregate = row
@@ -210,6 +215,7 @@ pub fn prune(
             .map_err(error)?;
         if aggregate == "plugins" && kind.starts_with("plugin.") {
             if plugin_rows == caps.tombstones {
+                full = true;
                 break;
             }
             plugin_rows += 1;
@@ -219,10 +225,11 @@ pub fn prune(
     }
     drop(rows);
     drop(statement);
+    let capped = full || (!stopped && walked == caps.walk);
     if stop == swept {
         return Ok(Pruned {
             tombstoned: 0,
-            capped: false,
+            capped,
         });
     }
     let pruned = crate::state_log::replay::securely(tx, || {
@@ -237,7 +244,7 @@ pub fn prune(
     assert!(pruned <= plugin_rows as u64 && plugin_rows <= caps.tombstones);
     Ok(Pruned {
         tombstoned: pruned,
-        capped: false,
+        capped,
     })
 }
 
@@ -292,31 +299,33 @@ pub fn admit(
     Ok(Admitted::Counted)
 }
 
-/// Runs the checkpoint a committed pass owes, outside any transaction: clears the owed
-/// mark, then moves every WAL frame into the file and empties the WAL, so no old page
-/// image of a tombstoned body stays in it. A busy checkpoint logs one line and puts the
-/// mark back, so the next request after the next pass tries again. Input: the connection,
-/// with no open transaction. Output: true when nothing is owed or the WAL was emptied,
-/// false when every try was busy, or the store's refusal.
+/// Runs the checkpoint a committed pass owes, outside any transaction: moves every WAL
+/// frame into the file and empties the WAL, so no old page image of a tombstoned body
+/// stays in it, and only then clears the owed mark, so a crash or a busy checkpoint leaves
+/// it owed. A busy checkpoint logs one line and writes nothing. Input: the connection, with
+/// no open transaction. Output: true when nothing is owed or the WAL was emptied, false
+/// when every try was busy, or the store's refusal.
 pub fn settle(db: &Connection) -> Result<bool, StorageError> {
     assert!(db.is_autocommit(), "a checkpoint runs after the commit");
-    let owed: Option<i64> = db
+    let owed: Option<(i64, i64)> = db
         .prepare_cached(OWED_READ_SQL)
-        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .and_then(|mut statement| {
+            statement
+                .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
         .map_err(error)?;
-    if owed.unwrap_or(0) == 0 {
+    let Some((1, watermark)) = owed else {
         return Ok(true);
-    }
-    let set = |owed: i64| {
-        db.prepare_cached(OWED_SET_SQL)
-            .and_then(|mut statement| statement.execute([owed]))
-            .map_err(error)
     };
-    set(0)?;
-    if crate::state_log::replay::checkpoint(db) {
-        return Ok(true);
+    if !crate::state_log::replay::checkpoint(db) {
+        eprintln!("plugin_events_checkpoint_busy");
+        return Ok(false);
     }
-    eprintln!("plugin_events_checkpoint_busy");
-    set(1)?;
-    Ok(false)
+    let cleared = db
+        .prepare_cached(OWED_CLEAR_SQL)
+        .and_then(|mut statement| statement.execute([watermark]))
+        .map_err(error)?;
+    assert!(cleared <= 1, "one watermark row");
+    Ok(true)
 }
