@@ -117,6 +117,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls fs.move_project (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<sdk::generated::fs::Moved, Refusal> {
+        self.caller.call(
+            &fs::MOVE_PROJECT,
+            (project, name),
+            |(project, name)| fs::check_move_project_input(project, name),
+            |(project, name)| {
+                self.providers
+                    .fs
+                    .move_project(self.caller.plugin(), project, name)
+            },
+            fs::check_move_project_output,
+        )
+    }
+
     /// Calls net.request (net.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(

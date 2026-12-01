@@ -29,6 +29,10 @@ interface editor {
 }
 
 interface fs-types {
+  record moved {
+    name: string,
+  }
+
   record home-folders {
     generation: u64,
     folders: list<string>,
@@ -39,9 +43,11 @@ interface fs-types {
 
 interface fs {
   use sdk-types.{refusal};
-  use fs-types.{home-folders};
+  use fs-types.{home-folders, moved};
 
   watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
+
+  move-project: func(project: string, name: string) -> result<moved, refusal>;
 }
 
 interface net-types {
