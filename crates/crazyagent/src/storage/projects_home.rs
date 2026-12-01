@@ -82,7 +82,7 @@ fn start_watch(saved: &Path) -> Option<HomeWatch> {
         Err(e) => {
             eprintln!(
                 "projects_home_watch_not_started cause={}",
-                home::engine_error(e).0
+                home::watch::engine_error(e).0
             );
             None
         }
