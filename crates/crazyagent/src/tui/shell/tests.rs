@@ -161,10 +161,7 @@ fn a_plugin_opened_with_an_old_clock_still_gets_its_whole_render_time() {
     let Some(Overlay::Plugin(view)) = &shell.overlay else {
         panic!("the keys help opens");
     };
-    assert!(
-        view.plugin.is_some(),
-        "the first render was not stopped for time"
-    );
+    assert!(view.plugin.is_some(), "not stopped for time");
     assert_eq!(view.title, "Keys");
 }
 
