@@ -71,9 +71,18 @@ export type Node = {
 export type Page = { readonly nodes: readonly Node[]; readonly root: number };
 /** What a plugin's `render` returns: the page and the event kinds that draw it again. */
 export type RenderReply = { readonly page: Page; readonly kinds: readonly string[] };
+declare const checked: unique symbol;
+/** A page that passed checkReply. Only checkReply brands one, so drawing code that takes it
+ * is never handed an unchecked page. */
+export type CheckedPage = Page & { readonly [checked]: true };
+/** Type-level pin that a plain Page is not a CheckedPage: this stops compiling if the brand
+ * is ever dropped. */
+export const PAGE_IS_NOT_CHECKED: Page extends CheckedPage ? never : true = true;
+/** A reply that passed checkReply: its checked page and its kinds. */
+export type CheckedReply = { readonly page: CheckedPage; readonly kinds: readonly string[] };
 /** A checked reply, or the refusal code and the node it was found at. */
 export type Verdict =
-  | { readonly ok: true; readonly reply: RenderReply }
+  | { readonly ok: true; readonly reply: CheckedReply }
   | { readonly ok: false; readonly code: string; readonly node: number | null };
 
 /** How the TUI draws a component: like the desktop, not at all, or as one fixed line. */
@@ -447,7 +456,7 @@ export function checkReply(value: unknown): Verdict {
     throw error;
   }
   invariant(value.page.nodes.length <= NODES_MAX, "a checked page is within the node limit");
-  return { ok: true, reply: value };
+  return { ok: true, reply: { page: value.page as CheckedPage, kinds: value.kinds } };
 }
 
 /** How the TUI draws a component. Input: the component. Output: nothing for an icon, the
