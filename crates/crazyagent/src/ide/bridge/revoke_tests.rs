@@ -47,11 +47,10 @@ fn printed_pid(seen: &str) -> rustix::process::Pid {
     rustix::process::Pid::from_raw(found.expect("the shell printed the child's pid")).unwrap()
 }
 
-/// A child the IDE shell left running in its pane's process group, ignoring SIGHUP, is
-/// gone by its pid once the project's revoke returns: the pane's whole group is ended, not
-/// only the pane.
-#[tokio::test]
-async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() {
+/// Starts a child in a Sandboxed IDE terminal of project alpha with `typed`, which must
+/// print `pid-<pid>-end-7`, revokes the project and asserts the child is gone by its pid
+/// once the revoke returns. Input: the typed line.
+async fn child_gone_after_revoke(typed: &str) {
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
     let path = issue(&case.runtime, &alpha).unwrap();
@@ -63,7 +62,6 @@ async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() 
     );
     let (mut stream, _name) = open_terminal(&socket, ide, &body).await;
     output_until(&mut stream, None).await;
-    let typed = "set +m; sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r";
     control(
         &mut stream,
         &crate::terminal::TerminalRequest::Input {
@@ -80,4 +78,23 @@ async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() 
         "the child outlived the revoke"
     );
     case.stop().await;
+}
+
+/// A child the IDE shell left running in its pane's process group, ignoring SIGHUP, is
+/// gone by its pid once the project's revoke returns: the pane's whole group is ended, not
+/// only the pane.
+#[tokio::test]
+async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() {
+    child_gone_after_revoke(
+        "set +m; sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r",
+    )
+    .await;
+}
+
+/// A background job the IDE shell started with job control on, in a process group of its
+/// own, ignoring SIGHUP, is gone by its pid once the project's revoke returns.
+#[tokio::test]
+async fn a_background_job_in_its_own_group_is_gone_once_its_projects_revoke_returns() {
+    child_gone_after_revoke("sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r")
+        .await;
 }
