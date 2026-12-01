@@ -37,9 +37,13 @@ describe("plugin worker isolation in the real webview", function () {
 
   it("a_plugin_worker_cannot_invoke_any_tauri_command", () => {
     for (const found of [csp.found, locked.found]) {
-      assert.equal(found.ipc_http, "refused");
-      assert.equal(found.ipc_scheme, "refused");
+      assert.notEqual(found.ipc_http, "inconclusive", "a silent probe proves nothing");
+      assert.notEqual(found.ipc_scheme, "inconclusive", "a silent probe proves nothing");
     }
+    assert.equal(csp.found.ipc_http, "refused-by-csp");
+    assert.equal(csp.found.ipc_scheme, "refused-by-csp");
+    assert.equal(locked.found.ipc_http, "refused-by-lockdown");
+    assert.equal(locked.found.ipc_scheme, "refused-by-lockdown");
   });
 
   it("a_plugin_has_no_tauri_global", () => {
@@ -48,26 +52,45 @@ describe("plugin worker isolation in the real webview", function () {
   });
 
   it("a_plugin_worker_cannot_fetch_the_network", () => {
-    assert.equal(csp.found.network, "refused");
-    assert.equal(locked.found.network, "refused");
+    assert.equal(csp.found.network, "refused-by-csp");
+    assert.equal(locked.found.network, "refused-by-lockdown");
   });
 
   it("a_plugin_worker_cannot_open_a_websocket", () => {
-    assert.equal(csp.found.websocket, "refused");
-    assert.equal(locked.found.websocket, "refused");
+    assert.equal(csp.found.websocket, "refused-by-csp");
+    assert.equal(locked.found.websocket, "refused-by-lockdown");
   });
 
   it("a_plugin_worker_cannot_eval", () => {
-    assert.equal(csp.found.eval, "refused");
-    assert.equal(csp.found.function, "refused");
+    for (const found of [csp.found, locked.found]) {
+      assert.equal(found.eval, "refused-by-csp");
+      assert.equal(found.function, "refused-by-csp");
+    }
   });
 
   it("a_plugin_worker_cannot_start_a_nested_worker", () => {
-    assert.equal(csp.found.nested_worker, "refused");
-    assert.equal(locked.found.nested_worker, "refused");
+    assert.equal(csp.found.nested_worker, "refused-by-csp");
+    assert.equal(locked.found.nested_worker, "refused-by-lockdown");
   });
 
   it("the_removal_step_leaves_no_network_storage_or_worker_global", () => {
     assert.deepEqual(locked.left, []);
+  });
+
+  it("a_locked_plugin_worker_cannot_reach_navigator_storage", () => {
+    assert.equal(locked.found.storage.navigator_storage, false);
+    assert.equal(locked.found.storage.storage_manager, false);
+  });
+
+  it("a_locked_plugin_worker_cannot_reach_the_origin_private_file_system", () => {
+    assert.equal(locked.found.storage.get_directory, false);
+  });
+
+  it("a_locked_plugin_worker_cannot_reach_storage_persist", () => {
+    assert.equal(locked.found.storage.persist, false);
+  });
+
+  it("a_locked_plugin_worker_cannot_reach_storage_estimate", () => {
+    assert.equal(locked.found.storage.estimate, false);
   });
 });
