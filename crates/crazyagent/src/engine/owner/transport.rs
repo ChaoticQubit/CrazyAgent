@@ -54,7 +54,6 @@ mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod agents;
 pub(crate) mod app_plugins;
-mod plugin_session;
 pub(crate) mod changes;
 pub(crate) mod cleanup;
 mod deferral;
@@ -70,6 +69,7 @@ mod native_auth;
 pub(crate) mod native_auth_channel;
 pub(crate) mod overview;
 mod owner_stream;
+mod plugin_session;
 pub(crate) mod plugins;
 pub(crate) mod process;
 mod projects_home;
@@ -2608,6 +2608,7 @@ enum Protocol {
     IdeTab,
     Icloud,
     AppPlugins,
+    PluginSession,
     Watch,
     Owner,
     #[cfg(test)]
@@ -2645,6 +2646,7 @@ fn protocol(body: &[u8]) -> Result<Protocol, EngineError> {
         ("ide_tab", Protocol::IdeTab),
         ("icloud", Protocol::Icloud),
         ("app_plugins", Protocol::AppPlugins),
+        ("plugin_session", Protocol::PluginSession),
         ("watch", Protocol::Watch),
     ];
     Ok(named
@@ -2744,6 +2746,11 @@ async fn serve_admitted(
             }
             Protocol::AppPlugins => {
                 return app_plugins::serve(stream, engine, authority, auth, &a, body)
+                    .await
+                    .map(|()| None);
+            }
+            Protocol::PluginSession => {
+                return plugin_session::serve(stream, engine, authority, auth, &a, body)
                     .await
                     .map(|()| None);
             }
@@ -3070,6 +3077,7 @@ fn refusal(runner: bool, body: &[u8], code: &str) -> Result<Option<Vec<u8>>, Eng
         Protocol::IdeTab => ide_tab::refusal(code)?,
         Protocol::Icloud => icloud::refusal(code)?,
         Protocol::AppPlugins => app_plugins::refusal(code)?,
+        Protocol::PluginSession => plugin_session::refusal(code)?,
         Protocol::Watch => watch::refusal(code)?,
         #[cfg(test)]
         Protocol::TestPanic => accounts::refusal(code)?,
