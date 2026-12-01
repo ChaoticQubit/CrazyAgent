@@ -1439,14 +1439,18 @@ fn a_windows_listed_install_is_refused_before_it_changes_the_home() {
         rendered: Vec::new(),
         listed: true,
     };
-    let cases: [(&str, Result<Installed, LaunchError>); 3] = [
-        ("install", context().install("aider", &home, false)),
-        ("lock_only", lock_only(&home, "aider")),
-        ("adopt", Installed::adopt(&adopted)),
-    ];
-    for (case, refused) in cases {
+    for case in ["install", "lock_only", "adopt"] {
+        let refused = match case {
+            "install" => context().install("aider", &home, false),
+            "lock_only" => lock_only(&home, "aider"),
+            "adopt" => Installed::adopt(&adopted),
+            other => unreachable!("{other}"),
+        };
         match refused {
-            Ok(_) => panic!("{case}: a listed Windows launch was not refused"),
+            Ok(held) => {
+                drop(held);
+                panic!("{case}: a listed Windows launch was not refused");
+            }
             Err(error) => assert_eq!(error.0, "launch_context_unavailable", "{case}"),
         }
         assert_eq!(names_below(&home), before, "{case}");
