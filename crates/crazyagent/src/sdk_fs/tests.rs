@@ -14,11 +14,13 @@ use sdk_host::{Bound, Providers};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-/// An in-memory store with every table the engine opens. Output: the connection.
+/// An in-memory store with every table the engine opens, the event log and the emit
+/// budget included. Output: the connection.
 fn engine_store() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     crate::storage::initialize_authority_schemas(&db).unwrap();
     crate::state_log::fence::seed(&db);
+    crate::state_log::initialize(&db).unwrap();
     db
 }
 
@@ -316,8 +318,8 @@ fn a_folder_with_a_backslash_is_left_out_and_the_rest_lists() {
 }
 
 /// The home-folders gateway carries the engine's emit sink in read mode, and the bundled
-/// projects plugin emits nothing on base: a found-folders read logs no event and counts no
-/// emit budget.
+/// projects plugin emits nothing on base: a found-folders read logs no event, so the log,
+/// made on the first append, holds no row or is not made, and counts no emit budget.
 #[test]
 fn a_found_folders_read_through_the_plugin_logs_nothing() {
     let (_temp, home) = home_with(&["alpha"]);
@@ -334,9 +336,19 @@ fn a_found_folders_read_through_the_plugin_logs_nothing() {
     .unwrap();
     assert_eq!(found, ["alpha"]);
     tx.commit().unwrap();
-    let logged: i64 = db
-        .query_row("SELECT count(*) FROM state_log", [], |row| row.get(0))
+    let made: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='state_log')",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
+    let logged: i64 = match made {
+        true => db
+            .query_row("SELECT count(*) FROM state_log", [], |row| row.get(0))
+            .unwrap(),
+        false => 0,
+    };
     let counted: i64 = db
         .query_row("SELECT count(*) FROM plugin_emit_minutes", [], |row| {
             row.get(0)
