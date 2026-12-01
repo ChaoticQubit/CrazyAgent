@@ -866,3 +866,24 @@ fn a_full_access_pane_left_unread_past_the_follow_gap_stops_with_nothing_uncheck
         "the stop of a Full access pane left unread past the follow gap was {stopped:?}"
     );
 }
+
+/// A Sandboxed pane whose profile leaves signals unconfined has a warden that cannot arm, so
+/// its keeper cannot empty the sandbox: the pane's stop reports its cleanup uncertain instead
+/// of confirming it, and the pane still ends.
+#[test]
+fn a_sandboxed_pane_whose_warden_cannot_arm_stops_uncertain() {
+    let pane = stand_in_on(STAND_IN, "stand-in-16", Some(ALLOW_ALL), true);
+    assert!(
+        within(Duration::from_secs(15), || pane
+            .host
+            .screen(&pane.agent)
+            .is_ok_and(|screen| contains(&screen, b"stand-in ready"))),
+        "the stand-in never drew its ready line"
+    );
+    let stopped = pane.session.stop();
+    assert!(
+        matches!(stopped, Err(Unstopped::Uncertain)),
+        "the stop of a pane whose warden cannot arm was {stopped:?}"
+    );
+    assert!(!pane.host.alive().unwrap().contains(&pane.agent));
+}
