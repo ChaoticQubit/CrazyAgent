@@ -1,6 +1,6 @@
 use super::intake::{
     CHUNK_BYTES, CopyBounds, DEPTH_MAX, ENTRIES_MAX, STAGING_SCAN_MAX, STAMP_SETTLE, Tally,
-    copy_failed, failed_step, source_left, staging_name, still_in_icloud,
+    copy_failed, failed_step, source_left, still_in_icloud,
 };
 use super::platform::{Entry, Held, SourceFolder, Stamp, TargetFolder, Tree, swapped};
 use super::refused;
@@ -661,17 +661,17 @@ pub(super) fn remove_tree(parent: &Tree, name: &OsStr) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes the staging folders a stopped copy left in a folder: only entries named as
-/// staging that are real folders, never through a link. Input: the open folder. Output:
-/// how many were removed.
-pub(super) fn sweep(folder: &Tree) -> usize {
+/// Removes the staging folders a stopped copy left in a folder: only entries whose name
+/// `wanted` accepts that are real folders, never through a link. Inputs: the open folder
+/// and the name test. Output: how many were removed.
+pub(super) fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
     let Ok(names) = folder.folder().names() else {
         return 0;
     };
     let names: Vec<OsString> = names.take(STAGING_SCAN_MAX).flatten().collect();
     let mut removed = 0;
     for name in names {
-        if !staging_name(&name.to_string_lossy()) {
+        if !wanted(&name.to_string_lossy()) {
             continue;
         }
         match remove_tree(folder, &name) {
