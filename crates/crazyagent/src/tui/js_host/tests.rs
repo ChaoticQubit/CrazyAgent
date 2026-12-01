@@ -7,7 +7,8 @@ use super::{JsPlugin, Limits, Pump, Stop, loading_page, stopped_page};
 /// The most pumps a row waits for a call to settle.
 const PUMPS_MAX: usize = 1_000;
 
-/// Caps for rows: the standard memory and a short wall clock.
+/// Caps for rows about the time cap: the standard memory and a short wall clock. Rows about
+/// anything else use the standard caps, so a loaded test machine cannot stop them.
 fn quick() -> Limits {
     Limits {
         memory_bytes: super::PLUGIN_MEMORY_BYTES_MAX,
@@ -67,24 +68,26 @@ fn rendered(source: &str, limits: Limits) -> (JsPlugin, Pump) {
 fn a_plugin_has_only_the_host_global() {
     let probe = "[\"console\", \"print\", \"std\", \"os\", \"scriptArgs\", \"setTimeout\", \
                  \"setInterval\", \"fetch\", \"require\", \"process\", \"Worker\", \"bjson\", \
-                 \"Proxy\", \"WeakRef\", \"Uint8Array\", \"ArrayBuffer\"]\
+                 \"Proxy\", \"WeakRef\", \"Uint8Array\", \"ArrayBuffer\", \
+                 \"SharedArrayBuffer\", \"Atomics\", \"FinalizationRegistry\", \
+                 \"performance\", \"atob\", \"btoa\", \"DOMException\"]\
                  .filter((name) => name in globalThis).concat(\
                  Object.isFrozen(Host) ? Object.keys(Host) : [\"Host not frozen\"]).join(\",\")";
-    let (_, pump) = rendered(&heading_plugin(probe), quick());
+    let (_, pump) = rendered(&heading_plugin(probe), Limits::standard());
     assert_eq!(heading(pump), "call,subscribe");
 }
 
 #[test]
 fn a_plugin_cannot_import_any_module() {
     let source = "import * as os from \"os\";\nexport function render() { return os; }\n";
-    let opened = JsPlugin::open("probe", source, quick());
+    let opened = JsPlugin::open("probe", source, Limits::standard());
     assert_eq!(opened.err(), Some(Stop::Threw));
 }
 
 #[test]
 fn the_host_call_with_no_engine_session_is_a_transport_failure() {
     let text = "JSON.stringify(await host.call(\"projects.cards\", {}))";
-    let (_, pump) = rendered(&heading_plugin(text), quick());
+    let (_, pump) = rendered(&heading_plugin(text), Limits::standard());
     let want = r#"{"refused":{"kind":"failed","code":"sdk_transport_failed"}}"#;
     assert_eq!(heading(pump), want);
 }
@@ -126,7 +129,10 @@ fn a_never_settling_render_is_stopped_at_the_wall_clock_cap() {
 
 #[test]
 fn a_reply_with_a_terminal_control_is_refused_and_stops_the_plugin() {
-    let (mut plugin, pump) = rendered(&heading_plugin("\"\\u001b]52;c;aGk=\\u0007\""), quick());
+    let (mut plugin, pump) = rendered(
+        &heading_plugin("\"\\u001b]52;c;aGk=\\u0007\""),
+        Limits::standard(),
+    );
     assert!(
         matches!(pump, Pump::Stopped(Stop::Refused("ui_text_control"))),
         "{pump:?}"
@@ -139,7 +145,8 @@ fn a_reply_with_a_terminal_control_is_refused_and_stops_the_plugin() {
 fn the_client_keys_reach_the_render_input() {
     let text =
         "input.client + \" \" + input.keys.map((key) => key.keys + \"=\" + key.meaning).join()";
-    let mut plugin = JsPlugin::open("probe", &heading_plugin(text), quick()).expect("opens");
+    let mut plugin =
+        JsPlugin::open("probe", &heading_plugin(text), Limits::standard()).expect("opens");
     let keys = vec![::ui::KeyHint {
         keys: "Enter".into(),
         meaning: "Open".into(),
@@ -187,7 +194,8 @@ fn the_host_pages_pass_the_ui_check() {
 #[test]
 #[should_panic(expected = "one call at a time")]
 fn a_second_call_while_one_runs_panics() {
-    let mut plugin = JsPlugin::open("probe", &heading_plugin("\"a\""), quick()).expect("opens");
+    let mut plugin =
+        JsPlugin::open("probe", &heading_plugin("\"a\""), Limits::standard()).expect("opens");
     plugin
         .start_render(Vec::new(), Instant::now())
         .expect("the render starts");
@@ -213,7 +221,7 @@ fn shell_with_plugin(source: &str) -> super::super::shell::Shell {
 #[test]
 fn plugin_text_with_a_direction_override_never_reaches_the_drawn_buffer() {
     let source = heading_plugin("\"\\u202Egnp.exe\"");
-    let (_, pump) = rendered(&source, quick());
+    let (_, pump) = rendered(&source, Limits::standard());
     assert!(
         matches!(pump, Pump::Stopped(Stop::Refused("ui_text_bidi"))),
         "{pump:?}"
@@ -243,4 +251,56 @@ fn a_stopped_plugin_shows_its_load_error_and_esc_closes_it() {
     shell.key(super::super::keys::Key::Esc);
     let rows = super::super::render_tests::render(&mut shell, 80, 24);
     assert!(rows.iter().all(|row| !row.contains("This plugin failed")));
+}
+
+#[test]
+fn a_plugin_that_replaces_the_promise_then_is_still_stopped_at_its_time_cap() {
+    let source = format!(
+        "Promise.prototype.then = function () {{ for (;;) {{}} }};\n{}",
+        heading_plugin("\"ok\"")
+    );
+    let started = Instant::now();
+    let (_, pump) = rendered(&source, quick());
+    assert!(matches!(pump, Pump::Stopped(Stop::Time)), "{pump:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_plugin_that_hangs_the_promise_constructor_is_stopped_when_a_call_starts() {
+    let source = format!(
+        "Object.defineProperty(Promise.prototype, \"constructor\", \
+         {{ get() {{ for (;;) {{}} }} }});\n{}",
+        heading_plugin("\"ok\"")
+    );
+    let mut plugin = JsPlugin::open("probe", &source, quick()).expect("opens");
+    let started = Instant::now();
+    assert_eq!(plugin.start_render(Vec::new(), started), Err(Stop::Time));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!plugin.running());
+}
+
+#[test]
+fn a_plugin_page_draws_inside_the_shell() {
+    let mut shell = shell_with_plugin(&heading_plugin("\"Seven keys\""));
+    let rows = super::super::render_tests::render(&mut shell, 80, 24);
+    assert!(rows.iter().any(|row| row.contains("Probe")), "{rows:#?}");
+    assert!(
+        rows.iter().any(|row| row.contains("Seven keys")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_plugin_page_whose_root_is_not_a_dialog_shows_the_load_error() {
+    let source = "export function render() {\n\
+                  return { page: { root: 0, nodes: [\n\
+                  { component: { kind: \"heading\", text: \"Loose\" } }] }, kinds: [] };\n\
+                  }\n";
+    let mut shell = shell_with_plugin(source);
+    let rows = super::super::render_tests::render(&mut shell, 80, 24);
+    assert!(
+        rows.iter().any(|row| row.contains("could not be drawn")),
+        "{rows:#?}"
+    );
+    assert!(rows.iter().all(|row| !row.contains("Loose")));
 }

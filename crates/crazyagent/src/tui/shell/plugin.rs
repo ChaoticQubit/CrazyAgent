@@ -95,7 +95,8 @@ impl Shell {
         };
         view.plugin = None;
         view.page = stopped_page(&view.title, stop);
-        assert!(view.plugin.is_none());
+        let root = &view.page.page().nodes[usize::from(view.page.page().root)];
+        assert!(matches!(root.component, Component::Dialog { .. }));
         true
     }
 }
