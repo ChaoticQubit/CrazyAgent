@@ -183,12 +183,13 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
-/// outlives the revoke: each is forgotten, and its pane and process group are ended and
-/// confirmed gone through the terminal host's left-pane path, at most `TERMINALS_MAX`
-/// panes, each bounded by that path's group wait, before this returns. The project starts
-/// no terminal until its next grant. Every pane is tried even after one fails; a pane
-/// already gone counts as ended, and a pane not confirmed gone is kept in the registry so
-/// the next revoke of the project tries it again. Inputs: the registry and the project.
+/// outlives the revoke: its pane and process group are ended and confirmed gone through
+/// the terminal host's left-pane path, at most `TERMINALS_MAX` panes, each bounded by that
+/// path's group wait, before this returns. The project starts no terminal until its next
+/// grant. Its panes keep their registry slots while they are ended, and only those
+/// confirmed gone are forgotten, so a pane not ended is tried again by the next revoke and
+/// no other project's claim can take its slot meanwhile. Every pane is tried even after one
+/// fails; a pane already gone counts as ended. Inputs: the registry and the project.
 /// Output: Ok, or `ide_terminal_not_ended` for a pane not confirmed gone or a registry
 /// that cannot be read.
 pub(super) fn end_project(
@@ -205,36 +206,29 @@ pub(super) fn end_project(
             .filter(|(_, owner)| owner == project)
             .map(|(name, _)| name.clone())
             .collect();
-        terminals.live.retain(|(_, owner)| owner != project);
         (names, terminals.host.clone())
     };
     assert!(names.len() <= TERMINALS_MAX);
     let Some(host) = host else {
         return Ok(());
     };
-    let mut left = Vec::new();
+    let mut gone = Vec::new();
+    let mut left = false;
     for name in names {
         match crate::harnesses::terminal_session::end_left_pane(host.as_ref(), &name, "ide") {
-            Ok(true) => {}
-            Err(problem) if problem.0 == "terminal_agent_unknown" => {}
-            Ok(false) => left.push(name),
+            Ok(true) => gone.push(name),
+            Err(problem) if problem.0 == "terminal_agent_unknown" => gone.push(name),
+            Ok(false) => left = true,
             Err(problem) => {
                 eprintln!("ide_terminal_not_ended code={}", problem.0);
-                left.push(name);
+                left = true;
             }
         }
     }
-    if left.is_empty() {
-        return Ok(());
-    }
     let mut terminals = registry.lock().map_err(|_| not_ended())?;
-    for name in left {
-        if !terminals.live.iter().any(|(live, _)| *live == name) {
-            terminals.live.push((name, project.clone()));
-        }
-    }
+    terminals.live.retain(|(live, _)| !gone.contains(live));
     assert!(terminals.live.len() <= TERMINALS_MAX);
-    Err(not_ended())
+    if left { Err(not_ended()) } else { Ok(()) }
 }
 
 /// Lets a project start terminals again once it has a new grant. Inputs: the registry and
