@@ -1104,8 +1104,7 @@ fn check(scenario: &Scenario, write: bool) -> Result<(), String> {
 /// whole list, the model-server scenarios included. Input: the scenarios to run. Output:
 /// none; panics listing each failure, private text withheld.
 fn check_all(run: &[Scenario]) {
-    let mut all = scenarios();
-    all.extend(storage::keychain_scenarios());
+    let mut all = [scenarios(), storage::keychain_scenarios()].concat();
     all.extend(provider::server_scenarios());
     assert_eq!(check_names(&all), Ok(()));
     let write = std::env::var_os("SNAPSHOT_V242_WRITE").is_some();
@@ -1128,15 +1127,6 @@ fn check_all(run: &[Scenario]) {
 #[test]
 fn every_scenario_matches_its_2_4_2_capture() {
     check_all(&scenarios());
-}
-
-#[test]
-#[ignore = "farm only: opens the real secret store"]
-fn the_storage_settings_scenario_matches_its_2_4_2_capture() {
-    let run = storage::keychain_scenarios();
-    assert_eq!(run.len(), 1);
-    assert_eq!((run[0].kind, run[0].name), ("storage", "settings"));
-    check_all(&run);
 }
 
 #[test]
@@ -1204,8 +1194,7 @@ fn a_snapshot_engine_starts_with_no_inherited_git_variable() {
 
 #[test]
 fn every_scenario_names_a_known_kind_and_a_safe_name_once() {
-    let mut all = scenarios();
-    all.extend(storage::keychain_scenarios());
+    let all = [scenarios(), storage::keychain_scenarios()].concat();
     assert!(!all.is_empty());
     assert_eq!(check_names(&all), Ok(()));
     assert!(golden_path(&all[0]).ends_with("tests/snapshots/v242/runner/masking-example.json"));

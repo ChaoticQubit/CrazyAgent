@@ -1451,3 +1451,12 @@ fn every_seeded_setting_is_away_from_its_default() {
     assert_ne!(update.online, unset.online);
     assert_ne!(update.install, unset.install);
 }
+
+#[test]
+#[ignore = "farm only: opens the real secret store"]
+fn the_storage_settings_scenario_matches_its_2_4_2_capture() {
+    let run = keychain_scenarios();
+    assert_eq!(run.len(), 1);
+    assert_eq!((run[0].kind, run[0].name), ("storage", "settings"));
+    super::check_all(&run);
+}
