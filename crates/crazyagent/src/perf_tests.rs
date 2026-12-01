@@ -141,6 +141,7 @@ fn providers<'p>(
     Providers {
         editor: &Absent,
         events: &Absent,
+        fs: &Absent,
         net,
         process: &Absent,
         project_rows: &Absent,

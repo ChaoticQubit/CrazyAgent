@@ -109,6 +109,7 @@ fn as_plugin<T>(
     let providers = Providers {
         editor: &Absent,
         events: &crate::security_caps::Absent,
+        fs: &Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,

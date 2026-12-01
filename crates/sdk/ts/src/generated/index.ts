@@ -2,6 +2,7 @@
 import type { Capability } from "../core.ts";
 import * as editor from "./editor.ts";
 import * as events from "./events.ts";
+import * as fs from "./fs.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
 import * as project_rows from "./project_rows.ts";
@@ -16,6 +17,7 @@ import * as update from "./update.ts";
 export {
   editor,
   events,
+  fs,
   net,
   process,
   project_rows,
@@ -32,6 +34,7 @@ export {
 export const CAPABILITIES: readonly Capability[] = [
   editor.SPAWN,
   events.READ,
+  fs.WATCH_HOME,
   net.REQUEST,
   process.INSTALL,
   project_rows.PAGE,

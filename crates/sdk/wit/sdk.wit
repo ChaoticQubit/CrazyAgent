@@ -50,6 +50,22 @@ interface events {
   read: func(after: u64, kinds: list<string>) -> result<event-page, refusal>;
 }
 
+interface fs-types {
+  record home-folders {
+    generation: u64,
+    folders: list<string>,
+    more: bool,
+    readable: bool,
+  }
+}
+
+interface fs {
+  use sdk-types.{refusal};
+  use fs-types.{home-folders};
+
+  watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
+}
+
 interface net-types {
   use secrets-types.{secret};
 
@@ -342,6 +358,7 @@ interface update {
 world plugin {
   import editor;
   import events;
+  import fs;
   import net;
   import process;
   import project-rows;

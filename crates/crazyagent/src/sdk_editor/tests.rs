@@ -152,6 +152,7 @@ fn agent_quit_calling_editor_spawn_is_refused_and_logs_one_call_refused() {
     let providers = Providers {
         editor: &provider,
         events: &crate::security_caps::Absent,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
@@ -185,6 +186,7 @@ fn a_test_grant_table_reaches_the_editor_provider() {
     let providers = Providers {
         editor: &provider,
         events: &crate::security_caps::Absent,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,

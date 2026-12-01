@@ -176,10 +176,11 @@ impl events::Provide for StorageProvider<'_, '_, '_> {
         if !wanted.iter().all(|kind| own.contains(kind)) {
             return Err(not_own());
         }
-        assert!(
-            wanted.len() <= PAGE_KINDS_MAX,
-            "a caller's own kinds fit one page read"
-        );
+        if wanted.len() > PAGE_KINDS_MAX {
+            return Err(Refusal::Rejected {
+                code: "events_kinds_too_many".to_owned(),
+            });
+        }
         let stored: Vec<String> = wanted
             .iter()
             .map(|kind| stored_kind(caller, kind))
