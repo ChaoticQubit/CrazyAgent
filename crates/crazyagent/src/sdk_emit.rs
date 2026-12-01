@@ -202,12 +202,12 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         }
         self.log
             .with(|appender| {
-                for (kind, body) in events {
+                for (plugin_kind, body) in events {
                     appender.append_plugin(
                         provider,
                         &Draft {
                             aggregate: Aggregate::Plugins.into(),
-                            kind,
+                            kind: plugin_kind,
                             schema: PLUGIN_EVENT_SCHEMA,
                             at_ms: self.at_ms,
                             body,
