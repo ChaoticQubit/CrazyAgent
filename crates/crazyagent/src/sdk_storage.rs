@@ -1,12 +1,14 @@
 use kernel_plugin_host::permission::{BundledGrant, ENGINE_PLUGIN_KINDS, Permission, Tier};
 use kernel_storage::StorageError;
 use kernel_storage::namespace::{self, Namespace};
+use kernel_storage::state_log::KIND_BYTES_MAX;
 use kernel_storage::state_log::page::{self, PAGE_EVENTS_MAX, PAGE_KINDS_MAX};
-use kernel_storage::state_log::{Appender, KIND_BYTES_MAX};
 use rusqlite::Transaction;
 use sdk::Refusal;
 use sdk::generated::{events, storage};
-use std::cell::RefCell;
+
+use crate::engine::EngineError;
+use crate::sdk_emit::TxLog;
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -24,13 +26,12 @@ const REJECTED_CODES: [&str; 3] = [
 
 /// The engine's provider of `storage.*` and `events.read` inside one owner request. A
 /// plugin reaches only its own namespace and its own served event kinds, both named by the
-/// caller id the bus sets, never by an input. Writes append through the one appender the
-/// request's entry lends, so they commit or roll back with the request; an entry that lends
-/// none is read-only. No engine entry lends one yet, so the live engine fails closed until
-/// the first plugin that needs storage wires its entry.
+/// caller id the bus sets, never by an input. Writes append through the request's one log,
+/// the same one its plugin emits use, so they commit or roll back with the request at one
+/// revision; an entry that lends none is read-only.
 pub struct StorageProvider<'t, 'a, 'c> {
     tx: &'t Transaction<'c>,
-    appender: Option<&'t RefCell<Appender<'a, 'c>>>,
+    log: Option<&'t TxLog<'a, 'c>>,
     at_ms: u64,
     grants: &'t [BundledGrant],
     permissions: &'t [Permission],
@@ -47,35 +48,39 @@ impl<'t, 'a, 'c> StorageProvider<'t, 'a, 'c> {
     ) -> Self {
         Self {
             tx,
-            appender: None,
+            log: None,
             at_ms: 0,
             grants,
             permissions,
         }
     }
 
-    /// A provider that writes through the request's own appender. Inputs: the request's
-    /// transaction, its appender, the time its events carry, the bundled grants and the
+    /// A provider that writes through the request's one log. Inputs: the request's
+    /// transaction, its log, the time its events carry, the bundled grants and the
     /// capability facts. Output: the provider.
     pub fn writing(
         tx: &'t Transaction<'c>,
-        appender: &'t RefCell<Appender<'a, 'c>>,
+        log: &'t TxLog<'a, 'c>,
         at_ms: u64,
         grants: &'t [BundledGrant],
         permissions: &'t [Permission],
     ) -> Self {
+        assert!(
+            std::ptr::eq(log.tx(), tx),
+            "the log writes in the provider's transaction"
+        );
         Self {
             tx,
-            appender: Some(appender),
+            log: Some(log),
             at_ms,
             grants,
             permissions,
         }
     }
 
-    /// The request's appender, or `storage_read_only` when the entry lent none. Output: it.
-    fn appender(&self) -> Result<&'t RefCell<Appender<'a, 'c>>, Refusal> {
-        self.appender.ok_or_else(|| Refusal::Rejected {
+    /// The request's log, or `storage_read_only` when the entry lent none. Output: it.
+    fn log(&self) -> Result<&'t TxLog<'a, 'c>, Refusal> {
+        self.log.ok_or_else(|| Refusal::Rejected {
             code: "storage_read_only".to_owned(),
         })
     }
@@ -120,6 +125,19 @@ fn refusal(error: StorageError) -> Refusal {
     }
 }
 
+/// Carries a store refusal through the log's engine error, code unchanged. Input: the
+/// refusal. Output: the engine error.
+fn engine(error: StorageError) -> EngineError {
+    EngineError(error.0)
+}
+
+/// Maps a refusal of a write through the log to the plugin's, as [`refusal`] does: the log's
+/// own refusals (read transaction, poisoned log, fence) are `Failed`. Input: the engine
+/// error. Output: the SDK refusal.
+fn logged(error: EngineError) -> Refusal {
+    refusal(StorageError(error.0))
+}
+
 /// The namespace of the calling plugin. Input: the caller id the bus set. Output: it.
 fn own(caller: &str) -> Result<Namespace, Refusal> {
     Namespace::for_plugin(caller).map_err(refusal)
@@ -131,17 +149,20 @@ impl storage::Provide for StorageProvider<'_, '_, '_> {
     }
 
     fn put(&self, caller: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
-        let appender = self.appender()?;
+        let log = self.log()?;
         let ns = own(caller)?;
-        let put = namespace::put(&mut appender.borrow_mut(), &ns, &key, &value, self.at_ms);
-        put.map_err(refusal)
+        let put = log.with(|appender| {
+            namespace::put(appender, &ns, &key, &value, self.at_ms).map_err(engine)
+        });
+        put.map_err(logged)
     }
 
     fn remove(&self, caller: &'static str, key: String) -> Result<bool, Refusal> {
-        let appender = self.appender()?;
+        let log = self.log()?;
         let ns = own(caller)?;
-        let removed = namespace::delete(&mut appender.borrow_mut(), &ns, &key, self.at_ms);
-        removed.map_err(refusal)
+        let removed =
+            log.with(|appender| namespace::delete(appender, &ns, &key, self.at_ms).map_err(engine));
+        removed.map_err(logged)
     }
 
     fn keys(
