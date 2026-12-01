@@ -86,10 +86,6 @@ pub mod owner_texts;
 pub mod paths;
 pub mod planning;
 pub mod platform;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the plugin session requests are its first caller")
-)]
 mod plugin_sessions;
 pub mod plugins;
 pub mod pools;

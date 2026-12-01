@@ -1,8 +1,17 @@
+use crate::engine::EngineError;
+use crate::engine::owner::{Admission, HostStamp};
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
+use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::Gateway;
+use kernel_storage::state_log::Clock;
+use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::envelope;
 use sdk_host::{Bound, Providers};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::collections::HashMap;
 
 /// The most UI plugin sessions the engine holds open at once.
 pub(crate) const SESSIONS_MAX: usize = 32;
@@ -43,7 +52,8 @@ const _: () = assert!(SESSION_ID_BYTES >= 16);
 
 /// Which half of a UI plugin's turn a call belongs to, as the client host sets it: render
 /// may only read; act follows an owner input and may write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Phase {
     Render,
     Act,
@@ -230,6 +240,191 @@ impl Sessions {
         assert!(output.as_ref().is_err() || facts.is_some());
         output
     }
+}
+
+/// One plugin session request from an owner client: open a bundled UI plugin by its name
+/// and the hash of the bundle it runs, call a capability by name in a session, or close a
+/// session. The plugin of a call is the session's, never named by the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    Open {
+        plugin: String,
+        sha256: String,
+    },
+    Call {
+        session: String,
+        capability: String,
+        input: String,
+        phase: Phase,
+    },
+    Close {
+        session: String,
+    },
+}
+
+/// The answer to one plugin session request: the new session, a call's output JSON, a
+/// call's refusal as the TS SDK reads it, a closed session, or the request's own refusal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Answer {
+    Opened { session: String },
+    Output { output: String },
+    Refused { refusal: serde_json::Value },
+    Closed,
+    Rejected { code: String },
+}
+
+/// The storage worker's plugin sessions and, per owner, the registration epoch it last
+/// served, so a newer registration of that owner drops the older one's sessions.
+#[derive(Debug, Default)]
+pub(crate) struct State {
+    sessions: Sessions,
+    epochs: HashMap<String, i64>,
+}
+
+/// The key a session is held under: one owner's one registration. Input: the admission.
+/// Output: the key.
+fn owner_key(admission: &Admission) -> String {
+    assert!(!admission.owner_id.is_empty());
+    let key = format!("{}@{}", admission.owner_id, admission.owner_epoch);
+    assert!(key.len() > admission.owner_id.len());
+    key
+}
+
+impl State {
+    /// The owner key of an admission, after dropping the sessions of any other registration
+    /// of the same owner. Input: the admission. Output: the key.
+    fn admit(&mut self, admission: &Admission) -> String {
+        let key = owner_key(admission);
+        let id = admission.owner_id.clone();
+        if let Some(older) = self.epochs.insert(id, admission.owner_epoch)
+            && older != admission.owner_epoch
+        {
+            let older = Admission {
+                owner_epoch: older,
+                ..admission.clone()
+            };
+            self.sessions.drop_owner(&owner_key(&older));
+        }
+        assert_eq!(
+            self.epochs.get(&admission.owner_id),
+            Some(&admission.owner_epoch)
+        );
+        key
+    }
+}
+
+/// Serves one plugin session request on the storage worker. A call runs in a transaction
+/// of its own through the bundled grants, the owner's plugin switches and every provider
+/// absent; it commits only an act call that may emit and returned output. Refusals the
+/// gateway queued are appended as `CallRefused` after the call's own commit or rollback.
+/// Inputs: the connection, the state, the bundled UI list, the refusal sink, the admission
+/// and the request. Output: the answer, or the request's refusal code.
+pub(crate) fn serve_plugin_session(
+    db: &mut Connection,
+    state: &mut State,
+    bundled: &[BundledUi],
+    sink: &EngineRefusals,
+    admission: &Admission,
+    action: Action,
+) -> Result<Answer, EngineError> {
+    let owner = state.admit(admission);
+    let refused = |code: &str| EngineError(code.to_owned());
+    let answer = match action {
+        Action::Open { plugin, sha256 } => Answer::Opened {
+            session: state
+                .sessions
+                .open_bundled(&owner, bundled, &plugin, &sha256)
+                .map_err(refused)?,
+        },
+        Action::Close { session } => {
+            state.sessions.close(&owner, &session).map_err(refused)?;
+            Answer::Closed
+        }
+        Action::Call {
+            session,
+            capability,
+            input,
+            phase,
+        } => {
+            let call = Call {
+                owner: &owner,
+                session: &session,
+                capability: &capability,
+                input: input.as_bytes(),
+                phase,
+            };
+            let outcome = run_call(db, &state.sessions, sink, &call);
+            let host = HostStamp {
+                db_instance: admission.db_instance.clone(),
+                engine_epoch: admission.engine_epoch.clone(),
+            };
+            if let Err(error) = crate::sdk_slice::drain_refusals(db, &host, sink) {
+                eprintln!("plugin_call_refused_not_logged code={}", error.0);
+            }
+            match outcome? {
+                Ok(output) => Answer::Output {
+                    output: String::from_utf8(output)
+                        .map_err(|_| refused("plugin_call_invalid"))?,
+                },
+                Err(refusal) => Answer::Refused {
+                    refusal: sdk::wire::refusal_to_wire(&refusal),
+                },
+            }
+        }
+    };
+    assert!(!matches!(answer, Answer::Rejected { .. }));
+    Ok(answer)
+}
+
+/// Runs one session call in a transaction of its own. Inputs: the connection, the sessions,
+/// the refusal sink and the call. Output: the call's output or refusal, or a storage error.
+fn run_call(
+    db: &mut Connection,
+    sessions: &Sessions,
+    sink: &EngineRefusals,
+    call: &Call<'_>,
+) -> Result<Result<Vec<u8>, Refusal>, EngineError> {
+    let error = |cause: rusqlite::Error| {
+        eprintln!("plugin_call_storage cause={cause}");
+        EngineError("plugin_call_storage".to_owned())
+    };
+    let tx = db.transaction().map_err(error)?;
+    let writes = call.phase == Phase::Act
+        && envelope::capability(call.capability).is_some_and(|facts| !facts.emits.is_empty());
+    let log = TxLog::new(&tx, if writes { Append::Own } else { Append::Read });
+    let record = CallRecord {
+        sink,
+        refused: Cell::new(false),
+    };
+    let emits = EngineEmits::new(&log, Clock::System.now_ms());
+    let switches = crate::app_plugins::switches();
+    let gateway =
+        Gateway::new(crate::sdk_slice::bundled_grants(), &record, switches).with_emits(&emits);
+    let none = &crate::security_caps::Absent;
+    let providers = Providers {
+        editor: none,
+        events: none,
+        fs: none,
+        net: none,
+        process: none,
+        project_rows: none,
+        sandbox: none,
+        secrets: none,
+        settings: none,
+        service: none,
+        storage: none,
+        update: none,
+    };
+    let result = sessions.call(call, &gateway, &providers);
+    log.healthy()?;
+    drop(log);
+    if writes && result.is_ok() {
+        tx.commit().map_err(error)?;
+    }
+    assert!(!record.refused.get() || result.is_err());
+    Ok(result)
 }
 
 #[cfg(test)]

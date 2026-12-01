@@ -1,6 +1,7 @@
 use crate::engine::owner::*;
 use crate::engine::{EngineError, NativeProfileCustody};
 use crate::model_gateway::{self, ConnectionState, Observation};
+use crate::plugin_sessions::serve_plugin_session;
 use crate::protocol::*;
 use crate::{config::EffectiveConfig, engine::owner::native_auth as owner_auth};
 #[cfg(windows)]
@@ -217,6 +218,11 @@ pub(crate) enum NativeAuthAsk {
 
 pub(crate) enum Job {
     AppPlugins(crate::app_plugins::Command, settings::AppPluginsReply),
+    PluginSession(
+        Admission,
+        crate::plugin_sessions::Action,
+        oneshot::Sender<Result<crate::plugin_sessions::Answer, EngineError>>,
+    ),
     Accounts(
         Admission,
         accounts::Command,
@@ -668,6 +674,9 @@ impl Job {
             ),
             Self::Plugins(command, _) => plugin_narrows_access(command),
             Self::AppPlugins(command, _) => command.narrows_access(),
+            Self::PluginSession(_, action, _) => {
+                matches!(action, crate::plugin_sessions::Action::Close { .. })
+            }
             Self::OwnerApply(_, request, _) => match &request.operation {
                 OwnerOperation::Apply { mutation } => mutation_narrows_access(mutation),
                 _ => false,
@@ -893,6 +902,7 @@ impl Storage {
                 #[cfg(all(test, unix))]
                 wait_while_held(&path, Stage::Start);
                 let _ = receiving_send.send(true);
+                let mut plugin_sessions = crate::plugin_sessions::State::default();
                 while let Some(job) = receiver.blocking_recv() {
                     let job = match job {
                         Job::Claimed(job, claim) => {
@@ -914,6 +924,16 @@ impl Storage {
                         Job::AppPlugins(command, reply) => {
                             let job = (readonly, sources.as_ref(), command);
                             let _ = reply.send(settings::app_plugins(&connection, &mut config, job));
+                        }
+                        Job::PluginSession(admission, action, reply) => {
+                            let _ = reply.send(serve_plugin_session(
+                                &mut connection,
+                                &mut plugin_sessions,
+                                &crate::plugin_sessions::BUNDLED_UI,
+                                crate::sdk_slice::engine_refusals(),
+                                &admission,
+                                action,
+                            ));
                         }
                         Job::Accounts(admission, command, reply) => {
                             let result = if readonly {
