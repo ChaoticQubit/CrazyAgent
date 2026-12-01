@@ -222,3 +222,32 @@ fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusa
     assert!(call_refused_closed(BODY));
     assert!(plugin_events(&s.db).is_empty());
 }
+
+#[test]
+fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() {
+    let mut s = store();
+    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let admission = s.admission.clone();
+    let (reply, gone) = oneshot::channel();
+    drop(gone);
+    let open = Action::Open {
+        plugin: "keys-help".to_owned(),
+        sha256: keys_sha(),
+    };
+    crate::plugin_sessions::answer_plugin_session(
+        &mut s.db, &mut state, &sink, &admission, open, reply,
+    );
+    let ids: Vec<String> = (0..crate::plugin_sessions::SESSIONS_MAX)
+        .map(|_| opened(&mut s, &mut state, &sink, &admission))
+        .collect();
+    assert_eq!(ids.len(), crate::plugin_sessions::SESSIONS_MAX);
+    let open = Action::Open {
+        plugin: "keys-help".to_owned(),
+        sha256: keys_sha(),
+    };
+    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+    assert_eq!(
+        answer.err().map(|error| error.0).as_deref(),
+        Some(crate::plugin_sessions::SESSION_LIMIT)
+    );
+}
