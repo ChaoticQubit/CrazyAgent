@@ -160,6 +160,21 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls fs.move_home (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_home(
+        &self,
+        target: sdk::generated::fs::Pick,
+    ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
+        self.caller.call(
+            &fs::MOVE_HOME,
+            target,
+            fs::check_move_home_input,
+            |target| self.providers.fs.move_home(self.caller.plugin(), target),
+            fs::check_move_home_output,
+        )
+    }
+
     /// Calls net.request (net.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(

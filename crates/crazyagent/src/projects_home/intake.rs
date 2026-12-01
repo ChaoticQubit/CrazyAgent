@@ -477,13 +477,53 @@ pub struct MovePlan {
     from: PathBuf,
     to: PathBuf,
     folders: Vec<String>,
+    engine_root: Option<PathBuf>,
+    database: Option<PathBuf>,
 }
 
 impl MovePlan {
     pub(super) fn new(from: PathBuf, to: PathBuf, folders: Vec<String>) -> Self {
         assert!(from.is_absolute() && to.is_absolute());
         assert_ne!(from, to);
-        Self { from, to, folders }
+        Self {
+            from,
+            to,
+            folders,
+            engine_root: None,
+            database: None,
+        }
+    }
+
+    /// The plan with the engine data folder its new home was checked against. Input: the
+    /// folder. Output: the plan.
+    pub(super) fn within(mut self, engine_root: &Path) -> Self {
+        self.engine_root = Some(engine_root.to_path_buf());
+        self
+    }
+
+    /// The plan with the engine database the served move reads its pending row from. Input:
+    /// the database path. Output: the plan.
+    pub(crate) fn on(mut self, database: &Path) -> Self {
+        self.database = Some(database.to_path_buf());
+        self
+    }
+
+    /// Moves every folder through the projects plugin's home move, the plugin holding only
+    /// the pick's id. Input: the pick's id. Output: Ok when all moved, else the refusal
+    /// code.
+    pub(crate) fn run_by_plugin(self, pick: u64) -> Result<(), EngineError> {
+        let (Some(database), Some(engine_root)) = (&self.database, &self.engine_root) else {
+            panic!("a served home move plan names its database and engine data folder");
+        };
+        let unavailable = |_| refused("home_move_failed");
+        let db = rusqlite::Connection::open_with_flags(
+            database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(unavailable)?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(unavailable)?;
+        crate::sdk_fs::move_home(&db, engine_root, pick).map(|_| ())
     }
 
     /// The new home every folder moves to.

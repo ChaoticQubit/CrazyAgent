@@ -51,8 +51,14 @@ interface events {
 }
 
 interface fs-types {
+  type pick = u64;
+
   record moved {
     name: string,
+  }
+
+  record home-moved {
+    folders: u32,
   }
 
   record home-folders {
@@ -65,11 +71,13 @@ interface fs-types {
 
 interface fs {
   use sdk-types.{refusal};
-  use fs-types.{home-folders, moved};
+  use fs-types.{home-folders, home-moved, moved, pick};
 
   watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
 
   move-project: func(project: string, name: string) -> result<moved, refusal>;
+
+  move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
 interface net-types {

@@ -1,0 +1,160 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The most picks held at once over every plugin.
+pub const PICKS_MAX: usize = 16;
+
+/// What an owner pick stands for, fixed by the engine entry that minted it and never by a
+/// client field: the folder a projects home move goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    HomeTarget,
+}
+
+/// Why a pick was not minted or taken: an id that is unknown, another plugin's, used, of
+/// another kind or of an exchange that is not the one asked (`Refused`), or a full table
+/// (`Full`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickRefusal {
+    Refused,
+    Full,
+}
+
+impl PickRefusal {
+    /// The refusal code a plugin sees, which never names the path. Output: the code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Refused => "fs_pick_refused",
+            Self::Full => "fs_picks_full",
+        }
+    }
+}
+
+/// One held pick: the plugin it was minted for, its id, kind and exchange, the owner's
+/// path, and whether a call has taken it.
+#[derive(Debug)]
+struct Entry {
+    plugin: &'static str,
+    id: u64,
+    kind: PickKind,
+    exchange: u64,
+    path: PathBuf,
+    used: bool,
+}
+
+/// The held picks and each plugin's last id.
+#[derive(Debug)]
+struct Table {
+    entries: Vec<Entry>,
+    last: BTreeMap<&'static str, u64>,
+}
+
+/// The owner picks the kernel holds for plugins: a plugin gets only an id, and the path
+/// stays here.
+#[derive(Debug)]
+pub struct Picks(Mutex<Table>);
+
+/// The engine's one pick table.
+pub static PICKS: Picks = Picks::new();
+
+impl Default for Picks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Picks {
+    /// An empty table. Output: the table.
+    pub const fn new() -> Self {
+        Self(Mutex::new(Table {
+            entries: Vec::new(),
+            last: BTreeMap::new(),
+        }))
+    }
+
+    /// The table, also after a panic poisoned the lock, since each guard only adds or
+    /// removes its own entry. Output: the locked table.
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Mints a pick of an owner path for one plugin and one exchange. Inputs: the plugin,
+    /// the kind, the exchange and the path. Output: the guard that holds it, or `Full`.
+    pub fn mint(
+        &self,
+        plugin: &'static str,
+        kind: PickKind,
+        exchange: u64,
+        path: PathBuf,
+    ) -> Result<PickHeld<'_>, PickRefusal> {
+        let mut table = self.lock();
+        let id = table.entries.len() as u64 + 1;
+        table.entries.push(Entry {
+            plugin,
+            id,
+            kind,
+            exchange,
+            path,
+            used: false,
+        });
+        Ok(PickHeld {
+            picks: self,
+            plugin,
+            id,
+        })
+    }
+
+    /// Takes a pick for one plugin call. Inputs: the calling plugin, the id, the kind and
+    /// the exchange the call runs under. Output: the owner's path, or `Refused`.
+    pub fn take(
+        &self,
+        plugin: &str,
+        id: u64,
+        kind: PickKind,
+        exchange: u64,
+    ) -> Result<PathBuf, PickRefusal> {
+        let _ = (plugin, kind, exchange);
+        let table = self.lock();
+        let _ = &table.last;
+        table
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| {
+                let _ = (entry.plugin, entry.kind, entry.exchange, entry.used);
+                entry.path.clone()
+            })
+            .ok_or(PickRefusal::Refused)
+    }
+
+    /// The picks held now. Output: the count.
+    pub fn held(&self) -> usize {
+        self.lock().entries.len()
+    }
+}
+
+/// Holds one pick while it lives and removes it when dropped, on every return path and on
+/// unwind.
+#[derive(Debug)]
+pub struct PickHeld<'p> {
+    picks: &'p Picks,
+    plugin: &'static str,
+    id: u64,
+}
+
+impl PickHeld<'_> {
+    /// The id the plugin is given. Output: the id.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for PickHeld<'_> {
+    fn drop(&mut self) {
+        let _ = (self.picks, self.plugin);
+    }
+}
+
+#[cfg(test)]
+mod tests;

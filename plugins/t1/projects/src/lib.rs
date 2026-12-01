@@ -98,6 +98,14 @@ pub fn move_project(
     fs::move_project(host, project, name)
 }
 
+/// Moves every project folder of the owner's projects home to the new home the owner
+/// picked, through `fs.move_home`. The kernel holds both folders, so the plugin holds only
+/// the pick's id and names no path. Inputs: the host the kernel bound to this plugin and
+/// the pick. Output: the folders moved, or the kernel's refusal.
+pub fn move_home(host: &dyn sdk::Host, target: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+    fs::move_home(host, target)
+}
+
 /// Whether `name` is one plain folder name: not empty, at most 255 bytes, no separator,
 /// NUL or drive colon, and not hidden or a dot entry. Input: the name. Output: the answer.
 fn plain(name: &str) -> bool {

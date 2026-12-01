@@ -1,13 +1,20 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 23] = [
+pub const WORDS: [(&str, &str); 24] = [
     (
         "editor.spawn",
         "Open one of your projects in the code editor",
     ),
     ("events.read", "Read its own past events"),
-    ("fs.move_project", "Move a project into your projects folder"),
+    (
+        "fs.move_project",
+        "Move a project into your projects folder",
+    ),
+    (
+        "fs.move_home",
+        "Move your projects folder to a place you pick",
+    ),
     ("fs.watch_home", "See the folders in your projects folder"),
     (
         "net.request",

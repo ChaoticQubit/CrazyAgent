@@ -109,6 +109,14 @@ impl sdk::generated::fs::Provide for UnusedFs {
     ) -> Result<sdk::generated::fs::Moved, Refusal> {
         panic!("the fs provider was reached by {caller}");
     }
+
+    fn move_home(
+        &self,
+        caller: &'static str,
+        _: sdk::generated::fs::Pick,
+    ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
+        panic!("the fs provider was reached by {caller}");
+    }
 }
 
 /// The projects read provider of rows that never reach it.

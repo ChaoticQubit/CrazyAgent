@@ -32,6 +32,9 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<fs::Moved, Refusal>;
 
+    /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 

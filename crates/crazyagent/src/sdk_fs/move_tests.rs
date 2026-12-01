@@ -106,6 +106,10 @@ impl fs::Provide for Unreached {
     ) -> Result<fs::Moved, Refusal> {
         panic!("the fs provider was reached by {caller}");
     }
+
+    fn move_home(&self, caller: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+        panic!("the fs provider was reached by {caller}");
+    }
 }
 
 #[test]
