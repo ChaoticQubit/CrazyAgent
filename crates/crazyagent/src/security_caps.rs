@@ -171,7 +171,12 @@ impl secrets::Provide for Absent {
 }
 
 impl context_rows::Provide for Absent {
-    fn texts(&self, _: &'static str, _: String) -> Result<context_rows::Texts, Refusal> {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<u64>,
+    ) -> Result<context_rows::Texts, Refusal> {
         Err(absent())
     }
 

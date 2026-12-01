@@ -1380,7 +1380,7 @@ fn run(root: &Path, action: Action, text: Option<String>) -> Result<Answer, Engi
 
 /// Tells whether a team agent belongs to a project. Inputs: a connection to `engine.db`,
 /// the project and the agent id, above 0. Output: true for an agent of that project.
-fn team_member(
+pub(crate) fn team_member(
     connection: &rusqlite::Connection,
     project: &ProjectId,
     agent: i64,

@@ -35,13 +35,14 @@ impl core::convert::From<StoredOrder> for super::super::context_rows::StoredOrde
 #[serde(deny_unknown_fields)]
 pub struct TextsInput {
     pub project: alloc::string::String,
+    pub agent: core::option::Option<crate::wire::U64>,
 }
 
 impl TextsInput {
     /// Converts the envelope to the SDK inputs, each handle rebuilt from its kernel
     /// id for the bus to check against the caller. Output: the inputs in `.cap` order.
-    pub fn into_parts(self) -> (alloc::string::String,) {
-        (self.project,)
+    pub fn into_parts(self) -> (alloc::string::String, core::option::Option<u64>) {
+        (self.project, self.agent.map(|item0| item0.0))
     }
 }
 

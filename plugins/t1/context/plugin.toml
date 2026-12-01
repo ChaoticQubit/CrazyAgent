@@ -4,3 +4,4 @@ kind = "foundation"
 version = 1
 permissions = ["context_rows.read", "context_rows.write"]
 essential = true
+capabilities = ["context"]

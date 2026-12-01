@@ -7,13 +7,17 @@ mod bundle;
 mod chunks;
 mod repeats;
 mod sections;
+mod served;
 mod settings;
 
-pub use self::bundle::{GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, given};
+pub use self::bundle::{
+    BUDGET_OVER, GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, bundle, given,
+};
 pub use self::chunks::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
 pub use self::repeats::{
     JOINED_BYTES_MAX, Repeated, TEXT_BYTES_MAX, render, repeated_line_numbers, repeated_lines,
     repeats_within, with_agent,
 };
 pub use self::sections::{changed_block, changed_sections};
+pub use self::served::{CONTEXT, Context};
 pub use self::settings::{BUDGET, BUDGET_FIXED, save, settings};

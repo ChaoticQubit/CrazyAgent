@@ -166,6 +166,7 @@ impl<'p> TextsProvider<'p> {
         Ok(Texts {
             app,
             project: own,
+            agent: Vec::new(),
             mode: match project.mode {
                 Mode::ProjectOnly => context_rows::Mode::ProjectOnly,
                 Mode::AppOnly => context_rows::Mode::AppOnly,
@@ -180,17 +181,23 @@ impl<'p> TextsProvider<'p> {
 }
 
 impl context_rows::Provide for TextsProvider<'_> {
-    /// Serves the texts of the project the engine asked for to the context plugin. Inputs:
-    /// the caller and the project id. Output: the texts, `context_rows_caller` for another
-    /// caller, `context_rows_request` for another project, or the read error's code as a
-    /// failure.
-    fn texts(&self, caller: &'static str, project: String) -> Result<Texts, Refusal> {
+    /// Serves the texts of the project the engine asked for to the context plugin, with no
+    /// agent text: the engine adds a launch's agent text itself. Inputs: the caller, the
+    /// project id and the agent. Output: the texts, `context_rows_caller` for another caller,
+    /// `context_rows_request` for another project or any agent, or the read error's code as
+    /// a failure.
+    fn texts(
+        &self,
+        caller: &'static str,
+        project: String,
+        agent: Option<u64>,
+    ) -> Result<Texts, Refusal> {
         if caller != CONTEXT_PLUGIN {
             return Err(Refusal::Rejected {
                 code: CALLER_REFUSED.to_owned(),
             });
         }
-        if project != self.project.id.as_str() {
+        if project != self.project.id.as_str() || agent.is_some() {
             return Err(Refusal::Rejected {
                 code: REQUEST_REFUSED.to_owned(),
             });
@@ -222,6 +229,7 @@ impl context_rows::Provide for TextsProvider<'_> {
     }
 }
 
+pub(crate) mod served;
 pub(crate) mod settings;
 
 #[cfg(test)]
