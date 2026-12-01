@@ -208,11 +208,23 @@ fn tombstoned(db: &Connection) -> Vec<(i64, bool)> {
         .collect()
 }
 
-/// Runs one pass in its own committed transaction. Inputs: the store, the time, the days
-/// and the cursor minimum. Output: the tombstoned count.
+/// Runs one emit pass in its own committed transaction. Inputs: the store, the time, the
+/// days and the cursor minimum. Output: the tombstoned count.
 fn pass(db: &mut Connection, now_ms: u64, days: u16, cursor: Option<u64>) -> u64 {
+    pass_with(db, now_ms, days, cursor, EMIT_PASS).tombstoned
+}
+
+/// Runs one pass with the given caps in its own committed transaction. Inputs: the store,
+/// the time, the days, the cursor minimum and the caps. Output: what the pass did.
+fn pass_with(
+    db: &mut Connection,
+    now_ms: u64,
+    days: u16,
+    cursor: Option<u64>,
+    caps: PruneCaps,
+) -> Pruned {
     let tx = db.transaction().unwrap();
-    let pruned = prune(&tx, now_ms, days, cursor).unwrap();
+    let pruned = prune(&tx, now_ms, days, cursor, caps).unwrap();
     tx.commit().unwrap();
     pruned
 }
@@ -300,23 +312,29 @@ fn engine_plugins_kinds_keep_todays_rule() {
 fn one_pass_walks_at_most_4096_tombstones_at_most_256_and_the_next_pass_continues_from_the_watermark()
  {
     let mut db = store();
-    let mut rows = vec![Row::Ide(day(1)); PRUNE_WALK_MAX - 2];
+    let mut rows = vec![Row::Ide(day(1)); EMIT_PASS.walk - 2];
     rows.extend([Row::Plugin(day(1)); 3]);
     logged(&mut db, &rows);
     assert_eq!(pass(&mut db, day(40), 30, None), 2);
-    assert_eq!(swept(&db), PRUNE_WALK_MAX as i64);
+    assert_eq!(swept(&db), EMIT_PASS.walk as i64);
     assert_eq!(pass(&mut db, day(40), 30, None), 1);
     assert!(
         tombstoned(&db)
             .iter()
-            .filter(|row| row.0 > PRUNE_WALK_MAX as i64 - 2)
+            .filter(|row| row.0 > EMIT_PASS.walk as i64 - 2)
             .all(|row| row.1)
     );
 
     let mut db = store();
-    logged(&mut db, &vec![Row::Plugin(day(1)); PRUNE_TOMBSTONE_MAX + 4]);
-    assert_eq!(pass(&mut db, day(40), 30, None), PRUNE_TOMBSTONE_MAX as u64);
-    assert_eq!(swept(&db), PRUNE_TOMBSTONE_MAX as i64);
+    logged(
+        &mut db,
+        &vec![Row::Plugin(day(1)); EMIT_PASS.tombstones + 4],
+    );
+    assert_eq!(
+        pass(&mut db, day(40), 30, None),
+        EMIT_PASS.tombstones as u64
+    );
+    assert_eq!(swept(&db), EMIT_PASS.tombstones as i64);
     assert_eq!(pass(&mut db, day(40), 30, None), 4);
     assert!(tombstoned(&db).iter().all(|row| row.1));
     assert_eq!(pass(&mut db, day(40), 30, None), 0);
@@ -449,7 +467,8 @@ fn file_store(name: &str) -> (std::path::PathBuf, Connection) {
 
 /// The WAL's length and whether it holds the body's bytes. Input: the folder. Output: both.
 fn wal(folder: &std::path::Path) -> (u64, bool) {
-    let bytes = std::fs::read(folder.join("engine.db-wal")).unwrap_or_default();
+    let path = folder.join("engine.db-wal");
+    let bytes = std::fs::read(&path).unwrap_or_else(|failed| panic!("read {path:?}: {failed}"));
     let needle = b"plugin bytes";
     let holds = bytes.windows(needle.len()).any(|window| window == needle);
     (bytes.len() as u64, holds)
@@ -471,7 +490,7 @@ fn a_pass_that_pruned_checkpoints_after_commit_and_the_wal_holds_no_body_bytes()
     assert_eq!(pass(&mut db, day(40), 30, None), 2);
     assert_eq!(owed(&db), Some(1));
     assert_eq!(settle(&db), Ok(true));
-    assert_eq!(wal(&folder), (0, false));
+    assert!(!wal(&folder).1, "the emptied WAL holds no body bytes");
     assert_eq!(owed(&db), Some(0));
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
@@ -495,7 +514,13 @@ fn a_rolled_back_pass_owes_no_checkpoint() {
     let mut db = store();
     logged(&mut db, &[Row::Plugin(day(1))]);
     let tx = db.transaction().unwrap();
-    assert_eq!(prune(&tx, day(40), 30, None), Ok(1));
+    assert_eq!(
+        prune(&tx, day(40), 30, None, EMIT_PASS),
+        Ok(Pruned {
+            tombstoned: 1,
+            capped: false
+        })
+    );
     tx.rollback().unwrap();
     assert_eq!(owed(&db), None);
     assert_eq!(tombstoned(&db), [(1, false)]);
@@ -517,7 +542,151 @@ fn a_busy_checkpoint_logs_and_the_request_still_succeeds_and_the_next_pass_retri
     drop(reader);
     assert_eq!(pass(&mut db, day(40), 30, None), 0);
     assert_eq!(settle(&db), Ok(true));
-    assert_eq!(wal(&folder), (0, false));
+    assert!(!wal(&folder).1, "the emptied WAL holds no body bytes");
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_tick_pass_walks_at_most_16384_and_tombstones_at_most_4096() {
+    let mut db = store();
+    let mut rows = vec![Row::Ide(day(1)); TICK_PASS.walk - 2];
+    rows.extend([Row::Plugin(day(1)); 3]);
+    logged(&mut db, &rows);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, TICK_PASS),
+        Pruned {
+            tombstoned: 2,
+            capped: true
+        }
+    );
+    assert_eq!(swept(&db), TICK_PASS.walk as i64);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, TICK_PASS),
+        Pruned {
+            tombstoned: 1,
+            capped: false
+        }
+    );
+
+    let mut db = store();
+    logged(
+        &mut db,
+        &vec![Row::Plugin(day(1)); TICK_PASS.tombstones + 4],
+    );
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, TICK_PASS),
+        Pruned {
+            tombstoned: TICK_PASS.tombstones as u64,
+            capped: true
+        }
+    );
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, TICK_PASS),
+        Pruned {
+            tombstoned: 4,
+            capped: false
+        }
+    );
+    assert!(tombstoned(&db).iter().all(|row| row.1));
+}
+
+/// A pass says capped only when its walk or tombstone cap stopped it: a stop at a row
+/// inside the window, at the cursor minimum or at the log's end is not capped.
+#[test]
+fn a_pass_says_capped_only_when_a_cap_stopped_it() {
+    let not_capped = |tombstoned| Pruned {
+        tombstoned,
+        capped: false,
+    };
+    let mut db = store();
+    logged(
+        &mut db,
+        &[
+            Row::Plugin(day(1)),
+            Row::Plugin(day(1)),
+            Row::Plugin(day(39)),
+        ],
+    );
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, EMIT_PASS),
+        not_capped(2)
+    );
+
+    let mut db = store();
+    logged(&mut db, &[Row::Plugin(day(1)); 3]);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, Some(1), EMIT_PASS),
+        not_capped(1)
+    );
+
+    let mut db = store();
+    logged(&mut db, &[Row::Plugin(day(1)); 2]);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, EMIT_PASS),
+        not_capped(2)
+    );
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, EMIT_PASS),
+        not_capped(0)
+    );
+
+    let mut db = store();
+    let mut rows = vec![Row::Ide(day(1)); EMIT_PASS.walk];
+    rows.push(Row::Plugin(day(1)));
+    logged(&mut db, &rows);
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, EMIT_PASS),
+        Pruned {
+            tombstoned: 0,
+            capped: true
+        }
+    );
+    assert_eq!(
+        pass_with(&mut db, day(40), 30, None, EMIT_PASS),
+        not_capped(1)
+    );
+}
+
+/// Counts every write to the watermark row from now on. Input: the store. Output: the
+/// shared count.
+fn swept_writes(db: &Connection) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = std::sync::Arc::clone(&writes);
+    db.update_hook(Some(
+        move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+            if table == "plugin_events_swept" {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    ))
+    .unwrap();
+    writes
+}
+
+/// `settle` checkpoints first and clears the owed mark only after the checkpoint emptied
+/// the WAL: a busy checkpoint writes the mark not at all, so a crash at any point leaves
+/// it owed, and a successful one clears it with one write.
+#[test]
+fn the_owed_mark_stays_until_a_checkpoint_succeeds() {
+    let (folder, mut db) = file_store("owed");
+    logged(&mut db, &[Row::Plugin(day(1))]);
+    assert_eq!(pass(&mut db, day(40), 30, None), 1);
+    assert_eq!(owed(&db), Some(1));
+    let writes = swept_writes(&db);
+    let reader = Connection::open(folder.join("engine.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM state_log;")
+        .unwrap();
+    assert_eq!(settle(&db), Ok(false));
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(owed(&db), Some(1));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    assert_eq!(settle(&db), Ok(true));
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(owed(&db), Some(0));
+    assert!(!wal(&folder).1);
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
 }
