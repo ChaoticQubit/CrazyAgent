@@ -1138,6 +1138,12 @@ impl Shell {
         }
     }
 
+    /// The Keys modal as the shell builds it and the top screen's keys it lists. Output: both.
+    #[cfg(test)]
+    pub(in crate::tui) fn help_parts(&self) -> (Modal, Vec<Hint>) {
+        (self.help_modal(), self.top().keys(&self.ctx))
+    }
+
     fn help_modal(&self) -> Modal {
         let ctx = &self.ctx;
         let theme = &ctx.theme;
