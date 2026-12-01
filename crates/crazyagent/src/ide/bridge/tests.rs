@@ -1677,12 +1677,15 @@ pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> S
             }
         }
     };
-    let waited = tokio::time::timeout(Duration::from_secs(20), read).await;
-    assert!(
-        waited.is_ok(),
-        "{wanted:?} never came: {:?}",
-        String::from_utf8_lossy(&seen)
-    );
+    if tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .is_err()
+    {
+        panic!(
+            "{wanted:?} never came: {:?}",
+            String::from_utf8_lossy(&seen)
+        );
+    }
     String::from_utf8_lossy(&seen).into_owned()
 }
 
