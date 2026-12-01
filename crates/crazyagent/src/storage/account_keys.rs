@@ -158,10 +158,12 @@ impl AccountKeys {
         moved
     }
 
-    /// Moves one key file: a size check before any read, the owner-only read, the put, a
-    /// read-back compared in constant time, then the file removed with its folder synced.
-    /// A mismatch deletes the new item. Inputs: the store, the key name and the lines to log
-    /// to. Output: true once moved, false when the file is gone, else the step's failure.
+    /// Moves one key file: a size check before any read, the owner-only read, then the store's
+    /// item for the key. A held item is never overwritten: equal, the file goes; different, the
+    /// file stays as a conflict. A missing item gets the put and a read-back compared in
+    /// constant time, a mismatch deleting it, before the file goes with its folder synced.
+    /// Inputs: the store, the key name and the lines to log to. Output: true once moved, false
+    /// when the file is gone, else the step's failure.
     fn move_file(
         &self,
         store: &Arc<dyn Store>,
@@ -179,13 +181,20 @@ impl AccountKeys {
         let Some(key) = super::accounts::read_key_file(&self.root, &credential)? else {
             return Ok(false);
         };
-        self.put(&credential, &key)?;
         let item = self.item(&credential)?;
-        if !same_key(&key, &store.get(&item)?) {
-            if let Err(failed) = store.delete(&item) {
-                lines.push(failed.0);
+        match store.get(&item) {
+            Ok(held) if same_key(&key, &held) => {}
+            Ok(_) => return Err(failure("account_key_move_conflict")),
+            Err(missing) if missing.0 == "credential_missing" => {
+                self.put(&credential, &key)?;
+                if !same_key(&key, &store.get(&item)?) {
+                    if let Err(failed) = store.delete(&item) {
+                        lines.push(failed.0);
+                    }
+                    return Err(failure("account_key_move_mismatch"));
+                }
             }
-            return Err(failure("account_key_move_mismatch"));
+            Err(failed) => return Err(failed.into()),
         }
         super::accounts::remove_key_synced(&self.root, name)?;
         Ok(true)
