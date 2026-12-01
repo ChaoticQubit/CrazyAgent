@@ -156,6 +156,7 @@ fn the_sealed_config_is_wiped_on_drop() {
         bearer: Some(token),
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: Vec::new(),
         capture: Vec::new(),
