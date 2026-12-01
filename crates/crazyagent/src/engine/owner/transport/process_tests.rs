@@ -2504,3 +2504,6 @@ fn the_harness_instruction_sources_are_owner_read_requests_that_fit_one_frame() 
 
 #[path = "process_tests/registry_tests.rs"]
 mod registry_tests;
+
+#[path = "process_tests/settings_tests.rs"]
+mod settings_tests;

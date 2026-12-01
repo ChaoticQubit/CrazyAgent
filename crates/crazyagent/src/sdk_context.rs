@@ -6,7 +6,7 @@ use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_context::{CHUNKS_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, chunks};
 use sdk::Refusal;
-use sdk::generated::context_rows::{self, Texts};
+use sdk::generated::context_rows::{self, Order, StoredOrder, Texts};
 use sdk_host::{Bound, Providers};
 
 /// The bundled plugin that builds the launch instructions, the one caller
@@ -200,7 +200,27 @@ impl context_rows::Provide for TextsProvider<'_> {
             Refusal::Failed { code }
         })
     }
+
+    fn settings(&self, _: &'static str, _: String) -> Result<StoredOrder, Refusal> {
+        Err(Refusal::Rejected {
+            code: REQUEST_REFUSED.to_owned(),
+        })
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Rejected {
+            code: REQUEST_REFUSED.to_owned(),
+        })
+    }
 }
+
+pub(crate) mod settings;
 
 #[cfg(test)]
 mod oracle_tests;

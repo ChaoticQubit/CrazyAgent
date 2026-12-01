@@ -172,6 +172,20 @@ impl context_rows::Provide for Absent {
     fn texts(&self, _: &'static str, _: String) -> Result<context_rows::Texts, Refusal> {
         Err(absent())
     }
+
+    fn settings(&self, _: &'static str, _: String) -> Result<context_rows::StoredOrder, Refusal> {
+        Err(absent())
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: String,
+        _: context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
 
 impl editor::Provide for Absent {

@@ -64,6 +64,24 @@ impl sdk::generated::context_rows::Provide for Noop {
         black_box(project);
         unreachable!("the perf rows call no context capability")
     }
+
+    fn settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
 }
 
 impl editor::Provide for Noop {

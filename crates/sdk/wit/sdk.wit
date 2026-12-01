@@ -27,19 +27,41 @@ interface context-rows-types {
     keep,
   }
 
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
   record texts {
     app: list<string>,
     project: list<string>,
     mode: mode,
     repeated: repeated,
   }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record stored-order {
+    order: order,
+    version: u64,
+  }
 }
 
 interface context-rows {
   use sdk-types.{refusal};
-  use context-rows-types.{texts as context-rows-texts};
+  use context-rows-types.{order, stored-order, texts as context-rows-texts};
 
   texts: func(project: string) -> result<context-rows-texts, refusal>;
+
+  settings: func(project: string) -> result<stored-order, refusal>;
+
+  save-settings: func(project: string, order: order, version: option<u64>) -> result<_, refusal>;
 }
 
 interface editor-types {

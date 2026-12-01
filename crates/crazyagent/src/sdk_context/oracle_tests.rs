@@ -1095,7 +1095,7 @@ fn given_matches_the_2_4_4_text_for_every_mode_and_repeated() {
 }
 
 #[test]
-fn context_manifest_is_essential_t1_reading_context_rows() {
+fn context_manifest_is_essential_t1_reading_and_saving_context_rows() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
     use kernel_plugin_host::permission::Tier;
     let grant = BUNDLED_GRANTS
@@ -1103,7 +1103,10 @@ fn context_manifest_is_essential_t1_reading_context_rows() {
         .find(|grant| grant.plugin == "context")
         .expect("the context plugin is bundled");
     assert_eq!(grant.tier, Tier::T1);
-    assert_eq!(grant.permissions, ["context_rows.read"]);
+    assert_eq!(
+        grant.permissions,
+        ["context_rows.read", "context_rows.write"]
+    );
     assert!(grant.essential);
     assert!(grant.capabilities.is_empty());
 }
