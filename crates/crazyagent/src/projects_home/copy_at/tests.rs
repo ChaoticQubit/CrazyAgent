@@ -124,6 +124,54 @@ fn a_new_home_swapped_after_it_was_held_gets_nothing_from_a_copy_either() {
     );
 }
 
+/// Holds both homes, swaps the new home for a fresh folder holding `sentinel/keep`, puts a
+/// `beta` in the held folder and runs the copy. Inputs: the case and the sentinel's name.
+/// Output: the held folder's path and the move's result.
+#[cfg(unix)]
+fn copy_into_swapped(case: &Case, sentinel: &str) -> (PathBuf, Result<(), String>) {
+    let from = hold(&case.home).unwrap();
+    let to = hold(&case.next).unwrap();
+    let held = case.root.join("held");
+    std::fs::rename(&case.next, &held).unwrap();
+    std::fs::create_dir_all(case.next.join(sentinel)).unwrap();
+    std::fs::write(case.next.join(sentinel).join("keep"), "keep").unwrap();
+    std::fs::create_dir(held.join("beta")).unwrap();
+    let moved = with_seam(Seam::Copy, || {
+        move_folders(&from, &to, &Case::folders(), &Tally::default())
+    });
+    (held, moved.map_err(|failure| failure.0.to_owned()))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_refused_in_the_held_new_home_rolls_back_without_touching_the_swapped_in_folder() {
+    let case = Case::new();
+    let (held, moved) = copy_into_swapped(&case, "gamma");
+    assert_eq!(moved.unwrap_err(), "home_destination_exists");
+    assert!(case.untouched(), "the old home is whole again");
+    assert_eq!(names(&held), vec!["beta".to_owned()]);
+    assert_eq!(names(&case.next), vec!["gamma".to_owned()]);
+    assert_eq!(
+        std::fs::read_to_string(case.next.join("gamma").join("keep")).unwrap(),
+        "keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rollback_never_removes_a_folder_of_the_same_name_in_the_swapped_in_folder() {
+    let case = Case::new();
+    let (held, moved) = copy_into_swapped(&case, "beta");
+    assert_eq!(moved.unwrap_err(), "home_destination_exists");
+    assert!(case.untouched(), "the old home is whole again");
+    assert_eq!(names(&held), vec!["beta".to_owned()]);
+    assert_eq!(names(&case.next), vec!["beta".to_owned()]);
+    assert_eq!(
+        std::fs::read_to_string(case.next.join("beta").join("keep")).unwrap(),
+        "keep"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_where_the_new_home_should_be_is_refused_when_it_is_held() {
