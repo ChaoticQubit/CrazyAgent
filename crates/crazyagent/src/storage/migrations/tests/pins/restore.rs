@@ -343,7 +343,8 @@ fn key_files(base: &Path, folder: &str) -> Result<Vec<String>, String> {
 /// binding held and a key of an account added after the upgrade, into the same key folders
 /// of the dated copy it keeps of the 2.5 data (DEC-192), private as they were, and deletes
 /// the staged copies in both key folders, while the key of an account the 2.4 copy holds
-/// stays where it is. A key no row of either copy names, left by a removal, is deleted, not
+/// is written back from the secret store as its key file. A key no row of either copy names,
+/// left by a removal, is deleted with its store item, not
 /// kept in the copy (leader 05:05).
 #[test]
 fn a_restore_moves_the_keys_only_2_5_rows_name_into_its_copy_and_keeps_a_2_4_accounts_key()
@@ -353,11 +354,14 @@ fn a_restore_moves_the_keys_only_2_5_rows_name_into_its_copy_and_keeps_a_2_4_acc
     let (root, _) = fixture();
     let old = root.connection();
     accounts::initialize(&old).unwrap();
-    old.execute(
-        "INSERT INTO accounts (id, body) VALUES ('restore-old', ?1)",
-        [br#"{"credential_ref":"restore-old-key"}"#.as_slice()],
-    )
-    .unwrap();
+    let old_key = crate::protocol::CredentialRef::new("restore-old-key").unwrap();
+    save_account(
+        &old,
+        "restore-old",
+        crate::config::ModelAuthentication::ApiKey {
+            credential_ref: old_key,
+        },
+    )?;
     drop(old);
     let sources = sources(&root);
     let mut db = root.connection();
@@ -383,10 +387,10 @@ fn a_restore_moves_the_keys_only_2_5_rows_name_into_its_copy_and_keeps_a_2_4_acc
     )
     .unwrap();
     drop((db, sources));
+    put_store_key(&root, "restore-old-key")?;
     for (folder, name) in [
         (PLUGIN_KEYS, "plugin-key-restore"),
         (PLUGIN_KEYS, "plugin-key-orphan"),
-        (ACCOUNT_KEYS, "restore-old-key"),
         (ACCOUNT_KEYS, "restore-new-key"),
         (ACCOUNT_KEYS, "restore-orphan-key"),
     ] {
@@ -408,12 +412,7 @@ fn a_restore_moves_the_keys_only_2_5_rows_name_into_its_copy_and_keeps_a_2_4_acc
     );
     assert_eq!(
         key_files(root.path(), ACCOUNT_KEYS)?,
-        [
-            ".replace-restore",
-            "restore-new-key",
-            "restore-old-key",
-            "restore-orphan-key"
-        ]
+        [".replace-restore", "restore-new-key", "restore-orphan-key"]
     );
 
     let copy = restored(&root, start + HOUR).unwrap();
@@ -421,6 +420,10 @@ fn a_restore_moves_the_keys_only_2_5_rows_name_into_its_copy_and_keeps_a_2_4_acc
     assert_eq!(version(&root.connection()).unwrap(), V24_VERSION_MAX);
     assert!(key_files(root.path(), PLUGIN_KEYS)?.is_empty());
     assert_eq!(key_files(root.path(), ACCOUNT_KEYS)?, ["restore-old-key"]);
+    assert!(
+        written_back(&root, "restore-old-key"),
+        "the 2.4 account's key was not written back from the store"
+    );
     assert_eq!(mode(&root.path().join(PLUGIN_KEYS)), 0o700);
     assert_eq!(key_files(&copy, PLUGIN_KEYS)?, ["plugin-key-restore"]);
     assert_eq!(key_files(&copy, ACCOUNT_KEYS)?, ["restore-new-key"]);
@@ -906,5 +909,199 @@ fn an_unlisted_backups_folder_keeps_every_key() -> Result<(), Box<dyn std::error
         assert_eq!(key_files(root.path(), folder)?, all, "{folder}");
         assert!(key_files(&newest, folder)?.is_empty(), "{folder}");
     }
+    Ok(())
+}
+
+/// The bytes the store holds for one key in the store rows below, never printed by a
+/// failing assert. Input: the key's reference. Output: the bytes.
+fn store_key(name: &str) -> Vec<u8> {
+    format!("sk-store-{name}").into_bytes()
+}
+
+/// The namespace of the root's in-memory store, as `AccountKeys::open` derives it. Input:
+/// the root. Output: the namespace.
+fn store_namespace(root: &Root) -> String {
+    crate::github::namespace(&std::fs::canonicalize(root.path()).expect("the root resolves"))
+}
+
+/// Saves one key in the root's store only, with no key file. Inputs: the root and the key's
+/// reference. Output: none, or the step that failed.
+fn put_store_key(root: &Root, name: &str) -> Result<(), String> {
+    let reference = named(
+        crate::protocol::CredentialRef::new(name),
+        format!("make the reference {name}"),
+    )?;
+    let key = named(
+        kernel_security::secret::SecretString::new(store_key(name)),
+        "make the key",
+    )?;
+    named(
+        crate::storage::account_keys::AccountKeys::open(root.path()).put(&reference, &key),
+        format!("put the key {name}"),
+    )
+}
+
+/// How many items of the root's store hold one key's bytes. Inputs: the root and the
+/// key's reference. Output: the count.
+fn store_items(root: &Root, name: &str) -> usize {
+    crate::storage::account_keys::memory_store::holding(&store_namespace(root), &store_key(name))
+}
+
+/// Saves an API-key account in the root's live rows in the shape 2.4.2 and 2.4.4 store it.
+/// Inputs: the root, the account id and the key's reference. Output: none, or the step
+/// that failed.
+fn save_keyed(root: &Root, id: &str, key: &str) -> Result<(), String> {
+    let credential_ref = named(
+        crate::protocol::CredentialRef::new(key),
+        format!("make the reference {key}"),
+    )?;
+    save_account(
+        &root.connection(),
+        id,
+        crate::config::ModelAuthentication::ApiKey { credential_ref },
+    )
+}
+
+/// Whether one written-back key file holds the store's bytes, read without printing them.
+/// Inputs: the root and the key's reference. Output: the answer.
+fn written_back(root: &Root, name: &str) -> bool {
+    let file = root
+        .path()
+        .join(crate::storage::accounts::ACCOUNT_KEYS)
+        .join(name);
+    std::fs::read(file).is_ok_and(|bytes| bytes == store_key(name))
+}
+
+#[test]
+fn a_restore_writes_back_the_key_file_of_a_2_4_account_whose_key_is_in_the_store()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    save_keyed(&root, "restore-24-account", "account-key-24")?;
+    put_store_key(&root, "account-key-24")?;
+    let file = root.path().join(ACCOUNT_KEYS).join("account-key-24");
+    assert!(!file.exists());
+
+    sweep_second_restore(&root, &newest);
+
+    assert!(
+        file.is_file(),
+        "the 2.4 account's key file was not written back"
+    );
+    assert!(
+        written_back(&root, "account-key-24"),
+        "the key file differs from the store's key"
+    );
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(&root.path().join(ACCOUNT_KEYS)), 0o700);
+    assert_eq!(store_items(&root, "account-key-24"), 1);
+    let moved = crate::storage::account_keys::AccountKeys::open(root.path()).move_files();
+    assert!(moved.lines.is_empty(), "{:?}", moved.lines);
+    assert!(!file.exists(), "the next 2.5 move left the key file");
+    assert_eq!(store_items(&root, "account-key-24"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_restore_with_no_store_keeps_the_2_4_account_keyless_and_a_rerun_writes_it_back()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::account_keys::memory_store;
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    save_keyed(&root, "restore-24-account", "account-key-24")?;
+    put_store_key(&root, "account-key-24")?;
+    let namespace = store_namespace(&root);
+    let file = root.path().join(ACCOUNT_KEYS).join("account-key-24");
+
+    memory_store::set_opens(&namespace, false);
+    sweep_second_restore(&root, &newest);
+    memory_store::set_opens(&namespace, true);
+
+    assert!(!file.exists(), "a key file was written with no store");
+    assert_eq!(store_items(&root, "account-key-24"), 1);
+    sweep_second_restore(&root, &newest);
+    assert!(
+        written_back(&root, "account-key-24"),
+        "the next sweep with the store open did not write the key back"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_restore_removes_the_store_item_of_a_key_no_row_or_copy_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    put_store_key(&root, "account-key-orphan")?;
+    assert_eq!(store_items(&root, "account-key-orphan"), 1);
+
+    sweep_second_restore(&root, &newest);
+
+    assert!(!key_files(root.path(), ACCOUNT_KEYS)?.contains(&"account-key-orphan".to_owned()));
+    assert_eq!(
+        store_items(&root, "account-key-orphan"),
+        0,
+        "the store item of a key nobody names outlived its deleted file"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_restore_keeps_the_store_item_of_a_key_only_the_replaced_copy_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    put_store_key(&root, "account-key-newest")?;
+
+    sweep_second_restore(&root, &newest);
+
+    assert_eq!(key_files(&newest, ACCOUNT_KEYS)?, ["account-key-newest"]);
+    assert_eq!(store_items(&root, "account-key-newest"), 1);
+    crate::storage::trash::sweep_at_start(&root.connection(), None)?;
+    assert_eq!(store_items(&root, "account-key-newest"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_restore_keeps_the_store_item_of_a_key_only_an_older_copy_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    put_store_key(&root, "account-key-older")?;
+
+    sweep_second_restore(&root, &newest);
+
+    assert_eq!(key_files(root.path(), ACCOUNT_KEYS)?, ["account-key-older"]);
+    assert_eq!(store_items(&root, "account-key-older"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_restore_writes_back_a_2_4_account_whose_body_the_2_5_decode_refuses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (root, newest) = second_restore(false)?;
+    let body = r#"{"connection":{"id":"restore-24-odd","provider":"openai-compatible","harness":"rcli","protocol":"openai-chat","account_ref":"local-account","endpoint":{"kind":"http","url":"http://127.0.0.1:8000/v1"},"model":{"id":"m","author":"openai-compatible"},"auth":{"method":"api_key","credential_ref":"account-key-odd"}},"details":{"name":"Lab","provider":"openai_compatible"},"unknown_to_2_5":1}"#;
+    root.connection().execute(
+        "INSERT INTO accounts (id, body) VALUES ('restore-24-odd', ?1)",
+        [body.as_bytes()],
+    )?;
+    assert!(
+        crate::storage::accounts::api_key_account(
+            &root.connection(),
+            &named(
+                crate::protocol::CredentialRef::new("restore-24-odd"),
+                "make the account id",
+            )?
+        )
+        .is_err()
+    );
+    put_store_key(&root, "account-key-odd")?;
+
+    sweep_second_restore(&root, &newest);
+
+    assert!(
+        written_back(&root, "account-key-odd"),
+        "a 2.4 row the 2.5 decode refuses was skipped by the write-back"
+    );
     Ok(())
 }
