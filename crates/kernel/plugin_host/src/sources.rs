@@ -306,8 +306,19 @@ fn swap(store: &Dir, plugin: &str, staging: &str) -> Result<(), Problem> {
 /// held folders without following a link, the whole copy hashed again and matched against
 /// the approval. Inputs: the store connection, the engine root and the plugin. Output: the
 /// copy, `plugin_code_needs_approval` with no approval, `plugin_code_changed` when the
-/// copy is gone, linked or differs, or `plugin_code_store_unavailable`.
+/// copy is gone, linked, past its bounds or differs, or `plugin_code_store_unavailable`.
 pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem> {
+    load_within(db, root, plugin, BOUNDS)
+}
+
+/// [`load`] with the byte bounds given: no file is read past what the whole copy may still
+/// hold. Inputs: as [`load`], and the bounds. Output: as [`load`].
+pub(crate) fn load_within(
+    db: &Connection,
+    root: &Path,
+    plugin: &str,
+    bounds: Bounds,
+) -> Result<Copy, Problem> {
     if !valid_name(plugin) {
         return Err(problem("plugin_code_needs_approval"));
     }
@@ -334,20 +345,25 @@ pub fn load(db: &Connection, root: &Path, plugin: &str) -> Result<Copy, Problem>
         .code
         .as_ref()
         .expect("a code manifest holds its code");
+    assert!(code.files.contains(&code.module));
     let mut text = line(MANIFEST_FILE, &manifest_bytes);
-    let mut module = Vec::new();
+    let mut total = manifest_bytes.len() as u64;
+    let mut module: Option<Vec<u8>> = None;
     for path in &code.files {
-        let bytes = read_path(&copy, path, true, BOUNDS.file).map_err(|_| changed())?;
+        let left = bounds.total.checked_sub(total).ok_or_else(changed)?;
+        let bytes = read_path(&copy, path, true, bounds.file.min(left)).map_err(|_| changed())?;
+        total += bytes.len() as u64;
+        assert!(total <= bounds.total);
         text.push_str(&line(path, &bytes));
         if *path == code.module {
-            module = bytes;
+            module = Some(bytes);
         }
     }
+    let module = module.expect("the module is one of the listed files read");
     let sha256 = kernel_common::hash(text.as_bytes());
     if sha256 != approved {
         return Err(changed());
     }
-    assert!(!module.is_empty() || code.files.contains(&code.module));
     Ok(Copy {
         manifest,
         sha256,
