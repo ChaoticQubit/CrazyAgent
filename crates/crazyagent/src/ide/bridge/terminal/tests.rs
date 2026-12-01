@@ -427,3 +427,26 @@ fn a_pane_whose_processes_were_not_confirmed_ended_refuses_every_revoke_until_th
     assert_eq!(grants.revoke(&alpha), Ok(()));
     assert!(grants.terminals.lock().unwrap().live.is_empty());
 }
+
+#[test]
+fn a_pane_whose_kill_failed_keeps_its_unfinished_processes_for_the_next_revoke() {
+    let mut session = Session::start();
+    let grants = Grants::default();
+    let (stub, host) = stub("terminal_unavailable");
+    *stub.pane.lock().unwrap() = Some(session.pid);
+    grants.terminals.lock().unwrap().read = Some(listed);
+    let alpha = project("alpha");
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    session.reap();
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    session.clear();
+    assert_eq!(grants.revoke(&alpha), Ok(()));
+    assert!(grants.terminals.lock().unwrap().live.is_empty());
+}
