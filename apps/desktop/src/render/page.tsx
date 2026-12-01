@@ -139,7 +139,7 @@ function NodeView({ node, kids }: { node: Node; kids: readonly ReactElement[] })
     case "drawer": return <DrawerNode title={component.title}>{kids}</DrawerNode>;
     case "tabs": {
       const { id, labels, selected } = component;
-      return <TabsNode key={selected} id={id} labels={labels} selected={selected}>{kids}</TabsNode>;
+      return <TabsNode id={id} labels={labels} selected={selected}>{kids}</TabsNode>;
     }
     default: return <LeafNode component={component} />;
   }
@@ -169,8 +169,9 @@ function DrawerNode({ title, children }: { title: string; children: readonly Rea
 }
 
 /** Tabs: a tab strip and every tab's child, all but the selected one hidden, so inputs in
- * other tabs keep their values; the choice is an input value. Inputs: the input id, the
- * labels, the first selected index and one child per label. */
+ * other tabs keep their values; the choice is an input value. A redraw with another
+ * `selected` keeps the panels and the owner's tab, so no typed value is lost. Inputs: the
+ * input id, the labels, the first selected index and one child per label. */
 function TabsNode({ id, labels, selected, children }: {
   id: string; labels: readonly string[]; selected: number; children: readonly ReactElement[];
 }) {
