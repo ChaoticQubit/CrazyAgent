@@ -13,7 +13,7 @@ pub mod reinstall;
 pub(crate) mod setup_mark;
 #[cfg(test)]
 mod spelling_tests;
-mod watch;
+pub(crate) mod watch;
 
 pub use intake::{
     AddPlan, COPY_BOUNDS, CopyBounds, FORCED_COPY_BOUNDS, Measured, MovePlan, OldSource, Placed,
@@ -27,7 +27,6 @@ pub(crate) use move_project::{
     Asked, Finished, MoveCheck, Pending, check as project_move_check, finish, forget, pending, plan,
 };
 pub use move_project::{MOVE_STOP_WAIT, Moved, ProjectMove};
-pub(crate) use watch::engine_error;
 pub use watch::{FOLDERS_MAX, HomeWatch, scan};
 
 use crate::engine::EngineError;
