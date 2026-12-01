@@ -39,8 +39,9 @@ type Reader = fn(u32) -> Result<Lineage, Unstopped>;
 /// host named `ide-<16 hex digits>` with the project it serves, the host they run on, the
 /// projects whose capability was revoked since their last grant, which start no terminal,
 /// whether the panes an earlier engine left were ended, which happens once, before the
-/// first new one starts, and the recorded panes whose start was not yet checked against a
-/// revoke.
+/// first new one starts, the recorded panes whose start was not yet checked against a
+/// revoke, those one caller is ending now, and the processes of a killed pane that an end
+/// did not confirm gone, which its next end tries again.
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
@@ -48,6 +49,8 @@ pub(super) struct Terminals {
     host: Option<Arc<dyn Host>>,
     revoked: std::collections::BTreeSet<ProjectId>,
     starting: std::collections::BTreeSet<AgentId>,
+    ending: std::collections::BTreeSet<AgentId>,
+    unfinished: std::collections::BTreeMap<AgentId, Box<Lineage>>,
     #[cfg(test)]
     read: Option<Reader>,
 }
@@ -252,17 +255,47 @@ fn claim(
     Ok(())
 }
 
-/// Ends a terminal's pane and process group, then forgets the terminal once it is
-/// confirmed gone; a pane not ended stays recorded, so its project's next revoke tries it
-/// again. Inputs: the registry, the host and the pane's name.
+/// Ends a terminal's pane through [`end_recorded`]; a pane not ended stays recorded, so its
+/// project's next revoke tries it again. Inputs: the registry, the host and the pane's name.
 fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
-    let Some(read) = registry.lock().ok().map(|terminals| reader(&terminals)) else {
-        return;
+    let _ = end_recorded(registry, host, name);
+}
+
+/// Ends one recorded pane through [`end_pane`], with the processes an earlier end left, and
+/// forgets it only once the pane and those processes are confirmed gone. Processes still
+/// left are kept for the next end. A pane another caller is ending now is left to it and
+/// counts as not ended, so two ends never share its processes. Inputs: the registry, the
+/// host and the pane's name. Output: whether it is ended and forgotten.
+fn end_recorded(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) -> bool {
+    let (stored, read) = {
+        let Ok(mut terminals) = registry.lock() else {
+            return false;
+        };
+        if !terminals.ending.insert(name.clone()) {
+            return false;
+        }
+        (terminals.unfinished.remove(name), reader(&terminals))
     };
-    if end_pane(host, name, read)
-        && let Ok(mut terminals) = registry.lock()
-    {
-        terminals.live.retain(|(live, _)| live != name);
+    let ended = end_pane(host, name, read, stored);
+    let Ok(mut terminals) = registry.lock() else {
+        return false;
+    };
+    let was = terminals.ending.remove(name);
+    assert!(was);
+    match ended {
+        Ok(()) => {
+            terminals.live.retain(|(live, _)| live != name);
+            terminals.starting.remove(name);
+            true
+        }
+        Err(left) => {
+            if let Some(left) = left
+                && terminals.live.iter().any(|(live, _)| live == name)
+            {
+                terminals.unfinished.insert(name.clone(), left);
+            }
+            false
+        }
     }
 }
 
@@ -271,54 +304,82 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
 /// any kill, with no lineage token, as an IDE shell carries none; the pane is killed, its
 /// process group is killed until gone, bounded by the group wait, then every process left
 /// in its session outside that group is ended through [`Lineage::end_now`], bounded by twice
-/// its grace. A pane the host no longer knows is ended; one whose processes cannot be read
-/// is not. A pane the host names no process for is ended once killed and no longer listed.
-/// Inputs: the host, the pane's name and the reader of its session. Output: whether
-/// everything is confirmed gone.
-fn end_pane(host: &dyn Host, name: &AgentId, read: Reader) -> bool {
-    let not_ended = |code: &str| {
-        eprintln!("ide_terminal_not_ended code={code}");
-        false
-    };
+/// its grace. Processes an earlier end left are ended first, the same way, and while any is
+/// left nothing else is tried. A pane the host no longer knows is ended; one whose
+/// processes cannot be read is not. A pane the host names no process for is ended once
+/// killed and no longer listed. Inputs: the host, the pane's name, the reader of its
+/// session and the processes an earlier end left. Output: Ok once everything is confirmed
+/// gone, else the processes of a killed pane still left, if any, to keep for the next end.
+fn end_pane(
+    host: &dyn Host,
+    name: &AgentId,
+    read: Reader,
+    stored: Option<Box<Lineage>>,
+) -> Result<(), Option<Box<Lineage>>> {
+    let not_ended = |code: &str| eprintln!("ide_terminal_not_ended code={code}");
+    if let Some(stored) = stored
+        && let Err(left) = stored.end_now()
+    {
+        not_ended("ide_pane_processes_left");
+        return Err(Some(left));
+    }
     let pid = match host.pane_pid(name) {
         Ok(pid) => pid,
-        Err(problem) if problem.0 == "terminal_agent_unknown" => return true,
-        Err(problem) => return not_ended(&problem.0),
+        Err(problem) if problem.0 == "terminal_agent_unknown" => return Ok(()),
+        Err(problem) => {
+            not_ended(&problem.0);
+            return Err(None);
+        }
     };
     let held = pid.and_then(kernel_processes::group::Ending::claim);
     let lineage = pid.map(read);
     let killed = match host.kill(name) {
         Ok(()) => true,
         Err(problem) if problem.0 == "terminal_agent_unknown" => true,
-        Err(problem) => not_ended(&problem.0),
+        Err(problem) => {
+            not_ended(&problem.0);
+            false
+        }
     };
-    let swept = match (pid, lineage) {
+    let (swept, left) = match (pid, lineage) {
         (Some(pid), Some(lineage)) => {
             let ended = crate::harnesses::launch::end_pane_group(pid, held);
-            let settled = lineage.is_ok_and(|lineage| lineage.end_now().is_ok());
-            ended && settled
+            match lineage.map(|lineage| lineage.end_now()) {
+                Ok(Ok(())) => (ended, None),
+                Ok(Err(left)) => (false, killed.then_some(left)),
+                Err(_) => (false, None),
+            }
         }
-        _ => host.alive().is_ok_and(|alive| !alive.contains(name)),
+        _ => (host.alive().is_ok_and(|alive| !alive.contains(name)), None),
     };
-    killed && (swept || not_ended("ide_pane_processes_left"))
+    if killed && swept {
+        return Ok(());
+    }
+    if killed {
+        not_ended("ide_pane_processes_left");
+    }
+    Err(left)
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
-/// outlives the revoke: its pane and process group are ended and confirmed gone through
-/// the terminal host's left-pane path, at most `TERMINALS_MAX` panes, each bounded by that
-/// path's group wait, before this returns. The project starts no terminal until its next
-/// grant. Its panes keep their registry slots while they are ended, and only those
-/// confirmed gone are forgotten, so a pane not ended is tried again by the next revoke and
-/// no other project's claim can take its slot meanwhile. Every pane is tried even after one
+/// outlives the revoke: each through [`end_recorded`] and [`end_pane`], which read the
+/// pane's session before any kill, kill the pane and its process group, then end every
+/// process left in its session, and keep the processes of a killed pane not yet confirmed
+/// gone for the next revoke. At most `TERMINALS_MAX` panes, each bounded by the group wait
+/// and twice the lineage grace, plus twice that grace for processes an earlier end left. The
+/// project starts no terminal until its next grant. A pane still starting is left alone and
+/// counts as not ended, as its open ends it once its start returns. Its panes keep their
+/// registry slots while they are ended, and only those confirmed gone are forgotten, so no
+/// other project's claim can take a slot meanwhile. Every pane is tried even after one
 /// fails; a pane already gone counts as ended. Inputs: the registry and the project.
-/// Output: Ok, or `ide_terminal_not_ended` for a pane not confirmed gone or a registry
-/// that cannot be read.
+/// Output: Ok, or `ide_terminal_not_ended` for a pane not confirmed gone, still starting or
+/// being ended by another caller, or a registry that cannot be read.
 pub(super) fn end_project(
     registry: &Mutex<Terminals>,
     project: &ProjectId,
 ) -> Result<(), EngineError> {
     let not_ended = || failure("ide_terminal_not_ended");
-    let (starting, names, host, read) = {
+    let (starting, names, host) = {
         let mut terminals = registry.lock().map_err(|_| not_ended())?;
         terminals.revoked.insert(project.clone());
         let mut names: Vec<AgentId> = terminals
@@ -329,28 +390,19 @@ pub(super) fn end_project(
             .collect();
         let count = names.len();
         names.retain(|name| !terminals.starting.contains(name));
-        (
-            names.len() < count,
-            names,
-            terminals.host.clone(),
-            reader(&terminals),
-        )
+        (names.len() < count, names, terminals.host.clone())
     };
     assert!(names.len() <= TERMINALS_MAX);
     let Some(host) = host else {
         return if starting { Err(not_ended()) } else { Ok(()) };
     };
-    let mut gone = Vec::new();
     let mut left = starting;
     for name in names {
-        if end_pane(host.as_ref(), &name, read) {
-            gone.push(name);
-        } else {
+        if !end_recorded(registry, host.as_ref(), &name) {
             left = true;
         }
     }
-    let mut terminals = registry.lock().map_err(|_| not_ended())?;
-    terminals.live.retain(|(live, _)| !gone.contains(live));
+    let terminals = registry.lock().map_err(|_| not_ended())?;
     assert!(terminals.live.len() <= TERMINALS_MAX);
     if left { Err(not_ended()) } else { Ok(()) }
 }

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use super::{ENDING_POLL, Ending, Leftovers, Lineage, SETTLE, Unstopped};
+use super::{ENDING_POLL, Ending, Lineage, SETTLE};
 use std::time::Instant;
 
 impl Lineage {
@@ -22,14 +22,14 @@ impl Lineage {
     /// at a time and only to one a fresh listing still shows with the start it was known by.
     /// Bounded by `SETTLE` of grace plus `SETTLE` of SIGKILL passes. A lineage whose first
     /// read did not find its leader, so whose session cannot be followed, is never taken as
-    /// ended. Input: the lineage, read before its pane was killed. Output: Ok once a checked
-    /// pass finds none of its processes, else the processes still running or, when a read
-    /// failed, unchecked.
-    pub(crate) fn end_now(mut self) -> Result<(), Unstopped> {
+    /// ended. Input: the lineage, read before its pane was killed, or one an earlier end
+    /// left. Output: Ok once a checked pass finds none of its processes, else the lineage
+    /// back, with the processes still running or, when a read failed, unchecked, so a later
+    /// end can try it again.
+    pub(crate) fn end_now(mut self) -> Result<(), Box<Self>> {
         if self.leader_started.is_none() {
             self.unchecked = true;
-            self.name();
-            return Err(Unstopped::Left(Leftovers(Box::new(self))));
+            return Err(Box::new(self));
         }
         let started = Instant::now();
         let mut signal = Some(Ending::Term);
@@ -41,8 +41,7 @@ impl Lineage {
             }
             let waited = started.elapsed();
             if waited >= SETTLE * 2 {
-                self.name();
-                return Err(Unstopped::Left(Leftovers(Box::new(self))));
+                return Err(Box::new(self));
             }
             signal = (waited >= SETTLE).then_some(Ending::Kill);
             std::thread::sleep(ENDING_POLL);
