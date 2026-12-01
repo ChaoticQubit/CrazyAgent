@@ -929,7 +929,6 @@ impl Storage {
                             let _ = reply.send(serve_plugin_session(
                                 &mut connection,
                                 &mut plugin_sessions,
-                                &crate::plugin_sessions::BUNDLED_UI,
                                 crate::sdk_slice::engine_refusals(),
                                 &admission,
                                 action,

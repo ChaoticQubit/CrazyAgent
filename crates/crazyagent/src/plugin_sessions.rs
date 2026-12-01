@@ -45,7 +45,16 @@ pub(crate) struct BundledUi {
 }
 
 /// The UI plugins this engine build trusts, each only with its own built-in bundle.
-pub(crate) const BUNDLED_UI: [BundledUi; 0] = [];
+#[cfg(not(test))]
+pub(crate) const BUNDLED_UI: &[BundledUi] = &[];
+
+/// The UI plugins a test build trusts: one keys help fixture bundle, so the session rows
+/// open, call and log refusals through the same list the refusal log check reads.
+#[cfg(test)]
+pub(crate) const BUNDLED_UI: &[BundledUi] = &[BundledUi {
+    plugin: "keys-help",
+    source: "export default { render() {} };\n",
+}];
 
 const _: () = assert!(SESSIONS_MAX > 0);
 const _: () = assert!(SESSION_ID_BYTES >= 16);
@@ -323,12 +332,11 @@ impl State {
 /// of its own through the bundled grants, the owner's plugin switches and every provider
 /// absent; it commits only an act call that may emit and returned output. Refusals the
 /// gateway queued are appended as `CallRefused` after the call's own commit or rollback.
-/// Inputs: the connection, the state, the bundled UI list, the refusal sink, the admission
-/// and the request. Output: the answer, or the request's refusal code.
+/// An open trusts only [`BUNDLED_UI`]. Inputs: the connection, the state, the refusal sink,
+/// the admission and the request. Output: the answer, or the request's refusal code.
 pub(crate) fn serve_plugin_session(
     db: &mut Connection,
     state: &mut State,
-    bundled: &[BundledUi],
     sink: &EngineRefusals,
     admission: &Admission,
     action: Action,
@@ -341,7 +349,7 @@ pub(crate) fn serve_plugin_session(
         Action::Open { plugin, sha256 } => Answer::Opened {
             session: state
                 .sessions
-                .open_bundled(&owner, bundled, &plugin, &sha256)
+                .open_bundled(&owner, BUNDLED_UI, &plugin, &sha256)
                 .map_err(refused)?,
         },
         Action::Close { session } => {

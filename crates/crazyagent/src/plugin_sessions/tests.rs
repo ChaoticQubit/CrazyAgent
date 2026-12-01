@@ -293,10 +293,6 @@ fn a_bundled_ui_plugin_opens_only_with_its_own_bundle_hash() {
         sessions.open_bundled(DESKTOP, &BUNDLED, "stranger", &own),
         Err(NOT_BUNDLED)
     );
-    assert_eq!(
-        sessions.open_bundled(DESKTOP, &BUNDLED_UI, "keys-help", &own),
-        Err(NOT_BUNDLED)
-    );
 }
 
 #[test]
