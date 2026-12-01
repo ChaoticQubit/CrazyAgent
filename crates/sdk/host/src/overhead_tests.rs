@@ -109,6 +109,16 @@ impl sdk::net::Provide for NoNet {
 /// A storage provider the row never reaches: it times only the quit save.
 struct NoStorage;
 
+impl sdk::generated::workflow_graphs::Provide for NoStorage {
+    fn load(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+}
+
 impl sdk::generated::storage::Provide for NoStorage {
     fn get(&self, _: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
         unreachable!("the overhead row calls only settings.save_quit")
@@ -278,6 +288,7 @@ fn overhead_per_sdk_call() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let input = QuitSettings {
@@ -365,6 +376,7 @@ fn gateway_secrets_call_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call = || {
@@ -423,6 +435,7 @@ fn gateway_update_set_channel_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &Saved,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call =
@@ -496,6 +509,7 @@ fn gateway_service_status_p95() {
         service: &Reported,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call = || {
@@ -564,6 +578,7 @@ fn gateway_sandbox_save_settings_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let settings = SandboxSettings {
@@ -645,6 +660,7 @@ fn projects_page_overhead() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     assert_eq!(project_rows::page(&bound, None, 16), Ok(fixed.0.clone()));

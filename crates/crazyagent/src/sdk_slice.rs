@@ -205,6 +205,7 @@ pub(crate) fn save_quit_with(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);
     let result = entry(&host, (*settings).into());

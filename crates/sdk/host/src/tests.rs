@@ -268,6 +268,7 @@ fn a_granted_call_reaches_the_provider_once() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -299,6 +300,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let refusal = Refusal::NotGranted {
         capability: "settings.save_quit",
@@ -336,6 +338,7 @@ fn an_unknown_plugin_is_refused() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let refusal = Refusal::NotGranted {
         capability: "settings.save_quit",
@@ -376,6 +379,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -406,6 +410,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -436,6 +441,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "low"),
@@ -471,6 +477,7 @@ fn each_secrets_call_needs_its_own_grant() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "finder"),
@@ -506,6 +513,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "keeper"),
@@ -544,6 +552,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let host = Bound::new(gateway.bind("keeper"), &providers);
     let over = "n".repeat(TEXT_BYTES_MAX + 1);
@@ -669,6 +678,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     for plugin in ["keeper", "low", "agent-quit", "unknown"] {
         let refused = net::request(
@@ -712,6 +722,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let host = Bound::new(gateway.bind("fetcher"), &providers);
     let long = format!("https://api.github.com/{}", "a".repeat(TEXT_BYTES_MAX));
@@ -745,6 +756,16 @@ struct UnusedStorage;
 
 /// The one `UnusedStorage` the rows pass.
 const UNUSED_STORAGE: UnusedStorage = UnusedStorage;
+
+impl sdk::generated::workflow_graphs::Provide for UnusedStorage {
+    fn load(
+        &self,
+        caller: &'static str,
+        _: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        panic!("the graphs provider was reached by {caller}");
+    }
+}
 
 impl sdk::generated::storage::Provide for UnusedStorage {
     fn get(&self, caller: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
