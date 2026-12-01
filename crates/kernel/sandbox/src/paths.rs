@@ -272,21 +272,6 @@ pub fn owner_secrets(owner: &Path, harnesses: &[&'static str]) -> impl Iterator<
         .chain(SYSTEM_SECRET_PATHS.iter().map(PathBuf::from))
 }
 
-/// Refuses a root that equals, holds or sits inside one of `secrets`, comparing entries on
-/// the volume ([`Walk::sits_in`]) so another spelling of a secret's folder is refused too.
-/// Inputs: the root and the secret paths. Output: unit, or `Invalid` with
-/// [`SECRET_ROOT_REFUSED`], also when a metadata read on either path fails other than not
-/// found.
-pub fn clear_of_secrets(root: &Path, secrets: &[PathBuf]) -> Result<(), SandboxError> {
-    let mut reads = Reads::default();
-    let root = Walk::read(root, &mut reads)?;
-    let secrets = secrets
-        .iter()
-        .map(|secret| Walk::read(secret, &mut reads))
-        .collect::<Result<Vec<_>, _>>()?;
-    clear_of_walked(&root, &secrets)
-}
-
 /// The identity of one entry on its volume: device and inode on unix, volume serial number
 /// and file index on Windows.
 type Identity = (u64, u64);
@@ -329,30 +314,64 @@ fn identity(path: &Path) -> io::Result<Option<Identity>> {
 
 #[cfg(all(test, target_os = "macos"))]
 thread_local! {
-    /// How many walks [`Walk::of`] took on this thread, which rows read through [`walks`].
+    /// How many walks [`Walk::read`] took on this thread, which rows read through [`walks`].
     static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The number of walks [`Walk::of`] took on this thread so far, read by the macOS profile
+/// The number of walks [`Walk::read`] took on this thread so far, read by the macOS profile
 /// rows. Takes nothing. Returns the count.
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn walks() -> usize {
     WALKS.with(std::cell::Cell::get)
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// How many entries [`Reads::entry`] read from the disk on this thread, read through
+    /// [`entry_reads`].
+    static ENTRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of entries [`Reads::entry`] read from the disk on this thread so far, a
+/// cached answer not counted, read by the shared-reads rows. Takes nothing. Returns the
+/// count.
+#[cfg(all(test, unix))]
+pub(crate) fn entry_reads() -> usize {
+    ENTRY_READS.with(std::cell::Cell::get)
+}
+
 /// The most links whose targets do not exist yet one walk follows from its first missing
 /// run before it refuses the path.
 const DANGLING_LINK_HOPS: usize = 16;
 
-/// The reads one walk of a list takes, kept by exact path, so a folder several walks of that
-/// list pass through, such as the owner home above most secrets, is read once. It is built
-/// and dropped inside one [`Walked::of`], one [`clear_of_secrets`] call or one extension or
-/// re-walk of a [`Kept`] list, so no read outlives the moment its answer is used, and only a
-/// read that succeeded is kept.
-#[derive(Default)]
+/// The reads one sandbox build takes, kept by exact path for the whole build, so a folder
+/// its walks pass through, such as the owner home above most secrets, is read once per
+/// build; entry reads, links not followed, sit in their own map. A path that changes during
+/// the build is judged as first read until the install, whose [`Kept::recheck`] reads
+/// everything again with reads of its own. Only a read that succeeded is kept.
+#[derive(Debug, Default)]
 struct Reads {
     identities: std::collections::HashMap<PathBuf, Option<Identity>>,
     canonical: std::collections::HashMap<PathBuf, PathBuf>,
+    #[cfg(unix)]
+    entries: std::collections::HashMap<PathBuf, Option<Entry>>,
+}
+
+/// One entry as read with links not followed: a link, or another entry with its identity,
+/// which then equals the identity read following links.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+enum Entry {
+    Link,
+    Plain(Identity),
+}
+
+impl Clone for Reads {
+    /// Starts a copy with no reads, so a copied build reads the disk again rather than
+    /// carry answers it did not read. Output: empty reads.
+    fn clone(&self) -> Self {
+        Reads::default()
+    }
 }
 
 impl Reads {
@@ -365,6 +384,26 @@ impl Reads {
         }
         let found = identity(path)?;
         self.identities.insert(path.to_path_buf(), found);
+        Ok(found)
+    }
+
+    /// The entry a path names, links not followed, read once per path. Input: the path.
+    /// Output: the entry, None when it does not exist, or the I/O error, which is not kept.
+    #[cfg(unix)]
+    fn entry(&mut self, path: &Path) -> io::Result<Option<Entry>> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(found) = self.entries.get(path) {
+            return Ok(*found);
+        }
+        #[cfg(test)]
+        ENTRY_READS.with(|reads| reads.set(reads.get() + 1));
+        let found = match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => Some(Entry::Link),
+            Ok(meta) => Some(Entry::Plain((meta.dev(), meta.ino()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        self.entries.insert(path.to_path_buf(), found);
         Ok(found)
     }
 
@@ -395,10 +434,60 @@ struct Walk {
 }
 
 impl Walk {
-    /// Walks a path with reads of its own, as [`Walk::read`] does. Input: the path. Output:
-    /// the walk, or `Invalid` with [`SECRET_ROOT_REFUSED`].
-    fn of(path: &Path) -> Result<Walk, SandboxError> {
-        Self::read(path, &mut Reads::default())
+    /// Walks a path through `reads`: by [`Walk::read_fast`] when it answers, else by
+    /// [`Walk::read_full`], which gives the same walk for every path. Inputs: the path and
+    /// the reads of its list. Output: the walk, or `Invalid` with [`SECRET_ROOT_REFUSED`].
+    fn read(path: &Path, reads: &mut Reads) -> Result<Walk, SandboxError> {
+        #[cfg(all(test, target_os = "macos"))]
+        WALKS.with(|walks| walks.set(walks.get() + 1));
+        #[cfg(unix)]
+        if let Some(walk) = Self::read_fast(path, reads)? {
+            return Ok(walk);
+        }
+        Self::read_full(path, reads)
+    }
+
+    /// Walks an absolute path with no link, `.` or `..` part by one entry read per run,
+    /// links not followed. Inputs: the path and the reads of its list. Output: the walk,
+    /// None when the path is not one this read can answer, or `Invalid` with
+    /// [`SECRET_ROOT_REFUSED`] when a read fails other than not found.
+    #[cfg(unix)]
+    fn read_fast(path: &Path, reads: &mut Reads) -> Result<Option<Walk>, SandboxError> {
+        let refused = |_| invalid(SECRET_ROOT_REFUSED);
+        let parts: Vec<Component<'_>> = path.components().collect();
+        if parts.first() != Some(&Component::RootDir) {
+            return Ok(None);
+        }
+        let mut ids = Vec::with_capacity(parts.len());
+        let mut run = PathBuf::new();
+        let mut gone = false;
+        for part in &parts {
+            if !matches!(part, Component::RootDir | Component::Normal(_)) {
+                return Ok(None);
+            }
+            run.push(part);
+            let found = if gone {
+                None
+            } else {
+                match reads.entry(&run).map_err(refused)? {
+                    Some(Entry::Link) => return Ok(None),
+                    Some(Entry::Plain(id)) => Some(id),
+                    None => {
+                        gone = true;
+                        None
+                    }
+                }
+            };
+            ids.push(found);
+        }
+        let reached: Vec<Identity> = ids.iter().rev().flatten().copied().collect();
+        assert_eq!(ids.len(), parts.len());
+        assert!(!reached.is_empty() && reached.len() <= ids.len());
+        Ok(Some(Walk {
+            path: path.to_path_buf(),
+            ids,
+            reached,
+        }))
     }
 
     /// Reads the identities of a path's leading runs, of every folder above the deepest
@@ -407,9 +496,7 @@ impl Walk {
     /// reads of its list. Output: the walk, or `Invalid` with [`SECRET_ROOT_REFUSED`] when a
     /// read or a resolve fails other than not found, or a missing run leads through more
     /// than [`DANGLING_LINK_HOPS`] links.
-    fn read(path: &Path, reads: &mut Reads) -> Result<Walk, SandboxError> {
-        #[cfg(all(test, target_os = "macos"))]
-        WALKS.with(|walks| walks.set(walks.get() + 1));
+    fn read_full(path: &Path, reads: &mut Reads) -> Result<Walk, SandboxError> {
         let refused = |_| invalid(SECRET_ROOT_REFUSED);
         let parts: Vec<Component<'_>> = path.components().collect();
         let mut ids = Vec::with_capacity(parts.len());
@@ -580,20 +667,6 @@ fn plain_name(part: Component<'_>) -> Option<&str> {
     }
 }
 
-/// Checks a root a sandbox may grant: absolute, plain and at least two folders deep, not
-/// holding the owner home, not inside a harness folder of it, clear of `secrets`, and an
-/// existing canonical directory. Inputs: the root, the owner home, the secret paths and the
-/// harness folders relative to the home. Output: unit, or `Invalid` naming the rule.
-pub fn granted_root(
-    root: &Path,
-    owner: &Path,
-    secrets: &[PathBuf],
-    harnesses: &[&'static str],
-) -> Result<(), SandboxError> {
-    let homes = harness_homes(owner, harnesses);
-    granted_walked(root, &Walked::of(owner, &homes, secrets)?)
-}
-
 /// The owner's harness homes: each harness folder name joined to the owner home. Inputs:
 /// the owner home and the folder names. Output: the folders, in the names' order.
 pub(crate) fn harness_homes(owner: &Path, harnesses: &[&'static str]) -> Vec<PathBuf> {
@@ -611,6 +684,7 @@ pub(crate) struct Walked {
     owner: Walk,
     harnesses: Vec<Walk>,
     secrets: Vec<Walk>,
+    reads: Reads,
 }
 
 impl Walked {
@@ -634,22 +708,24 @@ impl Walked {
                 .iter()
                 .map(|secret| Walk::read(secret, &mut reads))
                 .collect::<Result<_, _>>()?,
+            reads,
         };
         assert_eq!(walked.harnesses.len(), harnesses.len());
         assert_eq!(walked.secrets.len(), secrets.len());
         Ok(walked)
     }
 
-    /// Walks a root once and refuses it when it holds or sits in one of this list's secrets,
-    /// the first rule an extra read-only folder is judged by. Input: the root. Output: its
-    /// walk for [`Walked::grant_walked`], or `Invalid` with [`SECRET_ROOT_REFUSED`].
-    pub(crate) fn walk_clear(&self, root: &Path) -> Result<WalkedRoot, SandboxError> {
-        let walk = Walk::of(root)?;
+    /// Walks a root once, through this list's reads, and refuses it when it holds or sits in
+    /// one of this list's secrets, the first rule an extra read-only folder is judged by.
+    /// Input: the root. Output: its walk for [`Walked::grant_walked`], or `Invalid` with
+    /// [`SECRET_ROOT_REFUSED`].
+    pub(crate) fn walk_clear(&mut self, root: &Path) -> Result<WalkedRoot, SandboxError> {
+        let walk = Walk::read(root, &mut self.reads)?;
         clear_of_walked(&walk, &self.secrets)?;
         Ok(WalkedRoot(walk))
     }
 
-    /// Judges a root [`Walked::walk_clear`] walked by the rest of [`granted_root`]'s rules,
+    /// Judges a root [`Walked::walk_clear`] walked by the rest of [`granted_walk`]'s rules,
     /// with no second walk. Inputs: the root and its walk. Output: unit, or `Invalid` naming
     /// the rule.
     pub(crate) fn grant_walked(
@@ -662,12 +738,10 @@ impl Walked {
         granted_walk(root, &walked.0, self, &self.secrets)
     }
 
-    /// The walks of those of `secrets` this list holds, in its order. Input: the secret
-    /// paths. Output: their walks.
-    fn secrets_of<'w>(&'w self, secrets: &'w [PathBuf]) -> impl Iterator<Item = &'w Walk> {
-        self.secrets
-            .iter()
-            .filter(|walk| secrets.contains(&walk.path))
+    /// The secret walks at `found`, positions [`Kept::walk_secrets`] gave. Input: the
+    /// positions. Output: their walks, in order.
+    fn secrets_at<'w>(&'w self, found: &'w [usize]) -> impl Iterator<Item = &'w Walk> {
+        found.iter().map(|&at| &self.secrets[at])
     }
 }
 
@@ -687,18 +761,10 @@ fn deep_plain(root: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Checks a root as [`granted_root`] does, against the owner home, harness homes and secrets
-/// one [`Walked`] holds, walking only the root itself, once. Inputs: the root and the walks.
-/// Output: unit, or `Invalid` naming the rule.
-pub(crate) fn granted_walked(root: &Path, walked: &Walked) -> Result<(), SandboxError> {
-    deep_plain(root)?;
-    granted_walk(root, &Walk::of(root)?, walked, walked.secrets.iter())
-}
-
-/// The rules of [`granted_root`] after the plain-path rule, on a root already walked: not
-/// holding the owner home, not inside a harness home, clear of the given secret walks and
-/// an existing canonical directory. Inputs: the root, its walk, the walked owner and
-/// harness homes and the secret walks. Output: unit, or `Invalid` naming the rule.
+/// The rules a granted root meets after the plain-path rule ([`deep_plain`]), on a root
+/// already walked: not holding the owner home, not inside a harness home, clear of the given
+/// secret walks and an existing canonical directory. Inputs: the root, its walk, the walked
+/// owner and harness homes and the secret walks. Output: unit, or `Invalid` naming the rule.
 fn granted_walk<'w>(
     root: &Path,
     walk: &Walk,
@@ -722,8 +788,9 @@ fn granted_walk<'w>(
     Ok(())
 }
 
-/// Refuses a walked root that equals, holds or sits inside one of the walked secrets, as
-/// [`clear_of_secrets`] does. Inputs: the root's walk and the secrets' walks. Output: unit,
+/// Refuses a walked root that equals, holds or sits inside one of the walked secrets,
+/// comparing entries on the volume ([`Walk::sits_in`]), so another spelling of a secret's
+/// folder is refused too. Inputs: the root's walk and the secrets' walks. Output: unit,
 /// or `Invalid` with [`SECRET_ROOT_REFUSED`].
 fn clear_of_walked<'w>(
     root: &Walk,
@@ -737,12 +804,46 @@ fn clear_of_walked<'w>(
     Ok(())
 }
 
-/// One path a sandbox build granted, with its walk from that check and every secret path
-/// it was checked against.
+/// Where `paths` holds `path`: an entry with the same bytes decides it, and only when none
+/// has them does [`Path`] equality, so a spelling that differs only by a doubled slash, a `.`
+/// part or a trailing slash still matches. Inputs: the paths and the path. Output: the
+/// first index that holds it, or `None`.
+fn held_at<'p>(paths: impl Iterator<Item = &'p Path> + Clone, path: &Path) -> Option<usize> {
+    let bytes = path.as_os_str();
+    if let Some(at) = paths.clone().position(|held| held.as_os_str() == bytes) {
+        return Some(at);
+    }
+    #[cfg(test)]
+    PATH_FALLBACKS.with(|fallbacks| fallbacks.set(fallbacks.get() + 1));
+    paths.into_iter().position(|held| held == path)
+}
+
+/// The paths of `walks`, in order, for [`held_at`]. Input: the walks. Output: their
+/// paths.
+fn walked_paths(walks: &[Walk]) -> impl Iterator<Item = &Path> + Clone {
+    walks.iter().map(|walk| walk.path.as_path())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`held_at`] compared by [`Path`] equality on this thread, read by
+    /// the rows that pin which compares a build makes.
+    static PATH_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of [`Path`] equality passes [`held_at`] made on this thread so far.
+/// Takes nothing. Returns the count.
+#[cfg(all(test, unix))]
+pub(crate) fn path_fallbacks() -> usize {
+    PATH_FALLBACKS.with(std::cell::Cell::get)
+}
+
+/// One path a sandbox build granted, with its walk from that check and the position in the
+/// build's secret walks of every secret it was checked against.
 #[derive(Debug, Clone)]
 struct Checked {
     walk: Walk,
-    against: Vec<PathBuf>,
+    against: Vec<usize>,
 }
 
 /// What one sandbox build keeps from its start until its install: the walks of the owner
@@ -772,28 +873,36 @@ impl Kept {
         })
     }
 
-    /// Checks a root by the rules of [`granted_root`] against `secrets`, walking only the
+    /// Checks a root by [`deep_plain`] and [`granted_walk`] against `secrets`, walking only the
     /// root, or reusing its walk when this build checked it already, and any of `secrets`
-    /// not walked yet, then keeps the root. Inputs: the root and the secret paths. Output:
-    /// unit, or `Invalid` naming the rule, keeping nothing.
+    /// not walked yet, then keeps the root. `secrets` must hold every harness home, so the
+    /// install's [`Kept::recheck`] judges them again. Inputs: the root and the secret
+    /// paths. Output: unit, or `Invalid` naming the rule, keeping nothing.
     pub(crate) fn grant(&mut self, root: &Path, secrets: &[PathBuf]) -> Result<(), SandboxError> {
+        assert!(
+            self.walked
+                .harnesses
+                .iter()
+                .all(|home| secrets.contains(&home.path)),
+            "a grant is checked against every harness home"
+        );
         deep_plain(root)?;
-        self.walk_secrets(secrets)?;
+        let found = self.walk_secrets(secrets)?;
         let walk = self.walk_of(root)?;
-        granted_walk(root, &walk, &self.walked, self.walked.secrets_of(secrets))?;
-        self.keep(walk, secrets);
+        granted_walk(root, &walk, &self.walked, self.walked.secrets_at(&found))?;
+        self.keep(walk, &found);
         Ok(())
     }
 
-    /// Checks a path as [`clear_of_secrets`] does against `secrets`, walking only the path,
+    /// Checks a path by [`clear_of_walked`] against `secrets`, walking only the path,
     /// or reusing its walk when this build checked it already, and any of `secrets` not
     /// walked yet, then keeps the path. Inputs: the path and the secret paths. Output: unit,
     /// or `Invalid` with [`SECRET_ROOT_REFUSED`], keeping nothing.
     pub(crate) fn clear(&mut self, path: &Path, secrets: &[PathBuf]) -> Result<(), SandboxError> {
-        self.walk_secrets(secrets)?;
+        let found = self.walk_secrets(secrets)?;
         let walk = self.walk_of(path)?;
-        clear_of_walked(&walk, self.walked.secrets_of(secrets))?;
-        self.keep(walk, secrets);
+        clear_of_walked(&walk, self.walked.secrets_at(&found))?;
+        self.keep(walk, &found);
         Ok(())
     }
 
@@ -804,11 +913,11 @@ impl Kept {
     /// kept path now holds or sits in a secret.
     pub(crate) fn recheck(&self) -> Result<(), SandboxError> {
         let mut reads = Reads::default();
-        let mut fresh: Vec<Walk> = Vec::new();
+        let mut fresh: Vec<Option<Walk>> = vec![None; self.walked.secrets.len()];
         for checked in &self.checked {
-            for secret in &checked.against {
-                if !fresh.iter().any(|walk| walk.path == *secret) {
-                    fresh.push(Walk::read(secret, &mut reads)?);
+            for &at in &checked.against {
+                if fresh[at].is_none() {
+                    fresh[at] = Some(Walk::read(&self.walked.secrets[at].path, &mut reads)?);
                 }
             }
         }
@@ -817,66 +926,72 @@ impl Kept {
             if now.ids != checked.walk.ids || now.reached != checked.walk.reached {
                 return Err(invalid(GRANT_CHANGED));
             }
-            let against = fresh
-                .iter()
-                .filter(|walk| checked.against.contains(&walk.path));
+            let against = checked.against.iter().map(|&at| {
+                fresh[at]
+                    .as_ref()
+                    .expect("the install walked every secret a kept path names")
+            });
             clear_of_walked(&now, against)?;
         }
         Ok(())
     }
 
-    /// Walks each of `secrets` this list does not hold yet, sharing their reads, and adds
-    /// them. Input: the secret paths. Output: unit, or `Invalid` with [`SECRET_ROOT_REFUSED`].
-    fn walk_secrets(&mut self, secrets: &[PathBuf]) -> Result<(), SandboxError> {
-        let mut reads = Reads::default();
+    /// Walks each of `secrets` this list does not hold yet, through the build's reads, and
+    /// adds them, finding each by [`held_at`]. Input: the secret paths. Output: the walks'
+    /// positions in this list, once each in list order, or `Invalid` with
+    /// [`SECRET_ROOT_REFUSED`].
+    fn walk_secrets(&mut self, secrets: &[PathBuf]) -> Result<Vec<usize>, SandboxError> {
+        let mut found = Vec::with_capacity(secrets.len());
         for secret in secrets {
-            if !self.walked.secrets.iter().any(|walk| walk.path == *secret) {
-                let walk = Walk::read(secret, &mut reads)?;
-                self.walked.secrets.push(walk);
-            }
+            let at = match held_at(walked_paths(&self.walked.secrets), secret) {
+                Some(at) => at,
+                None => {
+                    let walk = Walk::read(secret, &mut self.walked.reads)?;
+                    self.walked.secrets.push(walk);
+                    self.walked.secrets.len() - 1
+                }
+            };
+            assert!(at < self.walked.secrets.len());
+            found.push(at);
         }
-        assert!(
-            secrets.iter().all(|secret| self
-                .walked
-                .secrets
-                .iter()
-                .any(|walk| walk.path == *secret))
-        );
-        Ok(())
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
     }
 
-    /// The walk of a path this build checked already, else a new walk of it. Input: the
-    /// path. Output: the walk, or `Invalid` with [`SECRET_ROOT_REFUSED`].
-    fn walk_of(&self, path: &Path) -> Result<Walk, SandboxError> {
+    /// The walk of a path this build checked already, else a new walk of it through the
+    /// build's reads. Input: the path. Output: the walk, or `Invalid` with
+    /// [`SECRET_ROOT_REFUSED`].
+    fn walk_of(&mut self, path: &Path) -> Result<Walk, SandboxError> {
         match self
             .checked
             .iter()
             .find(|checked| checked.walk.path == path)
         {
             Some(checked) => Ok(checked.walk.clone()),
-            None => Walk::of(path),
+            None => Walk::read(path, &mut self.walked.reads),
         }
     }
 
     /// Keeps a path that passed a check, with the secrets it was checked against, adding
-    /// them to its entry when the build checked it before. Inputs: its walk and the secret
-    /// paths.
-    fn keep(&mut self, walk: Walk, secrets: &[PathBuf]) {
+    /// them to its entry when the build checked it before. Inputs: its walk and the
+    /// positions of its secrets' walks.
+    fn keep(&mut self, walk: Walk, found: &[usize]) {
         match self
             .checked
             .iter_mut()
             .find(|checked| checked.walk.path == walk.path)
         {
             Some(checked) => {
-                for secret in secrets {
-                    if !checked.against.contains(secret) {
-                        checked.against.push(secret.clone());
+                for &at in found {
+                    if !checked.against.contains(&at) {
+                        checked.against.push(at);
                     }
                 }
             }
             None => self.checked.push(Checked {
                 walk,
-                against: secrets.to_vec(),
+                against: found.to_vec(),
             }),
         }
     }

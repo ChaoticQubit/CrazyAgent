@@ -221,19 +221,7 @@ pub fn window_at(
     override_ms: Option<i64>,
     now_ms: i64,
 ) -> Option<LimitWindow> {
-    let observed = observed?;
-    assert!((0.0..=100.0).contains(&observed.used_percent));
-    let resets_at_ms = override_ms.or(observed.resets_at_ms);
-    if resets_at_ms.is_some_and(|at| at <= now_ms) {
-        return Some(LimitWindow {
-            used_percent: 0.0,
-            resets_at_ms: None,
-        });
-    }
-    Some(LimitWindow {
-        used_percent: observed.used_percent,
-        resets_at_ms,
-    })
+    crate::model_access_plugin::order::window_at(observed, override_ms, now_ms)
 }
 
 fn failure(code: &str) -> EngineError {
