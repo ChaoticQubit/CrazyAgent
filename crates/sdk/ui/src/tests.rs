@@ -259,3 +259,30 @@ fn the_refused_controls_are_the_unicode_controls_but_a_line_feed() {
             .all(|&char| char.is_control() && char != '\n')
     );
 }
+
+#[test]
+fn check_hands_back_the_page_it_passed_and_nothing_it_refused() {
+    let page = crate::Page {
+        nodes: vec![crate::Node {
+            component: Component::Heading {
+                text: "Keys".into(),
+            },
+            children: Vec::new(),
+            width: None,
+        }],
+        root: 0,
+    };
+    let passed = crate::check(page.clone()).expect("a heading page passes");
+    assert_eq!(passed.page(), &page);
+    let mut bad = page;
+    bad.nodes[0].component = Component::Heading {
+        text: "\u{1b}[2J".into(),
+    };
+    assert_eq!(
+        crate::check(bad),
+        Err(UiRefusal {
+            code: "ui_text_control",
+            node: Some(0)
+        })
+    );
+}
