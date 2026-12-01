@@ -104,3 +104,23 @@ fn an_old_copy_that_is_a_link_never_counts() {
     retire_old_copies_with(&root, &kept, Some(&cli), &HOOKS);
     assert_eq!(std::fs::read_link(&link).unwrap(), other);
 }
+
+/// An old `crazyagent` that is itself a link stays when the command line link names an
+/// unrelated file: the retire removes only regular files, so the link, the folder holding it
+/// and the command line link are left as they were.
+#[test]
+fn an_old_copy_that_is_a_link_stays_beside_an_unrelated_link() {
+    let (temp, root, old, kept, cli) = old_and_kept();
+    let other = temp.path().join("other");
+    write_mode(&other, "#!/bin/sh\n", 0o755);
+    let unrelated = temp.path().join("unrelated");
+    write_mode(&unrelated, "#!/bin/sh\n", 0o755);
+    std::fs::remove_file(&old).unwrap();
+    std::os::unix::fs::symlink(&other, &old).unwrap();
+    let link = cli.join("crazyagent");
+    std::os::unix::fs::symlink(&unrelated, &link).unwrap();
+    retire_old_copies_with(&root, &kept, Some(&cli), &HOOKS);
+    assert_eq!(std::fs::read_link(&old).unwrap(), other);
+    assert_eq!(std::fs::read_link(&link).unwrap(), unrelated);
+    assert!(root.join("bin").is_dir());
+}
