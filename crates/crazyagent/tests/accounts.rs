@@ -5,6 +5,7 @@ use crazyagent::config::{AccountPool, ModelAccessEdit, ProviderQuotaPolicy};
 use crazyagent::engine::bootstrap::EngineService;
 use crazyagent::engine::owner::*;
 use crazyagent::protocol::{CredentialRef, Cursor, PROTOCOL_VERSION, RequestId};
+use crazyagent::storage::account_keys::farm_gate;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -137,6 +138,20 @@ fn files(root: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+fn key_ref(account: &CredentialRef) -> CredentialRef {
+    let named = account.as_str().replacen("-account-", "-key-", 1);
+    assert_ne!(
+        named,
+        account.as_str(),
+        "an account id names its key reference"
+    );
+    CredentialRef::new(named).unwrap()
+}
+
+fn stored(root: &Path, account: &CredentialRef, secret: &str) -> Option<bool> {
+    farm_gate::stored_equals(root, &key_ref(account), secret.as_bytes())
 }
 
 fn holders(root: &Path, secret: &[u8]) -> Vec<PathBuf> {
@@ -489,23 +504,14 @@ async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_head
         "the saved key survives an engine restart"
     );
     let held = holders(fixture.root.path(), secret.as_bytes());
-    assert_eq!(
-        held.len(),
-        1,
-        "only the private key file may hold the key: {held:?}"
-    );
-    assert!(held[0].parent().unwrap().ends_with("account-keys"));
-    assert_eq!(
-        std::fs::metadata(&held[0]).unwrap().permissions().mode() & 0o777,
-        0o600
+    assert!(
+        held.is_empty(),
+        "no file under the root holds the key: {held:?}"
     );
     assert_eq!(
-        std::fs::metadata(held[0].parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
+        stored(fixture.root.path(), &account.id, &secret),
+        Some(true),
+        "only the store holds the key"
     );
     assert!(
         !std::fs::read_to_string(&fixture.global)
@@ -523,6 +529,11 @@ async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_head
     assert!(
         holders(fixture.root.path(), secret.as_bytes()).is_empty(),
         "removing the account removes its key"
+    );
+    assert_eq!(
+        stored(fixture.root.path(), &account.id, &secret),
+        Some(false),
+        "removing the account removes its key from the store"
     );
     fixture.stop().await;
 }
@@ -747,15 +758,17 @@ async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
         holders(fixture.root.path(), old.as_bytes()).is_empty(),
         "the old key was replaced"
     );
+    assert!(holders(fixture.root.path(), new.as_bytes()).is_empty());
     assert_eq!(
-        holders(fixture.root.path(), new.as_bytes()).len(),
-        1,
+        stored(fixture.root.path(), &account.id, &new),
+        Some(true),
         "the new key stays saved when only the confirm failed"
     );
     let listed = all_accounts(&client).await;
     assert_eq!(listed[0].status_label, "Key saved", "{listed:?}");
     client.remove_account(account.id.clone()).await.unwrap();
     assert!(holders(fixture.root.path(), new.as_bytes()).is_empty());
+    assert_eq!(stored(fixture.root.path(), &account.id, &new), Some(false));
     fixture.stop().await;
 }
 
@@ -788,7 +801,12 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         )
         .await
         .unwrap();
-    assert_eq!(holders(fixture.root.path(), old.as_bytes()).len(), 1);
+    assert!(holders(fixture.root.path(), old.as_bytes()).is_empty());
+    assert_eq!(
+        stored(fixture.root.path(), &account.id, &old),
+        Some(true),
+        "the added key is in the store"
+    );
 
     let replaced = client
         .replace_account_key(account.id.clone(), key(&new).unwrap())
@@ -806,22 +824,14 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         "the old key is gone from disk"
     );
     let held = holders(fixture.root.path(), new.as_bytes());
-    assert_eq!(
-        held.len(),
-        1,
-        "only the key file holds the new key: {held:?}"
-    );
-    assert!(held[0].parent().unwrap().ends_with("account-keys"));
-    assert_eq!(
-        std::fs::metadata(&held[0]).unwrap().permissions().mode() & 0o777,
-        0o600
+    assert!(
+        held.is_empty(),
+        "no file under the root holds the new key: {held:?}"
     );
     assert_eq!(
-        std::fs::read_dir(held[0].parent().unwrap())
-            .unwrap()
-            .count(),
-        1,
-        "no temporary key file is left behind"
+        stored(fixture.root.path(), &account.id, &new),
+        Some(true),
+        "the store holds the new key, so the old one is gone"
     );
 
     let (request, checked) = tokio::join!(
@@ -869,6 +879,7 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         holders(fixture.root.path(), new.as_bytes()).is_empty(),
         "a refused replace saves nothing"
     );
+    assert_eq!(stored(fixture.root.path(), &account.id, &new), Some(false));
     fixture.stop().await;
 }
 
