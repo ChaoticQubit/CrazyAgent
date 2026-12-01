@@ -242,3 +242,24 @@ test("a render input the ui check refuses stops the plugin before the worker see
   assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_text_bidi" });
   assert.equal(worker.ended, true);
 });
+
+test("the dev server serves a plugin worker source with the app's worker policy only", async () => {
+  const csp = await import("../src/plugins/worker-csp.ts");
+  const rust = readFileSync(new URL("../src-tauri/src/app_window.rs", import.meta.url), "utf8");
+  const declared = /PLUGIN_WORKER_CSP: &str =\s*"([^"]+)";/u.exec(rust);
+  assert.ok(declared, "the Rust policy is declared");
+  assert.equal(csp.PLUGIN_WORKER_CSP, declared[1]);
+  const served = (url) => {
+    const headers = new Map();
+    let passed = 0;
+    csp.workerCspMiddleware({ url }, { setHeader: (name, value) => headers.set(name, value) },
+      () => { passed += 1; });
+    assert.equal(passed, 1, url);
+    return headers.get("Content-Security-Policy");
+  };
+  assert.equal(served("/src/plugins/keys-help.plugin-worker.ts?worker_file&type=module"),
+    csp.PLUGIN_WORKER_CSP);
+  assert.equal(served("/assets/keys-help.plugin-worker-AbC12_-9.js"), csp.PLUGIN_WORKER_CSP);
+  assert.equal(served("/src/main.tsx"), undefined);
+  assert.equal(served(undefined), undefined);
+});

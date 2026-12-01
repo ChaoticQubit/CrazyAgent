@@ -83,6 +83,31 @@ fn a_row_pads_each_column_to_its_width_hint_or_widest_line() {
 }
 
 #[test]
+fn a_row_bounds_its_lines_and_each_column_cells_before_padding() {
+    let stack = Component::Stack {
+        direction: Direction::Row,
+        gap: 0,
+    };
+    let column = Component::Stack {
+        direction: Direction::Column,
+        gap: 0,
+    };
+    let tall: Vec<u16> = (3..=1_100).collect();
+    let mut nodes = vec![
+        node(stack, vec![1, 2]),
+        text(&"w".repeat(2_000)),
+        node(column, tall),
+    ];
+    nodes.extend((3..=1_100).map(|_| text("t")));
+    let page = Page { nodes, root: 0 };
+    assert!(::ui::check(page.clone()).is_ok());
+    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    assert_eq!(drawn.len(), super::ROW_LINES_MAX);
+    assert_eq!(drawn[0].width(), usize::from(::ui::WIDTH_CELLS_MAX) + 1);
+    assert_eq!(drawn[1].width(), usize::from(::ui::WIDTH_CELLS_MAX) + 1);
+}
+
+#[test]
 fn a_key_list_without_a_key_width_takes_the_longest_key_plus_two() {
     let rows = vec![
         KeyHint {
@@ -125,6 +150,20 @@ fn a_dialog_without_a_width_hint_fits_its_widest_line() {
         root: 0,
     };
     assert!(modal(&checked(page), &plain(), &UNICODE).is_none());
+}
+
+#[test]
+fn a_dialog_without_a_width_hint_is_wide_enough_for_its_title() {
+    let dialog = Component::Dialog {
+        title: "Settings".into(),
+    };
+    let page = Page {
+        nodes: vec![node(dialog, vec![1]), text("x")],
+        root: 0,
+    };
+    let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
+    assert_eq!(drawn.width, 13);
+    assert_eq!(drawn.title, "Settings");
 }
 
 #[test]
