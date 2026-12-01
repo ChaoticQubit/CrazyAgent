@@ -108,13 +108,24 @@ impl Busy {
     }
 }
 
+/// Counts the places of an engine root that hold a secret: files under it and items of its
+/// account key store, so no holder means the secret is nowhere. Inputs: the root and the
+/// secret. Output: the count.
 fn holders(root: &Path, secret: &[u8]) -> usize {
+    let namespace = crate::github::namespace(&std::fs::canonicalize(root).unwrap());
+    file_holders(root, secret)
+        + crate::storage::account_keys::memory_store::holding(&namespace, secret)
+}
+
+/// Counts the files under a folder that hold a secret. Inputs: the folder and the secret.
+/// Output: the count.
+fn file_holders(root: &Path, secret: &[u8]) -> usize {
     let mut found = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         let metadata = std::fs::symlink_metadata(&path).unwrap();
         if metadata.is_dir() {
-            found += holders(&path, secret);
+            found += file_holders(&path, secret);
         } else if metadata.is_file()
             && std::fs::read(&path)
                 .is_ok_and(|bytes| bytes.windows(secret.len()).any(|window| window == secret))

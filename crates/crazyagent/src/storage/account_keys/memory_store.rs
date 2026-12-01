@@ -59,11 +59,13 @@ impl Store for MemoryStore {
     }
 }
 
+/// Every namespace's in-memory store in this test process.
+static STORES: OnceLock<Mutex<BTreeMap<String, Arc<MemoryStore>>>> = OnceLock::new();
+
 /// The one in-memory store of a namespace in this test process, made on first use, so
 /// a writer and a later reader of the same engine root meet the same items. Input: the
 /// namespace. Output: its store.
 pub(crate) fn for_namespace(namespace: &str) -> Arc<dyn Store> {
-    static STORES: OnceLock<Mutex<BTreeMap<String, Arc<MemoryStore>>>> = OnceLock::new();
     let store: Arc<MemoryStore> = STORES
         .get_or_init(Mutex::default)
         .lock()
@@ -72,6 +74,25 @@ pub(crate) fn for_namespace(namespace: &str) -> Arc<dyn Store> {
         .or_default()
         .clone();
     store
+}
+
+/// How many items of a namespace's memory store hold the given bytes. Inputs: the
+/// namespace and the bytes. Output: the count, 0 for a namespace no row wrote to.
+#[cfg(unix)]
+pub(crate) fn holding(namespace: &str, bytes: &[u8]) -> usize {
+    let stores = STORES
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("the store table lock is never poisoned");
+    stores.get(namespace).map_or(0, |store| {
+        store
+            .items
+            .lock()
+            .expect("the memory store lock is never poisoned")
+            .values()
+            .filter(|item| item.windows(bytes.len()).any(|window| window == bytes))
+            .count()
+    })
 }
 
 /// What lib rows set for a namespace's store opens: namespaces whose store does not open,
