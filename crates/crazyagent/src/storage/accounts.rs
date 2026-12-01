@@ -70,9 +70,11 @@ pub(crate) const KEY_FOLDERS: [&str; 2] = [ACCOUNT_KEYS, PLUGIN_KEYS];
 mod windows_keys;
 #[cfg(windows)]
 pub(crate) use windows_keys::{
-    key_saved_in, open_key_file, read_key_file, read_key_in, remove_key_file, remove_key_in,
-    remove_staged_in, remove_unkept_in, replace_key_file, replace_key_in, store_key_file,
+    key_saved_in, read_key_file, read_key_in, remove_key_file, remove_key_in, remove_staged_in,
+    remove_unkept_in, replace_key_in,
 };
+#[cfg(all(windows, test))]
+pub(crate) use windows_keys::{open_key_file, replace_key_file, store_key_file};
 
 /// Deletes one account key file from the engine root's owner-only key folder, for the start
 /// sweep of keys a committed removal left behind. Inputs: the engine root and the key's

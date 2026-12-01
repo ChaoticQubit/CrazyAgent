@@ -769,7 +769,8 @@ impl OwnerRuntimeHandle {
         let home = listed_home(&slot, session_id, harness, &connection.id)?;
         let key = match &connection.auth {
             ModelAuthentication::ApiKey { credential_ref } => Some(
-                crate::storage::accounts::read_key_file(&root, credential_ref)?
+                crate::storage::account_keys::AccountKeys::open(&root)
+                    .get(credential_ref)?
                     .ok_or_else(|| failure("account_key_missing"))?,
             ),
             _ => None,

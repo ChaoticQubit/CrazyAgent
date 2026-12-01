@@ -112,7 +112,7 @@ pub(crate) fn read_key_in(
 /// `KEY_BYTES_MAX` bytes. Output: the folder synced; `account_key_store_unavailable` when a
 /// key is already saved under that reference, or when the write or the folder sync fails,
 /// which removes the new file again; a file it cannot remove stays, named by no account.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn store_key_file(
     root: &Path,
     credential: &CredentialRef,
@@ -136,7 +136,7 @@ pub(crate) fn store_key_file(
 /// the credential reference and the new key, 1 to `KEY_BYTES_MAX` bytes. Output: the folder
 /// synced, or `account_key_store_unavailable` with nothing staged: before the rename the old
 /// key stays; after it the new key may be in place, and a retry writes it again.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn replace_key_file(
     root: &Path,
     credential: &CredentialRef,
@@ -231,7 +231,7 @@ fn write_secret(path: &Path, key: &[u8]) -> Result<(), EngineError> {
 /// Inputs: the engine root and the key's credential reference. Output: the open file, none
 /// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1
 /// refuses or a file longer than `KEY_BYTES_MAX`.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn open_key_file(
     root: &Path,
     credential: &CredentialRef,
