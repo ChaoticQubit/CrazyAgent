@@ -36,7 +36,7 @@ fn the_teammate_ref_rules_name_the_lead_s_recorded_branch() {
         .unwrap()
         .expect("the linked lead's branch is named");
     assert!(crate::agent_git::is_agent_branch(&branch), "{branch}");
-    let repository = fixture.base.join("project").canonicalize().unwrap();
+    let repository = fixture.project.canonicalize().unwrap();
     let (_, profile) = runtime
         .teammates_git(&repository, &plan.working_dir, &git_dir, id)
         .unwrap();
@@ -60,7 +60,7 @@ fn a_linked_leads_teammates_setup_over_a_project_holding_an_engine_secret_is_ref
     let (runtime, id, plan) = native_lead_in(&fixture, Layout::Linked, false);
     let link = std::fs::read_to_string(plan.working_dir.join(".git")).unwrap();
     let git_dir = PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
-    let repository = fixture.base.join("project").canonicalize().unwrap();
+    let repository = fixture.project.canonicalize().unwrap();
     let state = runtime.state.canonicalize().unwrap();
     assert_eq!(state.parent(), Some(fixture.base.as_path()));
     let keys = fixture.base.join(crate::storage::accounts::ACCOUNT_KEYS);
@@ -86,7 +86,7 @@ fn a_linked_leads_teammates_setup_over_a_project_holding_the_engine_root_is_refu
     let (mut runtime, id, plan) = native_lead_in(&fixture, Layout::Linked, false);
     let link = std::fs::read_to_string(plan.working_dir.join(".git")).unwrap();
     let git_dir = PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
-    let repository = fixture.base.join("project").canonicalize().unwrap();
+    let repository = fixture.project.canonicalize().unwrap();
     let engine = repository.join("data");
     runtime.state = engine.join("state");
     let folders = [

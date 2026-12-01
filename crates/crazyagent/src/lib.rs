@@ -189,3 +189,6 @@ mod perf_tests;
 
 #[cfg(all(test, unix))]
 mod budget_processes_tests;
+
+#[cfg(all(test, unix))]
+mod temp_support;
