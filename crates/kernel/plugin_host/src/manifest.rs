@@ -12,6 +12,9 @@ pub const MANIFEST_BYTES_MAX: usize = 65_536;
 pub const PERMISSIONS_MAX: usize = 64;
 /// The most bytes a plugin id may hold.
 pub const PLUGIN_ID_MAX: usize = 64;
+/// The most bytes a serving plugin's id and one Kind it emits hold together, so the
+/// stored kind `plugin.<id>.<Kind>` fits the log's 64 bytes.
+pub const PLUGIN_ID_KIND_BYTES_MAX: usize = 56;
 
 /// The most bytes a kind word or one permission may hold.
 pub const NAME_BYTES_MAX: usize = 64;
