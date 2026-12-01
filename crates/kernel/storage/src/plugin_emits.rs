@@ -1,6 +1,6 @@
 use crate::StorageError;
-use crate::state_log::error;
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::state_log::{TOMBSTONE, error};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 #[cfg(test)]
 mod tests;
@@ -29,9 +29,50 @@ const UPSERT_SQL: &str = "INSERT INTO plugin_emit_minutes(plugin, minute, count)
 /// Drops one plugin's minute rows that left the hour.
 const DELETE_SQL: &str = "DELETE FROM plugin_emit_minutes WHERE plugin = ?1 AND minute <= ?2 - 60";
 
-/// Creates `plugin_emit_minutes` when the store has none: one row per plugin and clock
-/// minute that emitted. Input: the connection or open transaction. Output: Ok, or the
-/// store's refusal.
+/// The days a plugin event's body is kept before a pass tombstones it, before the owner
+/// saves any.
+pub const KEEP_DAYS_DEFAULT: u16 = 30;
+/// The fewest days the owner may keep plugin events.
+pub const KEEP_DAYS_MIN: u16 = 1;
+/// The most days the owner may keep plugin events.
+pub const KEEP_DAYS_MAX: u16 = 365;
+/// The length of one kept day.
+pub const DAY_MS: u64 = 86_400_000;
+/// The most log rows one pass walks, so it tombstones at most as many.
+pub const PRUNE_PASS_MAX: usize = 256;
+
+const _: () = assert!(KEEP_DAYS_MIN <= KEEP_DAYS_DEFAULT && KEEP_DAYS_DEFAULT <= KEEP_DAYS_MAX);
+const _: () = assert!((KEEP_DAYS_MAX as u64) * DAY_MS < i64::MAX as u64);
+
+/// Saves the owner's keep days in its one row.
+pub const KEEP_UPSERT_SQL: &str = "INSERT INTO plugin_events_keep_settings(singleton, days) \
+    VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET days = excluded.days";
+/// Reads the owner's keep days.
+const KEEP_READ_SQL: &str = "SELECT days FROM plugin_events_keep_settings WHERE singleton = 1";
+/// Reads the last seq a pass walked past.
+const SWEPT_READ_SQL: &str = "SELECT last_seq FROM plugin_events_swept WHERE singleton = 1";
+/// Moves the watermark to the last seq a pass walked past.
+const SWEPT_UPSERT_SQL: &str = "INSERT INTO plugin_events_swept(singleton, last_seq) \
+    VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET last_seq = excluded.last_seq";
+/// The log rows after the watermark, in seq order, at most one pass of them.
+const WALK_SQL: &str = "SELECT seq, at_ms FROM state_log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
+/// Tombstones the plugin events' bodies of one walked seq range; engine kinds of the
+/// plugins aggregate never start with `plugin.`.
+const TOMBSTONE_SQL: &str = "UPDATE state_log SET body = ?3 WHERE seq > ?1 AND seq <= ?2 \
+    AND aggregate = 'plugins' AND substr(kind, 1, 7) = 'plugin.' AND body <> ?3";
+
+/// What [`admit`] did with a count: refused it, counted it, or counted it as the plugin's
+/// first in this minute, the moment a pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admitted {
+    Refused,
+    Counted,
+    FirstOfMinute,
+}
+
+/// Creates the budget's `plugin_emit_minutes`, the owner's `plugin_events_keep_settings`
+/// and the pass's `plugin_events_swept` when the store has none. Input: the connection or
+/// open transaction. Output: Ok, or the store's refusal.
 pub fn initialize(db: &Connection) -> Result<(), StorageError> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS plugin_emit_minutes (
@@ -39,9 +80,98 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
             minute INTEGER NOT NULL CHECK(minute >= 0),
             count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 600),
             PRIMARY KEY (plugin, minute)
-        ) STRICT, WITHOUT ROWID;",
+        ) STRICT, WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS plugin_events_keep_settings (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 365)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS plugin_events_swept (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            last_seq INTEGER NOT NULL CHECK(last_seq >= 0)
+        ) STRICT;",
     )
     .map_err(error)
+}
+
+/// Refuses keep days outside [`KEEP_DAYS_MIN`] to [`KEEP_DAYS_MAX`]. Input: the days.
+/// Output: Ok, or `plugin_events_keep_bounds`.
+pub fn check_keep_days(days: u16) -> Result<(), StorageError> {
+    if !(KEEP_DAYS_MIN..=KEEP_DAYS_MAX).contains(&days) {
+        return Err(error("plugin_events_keep_bounds"));
+    }
+    Ok(())
+}
+
+/// The owner's keep days: one primary-key read, [`KEEP_DAYS_DEFAULT`] before any save.
+/// Input: the connection. Output: the days, or the store's refusal.
+pub fn keep_days(db: &Connection) -> Result<u16, StorageError> {
+    let stored: Option<i64> = db
+        .prepare_cached(KEEP_READ_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .map_err(error)?;
+    let Some(stored) = stored else {
+        return Ok(KEEP_DAYS_DEFAULT);
+    };
+    let days = u16::try_from(stored).map_err(|_| error("plugin_events_keep_bounds"))?;
+    check_keep_days(days)?;
+    Ok(days)
+}
+
+/// One pass over the log, in the caller's transaction: walks at most [`PRUNE_PASS_MAX`]
+/// rows after the watermark, stops at the first row inside the window or past the
+/// subscribers' cursor minimum (none: every subscriber is past), tombstones the bodies of
+/// the plugin events it walked past under `secure_delete`, and moves the watermark there.
+/// A clock that went back only stops the walk sooner. Inputs: the transaction, the time,
+/// the keep days and the cursor minimum. Output: the tombstoned count, or the store's
+/// refusal.
+pub fn prune(
+    tx: &Transaction<'_>,
+    now_ms: u64,
+    days: u16,
+    cursor: Option<u64>,
+) -> Result<u64, StorageError> {
+    check_keep_days(days)?;
+    let cutoff = now_ms.saturating_sub(u64::from(days) * DAY_MS);
+    let swept: i64 = tx
+        .prepare_cached(SWEPT_READ_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .map_err(error)?
+        .unwrap_or(0);
+    let walked: Vec<(i64, i64)> = tx
+        .prepare_cached(WALK_SQL)
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![swept, PRUNE_PASS_MAX as i64], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect()
+        })
+        .map_err(error)?;
+    assert!(walked.len() <= PRUNE_PASS_MAX);
+    let mut stop = swept;
+    for (seq, at_ms) in walked {
+        let past_cursor =
+            cursor.is_some_and(|cursor| u64::try_from(seq).is_ok_and(|seq| seq > cursor));
+        if u64::try_from(at_ms).map_or(true, |at_ms| at_ms >= cutoff) || past_cursor {
+            break;
+        }
+        assert!(seq > stop, "the walk reads seqs in order");
+        stop = seq;
+    }
+    if stop == swept {
+        return Ok(0);
+    }
+    let pruned = crate::state_log::replay::securely(tx, || {
+        tx.prepare_cached(TOMBSTONE_SQL)
+            .and_then(|mut statement| statement.execute(params![swept, stop, TOMBSTONE]))
+            .map_err(error)
+    })?;
+    tx.prepare_cached(SWEPT_UPSERT_SQL)
+        .and_then(|mut statement| statement.execute([stop]))
+        .map_err(error)?;
+    let pruned = u64::try_from(pruned).map_err(error)?;
+    assert!(pruned <= PRUNE_PASS_MAX as u64);
+    Ok(pruned)
 }
 
 /// Counts `count` events of one plugin against its budget, all or none, in the caller's
@@ -49,9 +179,14 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
 /// the hour still have room for all of them, one write to the current minute, and the
 /// rows that left the hour are dropped when that write starts a new minute. A refusal
 /// writes nothing. Inputs: the connection, the plugin id, the time and the count, 1 to
-/// [`EMITS_PER_MINUTE_MAX`]. Output: whether the events were counted, or
-/// `plugin_emit_bounds` or the store's refusal.
-pub fn admit(db: &Connection, plugin: &str, at_ms: u64, count: u64) -> Result<bool, StorageError> {
+/// [`EMITS_PER_MINUTE_MAX`]. Output: whether the events were counted, and whether first in
+/// the minute, or `plugin_emit_bounds` or the store's refusal.
+pub fn admit(
+    db: &Connection,
+    plugin: &str,
+    at_ms: u64,
+    count: u64,
+) -> Result<Admitted, StorageError> {
     if count == 0 || count > EMITS_PER_MINUTE_MAX || at_ms > i64::MAX as u64 {
         return Err(error("plugin_emit_bounds"));
     }
@@ -73,7 +208,7 @@ pub fn admit(db: &Connection, plugin: &str, at_ms: u64, count: u64) -> Result<bo
     );
     assert!(now <= EMITS_PER_MINUTE_MAX && now <= hour);
     if now + count > EMITS_PER_MINUTE_MAX || hour + count > EMITS_PER_HOUR_MAX {
-        return Ok(false);
+        return Ok(Admitted::Refused);
     }
     let added = i64::try_from(count).expect("a minute's count fits i64");
     let written = db
@@ -85,6 +220,7 @@ pub fn admit(db: &Connection, plugin: &str, at_ms: u64, count: u64) -> Result<bo
         db.prepare_cached(DELETE_SQL)
             .and_then(|mut statement| statement.execute(params![plugin, minute]))
             .map_err(error)?;
+        return Ok(Admitted::FirstOfMinute);
     }
-    Ok(true)
+    Ok(Admitted::Counted)
 }

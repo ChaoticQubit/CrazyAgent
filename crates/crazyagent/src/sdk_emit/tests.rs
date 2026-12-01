@@ -156,8 +156,19 @@ fn call(
     capability: &'static Capability,
     run: impl FnOnce(bus_gateway::Caller<'_>) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
+    call_at(log, AT, capability, run)
+}
+
+/// Runs one exported call as [`call`] does, its events at a given time. Inputs: the log,
+/// the time, the capability and the call. Output: the call's result.
+fn call_at(
+    log: &TxLog<'_, '_>,
+    at_ms: u64,
+    capability: &'static Capability,
+    run: impl FnOnce(bus_gateway::Caller<'_>) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let grants = grants();
-    let sink = EngineEmits::new(log, AT);
+    let sink = EngineEmits::new(log, at_ms);
     let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&sink);
     gateway.bind_for("note-p", capability, run)
 }
@@ -564,4 +575,109 @@ fn an_unknown_plugin_kind_replays_as_opaque_and_leaves_plugin_records_and_app_pl
         )]
     );
     assert_eq!(plugin_tables(&db), before);
+}
+
+/// Emits one `NoteWritten` at a time in its own committed own-writer transaction. Inputs:
+/// the store and the time. Output: none.
+fn emitted_at(db: &mut Connection, at_ms: u64) {
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Own);
+    assert_eq!(
+        call_at(&log, at_ms, &WRITE, |caller| caller
+            .emit("NoteWritten", b"{\"n\":1}")),
+        Ok(())
+    );
+    drop(log);
+    tx.commit().unwrap();
+}
+
+/// Whether each log row's body is the tombstone, in seq order. Input: the store. Output:
+/// the flags.
+fn bodies_gone(db: &Connection) -> Vec<bool> {
+    db.prepare("SELECT body FROM state_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|body| body.unwrap() == kernel_storage::state_log::TOMBSTONE)
+        .collect()
+}
+
+/// One day of the keep window.
+const DAY: u64 = kernel_storage::plugin_emits::DAY_MS;
+
+#[test]
+fn plugin_pruning_runs_with_the_dev_compaction_switch_off() {
+    let mut db = store();
+    assert_eq!(
+        crate::log_compaction::load(&db).unwrap(),
+        crate::log_compaction::LogCompaction::Off
+    );
+    emitted_at(&mut db, DAY);
+    emitted_at(&mut db, 31 * DAY + 60_000);
+    assert_eq!(bodies_gone(&db), [true, false]);
+}
+
+#[test]
+fn replay_after_compaction_returns_ok_and_equal_projections() {
+    let mut db = store();
+    emitted_at(&mut db, DAY);
+    emitted_at(&mut db, DAY + 60_000);
+    let projected = |db: &mut Connection| {
+        let tx = db.transaction().unwrap();
+        crate::app_plugins::log::rebuild(&tx).unwrap();
+        let last = crate::state_log::replay(&tx, Aggregate::Plugins, 0, |logged| {
+            Ok(kernel_storage::namespace::apply(&tx, logged)?)
+        })
+        .unwrap();
+        tx.commit().unwrap();
+        (last, plugin_tables(db))
+    };
+    let before = projected(&mut db);
+    emitted_at(&mut db, 40 * DAY);
+    assert_eq!(bodies_gone(&db), [true, true, false]);
+    let after = projected(&mut db);
+    assert_eq!(after.1, before.1);
+    assert_eq!(after.0, before.0 + 1);
+}
+
+/// The owner's save is checked, logged as a settings event and used by the next pass:
+/// keep 7 days tombstones an event the default 30 would keep. The settings event itself is
+/// stamped with the wall clock, so the pass stops at it and keeps every later row.
+#[test]
+fn the_keep_days_the_owner_saves_is_logged_used_and_bounded() {
+    let mut db = store();
+    emitted_at(&mut db, DAY);
+    let tx = db.transaction().unwrap();
+    let revision = u64::try_from(counted(&tx).0).unwrap();
+    let refused = crate::settings_log::owner(
+        &tx,
+        &crate::protocol::Command::OwnerPluginEventsKeep { days: 366 },
+        revision,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(crate::engine::EngineError(
+            "plugin_events_keep_bounds".to_owned()
+        ))
+    );
+    assert_eq!(counted(&tx).0, 1);
+    let saved = crate::settings_log::owner(
+        &tx,
+        &crate::protocol::Command::OwnerPluginEventsKeep { days: 7 },
+        revision,
+    );
+    assert_eq!(saved.unwrap(), crate::protocol::Outcome::Applied);
+    tx.commit().unwrap();
+    assert_eq!(kernel_storage::plugin_emits::keep_days(&db), Ok(7));
+    let kinds: Vec<String> = logged(&db).into_iter().map(|row| row.1).collect();
+    assert_eq!(
+        kinds,
+        [
+            "plugin.note-p.NoteWritten",
+            crate::settings_log::KIND_PLUGIN_EVENTS_KEEP
+        ]
+    );
+
+    emitted_at(&mut db, 8 * DAY + 60_000);
+    assert_eq!(bodies_gone(&db), [true, false, false]);
 }
