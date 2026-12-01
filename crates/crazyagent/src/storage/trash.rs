@@ -209,12 +209,22 @@ fn reference(name: &str) -> Result<crate::protocol::CredentialRef, EngineError> 
     crate::protocol::CredentialRef::new(name).map_err(|_| error("account_key_reference_invalid"))
 }
 
+/// Removes one account key a committed removal noted: its secret store item and any key
+/// file left, or only the file for a name that is no credential reference. Inputs: the
+/// engine root and the noted name. Output: Ok once it is gone, or the removal's refusal.
+fn remove_account_key(root: &Path, name: &str) -> Result<(), EngineError> {
+    match crate::protocol::CredentialRef::new(name) {
+        Ok(credential) => super::account_keys::AccountKeys::open(root).remove(&credential),
+        Err(_) => super::accounts::remove_key_file(root, name),
+    }
+}
+
 /// Deletes one file of a kind under the engine root through its own removal, for the start
 /// sweep and a restore's sweep of what only the replaced data's trash still noted. Inputs: the
 /// engine root, the kind and the name. Output: Ok once it is gone, or the removal's refusal.
 pub(super) fn delete(root: &Path, kind: &str, name: &str) -> Result<(), EngineError> {
     match kind {
-        ACCOUNT_KEY => super::accounts::remove_key_file(root, name),
+        ACCOUNT_KEY => remove_account_key(root, name),
         MCP_SECRET => super::plugins::remove_secret(root, name),
         MCP_CHECKS => super::plugins::remove_check_folder(root, name),
         SKILL_FOLDER => super::plugins::remove_skill_project_folder(root, name),

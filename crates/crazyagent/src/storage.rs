@@ -15,7 +15,10 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(any(test, not(feature = "test-support")))]
 pub(crate) mod account_keys;
+#[cfg(all(feature = "test-support", not(test)))]
+pub mod account_keys;
 pub(crate) mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod harness_groups;
