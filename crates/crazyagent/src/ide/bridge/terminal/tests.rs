@@ -138,3 +138,29 @@ fn a_terminal_claimed_after_its_projects_revoke_is_refused_until_a_new_grant() {
     grants.issue(root.path(), &alpha).unwrap();
     claim(&grants.terminals, &host, &pane(4), &alpha).unwrap();
 }
+
+#[tokio::test]
+async fn a_pane_an_idle_stop_could_not_end_refuses_a_later_move_hold() {
+    let grants = Arc::new(Grants::default());
+    let (stub, host) = stub("terminal_unavailable");
+    let alpha = project("alpha");
+    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    let data = tempfile::tempdir().unwrap();
+    let servers = crate::ide::server::Servers::new(
+        data.path(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(60),
+        Arc::clone(&grants),
+        data.path().join("engine").join("owner.sock"),
+        None,
+    );
+    assert_eq!(
+        servers.hold_for_delete(&alpha).await.err(),
+        Some(failure("ide_terminal_not_ended"))
+    );
+    assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1), pane(1)]);
+}
