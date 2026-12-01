@@ -1,0 +1,88 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import {
+  DEPTH_MAX, DESKTOP_ONLY_LINE, ITEMS_MAX, NODES_MAX, TEXT_BYTES_MAX, checkReply, tuiForm,
+} from "../src/ui.ts";
+
+const shared = JSON.parse(
+  readFileSync(new URL("../../ui/fixture/replies.json", import.meta.url), "utf8"),
+);
+
+/** The verdict code of one reply value: "ok" or the refusal code. */
+function verdict(reply) {
+  const checked = checkReply(reply);
+  return checked.ok ? "ok" : checked.code;
+}
+
+/** A reply around one page. */
+function reply(nodes, root = 0) {
+  return { page: { root, nodes }, kinds: [] };
+}
+
+/** A stack node with the given children. */
+function stack(children) {
+  return { component: { kind: "stack", direction: "column", gap: 0 }, children };
+}
+
+/** A leaf text node. */
+function text(value) {
+  return { component: { kind: "text", text: value, tone: "normal" } };
+}
+
+test("every shared case gets the same verdict as the Rust decoder", () => {
+  assert.ok(shared.cases.length >= 30);
+  for (const { name, expect, reply: value } of shared.cases) {
+    assert.equal(verdict(value), expect, `case: ${name}`);
+  }
+});
+
+test("a page at the node limit passes and one over is refused", () => {
+  const children = Array.from({ length: NODES_MAX - 1 }, (_, index) => index + 1);
+  const nodes = [stack(children), ...children.map(() => text(""))];
+  assert.equal(verdict(reply(nodes)), "ok");
+  nodes[0] = stack([...children, NODES_MAX]);
+  nodes.push(text(""));
+  assert.equal(verdict(reply(nodes)), "ui_too_many_nodes");
+});
+
+test("a page at the depth limit passes and one deeper is refused at the deepest node", () => {
+  const chain = (depth) => [
+    ...Array.from({ length: depth - 1 }, (_, index) => stack([index + 1])),
+    text("deepest"),
+  ];
+  assert.equal(verdict(reply(chain(DEPTH_MAX))), "ok");
+  assert.deepEqual(checkReply(reply(chain(DEPTH_MAX + 1))), {
+    ok: false, code: "ui_too_deep", node: DEPTH_MAX,
+  });
+});
+
+test("a text at the byte limit passes and one byte more is refused", () => {
+  const atLimit = "é".repeat(TEXT_BYTES_MAX / 2);
+  assert.equal(verdict(reply([text(atLimit)])), "ok");
+  assert.equal(verdict(reply([text(`${atLimit}a`)])), "ui_text_too_long");
+});
+
+test("kinds over the item limit are refused", () => {
+  const value = reply([text("")]);
+  value.kinds = Array.from({ length: ITEMS_MAX + 1 }, () => "a.B");
+  assert.equal(verdict(value), "ui_too_many_items");
+});
+
+test("a lone surrogate, which no Rust string holds, is malformed", () => {
+  assert.equal(verdict(reply([text("\ud800")])), "ui_malformed");
+  assert.equal(verdict(reply([text("\udc00x")])), "ui_malformed");
+  assert.equal(verdict(reply([text("😀")])), "ok");
+});
+
+test("the dropped components have their fallback text", () => {
+  assert.deepEqual(tuiForm({ kind: "icon", name: "folder" }), { form: "nothing" });
+  for (const feature of ["chart", "terminal", "graph"]) {
+    assert.deepEqual(tuiForm({ kind: "desktop_only", feature, title: "Usage" }), {
+      form: "line", line: DESKTOP_ONLY_LINE,
+    });
+  }
+  assert.equal(DESKTOP_ONLY_LINE, "Open in the desktop app");
+  assert.deepEqual(tuiForm({ kind: "heading", text: "a" }), { form: "drawn" });
+});
