@@ -409,7 +409,7 @@ fn subscribing(
 #[test]
 fn a_subscription_outside_the_grants_is_refused_at_load() {
     let table = events_table();
-    let provider = serving("p", permission::Tier::T3, &["note", "quiet"]);
+    let provider = serving("p", permission::Tier::T1, &["note", "quiet"]);
     let granted = [
         provider,
         subscribing("r", &["note.events"], &["note.NoteWritten"]),
