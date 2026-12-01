@@ -23,6 +23,9 @@ const CALLER_REFUSED: &str = "project_rows_caller";
 /// engine asked the plugin for.
 const REQUEST_REFUSED: &str = "project_rows_request";
 
+/// The refusal of a page size outside 1 to `LIMIT_MAX`, the code the 2.4.4 page read gives.
+const LIMIT_REFUSED: &str = "owner_page_limit";
+
 /// The projects page read: rows past an id in id order, each id and body bounded in SQL so
 /// an oversized row reads as NULL. The limit is a fixed cap of `LIMIT_MAX + 1`, not a bound
 /// value, so the cached statement is never recompiled; the caller stops at its own limit.
@@ -229,14 +232,14 @@ fn same(items: &[OwnerSummary], more: bool, page: &RowsPage) -> bool {
         })
 }
 
-/// The `project_rows.page` provider for one read: it answers only the projects plugin and
-/// only the cursor and limit the engine asked for, runs the engine's page read in the read
-/// transaction, counts every call it serves, and keeps the engine items and `more`, or the
-/// error, for the caller; the SDK rows move out to the plugin.
+/// The `project_rows.page` provider for one read: it answers only the projects plugin and,
+/// for the engine's own page, only the cursor and limit the engine asked for; for a plugin
+/// session call, any cursor and a limit from 1 to `LIMIT_MAX`. It runs the engine's page
+/// read in the read transaction, counts every call it serves, and keeps the engine items and
+/// `more`, or the error, for the caller; the SDK rows move out to the plugin.
 pub(crate) struct RowsProvider<'t, 'c, 'a> {
     tx: &'t Transaction<'c>,
-    after: &'a str,
-    limit: u16,
+    pinned: Option<(&'a str, u16)>,
     calls: Cell<u32>,
     kept: RefCell<Option<(Vec<OwnerSummary>, bool)>>,
     error: RefCell<Option<EngineError>>,
@@ -248,12 +251,27 @@ impl<'t, 'c, 'a> RowsProvider<'t, 'c, 'a> {
     pub(crate) fn new(tx: &'t Transaction<'c>, after: &'a str, limit: u16) -> Self {
         Self {
             tx,
-            after,
-            limit,
+            pinned: Some((after, limit)),
             calls: Cell::new(0),
             kept: RefCell::new(None),
             error: RefCell::new(None),
         }
+    }
+
+    /// A provider for plugin session calls that has served no call: each call reads past its
+    /// own cursor with its own limit, refused outside 1 to `LIMIT_MAX`. Input: the read
+    /// transaction. Output: it.
+    pub(crate) fn any_page(tx: &'t Transaction<'c>) -> Self {
+        let provider = Self {
+            tx,
+            pinned: None,
+            calls: Cell::new(0),
+            kept: RefCell::new(None),
+            error: RefCell::new(None),
+        };
+        assert!(provider.pinned.is_none());
+        assert_eq!(provider.calls.get(), 0);
+        provider
     }
 }
 
@@ -275,11 +293,18 @@ impl project_rows::Provide for RowsProvider<'_, '_, '_> {
             });
         }
         let after = after.as_deref().unwrap_or("");
-        if after != self.after || limit != self.limit {
+        let asked = self.pinned.is_none_or(|pinned| pinned == (after, limit));
+        if !asked {
             return Err(Refusal::Rejected {
                 code: REQUEST_REFUSED.to_owned(),
             });
         }
+        if !(1..=LIMIT_MAX).contains(&limit) {
+            return Err(Refusal::Rejected {
+                code: LIMIT_REFUSED.to_owned(),
+            });
+        }
+        assert!((1..=LIMIT_MAX).contains(&limit));
         self.calls.set(self.calls.get().saturating_add(1));
         match rows(self.tx, after, limit) {
             Ok(Kept { items, page }) => {
