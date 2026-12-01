@@ -389,8 +389,8 @@ impl Event {
 
 /// Writes one event into the plugin store tables, as the statement it replaces did; a
 /// code plugin's switch and approval are kept under `code:<id>`, and forgetting a plugin
-/// drops its approval too, so the same bytes added again ask again. Inputs: the connection, inside the
-/// caller's transaction, and the event. Output: Ok, or the database's refusal.
+/// drops its approval too, so the same bytes added again ask again. Inputs: the connection,
+/// inside the caller's transaction, and the event. Output: Ok, or the database's refusal.
 pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
     match event {
         Event::Switched { plugin, enabled } => set_flag_row(db, plugin, *enabled),
