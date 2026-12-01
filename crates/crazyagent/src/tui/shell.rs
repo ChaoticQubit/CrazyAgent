@@ -14,6 +14,7 @@ use super::frame::{
 };
 use super::glyphs::Glyphs;
 use super::keys::{Global, Key, global};
+use super::render;
 use super::screens::console::files_query;
 use super::screens::intake::not_ready;
 use super::screens::new_project_page::kept_draft;
@@ -376,6 +377,7 @@ enum Overlay {
     Help,
     GoTo(Box<GoTo>),
     Quit(QuitAsk),
+    Plugin(Box<plugin::PluginView>),
 }
 
 /// The TUI shell: a stack of screens inside one fixed frame, the shared
@@ -867,6 +869,11 @@ impl Shell {
                     self.overlay = Some(Overlay::GoTo(go));
                 }
             },
+            Overlay::Plugin(view) => match key {
+                Key::Esc => {}
+                Key::Ctrl('q' | 'c') => self.ask_quit(),
+                _ => self.overlay = Some(Overlay::Plugin(view)),
+            },
         }
     }
 
@@ -1124,6 +1131,7 @@ impl Shell {
         let vertical = format!("{}{}", self.ctx.glyphs.up, self.ctx.glyphs.down);
         match &self.overlay {
             Some(Overlay::Help) => Some(vec![hint("Esc", "Close"), hint("?", "Close")]),
+            Some(Overlay::Plugin(_)) => Some(vec![hint("Esc", "Close")]),
             Some(Overlay::GoTo(_)) => Some(vec![
                 hint(&vertical, "Move"),
                 hint("Enter", "Go"),
@@ -1379,6 +1387,11 @@ impl Shell {
                 self.quit_modal(ask)
                     .draw(frame.buffer_mut(), area, &theme, glyphs);
             }
+            Some(Overlay::Plugin(view)) => {
+                let modal = render::modal(&view.page, &theme, glyphs)
+                    .expect("a plugin view only holds pages with a dialog root");
+                modal.draw(frame.buffer_mut(), area, &theme, glyphs);
+            }
             None => {}
         }
         if let Some(cursor) = cursor
@@ -1474,5 +1487,6 @@ fn waiting_sets(count: u32, place: &str) -> Option<String> {
     }
 }
 
+mod plugin;
 #[cfg(all(test, unix))]
 mod tests;
