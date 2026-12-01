@@ -1,6 +1,6 @@
 use super::*;
 use crate::plugin_sessions::{
-    Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State,
+    Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State, serve_plugin_session,
 };
 use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, bundled_grants, call_refused_closed};
 use crate::state_log::fence;
@@ -425,4 +425,45 @@ fn a_session_served_call_over_the_max_limit_is_refused() {
         assert_eq!(refusal["code"], "owner_page_limit");
     }
     assert!(plugin_events(&s.db).is_empty());
+}
+#[test]
+fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() {
+    let mut s = store();
+    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let admission = s.admission.clone();
+    let (reply, gone) = oneshot::channel();
+    drop(gone);
+    let open = Action::Open {
+        plugin: "keys-help".to_owned(),
+        sha256: keys_sha(),
+    };
+    crate::plugin_sessions::answer_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        open,
+        reply,
+    );
+    let ids: Vec<String> = (0..crate::plugin_sessions::SESSIONS_MAX)
+        .map(|_| opened(&mut s, &mut state, &sink, &admission))
+        .collect();
+    assert_eq!(ids.len(), crate::plugin_sessions::SESSIONS_MAX);
+    let open = Action::Open {
+        plugin: "keys-help".to_owned(),
+        sha256: keys_sha(),
+    };
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        open,
+    );
+    assert_eq!(
+        answer.err().map(|error| error.0).as_deref(),
+        Some(crate::plugin_sessions::SESSION_LIMIT)
+    );
 }
