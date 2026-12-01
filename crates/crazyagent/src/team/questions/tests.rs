@@ -20,6 +20,7 @@ impl Engine {
         crate::storage::initialize_authority_schemas(&connection).unwrap();
         super::super::initialize(&connection).unwrap();
         crate::coord::ensure(&connection).unwrap();
+        crate::app_plugins::initialize(&connection).unwrap();
         Self {
             _dir: dir,
             connection,

@@ -922,7 +922,7 @@ fn a_send_at_a_time_before_1970_is_an_engine_bug() {
 #[test]
 fn the_provider_refuses_an_id_over_i64() {
     let connection = db();
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     assert_eq!(
         rejected(rows.withdraw(COMMS_PLUGIN, u64::MAX, 0)),
         "message_rows_id_invalid"
@@ -938,7 +938,7 @@ fn the_provider_refuses_an_id_over_i64() {
 fn the_provider_refuses_a_question_with_one_tag() {
     let connection = db();
     let sub = agent(&connection, "sub", None);
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     let half = message_rows::NewMessage {
         kind: message_rows::MessageKind::Question,
         question_for: Some(message_rows::QuestionFor::Me),
@@ -955,7 +955,7 @@ fn the_provider_refuses_a_question_with_one_tag() {
 #[test]
 fn the_provider_refuses_a_party_whose_kind_and_agent_disagree() {
     let connection = db();
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     let nobody = message_rows::NewMessage {
         to: message_rows::Party {
             kind: message_rows::PartyKind::Agent,
@@ -981,7 +981,7 @@ fn the_provider_refuses_a_party_whose_kind_and_agent_disagree() {
 #[test]
 fn the_provider_refuses_a_project_id_the_engine_would_refuse() {
     let connection = db();
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     assert_eq!(
         rejected(rows.send(COMMS_PLUGIN, sdk_prompt(1, ""), 0)),
         "message_rows_project_invalid"
@@ -992,7 +992,7 @@ fn the_provider_refuses_a_project_id_the_engine_would_refuse() {
 #[test]
 fn the_provider_refuses_a_carried_list_over_the_pending_cap() {
     let connection = db();
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     let carried: Vec<u64> = (1..=u64::try_from(PENDING_MAX).unwrap() + 1).collect();
     assert_eq!(
         rejected(rows.delivered_into(COMMS_PLUGIN, carried, "turn-1".into())),
@@ -1004,7 +1004,7 @@ fn the_provider_refuses_a_carried_list_over_the_pending_cap() {
 #[test]
 fn the_provider_refuses_a_turn_over_64_bytes_or_not_printable() {
     let connection = db();
-    let rows = MessageRows { db: &connection };
+    let rows = MessageRows::new(&connection);
     let long = "t".repeat(crate::coord::delivery::codex::TURN_ID_BYTES_MAX + 1);
     assert_eq!(
         rejected(rows.delivered_into(COMMS_PLUGIN, vec![1], long.clone())),

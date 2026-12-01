@@ -2958,7 +2958,7 @@ fn perform(
                 body: text.clone(),
                 idempotency_key: None,
             };
-            match crate::coord::send(tx, message, now) {
+            match crate::sdk_comms::send_through(tx, message, now) {
                 Ok(_) => Ok(Outcome::Applied),
                 Err(problem) if problem.0.starts_with("coord_state_unavailable") => Err(problem),
                 Err(problem) => Ok(rejected(&problem.0)),

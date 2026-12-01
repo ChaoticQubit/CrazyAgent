@@ -224,7 +224,7 @@ pub(super) fn answer(
     if !OPEN.contains(&receipt) {
         return Ok(rejected("coord_question_closed"));
     }
-    coord::reply(tx, Party::Owner, message, text.to_owned(), now)?;
+    crate::sdk_comms::reply_through(tx, Party::Owner, message, text.to_owned(), now)?;
     settle(tx, now)?;
     Ok(Outcome::Applied)
 }

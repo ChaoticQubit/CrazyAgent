@@ -1,0 +1,6 @@
+plugin = "comms"
+tier = "t1"
+kind = "foundation"
+version = 1
+permissions = ["message_rows.read", "message_rows.write"]
+essential = true

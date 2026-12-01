@@ -86,6 +86,7 @@ impl Fixture {
         let tmux = installed(&base).expect("tmux must be installed on this machine");
         let connection = seeded(Connection::open(base.join("engine.db")).unwrap());
         crate::storage::initialize_authority_schemas(&connection).unwrap();
+        crate::app_plugins::initialize(&connection).unwrap();
         let owner = connection.unchecked_transaction().unwrap();
         crate::conversation::initialize(&owner).unwrap();
         owner.commit().unwrap();
