@@ -1,5 +1,8 @@
+use bus_gateway::Gateway;
+use sdk::Refusal;
+use sdk::generated::envelope;
+use sdk_host::{Bound, Providers};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 /// The most UI plugin sessions the engine holds open at once.
 pub(crate) const SESSIONS_MAX: usize = 32;
@@ -15,6 +18,12 @@ pub(crate) const SESSION_LIMIT: &str = "plugin_session_limit";
 
 /// The refusal of an open when the system has no random bytes to give.
 pub(crate) const SESSION_ENTROPY: &str = "plugin_session_entropy_unavailable";
+
+/// The refusal of a call whose capability may emit while the client renders.
+pub(crate) const CALL_IN_RENDER: &str = "plugin_call_in_render";
+
+/// The refusal of a call input over one owner frame, before it is read.
+const INPUT_TOO_LARGE: &str = "capability_input_too_large";
 
 /// The refusal of an open for a plugin this engine build does not bundle, or whose bundle
 /// differs from the one built in; a changed bundle needs the owner's approval.
@@ -32,19 +41,66 @@ pub(crate) const BUNDLED_UI: [BundledUi; 0] = [];
 const _: () = assert!(SESSIONS_MAX > 0);
 const _: () = assert!(SESSION_ID_BYTES >= 16);
 
-/// The open UI plugin sessions: each id, random and held by the client host, names the one
-/// plugin it was opened for. A session's plugin is fixed at open; nothing a call carries
-/// can change it.
+/// Which half of a UI plugin's turn a call belongs to, as the client host sets it: render
+/// may only read; act follows an owner input and may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Render,
+    Act,
+}
+
+/// One call a client sends in a session: the owner key of the client registration that
+/// sends it, the session, the capability by name, its input JSON and the phase.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Call<'a> {
+    pub(crate) owner: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) capability: &'a str,
+    pub(crate) input: &'a [u8],
+    pub(crate) phase: Phase,
+}
+
+/// One open session: its random id, the owner key of the client registration that opened
+/// it and the plugin it was opened for.
+#[derive(Debug)]
+struct Open {
+    id: String,
+    owner: String,
+    plugin: &'static str,
+}
+
+/// The open UI plugin sessions. Each id is random, held by the client host, and names the
+/// one plugin and the one client registration it was opened for; nothing a call carries
+/// can change either. Ids are compared in constant time against every open session.
 #[derive(Debug, Default)]
 pub(crate) struct Sessions {
-    open: HashMap<String, &'static str>,
+    open: Vec<Open>,
+}
+
+/// Whether two byte strings are equal, in time that depends only on their lengths.
+/// Inputs: the two strings. Output: the answer.
+fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let differ = left
+        .iter()
+        .zip(right)
+        .fold(0_u8, |differ, (one, two)| differ | (one ^ two));
+    differ == 0
 }
 
 impl Sessions {
-    /// Opens a session for one plugin. Input: the plugin id, as the grant table names it.
-    /// Output: the new session id, `plugin_session_limit` when [`SESSIONS_MAX`] are open,
-    /// or `plugin_session_entropy_unavailable`.
-    pub(crate) fn open(&mut self, plugin: &'static str) -> Result<String, &'static str> {
+    /// Opens a session for one plugin and one client registration. Inputs: the owner key
+    /// and the plugin id, as the grant table names it. Output: the new session id,
+    /// `plugin_session_limit` when [`SESSIONS_MAX`] are open, or
+    /// `plugin_session_entropy_unavailable`.
+    pub(crate) fn open(
+        &mut self,
+        owner: &str,
+        plugin: &'static str,
+    ) -> Result<String, &'static str> {
+        assert!(!owner.is_empty());
         assert!(!plugin.is_empty());
         if self.open.len() >= SESSIONS_MAX {
             return Err(SESSION_LIMIT);
@@ -53,19 +109,26 @@ impl Sessions {
         getrandom::fill(&mut bytes).map_err(|_| SESSION_ENTROPY)?;
         let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(id.len(), SESSION_ID_BYTES * 2);
-        if self.open.insert(id.clone(), plugin).is_some() {
+        if self.find(&id).is_some() {
             return Err(SESSION_ENTROPY);
         }
+        self.open.push(Open {
+            id: id.clone(),
+            owner: owner.to_owned(),
+            plugin,
+        });
         assert!(self.open.len() <= SESSIONS_MAX);
         Ok(id)
     }
 
     /// Opens a session for a bundled UI plugin whose client runs the very bundle built into
-    /// the engine. Inputs: the bundled list, the plugin id and the SHA-256 of the bundle the
-    /// client runs, lowercase hex. Output: the session id, `plugin_ui_not_bundled` for an
-    /// id not in the list or another bundle, or a refusal of [`Sessions::open`].
+    /// the engine. Inputs: the owner key, the bundled list, the plugin id and the SHA-256 of
+    /// the bundle the client runs, lowercase hex. Output: the session id,
+    /// `plugin_ui_not_bundled` for an id not in the list or another bundle, or a refusal of
+    /// [`Sessions::open`].
     pub(crate) fn open_bundled(
         &mut self,
+        owner: &str,
         bundled: &[BundledUi],
         plugin: &str,
         sha256: &str,
@@ -76,38 +139,96 @@ impl Sessions {
             .ok_or(NOT_BUNDLED)?;
         let built = format!("{:x}", Sha256::digest(entry.source.as_bytes()));
         assert_eq!(built.len(), 64);
-        if sha256 != built {
+        if !same(sha256.as_bytes(), built.as_bytes()) {
             return Err(NOT_BUNDLED);
         }
-        let session = self.open(entry.plugin)?;
-        assert_eq!(self.plugin(&session), Ok(entry.plugin));
+        let session = self.open(owner, entry.plugin)?;
+        assert_eq!(self.plugin(owner, &session), Ok(entry.plugin));
         Ok(session)
     }
 
-    /// The plugin a session was opened for. Input: the session id. Output: the plugin id,
-    /// or `plugin_session_unknown` for a closed or never-opened session.
-    pub(crate) fn plugin(&self, session: &str) -> Result<&'static str, &'static str> {
-        let plugin = self.open.get(session).copied().ok_or(SESSION_UNKNOWN)?;
-        assert!(!plugin.is_empty());
+    /// The index of the open session with an id, every session compared. Input: the id.
+    /// Output: the index, or none.
+    fn find(&self, session: &str) -> Option<usize> {
+        let mut found = None;
+        for (at, open) in self.open.iter().enumerate() {
+            if same(open.id.as_bytes(), session.as_bytes()) {
+                found = Some(at);
+            }
+        }
         assert!(self.open.len() <= SESSIONS_MAX);
+        found
+    }
+
+    /// The open session a client registration holds. Inputs: the owner key and the id.
+    /// Output: the index, or `plugin_session_unknown` for a closed, never-opened or other
+    /// client's session.
+    fn held(&self, owner: &str, session: &str) -> Result<usize, &'static str> {
+        let at = self.find(session).ok_or(SESSION_UNKNOWN)?;
+        if self.open[at].owner != owner {
+            return Err(SESSION_UNKNOWN);
+        }
+        assert!(!self.open[at].plugin.is_empty());
+        Ok(at)
+    }
+
+    /// The plugin a session was opened for. Inputs: the owner key and the session id.
+    /// Output: the plugin id, or `plugin_session_unknown`.
+    pub(crate) fn plugin(&self, owner: &str, session: &str) -> Result<&'static str, &'static str> {
+        let at = self.held(owner, session)?;
+        let plugin = self.open[at].plugin;
+        assert!(!plugin.is_empty());
         Ok(plugin)
     }
 
-    /// Closes a session. Input: the session id. Output: none, or `plugin_session_unknown`
-    /// when it was not open.
-    pub(crate) fn close(&mut self, session: &str) -> Result<(), &'static str> {
+    /// Closes a session. Inputs: the owner key and the session id. Output: none, or
+    /// `plugin_session_unknown` when that client holds no such session.
+    pub(crate) fn close(&mut self, owner: &str, session: &str) -> Result<(), &'static str> {
         let before = self.open.len();
-        self.open.remove(session).ok_or(SESSION_UNKNOWN)?;
+        let at = self.held(owner, session)?;
+        self.open.swap_remove(at);
         assert_eq!(self.open.len() + 1, before);
-        assert!(!self.open.contains_key(session));
+        assert!(self.find(session).is_none());
         Ok(())
     }
 
-    /// Closes every session, as when the owner connection that opened them ends.
-    /// Output: none.
-    pub(crate) fn close_all(&mut self) {
-        self.open.clear();
-        assert!(self.open.is_empty());
+    /// Drops every session of one client registration, as when that client registers again.
+    /// Input: the owner key. Output: how many sessions were dropped.
+    pub(crate) fn drop_owner(&mut self, owner: &str) -> usize {
+        let before = self.open.len();
+        self.open.retain(|open| open.owner != owner);
+        assert!(self.open.iter().all(|open| open.owner != owner));
+        before - self.open.len()
+    }
+
+    /// Runs one call in a session through the gateway bound to the session's plugin. The
+    /// input is bounded by one owner frame before it is read; a capability that may emit is
+    /// refused during render; the call's own refusal comes back unchanged. Inputs: the call,
+    /// the gateway and the providers. Output: the output JSON or the refusal.
+    pub(crate) fn call(
+        &self,
+        call: &Call<'_>,
+        gateway: &Gateway<'_>,
+        providers: &Providers<'_>,
+    ) -> Result<Vec<u8>, Refusal> {
+        let rejected = |code: &str| Refusal::Rejected {
+            code: code.to_owned(),
+        };
+        if call.input.len() > crate::protocol::FRAME_BYTES_MAX {
+            return Err(rejected(INPUT_TOO_LARGE));
+        }
+        let plugin = self.plugin(call.owner, call.session).map_err(rejected)?;
+        let facts = envelope::capability(call.capability);
+        if call.phase == Phase::Render && facts.is_some_and(|facts| !facts.emits.is_empty()) {
+            return Err(rejected(CALL_IN_RENDER));
+        }
+        let output = envelope::call_wire(
+            &Bound::new(gateway.bind(plugin), providers),
+            call.capability,
+            call.input,
+        );
+        assert!(output.as_ref().is_err() || facts.is_some());
+        output
     }
 }
 

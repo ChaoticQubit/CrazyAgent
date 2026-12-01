@@ -1,7 +1,7 @@
 use super::*;
 use bus_gateway::{Gateway, Grants, Refusals, Switches};
 use sdk::{Capability, Refusal, Tier};
-use sdk_host::{Bound, Providers};
+use sdk_host::Providers;
 use std::cell::RefCell;
 
 /// The owner key of a desktop client registration.
@@ -13,9 +13,12 @@ const TUI: &str = "tui@1";
 /// A `settings.save_quit` input as a TS plugin sends it.
 const SAVE_QUIT: &[u8] = br#"{"settings":{"on_quit":"stop","left_running":"never","hours":12}}"#;
 
+/// One refusal the gateway reported: the plugin it bound, the capability and the refusal.
+type Reported = (&'static str, &'static str, Refusal);
+
 /// Every refusal the gateway reported, with the plugin it bound.
 #[derive(Default)]
-struct Seen(RefCell<Vec<(&'static str, &'static str, Refusal)>>);
+struct Seen(RefCell<Vec<Reported>>);
 
 impl Refusals for Seen {
     fn refused(&self, plugin: &'static str, capability: &Capability, refusal: &Refusal) {
@@ -59,10 +62,7 @@ fn run(
     sessions: &Sessions,
     grants: &[(&'static str, Tier, &[&'static str])],
     call: &Call<'_>,
-) -> (
-    Result<Vec<u8>, Refusal>,
-    Vec<(&'static str, &'static str, Refusal)>,
-) {
+) -> (Result<Vec<u8>, Refusal>, Vec<Reported>) {
     let (grants, seen) = (
         Grants::new(grants).expect("the table builds"),
         Seen::default(),
@@ -296,5 +296,30 @@ fn a_bundled_ui_plugin_opens_only_with_its_own_bundle_hash() {
     assert_eq!(
         sessions.open_bundled(DESKTOP, &BUNDLED_UI, "keys-help", &own),
         Err(NOT_BUNDLED)
+    );
+}
+
+#[test]
+fn session_ids_are_distinct_random_128_bit_values_never_a_counter() {
+    let mut sessions = Sessions::default();
+    let ids: Vec<u128> = (0..SESSIONS_MAX)
+        .map(|_| {
+            let id = sessions
+                .open(DESKTOP, "keys-help")
+                .expect("a session opens");
+            assert_eq!(id.len(), 32, "{id}");
+            u128::from_str_radix(&id, 16).expect("the id is 128-bit hex")
+        })
+        .collect();
+    let distinct: std::collections::BTreeSet<u128> = ids.iter().copied().collect();
+    assert_eq!(distinct.len(), ids.len());
+    let steps = ids
+        .windows(2)
+        .filter(|pair| pair[1].abs_diff(pair[0]) <= 1)
+        .count();
+    assert_eq!(steps, 0, "consecutive ids are not a counter");
+    assert!(
+        ids.iter().any(|id| *id > u128::from(u64::MAX)),
+        "ids use the high 64 bits"
     );
 }
