@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use bus_gateway::{EMIT_BATCH_MAX, Emits};
+use kernel_storage::plugin_emits::{self, Admitted};
 use kernel_storage::state_log::{Appender, Draft};
 use rusqlite::Transaction;
 use sdk::Refusal;
@@ -127,7 +128,9 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         Self { log, at_ms }
     }
 
-    /// Counts and appends the events inside the open savepoint. A store or log failure
+    /// Counts and appends the events inside the open savepoint, then, on the plugin's first
+    /// emit of a minute, runs one pass that tombstones plugin events past the owner's keep
+    /// days, in every build whatever the dev compaction switch. A store or log failure
     /// reaches the plugin only as `capability_emit_log`, never as the store's own text.
     /// Inputs: the plugin id and the events. Output: Ok, `capability_emit_budget` or
     /// `capability_emit_log`.
@@ -137,10 +140,10 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         events: &[(&'static str, &[u8])],
     ) -> Result<(), Refusal> {
         let count = u64::try_from(events.len()).expect("a batch length fits u64");
-        let counted =
+        let admitted =
             kernel_storage::plugin_emits::admit(self.log.tx(), provider, self.at_ms, count)
                 .map_err(|_| failed("capability_emit_log"))?;
-        if !counted {
+        if admitted == Admitted::Refused {
             return Err(failed("capability_emit_budget"));
         }
         self.log
@@ -159,7 +162,14 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
                 }
                 Ok(())
             })
-            .map_err(|_| failed("capability_emit_log"))
+            .map_err(|_| failed("capability_emit_log"))?;
+        if admitted == Admitted::FirstOfMinute {
+            let tx = self.log.tx();
+            let days = plugin_emits::keep_days(tx).map_err(|_| failed("capability_emit_log"))?;
+            plugin_emits::prune(tx, self.at_ms, days, None)
+                .map_err(|_| failed("capability_emit_log"))?;
+        }
+        Ok(())
     }
 }
 

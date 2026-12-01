@@ -290,6 +290,9 @@ pub enum OwnerMutation {
     SetLogCompaction {
         choice: crate::log_compaction::LogCompaction,
     },
+    SetPluginEventsKeep {
+        days: u16,
+    },
     SetMasterStepSettings {
         settings: crate::master_step_limit::MasterStepSettings,
     },
@@ -643,6 +646,7 @@ impl OwnerMutation {
             },
             Self::SetProviderRetry { choice } => Command::OwnerProviderRetry { choice: *choice },
             Self::SetLogCompaction { choice } => Command::OwnerLogCompaction { choice: *choice },
+            Self::SetPluginEventsKeep { days } => Command::OwnerPluginEventsKeep { days: *days },
             Self::SetMasterStepSettings { settings } => Command::OwnerMasterSteps {
                 settings: *settings,
             },

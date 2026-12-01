@@ -54,10 +54,12 @@ pub const KIND_TIME: &str = "MasterTimeSaved";
 pub const KIND_FRAMES: &str = "MasterFramesSaved";
 /// The kind of the event an owner event log compaction switch save appends.
 pub const KIND_COMPACTION: &str = "LogCompactionSaved";
+/// The kind of an owner save of the plugin events keep days.
+pub const KIND_PLUGIN_EVENTS_KEEP: &str = "PluginEventsKeepSaved";
 /// The kind of the event an owner profile save appends, carrying its kept text's digest.
 pub const KIND_PROFILE: &str = "UserProfileSaved";
 /// Every settings kind, in [`TABLES`] order, then the profile's.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 14] = [
     KIND_SANDBOX,
     KIND_CLEANUP,
     KIND_QUIT,
@@ -70,12 +72,13 @@ pub const KINDS: [&str; 13] = [
     KIND_TIME,
     KIND_FRAMES,
     KIND_COMPACTION,
+    KIND_PLUGIN_EVENTS_KEEP,
     KIND_PROFILE,
 ];
 /// The schema every settings event is written and read at.
 const SCHEMA: u16 = 1;
 /// Every settings table in snapshot order, each with its columns in key order.
-const TABLES: [(&str, &str); 12] = [
+const TABLES: [(&str, &str); 13] = [
     (
         "sandbox_settings",
         "singleton,linux_sockets,linux_supervisor,linux_strict",
@@ -100,6 +103,7 @@ const TABLES: [(&str, &str); 12] = [
     ("configured_master_time", "singleton,time_limit"),
     ("configured_master_frames", "singleton,frame_limit"),
     ("log_compaction_settings", "singleton,choice"),
+    ("plugin_events_keep_settings", "singleton,days"),
 ];
 /// The owner profile table (Q5). Its text stays in owner_texts, so its snapshot rows are
 /// `[1, digest]` and it is kept out of [`TABLES`], whose rows carry their columns.
@@ -159,6 +163,7 @@ pub enum Event {
     Time(Saved<MasterTimeSettings>),
     Frames(Saved<MasterFrameSettings>),
     Compaction(Saved<LogCompaction>),
+    PluginEventsKeep(Saved<u16>),
     Profile(Kept),
 }
 
@@ -178,6 +183,7 @@ impl Event {
             Self::Time(_) => KIND_TIME,
             Self::Frames(_) => KIND_FRAMES,
             Self::Compaction(_) => KIND_COMPACTION,
+            Self::PluginEventsKeep(_) => KIND_PLUGIN_EVENTS_KEEP,
             Self::Profile(_) => KIND_PROFILE,
         }
     }
@@ -197,6 +203,7 @@ impl Event {
             Self::Time(event) => serde_json::to_vec(event),
             Self::Frames(event) => serde_json::to_vec(event),
             Self::Compaction(event) => serde_json::to_vec(event),
+            Self::PluginEventsKeep(event) => serde_json::to_vec(event),
             Self::Profile(event) => serde_json::to_vec(event),
         }
         .map_err(error)
@@ -297,6 +304,13 @@ pub fn record(
         Event::Compaction(_) => appender.append(&Draft {
             aggregate: aggregate.into(),
             kind: KIND_COMPACTION,
+            schema: SCHEMA,
+            at_ms,
+            body: &body,
+        }),
+        Event::PluginEventsKeep(_) => appender.append(&Draft {
+            aggregate: aggregate.into(),
+            kind: KIND_PLUGIN_EVENTS_KEEP,
             schema: SCHEMA,
             at_ms,
             body: &body,
@@ -404,6 +418,14 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), EngineError> {
             "INSERT INTO log_compaction_settings(singleton,choice) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET choice=excluded.choice",
             [word(row.settings)?],
         ),
+        Event::PluginEventsKeep(row) => {
+            kernel_storage::plugin_emits::check_keep_days(row.settings)?;
+            cached(
+                db,
+                kernel_storage::plugin_emits::KEEP_UPSERT_SQL,
+                [row.settings],
+            )
+        }
         Event::Profile(row) => return profile(db, &row.body),
     }
     .map_err(error)?;
@@ -455,6 +477,7 @@ pub fn decode(logged: &Logged) -> Result<Event, EngineError> {
         KIND_TIME => serde_json::from_slice(body).map(Event::Time),
         KIND_FRAMES => serde_json::from_slice(body).map(Event::Frames),
         KIND_COMPACTION => serde_json::from_slice(body).map(Event::Compaction),
+        KIND_PLUGIN_EVENTS_KEEP => serde_json::from_slice(body).map(Event::PluginEventsKeep),
         KIND_PROFILE => serde_json::from_slice(body).map(Event::Profile),
         _ => return Err(invalid()),
     }
@@ -560,6 +583,7 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
     crate::master_time_limit::initialize(db)?;
     crate::master_frame_limit::initialize(db)?;
     crate::log_compaction::initialize(db)?;
+    kernel_storage::plugin_emits::initialize(db)?;
     crate::owner_profile::initialize(db)?;
     Ok(())
 }
@@ -632,6 +656,10 @@ pub(crate) fn owner(
         }
         Command::OwnerProviderRetry { choice } => Event::Retry(Saved { settings: *choice }),
         Command::OwnerLogCompaction { choice } => Event::Compaction(Saved { settings: *choice }),
+        Command::OwnerPluginEventsKeep { days } => {
+            kernel_storage::plugin_emits::check_keep_days(*days)?;
+            Event::PluginEventsKeep(Saved { settings: *days })
+        }
         Command::OwnerMasterSteps { settings } => Event::Steps(Saved {
             settings: *settings,
         }),

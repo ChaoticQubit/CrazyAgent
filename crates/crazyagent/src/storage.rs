@@ -2305,6 +2305,7 @@ fn apply(
             | Command::OwnerAgentQuit { .. }
             | Command::OwnerProviderRetry { .. }
             | Command::OwnerLogCompaction { .. }
+            | Command::OwnerPluginEventsKeep { .. }
             | Command::OwnerMasterSteps { .. }
             | Command::OwnerMasterTime { .. }
             | Command::OwnerMasterFrames { .. }
@@ -2510,6 +2511,7 @@ fn execute(
         | Command::OwnerAgentQuit { .. }
         | Command::OwnerProviderRetry { .. }
         | Command::OwnerLogCompaction { .. }
+        | Command::OwnerPluginEventsKeep { .. }
         | Command::OwnerMasterSteps { .. }
         | Command::OwnerMasterTime { .. }
         | Command::OwnerMasterFrames { .. } => crate::settings_log::owner(tx, command, revision),
