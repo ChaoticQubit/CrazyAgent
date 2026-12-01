@@ -20,22 +20,12 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Whether `name` is one plain folder name the home may take: not empty, at most 255
-/// bytes, no separator or NUL, and not hidden or a dot entry. Input: the name. Output: the
-/// answer.
-fn plain(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && !name.starts_with('.')
-        && !name.contains(['/', '\\', '\0'])
-}
-
 /// Moves the folder `source` into the projects home as `home/name` by one rename on its
 /// volume, never through a link and never over an entry already there. Inputs: the saved
 /// home, the project's registered folder and the target name. Output: Ok once the folder is
 /// at `home/name`, or the refusal with the folder left where it was.
 pub fn move_into(home: &Path, source: &Path, name: &str) -> Result<(), MoveRefusal> {
-    if !plain(name) {
+    if !super::watch::plain_name(name) {
         return Err(MoveRefusal::Scope);
     }
     let Some(entry) = source.file_name() else {
@@ -118,7 +108,7 @@ mod platform {
         )
         .map_err(|errno| match errno {
             Errno::EXIST | Errno::NOTEMPTY => MoveRefusal::Exists,
-            Errno::XDEV => MoveRefusal::CrossVolume,
+            Errno::XDEV | Errno::DEADLK => MoveRefusal::CrossVolume,
             _ => MoveRefusal::Failed("rename"),
         })?;
         let landed = entry(&home_dir, target).map_err(|_| MoveRefusal::Failed("verify"))?;
