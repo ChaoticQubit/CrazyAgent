@@ -161,6 +161,55 @@ for (const step of ["or_else", "replace", "take", "unwrap_or", "unwrap_or_else",
   SWAPPING.add(step);
 }
 
+/**
+ * The calls known to hand back the sandbox passed to them, guarded as it came, each matched
+ * as written or as the end of a longer path: a sandbox passed to any other call is not read as
+ * guarded, since that call may return another one.
+ */
+export const PASSES_ON = [
+  "Ok",
+  "Some",
+  "split",
+  "grant",
+  "shared_folders::apply",
+  "allow_harness",
+  "self.native_sandboxes",
+];
+
+/** A call to a function, a path's function or a method on `self`; the group is its path. */
+const CALL = /(?<![\w.])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*|self\s*\.\s*[A-Za-z_]\w*)\s*\(/g;
+
+/**
+ * The names of the calls in masked text that take a name among their arguments, past `&`,
+ * `&mut` and `*`: a function, a path's function or a method on `self`, not a method on a
+ * value. Inputs: the text and the name. Output: the called names, in order.
+ */
+export function callsOn(text, name) {
+  const word = new RegExp(`\\b${name}\\b`);
+  const found = [];
+  for (const call of text.matchAll(CALL)) {
+    const open = call.index + call[0].length - 1;
+    let level = 0;
+    let close = open;
+    for (; close < text.length; close += 1) {
+      level += "([{".includes(text[close]) ? 1 : ")]}".includes(text[close]) ? -1 : 0;
+      if (level === 0) {
+        break;
+      }
+    }
+    if (word.test(text.slice(open + 1, close))) {
+      found.push(call[1].replace(/\s+/g, ""));
+    }
+  }
+  return found;
+}
+
+/** Whether every call taking a name hands it back ([`PASSES_ON`]). Inputs: text, name. */
+export function passedOn(text, name) {
+  const known = (called) => PASSES_ON.some((on) => called === on || called.endsWith(`::${on}`));
+  return callsOn(text, name).every(known);
+}
+
 /** A closure's parameter and the start of its body: `(|s| ` or `(move |s: T| `. */
 const CLOSURE = /^\(\s*(?:move\s+)?\|\s*(\w+)\s*(?::[^|]*)?\|\s*/;
 
@@ -182,6 +231,9 @@ function passesOn(call) {
       `[\\w:]+\\s*\\(\\s*${closure[1]}\\b\\s*[,)])`,
   );
   const rest = call.slice(closure[0].length);
+  if (!passedOn(rest, closure[1])) {
+    return false;
+  }
   const arms = /^match\b[^{]*\{/.exec(rest);
   if (arms === null) {
     return lead.test(rest);

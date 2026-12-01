@@ -11,6 +11,7 @@ import {
   functions,
   LOOP,
   masked,
+  passedOn,
   sandboxPlaces,
   swaps,
   topGuards,
@@ -93,7 +94,10 @@ function holdsGuard(text, fnBody, guardAt, name, point, memo = new Map()) {
       }
     }
   }
-  const clean = (event) => !swaps(event.value) && !mixed(text, fnBody, guardAt, event, memo);
+  const clean = (event) =>
+    !swaps(event.value) &&
+    passedOn(event.value, name) &&
+    !mixed(text, fnBody, guardAt, event, memo);
   let guarded = false;
   for (const event of events.sort((a, b) => a.start - b.start)) {
     const fresh = /\bProjectSandbox::new\s*\(/.test(event.value);
@@ -197,7 +201,8 @@ function fromGuarded(text, fnBody, guardAt, value, point, memo) {
     .filter((name) => !KEYWORDS.has(name))
     .filter((name) => holdsGuard(text, fnBody, guardAt, name, point, memo));
   const other = mixed(text, fnBody, guardAt, { value, start: point }, memo);
-  return held.length > 0 && !swaps(value) && !other;
+  const handed = held.every((name) => passedOn(value, name));
+  return held.length > 0 && handed && !swaps(value) && !other;
 }
 
 /**
