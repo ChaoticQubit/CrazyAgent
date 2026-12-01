@@ -1,18 +1,13 @@
 use super::*;
 use crate::plugin_sessions::{
-    Action, Answer, BundledUi, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State,
+    Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State,
 };
-use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED};
+use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, call_refused_closed};
 use crate::state_log::fence;
+use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
-
-/// The one bundled UI plugin these rows trust.
-const BUNDLED: [BundledUi; 1] = [BundledUi {
-    plugin: "keys-help",
-    source: "export default { render() {} };\n",
-}];
 
 /// The `settings.save_quit` input a plugin sends.
 const SAVE_QUIT: &str = r#"{"settings":{"on_quit":"stop","left_running":"never","hours":12}}"#;
@@ -47,7 +42,7 @@ fn store() -> Store {
 
 /// The bundle hash of keys help. Output: lowercase hex.
 fn keys_sha() -> String {
-    format!("{:x}", Sha256::digest(BUNDLED[0].source.as_bytes()))
+    format!("{:x}", Sha256::digest(BUNDLED_UI[0].source.as_bytes()))
 }
 
 /// Opens keys help for an admission. Inputs: the store, the state, the sink and the
@@ -62,7 +57,7 @@ fn opened(
         plugin: "keys-help".to_owned(),
         sha256: keys_sha(),
     };
-    match serve_plugin_session(&mut s.db, state, &BUNDLED, sink, admission, open) {
+    match serve_plugin_session(&mut s.db, state, sink, admission, open) {
         Ok(Answer::Opened { session }) => session,
         other => panic!("keys help opens: {other:?}"),
     }
@@ -108,7 +103,7 @@ fn an_open_needs_a_bundled_plugin_with_its_own_bundle_hash() {
             plugin: plugin.to_owned(),
             sha256,
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &BUNDLED, &sink, &admission, open);
+        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(NOT_BUNDLED)
@@ -128,7 +123,6 @@ fn a_refused_call_answers_the_typed_refusal_and_logs_call_refused_once() {
         let answer = serve_plugin_session(
             &mut s.db,
             &mut state,
-            &BUNDLED,
             &sink,
             &admission,
             save_quit(&session),
@@ -161,14 +155,14 @@ fn a_newer_registration_of_the_same_owner_drops_its_older_sessions() {
         let close = Action::Close {
             session: id.clone(),
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &BUNDLED, &sink, admission, close);
+        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, admission, close);
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(SESSION_UNKNOWN)
         );
     }
     let close = Action::Close { session: fresh };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &BUNDLED, &sink, &newer, close);
+    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &newer, close);
     assert!(matches!(answer, Ok(Answer::Closed)), "{answer:?}");
 }
 
@@ -193,11 +187,38 @@ fn a_call_in_render_that_may_emit_is_refused_before_any_event() {
         input,
         phase: Phase::Render,
     };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &BUNDLED, &sink, &admission, render);
+    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, render);
     let Ok(Answer::Refused { refusal }) = answer else {
         panic!("the render call is refused: {answer:?}");
     };
     assert_eq!(refusal["kind"], "rejected");
     assert_eq!(refusal["code"], crate::plugin_sessions::CALL_IN_RENDER);
+    assert!(plugin_events(&s.db).is_empty());
+}
+
+#[test]
+fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusal_log() {
+    let stranger = "stranger";
+    assert!(BUNDLED_GRANTS.iter().all(|grant| grant.plugin != stranger));
+    assert!(BUNDLED_UI.iter().all(|ui| ui.plugin != stranger));
+    let mut s = store();
+    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let admission = s.admission.clone();
+    let source = format!("{:x}", Sha256::digest(b"export default {};\n"));
+    for sha256 in [keys_sha(), source] {
+        let open = Action::Open {
+            plugin: stranger.to_owned(),
+            sha256,
+        };
+        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+        assert_eq!(
+            answer.err().map(|error| error.0).as_deref(),
+            Some(NOT_BUNDLED)
+        );
+    }
+    let body =
+        br#"{"plugin":"stranger","capability":"settings.save_quit","needs":"settings.write"}"#;
+    assert!(!call_refused_closed(body));
+    assert!(call_refused_closed(BODY));
     assert!(plugin_events(&s.db).is_empty());
 }
