@@ -961,8 +961,17 @@ fn wasm_manifest_refuses_path_with_dotdot_or_absolute() {
 #[test]
 fn wasm_manifest_refuses_windows_device_and_trailing_dot() {
     for path in [
-        "CON", "con.wasm", "bin/nul.txt", "Aux", "PRN.md", "com1", "COM9.x", "lpt1", "lpt9.y",
-        "a.", "bin./m.wasm",
+        "CON",
+        "con.wasm",
+        "bin/nul.txt",
+        "Aux",
+        "PRN.md",
+        "com1",
+        "COM9.x",
+        "lpt1",
+        "lpt9.y",
+        "a.",
+        "bin./m.wasm",
     ] {
         let text = wasm_text("[]", "\"m.wasm\"", &format!("[\"m.wasm\", \"{path}\"]"));
         assert_eq!(
@@ -971,14 +980,20 @@ fn wasm_manifest_refuses_windows_device_and_trailing_dot() {
             "{path}"
         );
     }
-    let fine = wasm_text("[]", "\"m.wasm\"", "[\"m.wasm\", \"console.md\", \"com10\"]");
+    let fine = wasm_text(
+        "[]",
+        "\"m.wasm\"",
+        "[\"m.wasm\", \"console.md\", \"com10\"]",
+    );
     assert!(manifest::parse(&fine).is_ok());
 }
 
 #[test]
 fn wasm_manifest_refuses_over_64_files() {
     let list = |count: usize| {
-        let names: Vec<String> = (0..count).map(|index| format!("\"f{index}.wasm\"")).collect();
+        let names: Vec<String> = (0..count)
+            .map(|index| format!("\"f{index}.wasm\""))
+            .collect();
         format!("[{}]", names.join(", "))
     };
     let fits = wasm_text("[]", "\"f0.wasm\"", &list(FILES_MAX));
@@ -1061,7 +1076,10 @@ fn wasm_manifest_refuses_permission_outside_code_ceiling() {
         "update.write",
         "service.write",
     ] {
-        assert!(refused.contains(&word), "{word} is refused for code plugins");
+        assert!(
+            refused.contains(&word),
+            "{word} is refused for code plugins"
+        );
     }
     for word in refused {
         let text = wasm_text(&format!("[\"{word}\"]"), "\"m.wasm\"", "[\"m.wasm\"]");
