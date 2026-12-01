@@ -1,7 +1,6 @@
 use crate::engine::owner::*;
 use crate::engine::{EngineError, NativeProfileCustody};
 use crate::model_gateway::{self, ConnectionState, Observation};
-use crate::plugin_sessions::serve_plugin_session;
 use crate::protocol::*;
 use crate::{config::EffectiveConfig, engine::owner::native_auth as owner_auth};
 #[cfg(windows)]
@@ -926,13 +925,14 @@ impl Storage {
                             let _ = reply.send(settings::app_plugins(&connection, &mut config, job));
                         }
                         Job::PluginSession(admission, action, reply) => {
-                            let _ = reply.send(serve_plugin_session(
+                            crate::plugin_sessions::answer_plugin_session(
                                 &mut connection,
                                 &mut plugin_sessions,
                                 crate::sdk_slice::engine_refusals(),
                                 &admission,
                                 action,
-                            ));
+                                reply,
+                            );
                         }
                         Job::Accounts(admission, command, reply) => {
                             let result = if readonly {
