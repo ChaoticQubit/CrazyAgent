@@ -8,3 +8,4 @@ pub mod order;
 pub mod pools;
 pub mod request;
 pub mod retry;
+pub mod routing;
