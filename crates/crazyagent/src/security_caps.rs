@@ -97,7 +97,17 @@ fn kernel_request(request: net::Request) -> kernel_net::Request {
                 secret: found.secret.kernel_id(),
             })
             .collect(),
-        secret_headers: Vec::new(),
+        secret_headers: request
+            .secret_headers
+            .into_iter()
+            .map(|found| kernel_net::SecretHeaderField {
+                name: match found.name {
+                    net::SecretHeader::XApiKey => kernel_net::SecretHeader::XApiKey,
+                    net::SecretHeader::XGoogApiKey => kernel_net::SecretHeader::XGoogApiKey,
+                },
+                secret: found.secret.kernel_id(),
+            })
+            .collect(),
         json: request.json,
         reply_headers: request.reply_headers,
         capture: request
