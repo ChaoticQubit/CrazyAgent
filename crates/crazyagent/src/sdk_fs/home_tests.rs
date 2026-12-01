@@ -290,6 +290,65 @@ fn a_picked_folder_holding_the_home_is_refused_at_use() {
     refused_at_use(&case, &root);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_home_that_refuses_writes_is_refused_as_permission_denied_with_nothing_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    case.pending(&case.next);
+    std::fs::set_permissions(&case.next, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let picks = Picks::new();
+    let held = picks
+        .mint(
+            PROJECTS_PLUGIN,
+            PickKind::HomeTarget,
+            EXCHANGE,
+            case.next.clone(),
+        )
+        .unwrap();
+    let moved = case.call(&picks, held.id());
+    std::fs::set_permissions(&case.next, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(moved, Err(EngineError("home_permission_denied".to_owned())));
+    names_no_path(&moved, &[&case.next, &case.home]);
+    assert!(case.untouched());
+    assert!(Case::names(&case.next).is_empty());
+}
+
+#[test]
+fn every_code_the_home_move_can_return_passes_the_engine_edge() {
+    const INTERNAL: [&str; 3] = [
+        "home_add_cancelled",
+        "home_add_interrupted",
+        "home_move_source_left",
+    ];
+    let sources = [
+        include_str!("../projects_home/intake.rs"),
+        include_str!("../projects_home/icloud.rs"),
+        include_str!("../projects_home/copy_at.rs"),
+    ];
+    let mut missing = Vec::new();
+    for source in sources {
+        for (at, _) in source.match_indices("\"home_") {
+            let code: String = source[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            if !INTERNAL.contains(&code.as_str())
+                && !super::HOME_MOVE_CODES.contains(&code.as_str())
+                && !missing.contains(&code)
+            {
+                missing.push(code);
+            }
+        }
+    }
+    missing.sort();
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "codes the engine edge would turn into plugin_call_invalid"
+    );
+}
+
 #[test]
 fn a_plugin_with_no_move_grant_is_refused_by_the_gateway() {
     static UNGRANTED: [BundledGrant; 1] = [BundledGrant {
