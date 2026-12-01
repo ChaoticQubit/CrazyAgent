@@ -12,6 +12,14 @@ pub mod keys;
 mod keys;
 mod master_session;
 mod prefs;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "drawn only by the keys help plugin hosts, not yet wired"
+    )
+)]
+mod render;
 mod run;
 mod screens;
 mod seam;

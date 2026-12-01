@@ -8,6 +8,8 @@ export const TEXT_BYTES_MAX = 8_192;
 export const ITEMS_MAX = 64;
 /** The most bytes one field id, action id or event kind may hold. */
 export const ID_BYTES_MAX = 192;
+/** The widest a node may ask to be, in terminal cells. */
+export const WIDTH_CELLS_MAX = 1_024;
 /** The most bytes of an action name that leads an action id, before its `:` and target. */
 export const ACTION_NAME_BYTES_MAX = 63;
 /** The most bytes of an engine identity an action id may carry as its target. */
@@ -40,7 +42,8 @@ export type Component =
   | { readonly kind: "list"; readonly selectable: boolean }
   | { readonly kind: "list_row"; readonly action?: Action | null }
   | { readonly kind: "card"; readonly action?: Action | null }
-  | { readonly kind: "key_list"; readonly title: string; readonly rows: readonly KeyHint[] }
+  | { readonly kind: "key_list"; readonly title: string; readonly rows: readonly KeyHint[];
+      readonly key_width?: number | null }
   | { readonly kind: "field"; readonly id: string; readonly label: string;
       readonly value: string; readonly multiline: boolean }
   | { readonly kind: "select" | "segmented"; readonly id: string; readonly label: string;
@@ -57,8 +60,13 @@ export type Component =
       readonly title: string }
   | { readonly kind: "owner_confirmation" };
 
-/** One node: its component and its children's indexes, in drawing order. */
-export type Node = { readonly component: Component; readonly children?: readonly number[] };
+/** One node: its component, its children's indexes in drawing order, and an optional TUI-only
+ * width hint in terminal cells (a box or column width; the desktop ignores it). */
+export type Node = {
+  readonly component: Component;
+  readonly children?: readonly number[];
+  readonly width?: number | null;
+};
 /** A page: a flat node table, children named by index, and the root's index. */
 export type Page = { readonly nodes: readonly Node[]; readonly root: number };
 /** What a plugin's `render` returns: the page and the event kinds that draw it again. */
@@ -74,7 +82,7 @@ export type TuiForm =
   | { readonly form: "line"; readonly line: string };
 
 type Spec =
-  | "text" | "text?" | "id" | "u8" | "u16" | "bool" | "action" | "action?"
+  | "text" | "text?" | "id" | "u8" | "u8?" | "u16" | "bool" | "action" | "action?"
   | "rows" | "choices" | "labels" | readonly string[];
 
 const TONES = ["normal", "muted", "accent", "success", "warning", "danger"] as const;
@@ -86,7 +94,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   list: { selectable: "bool" },
   list_row: { action: "action?" },
   card: { action: "action?" },
-  key_list: { title: "text", rows: "rows" },
+  key_list: { title: "text", rows: "rows", key_width: "u8?" },
   field: { id: "text", label: "text", value: "text", multiline: "bool" },
   select: { id: "text", label: "text", choices: "choices", selected: "u16" },
   segmented: { id: "text", label: "text", choices: "choices", selected: "u16" },
@@ -182,6 +190,7 @@ function fits(value: unknown, spec: Spec): boolean {
     case "text": case "id": return isText(value);
     case "text?": return value === undefined || value === null || isText(value);
     case "u8": return isUint(value, 0xff);
+    case "u8?": return value === undefined || value === null || isUint(value, 0xff);
     case "u16": return isUint(value, 0xffff);
     case "bool": return typeof value === "boolean";
     case "action": return isAction(value);
@@ -205,7 +214,7 @@ function isComponent(value: unknown): boolean {
   const fields = Object.keys(spec);
   const optional = fields.filter((field) => {
     const each = spec[field];
-    return each === "text?" || each === "action?";
+    return each === "text?" || each === "action?" || each === "u8?";
   });
   const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
   return hasKeys(value, required, optional)
@@ -221,7 +230,8 @@ function isReply(value: unknown): value is RenderReply {
     return false;
   }
   return isArrayOf(value.kinds, isText) && isArrayOf(page.nodes, (node) => isBag(node)
-    && hasKeys(node, ["component"], ["children"]) && isComponent(node.component)
+    && hasKeys(node, ["component"], ["children", "width"]) && isComponent(node.component)
+    && (node.width === undefined || node.width === null || isUint(node.width, 0xffff))
     && (node.children === undefined || isArrayOf(node.children, (at) => isUint(at, 0xffff))));
 }
 
@@ -257,6 +267,14 @@ const REFUSED_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u;
 function text(value: string, at: number): void {
   if (utf8Bytes(value) > TEXT_BYTES_MAX) refuse("ui_text_too_long", at);
   if (REFUSED_CONTROL.test(value)) refuse("ui_text_control", at);
+}
+
+/** Refuses a TUI-only width hint of 0 or more than WIDTH_CELLS_MAX cells. Inputs: the width,
+ * if any, and its node. */
+function width(cells: number | null | undefined, at: number): void {
+  invariant(at < NODES_MAX, "the node is in the page");
+  if (cells === undefined || cells === null) return;
+  if (cells === 0 || cells > WIDTH_CELLS_MAX) refuse("ui_bad_width", at);
 }
 
 /** Refuses a malformed id. Inputs: the id and its node. */
@@ -299,6 +317,7 @@ function component(value: Component, at: number): void {
       return;
     case "key_list":
       text(value.title, at);
+      if (value.key_width === 0) refuse("ui_bad_width", at);
       if (value.rows.length > ITEMS_MAX) refuse("ui_too_many_items", at);
       return value.rows.forEach((row) => { text(row.keys, at); text(row.meaning, at); });
     case "field": id(value.id, at); text(value.label, at); return text(value.value, at);
@@ -405,7 +424,11 @@ function page(value: Page): void {
   if (count === 0) refuse("ui_page_empty");
   if (count > NODES_MAX) refuse("ui_too_many_nodes");
   if (value.root >= count) refuse("ui_root_out_of_range");
-  value.nodes.forEach((node, at) => { component(node.component, at); children(value, node, at); });
+  value.nodes.forEach((node, at) => {
+    component(node.component, at);
+    width(node.width, at);
+    children(value, node, at);
+  });
   tree(value);
   ids(value);
 }
