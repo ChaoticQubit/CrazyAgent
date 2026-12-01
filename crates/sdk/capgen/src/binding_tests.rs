@@ -241,18 +241,18 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     assert!(
         flat.starts_with(
-            "usebus_gateway::Caller;usesdk::Refusal;usesdk::fixture_served::{clock,echo,tick};"
+            "usebus_gateway::Caller;usesdk::Refusal;usesdk::fixture_served::{clock,echo,note,tick};"
         ),
         "{flat}"
     );
     for part in [
         "pubstructProviders<'p>{pubclock:&'pdynclock::Provide,}",
-        "pubstructServed<'p>{pubecho:&'pdynecho::Serve,pubtick:&'pdyntick::Serve,}",
+        "pubstructServed<'p>{pubecho:&'pdynecho::Serve,pubnote:&'pdynnote::Serve,pubtick:&'pdyntick::Serve,}",
         "pubstructUnserved;",
         "implecho::ServeforUnserved{fnping(&self,_host:&dynsdk::fixture_served::host::Host,_n:u32)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
         "impltick::ServeforUnserved{fncount(&self,_host:&dynsdk::fixture_served::host::Host)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
         "implServed<'static>{",
-        "pubconstNONE:Served<'static>=Served{echo:&Unserved,tick:&Unserved,};",
+        "pubconstNONE:Served<'static>=Served{echo:&Unserved,note:&Unserved,tick:&Unserved,};",
         "pubstructBound<'g,'p>{caller:Caller<'g>,providers:&'pProviders<'p>,served:&'pServed<'p>,}",
         "pubfnnew(caller:Caller<'g>,providers:&'pProviders<'p>)->Self{Self{caller,providers,served:&Served::NONE,}}",
         "pubfnserving(caller:Caller<'g>,providers:&'pProviders<'p>,served:&'pServed<'p>,)->Self{Self{caller,providers,served,}}",
@@ -272,7 +272,7 @@ fn a_served_method_calls_caller_serve_and_a_fresh_bound() {
     ] {
         assert!(flat.contains(part), "{part}\n{flat}");
     }
-    assert_eq!(flat.matches("self.caller.serve(").count(), 2);
+    assert_eq!(flat.matches("self.caller.serve(").count(), 5);
     assert_eq!(flat.matches("self.caller.call(").count(), 1);
     assert!(!flat.contains("self.caller.plugin(),"), "{flat}");
 }
@@ -291,4 +291,90 @@ fn a_binding_with_no_kernel_stem_is_refused() {
         Ok(files) => panic!("generated, expected a refusal: {files:?}"),
         Err(error) => assert_eq!(error.code, "capgen_no_provided_stem"),
     }
+}
+
+#[test]
+fn capgen_writes_the_typed_emit_for_a_served_capability() {
+    let loaded = load(&sdk("capgen/fixture_served")).expect("the fixture loads");
+    let borrowed: Vec<(&str, File)> = loaded
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    let sdk_files = crate::rust(&borrowed).expect("the fixture generates");
+    let text = |path: &str| -> String {
+        sdk_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, text)| text.split_whitespace().collect())
+            .unwrap_or_else(|| panic!("no {path}"))
+    };
+    let note = text("note.rs");
+    for part in [
+        "pubconstWRITE:Capability=Capability{name:\"note.write\",tier:Tier::T1,needs:\"note.call\",emits:&[\"NoteWritten\"],};",
+        "pubconstCLEAR:Capability=Capability{name:\"note.clear\",tier:Tier::T1,needs:\"note.call\",emits:&[\"NoteCleared\"],};",
+        "pubconstPEEK:Capability=Capability{name:\"note.peek\",tier:Tier::T1,needs:\"note.call\",emits:&[],};",
+        "#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]#[serde(deny_unknown_fields)]pubstructNoteWritten{pubtext:alloc::string::String,}",
+        "#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]#[serde(deny_unknown_fields)]pubstructNoteCleared{pubat:u64,}",
+        "pubfnemit_note_written(host:&dynHost,body:&NoteWritten)->Result<(),Refusal>{host.note_emit_note_written(body)}",
+        "pubfnemit_note_cleared(host:&dynHost,body:&NoteCleared)->Result<(),Refusal>{host.note_emit_note_cleared(body)}",
+    ] {
+        assert!(note.contains(part), "{part}\n{note}");
+    }
+    assert!(text("clock.rs").contains("emits:&[],"));
+    assert!(!text("clock.rs").contains("fnemit_"));
+    let host = text("host.rs");
+    for part in [
+        "fnnote_emit_note_written(&self,body:&note::NoteWritten)->Result<(),Refusal>;",
+        "fnnote_emit_note_cleared(&self,body:&note::NoteCleared)->Result<(),Refusal>;",
+    ] {
+        assert!(host.contains(part), "{part}\n{host}");
+    }
+    let flat: String = served_binding()[0].1.split_whitespace().collect();
+    for part in [
+        "fnnote_emit_note_written(&self,body:&sdk::fixture_served::note::NoteWritten,)->Result<(),Refusal>{self.caller.emit(\"NoteWritten\",&sdk::event_body(body))}",
+        "fnnote_emit_note_cleared(&self,body:&sdk::fixture_served::note::NoteCleared,)->Result<(),Refusal>{self.caller.emit(\"NoteCleared\",&sdk::event_body(body))}",
+    ] {
+        assert!(flat.contains(part), "{part}\n{flat}");
+    }
+    assert_eq!(flat.matches("self.caller.emit(").count(), 2);
+}
+
+#[test]
+fn capgen_writes_a_typed_emit_batch_per_emitting_stem() {
+    let loaded = load(&sdk("capgen/fixture_served")).expect("the fixture loads");
+    let borrowed: Vec<(&str, File)> = loaded
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    let sdk_files = crate::rust(&borrowed).expect("the fixture generates");
+    let text = |path: &str| -> String {
+        sdk_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, text)| text.split_whitespace().collect())
+            .unwrap_or_else(|| panic!("no {path}"))
+    };
+    let note = text("note.rs");
+    for part in [
+        "#[derive(Debug,Clone,PartialEq,Eq)]pubenumEmitted{NoteWritten(NoteWritten),NoteCleared(NoteCleared),}",
+        "pubfnemit_batch(host:&dynHost,events:&[Emitted])->Result<(),Refusal>{host.note_emit_batch(events)}",
+    ] {
+        assert!(note.contains(part), "{part}\n{note}");
+    }
+    assert!(!text("clock.rs").contains("Emitted"));
+    let host = text("host.rs");
+    assert!(
+        host.contains("fnnote_emit_batch(&self,events:&[note::Emitted])->Result<(),Refusal>;"),
+        "{host}"
+    );
+    assert_eq!(host.matches("_emit_batch(").count(), 1);
+    let flat: String = served_binding()[0].1.split_whitespace().collect();
+    for part in [
+        "sdk::fixture_served::note::Emitted::NoteWritten(body)=>{(\"NoteWritten\",sdk::event_body(body))}",
+        "sdk::fixture_served::note::Emitted::NoteCleared(body)=>{(\"NoteCleared\",sdk::event_body(body))}",
+        "self.caller.emit_batch(&batch)",
+    ] {
+        assert!(flat.contains(part), "{part}\n{flat}");
+    }
+    assert_eq!(flat.matches("self.caller.emit_batch(").count(), 1);
 }

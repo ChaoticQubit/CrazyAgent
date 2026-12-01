@@ -1,6 +1,6 @@
 use super::{
     AggregateName, BODY_BYTES_MAX, Chunk, Draft, SNAPSHOT_CHUNK, SNAPSHOT_DONE,
-    TRANSACTION_EVENTS_MAX, check, ensure, error, snapshot_bodies,
+    TRANSACTION_EVENTS_MAX, check, check_bounds, ensure, error, plugin_kind, snapshot_bodies,
 };
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -49,6 +49,33 @@ impl<'a, 'c> Appender<'a, 'c> {
     ) -> Result<Self, StorageError> {
         fence(tx)?;
         Self::begin(tx, revision, fence, known)
+    }
+
+    /// Starts appending in an owner request's transaction whose signed next revision is not
+    /// yet in `state`: after the fence, it moves `state` from the revision before it to it in
+    /// one statement, refusing a store at any other revision, then opens at it, so the
+    /// revision the move just set is not read back. Inputs: the transaction, the next
+    /// revision, the fence and the name check. Output: the appender, the fence's refusal,
+    /// `state_log_revision_stale` or `state_log_revision_not_newer`.
+    pub fn owner_moving(
+        tx: &'a Transaction<'c>,
+        next: u64,
+        fence: FenceCheck,
+        known: KnownName,
+    ) -> Result<Self, StorageError> {
+        fence(tx)?;
+        let stale = || error("state_log_revision_stale");
+        let before = next.checked_sub(1).ok_or_else(stale)?;
+        let next_value = i64::try_from(next).map_err(error)?;
+        let before_value = i64::try_from(before).map_err(error)?;
+        let moved = tx
+            .prepare_cached("UPDATE state SET revision=?1 WHERE id=1 AND revision=?2")
+            .and_then(|mut statement| statement.execute(params![next_value, before_value]))
+            .map_err(error)?;
+        if moved != 1 {
+            return Err(stale());
+        }
+        Self::open(tx, next, fence, known)
     }
 
     /// Starts appending in a transaction of a writer on its own connection, moving the
@@ -122,15 +149,22 @@ impl<'a, 'c> Appender<'a, 'c> {
         fence: FenceCheck,
         known: KnownName,
     ) -> Result<Self, StorageError> {
-        ensure(tx)?;
         if revision != state_revision(tx)? {
             return Err(error("state_log_revision_stale"));
         }
-        let last: Option<i64> = tx
-            .prepare_cached("SELECT revision FROM state_log ORDER BY seq DESC LIMIT 1")
-            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-            .optional()
-            .map_err(error)?;
+        Self::open(tx, revision, fence, known)
+    }
+
+    /// Opens the appender at a revision already known to be the `state` revision: it must be
+    /// newer than the last logged one. Inputs: the transaction, the revision, the fence and
+    /// the name check. Output: the appender, or `state_log_revision_not_newer`.
+    fn open(
+        tx: &'a Transaction<'c>,
+        revision: u64,
+        fence: FenceCheck,
+        known: KnownName,
+    ) -> Result<Self, StorageError> {
+        let last = last_logged(tx)?;
         if revision == 0 || last.is_some_and(|last| revision <= last as u64) {
             return Err(error("state_log_revision_not_newer"));
         }
@@ -161,6 +195,20 @@ impl<'a, 'c> Appender<'a, 'c> {
             return Err(error("state_log_kind_reserved"));
         }
         self.push(draft)
+    }
+
+    /// Appends one event a plugin emitted, stored under the kind `plugin.<id>.<Kind>`, which
+    /// only this path writes. Inputs: the plugin id as the gateway bound it and the draft,
+    /// whose kind is the plugin's Kind. Output: its `seq`, or `state_log_plugin_kind` or a
+    /// bound's refusal.
+    pub fn append_plugin(&mut self, plugin: &str, draft: &Draft<'_>) -> Result<u64, StorageError> {
+        let stored = plugin_kind(plugin, draft.kind)?;
+        let draft = Draft {
+            kind: &stored,
+            ..*draft
+        };
+        check_bounds(&draft)?;
+        self.insert(&draft)
     }
 
     /// Appends a snapshot run of an aggregate: one chunk event per chunk, in order from 0,
@@ -203,6 +251,12 @@ impl<'a, 'c> Appender<'a, 'c> {
     /// (`state_log_revision_stale`). Input: the draft. Output: its `seq`.
     fn push(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         check(draft)?;
+        self.insert(draft)
+    }
+
+    /// Appends one draft whose bounds and kind were already checked, refusing as
+    /// [`Self::push`] does. Input: the draft. Output: its `seq`.
+    fn insert(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         if (self.known)(draft.aggregate.name()).is_none() {
             return Err(error("state_log_aggregate_unknown"));
         }
@@ -211,12 +265,8 @@ impl<'a, 'c> Appender<'a, 'c> {
         }
         let (previous, revision): (i64, i64) = self
             .tx
-            .prepare_cached(
-                "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log",
-            )
-            .and_then(|mut statement| {
-                statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
-            })
+            .prepare_cached(LAST)
+            .and_then(|mut statement| statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(error)?;
         if u64::try_from(revision).ok() != Some(self.revision) {
             return Err(error("state_log_revision_stale"));
@@ -241,6 +291,40 @@ impl<'a, 'c> Appender<'a, 'c> {
         self.appended += 1;
         Ok(seq as u64)
     }
+}
+
+/// The read before an append: the last `seq` (0 for an empty log) through the key, and the
+/// `state` revision. Output: one row of those two values.
+const LAST: &str =
+    "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log";
+
+/// Reads the revision of the last logged event, creating the log table first only when the
+/// store has none, so a store that has one runs a single statement. Input: the connection.
+/// Output: the revision, none for an empty log, or the store's refusal.
+fn last_logged(db: &Connection) -> Result<Option<i64>, StorageError> {
+    let tail = || {
+        db.prepare_cached("SELECT revision FROM state_log ORDER BY seq DESC LIMIT 1")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .optional()
+    };
+    match tail() {
+        Err(failed) if log_missing(&failed) => {
+            ensure(db)?;
+            tail().map_err(error)
+        }
+        read => read.map_err(error),
+    }
+}
+
+/// Whether a refusal is SQLite's answer for a store with no `state_log` table. Input: the
+/// refusal. Output: true for that answer only.
+pub(crate) fn log_missing(failed: &rusqlite::Error) -> bool {
+    matches!(
+        failed,
+        rusqlite::Error::SqliteFailure(code, Some(message))
+            if code.extended_code == rusqlite::ffi::SQLITE_ERROR
+                && message == "no such table: state_log"
+    )
 }
 
 /// Reads the store's `state` revision. Input: the connection. Output: the revision.

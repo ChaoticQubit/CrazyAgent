@@ -266,6 +266,10 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
     ),
     ("app_plugin_off", "this plugin is turned off."),
     (
+        "plugin_code_off",
+        "code plugins are off. Turn on Advanced in Settings to run them.",
+    ),
+    (
         "app_plugin_essential",
         "the app relies on this plugin, so it stays on.",
     ),

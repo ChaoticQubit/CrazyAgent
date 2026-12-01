@@ -164,6 +164,20 @@ fn a_bundled_plugin_named_unlike_its_folder_is_refused() {
 }
 
 #[test]
+fn capgen_refuses_bundled_wasm_kind() {
+    let text = "plugin = \"p\"\ntier = \"t2\"\nkind = \"wasm\"\nversion = 1\npermissions = []\nmodule = \"m.wasm\"\nfiles = [\"m.wasm\"]\n";
+    let root = plugins("wasm", &[("t2", "p", text)]);
+    let error = refused(&root);
+    assert_eq!(error.code, "capgen_plugin_kind");
+    assert_eq!(error.detail, "wasm");
+    assert!(
+        Path::new(&error.file).ends_with("t2/p/plugin.toml"),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&root).expect("the folder is removed");
+}
+
+#[test]
 fn a_folder_outside_the_tier_folders_is_refused() {
     let root = plugins("kernel", &[("kernel", "p", &manifest("p", "t2", "[]"))]);
     assert_eq!(refused(&root).code, "capgen_plugin_tier");
@@ -337,14 +351,42 @@ fn capgen_unserved() {
 }
 
 #[test]
-fn capgen_served_emits() {
+fn capgen_accepts_emits_on_a_served_stem() {
     let echo = "capability echo.ping(word: text) -> text\n  tier: t1\n  needs: echo.call\n  emits: EchoPinged { word: text }\n";
-    let code = served_code(
+    served(
         "emits",
         &[("echo", echo)],
         &[("t1", "p", &serving("p", "t1", "[\"echo\"]"))],
-    );
-    assert_eq!(code, "capgen_served_emits");
+    )
+    .expect("a served stem may emit");
+}
+
+/// The stored kind `plugin.<id>.<Kind>` holds at most 64 bytes, so a served capability's
+/// provider id and each Kind it emits hold at most 56 together: 56 generates, 57 is refused.
+#[test]
+fn manifest_and_capgen_refuse_id_plus_kind_over_56() {
+    let plugin = "p".repeat(28);
+    for (kind_len, refused) in [(28, false), (29, true)] {
+        let kind = format!("N{}", "k".repeat(kind_len - 1));
+        let source = note_emitting(&kind);
+        let manifests = [("t1", plugin.as_str(), serving(&plugin, "t1", "[\"note\"]"))];
+        let manifests: Vec<(&str, &str, &str)> = manifests
+            .iter()
+            .map(|(tier, plugin, text)| (*tier, *plugin, text.as_str()))
+            .collect();
+        let result = served(
+            &format!("kind-{kind_len}"),
+            &[("note", &source)],
+            &manifests,
+        );
+        match refused {
+            true => assert_eq!(
+                result.err().map(|error| error.code),
+                Some("capgen_emit_kind_too_long")
+            ),
+            false => assert!(result.is_ok(), "{kind_len}"),
+        }
+    }
 }
 
 /// A stem mixing a kernel and a plugin-tier capability is refused by the Rust checks the
@@ -597,4 +639,43 @@ fn every_engine_plugin_dependency_points_at_its_provider_folder() {
         .filter(|grant| !grant.capabilities.is_empty())
         .count();
     assert_eq!(providers, served);
+}
+
+/// A served `note` stem whose one capability emits the given kind. Input: the kind.
+/// Output: the `.cap` source.
+fn note_emitting(kind: &str) -> String {
+    format!(
+        "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  emits: {kind} {{ text: text }}\n"
+    )
+}
+
+#[test]
+fn capgen_refuses_an_engine_kind_on_a_plugin_tier_capability() {
+    assert_eq!(kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.len(), 9);
+    for kind in kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS {
+        let source = note_emitting(kind);
+        let file = crazyagent_cap::parse_as("note", &source).expect("parses");
+        let refused = rust(&[("note", file)]).expect_err("an engine kind is refused");
+        assert_eq!(refused.code, "capgen_emits_engine_kind", "{kind}");
+        assert_eq!(refused.detail, kind);
+        let code = served_code(
+            &format!("engine-{kind}"),
+            &[("note", &source)],
+            &[("t1", "p", &serving("p", "t1", "[\"note\"]"))],
+        );
+        assert_eq!(code, "capgen_emits_engine_kind", "{kind}");
+    }
+}
+
+#[test]
+fn capgen_accepts_emits_on_a_served_stem_in_the_permissions_mode() {
+    let source = note_emitting("NoteWritten");
+    let file = crazyagent_cap::parse_as("note", &source).expect("parses");
+    assert!(rust(&[("note", file)]).is_ok());
+    served(
+        "emits-note",
+        &[("note", &source)],
+        &[("t1", "p", &serving("p", "t1", "[\"note\"]"))],
+    )
+    .expect("a served stem may emit");
 }

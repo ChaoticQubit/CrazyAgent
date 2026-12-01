@@ -17,6 +17,8 @@ mod perf_kit;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
+mod served_emit_tests;
+#[cfg(test)]
 mod served_tests;
 #[cfg(test)]
 mod tests;

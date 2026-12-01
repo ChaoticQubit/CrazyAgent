@@ -27,6 +27,8 @@ crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-sdk = { path = "../sdk/rust" }
 crazyagent-sdk-host = { path = "../sdk/host" }
+crazyagent-ui = { path = "../sdk/ui" }
+rquickjs = { version = "=0.14.0", default-features = false }
 crazyagent-win-sandbox = { path = "../crazyagent-win-sandbox" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }
@@ -75,6 +77,7 @@ crazyagent-kernel-processes = { path = "../kernel/processes", features = ["test-
 crazyagent-kernel-sandbox = { path = "../kernel/sandbox", features = ["test-support"] }
 crazyagent-cap = { path = "../sdk/cap" }
 crazyagent-plugin-check = { path = "../sdk/plugin_check" }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["trace"] }
 tempfile = "=3.27.0"
 minisign = "=0.10.0"
 
