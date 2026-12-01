@@ -7,8 +7,8 @@ use crazyagent_plugin_workflow::{
     encode_head, serve,
 };
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
-use kernel_storage::namespace::{self, Namespace};
 use rusqlite::{Connection, OptionalExtension};
+use sdk::generated::storage;
 use sdk::generated::workflow::{self, BlockDone, Outcome, Serve};
 use sdk::generated::workflow_graphs::{self, Provide};
 use sdk::{Capability, Refusal};
@@ -151,11 +151,6 @@ fn nothing() -> Vec<u8> {
     encode_delta(&Delta { sets: Vec::new() })
 }
 
-/// The workflow plugin's namespace. Output: it.
-fn own() -> Namespace {
-    Namespace::for_plugin(PLUGIN).unwrap()
-}
-
 /// The stored head of a run, decoded against a graph. Inputs: the store, the graph and
 /// the run. Output: the head, none when the run has no head.
 fn head(db: &Connection, graph: &Graph, run: u64) -> Option<Head> {
@@ -190,16 +185,10 @@ fn records(db: &Connection) -> Vec<(String, Vec<u8>)> {
 /// Inputs: the store, the run and the head. Output: none.
 fn put_head(db: &mut Connection, run: u64, head: &Head) {
     let bytes = encode_head(head).unwrap();
-    let next = revision(db) + 1;
-    let tx = db.transaction().unwrap();
-    let log = TxLog::new(&tx, Append::Request { next });
-    log.with(|appender| {
-        namespace::put(appender, &own(), &format!("run/{run:020}"), &bytes, AT)
-            .map_err(|error| crate::engine::EngineError(error.0))
+    request(db, &workflow::RESUME, |host| {
+        storage::put(host, format!("run/{run:020}"), bytes)
     })
     .unwrap();
-    drop(log);
-    tx.commit().unwrap();
 }
 
 /// The workflow events logged so far, as kind and JSON body, in seq order; none before
