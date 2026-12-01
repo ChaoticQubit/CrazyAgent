@@ -16,6 +16,7 @@ test("the_package_exports_resolve_by_name", () => {
     exports: {
       "./core": "./src/core.ts",
       "./generated": "./src/generated/index.ts",
+      "./ui": "./src/ui.ts",
     },
     engines: { node: ">=26.13.1" },
   });

@@ -141,6 +141,7 @@ fn providers<'p>(
     Providers {
         context_rows: &crate::security_caps::Absent,
         editor: &Absent,
+        events: &Absent,
         fs: &Absent,
         net,
         process: &Absent,
@@ -149,6 +150,7 @@ fn providers<'p>(
         secrets,
         service,
         settings: &Absent,
+        storage: &Absent,
         update,
     }
 }

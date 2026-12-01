@@ -1,6 +1,6 @@
 use super::{
     AggregateName, BODY_BYTES_MAX, Chunk, Draft, SNAPSHOT_CHUNK, SNAPSHOT_DONE,
-    TRANSACTION_EVENTS_MAX, check, ensure, error, snapshot_bodies,
+    TRANSACTION_EVENTS_MAX, check, check_bounds, ensure, error, plugin_kind, snapshot_bodies,
 };
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -197,6 +197,20 @@ impl<'a, 'c> Appender<'a, 'c> {
         self.push(draft)
     }
 
+    /// Appends one event a plugin emitted, stored under the kind `plugin.<id>.<Kind>`, which
+    /// only this path writes. Inputs: the plugin id as the gateway bound it and the draft,
+    /// whose kind is the plugin's Kind. Output: its `seq`, or `state_log_plugin_kind` or a
+    /// bound's refusal.
+    pub fn append_plugin(&mut self, plugin: &str, draft: &Draft<'_>) -> Result<u64, StorageError> {
+        let stored = plugin_kind(plugin, draft.kind)?;
+        let draft = Draft {
+            kind: &stored,
+            ..*draft
+        };
+        check_bounds(&draft)?;
+        self.insert(&draft)
+    }
+
     /// Appends a snapshot run of an aggregate: one chunk event per chunk, in order from 0,
     /// closed by an event holding the chunk count and the sha256 of the chunk bodies in
     /// order. Every chunk is checked under [`BODY_BYTES_MAX`] before any is appended.
@@ -237,6 +251,12 @@ impl<'a, 'c> Appender<'a, 'c> {
     /// (`state_log_revision_stale`). Input: the draft. Output: its `seq`.
     fn push(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         check(draft)?;
+        self.insert(draft)
+    }
+
+    /// Appends one draft whose bounds and kind were already checked, refusing as
+    /// [`Self::push`] does. Input: the draft. Output: its `seq`.
+    fn insert(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
         if (self.known)(draft.aggregate.name()).is_none() {
             return Err(error("state_log_aggregate_unknown"));
         }
@@ -245,12 +265,8 @@ impl<'a, 'c> Appender<'a, 'c> {
         }
         let (previous, revision): (i64, i64) = self
             .tx
-            .prepare_cached(
-                "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log",
-            )
-            .and_then(|mut statement| {
-                statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
-            })
+            .prepare_cached(LAST)
+            .and_then(|mut statement| statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(error)?;
         if u64::try_from(revision).ok() != Some(self.revision) {
             return Err(error("state_log_revision_stale"));
@@ -277,6 +293,11 @@ impl<'a, 'c> Appender<'a, 'c> {
     }
 }
 
+/// The read before an append: the last `seq` (0 for an empty log) through the key, and the
+/// `state` revision. Output: one row of those two values.
+const LAST: &str =
+    "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log";
+
 /// Reads the revision of the last logged event, creating the log table first only when the
 /// store has none, so a store that has one runs a single statement. Input: the connection.
 /// Output: the revision, none for an empty log, or the store's refusal.
@@ -297,7 +318,7 @@ fn last_logged(db: &Connection) -> Result<Option<i64>, StorageError> {
 
 /// Whether a refusal is SQLite's answer for a store with no `state_log` table. Input: the
 /// refusal. Output: true for that answer only.
-fn log_missing(failed: &rusqlite::Error) -> bool {
+pub(crate) fn log_missing(failed: &rusqlite::Error) -> bool {
     matches!(
         failed,
         rusqlite::Error::SqliteFailure(code, Some(message))

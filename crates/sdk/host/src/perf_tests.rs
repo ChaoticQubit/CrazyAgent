@@ -2,7 +2,8 @@ use std::hint::black_box;
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use sdk::generated::{
-    editor, fs, net, process, project_rows, sandbox, secrets, service, settings, update,
+    editor, events, fs, net, process, project_rows, sandbox, secrets, service, settings, storage,
+    update,
 };
 use sdk::{Capability, Refusal, Tier};
 
@@ -63,6 +64,47 @@ impl sdk::generated::context_rows::Provide for Noop {
     ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
         black_box(project);
         unreachable!("the perf rows call no context capability")
+    }
+}
+
+impl storage::Provide for Noop {
+    fn get(&self, _: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
+        black_box(key);
+        Ok(None)
+    }
+
+    fn put(&self, _: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
+        black_box((key, value));
+        Ok(())
+    }
+
+    fn remove(&self, _: &'static str, key: String) -> Result<bool, Refusal> {
+        black_box(key);
+        Ok(false)
+    }
+
+    fn keys(&self, _: &'static str, after: Option<String>) -> Result<storage::KeyPage, Refusal> {
+        black_box(after);
+        Ok(storage::KeyPage {
+            keys: Vec::new(),
+            more: false,
+        })
+    }
+}
+
+impl events::Provide for Noop {
+    fn read(
+        &self,
+        _: &'static str,
+        after: u64,
+        kinds: Vec<String>,
+    ) -> Result<events::EventPage, Refusal> {
+        black_box(kinds);
+        Ok(events::EventPage {
+            events: Vec::new(),
+            next: after,
+            more: false,
+        })
     }
 }
 
@@ -262,6 +304,7 @@ fn capability_calls() {
     let providers = Providers {
         context_rows: &Noop,
         editor: &Noop,
+        events: &Noop,
         fs: &Noop,
         net: &Noop,
         process: &Noop,
@@ -270,6 +313,7 @@ fn capability_calls() {
         secrets: &Noop,
         service: &Noop,
         settings: &Noop,
+        storage: &Noop,
         update: &Noop,
     };
     let host = Bound::new(gateway.bind(PLUGIN), &providers);
