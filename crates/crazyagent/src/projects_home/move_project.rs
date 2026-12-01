@@ -279,8 +279,9 @@ impl ProjectMove {
         assert!(!tally.waiting());
         let written = self.written_text();
         let target = self.add.destination().to_path_buf();
+        let database = self.database.clone();
         let placed = self.place(tally)?;
-        carry_written(&self.database, &target, written);
+        carry_written(&database, &target, written);
         Ok(Moved { placed, landing })
     }
 

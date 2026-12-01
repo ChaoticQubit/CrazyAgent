@@ -27,7 +27,7 @@ impl Servers {
     /// Stops a project's server as [`Servers::stop`] does and tells whether its capability
     /// was revoked whole. Input: the project. Output: whether one was running, and Ok or
     /// the revoke's failure, `ide_terminal_not_ended` for a terminal pane left.
-    async fn stopped(&self, project: &ProjectId) -> (bool, Result<(), EngineError>) {
+    pub(super) async fn stopped(&self, project: &ProjectId) -> (bool, Result<(), EngineError>) {
         let Some(slot) = locked(&self.slots).get(project).cloned() else {
             return (false, Ok(()));
         };
