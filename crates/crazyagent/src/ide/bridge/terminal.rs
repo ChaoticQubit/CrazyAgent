@@ -173,13 +173,29 @@ fn claim(
     Ok(())
 }
 
-/// Forgets a terminal and ends its pane; a pane already gone is fine. Inputs: the
-/// registry, the host and the pane's name.
+/// Ends a terminal's pane and process group, then forgets the terminal once it is
+/// confirmed gone; a pane not ended stays recorded, so its project's next revoke tries it
+/// again. Inputs: the registry, the host and the pane's name.
 fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
-    if let Ok(mut terminals) = registry.lock() {
+    if end_pane(host, name)
+        && let Ok(mut terminals) = registry.lock()
+    {
         terminals.live.retain(|(live, _)| live != name);
     }
-    let _ = ended(host.kill(name));
+}
+
+/// Ends one pane and its process group through the terminal host's left-pane path, bounded
+/// by that path's group wait. Inputs: the host and the pane's name. Output: whether the
+/// pane is confirmed gone; a pane already gone is.
+fn end_pane(host: &dyn Host, name: &AgentId) -> bool {
+    match crate::harnesses::terminal_session::end_left_pane(host, name, "ide") {
+        Ok(confirmed) => confirmed,
+        Err(problem) if problem.0 == "terminal_agent_unknown" => true,
+        Err(problem) => {
+            eprintln!("ide_terminal_not_ended code={}", problem.0);
+            false
+        }
+    }
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
@@ -215,14 +231,10 @@ pub(super) fn end_project(
     let mut gone = Vec::new();
     let mut left = false;
     for name in names {
-        match crate::harnesses::terminal_session::end_left_pane(host.as_ref(), &name, "ide") {
-            Ok(true) => gone.push(name),
-            Err(problem) if problem.0 == "terminal_agent_unknown" => gone.push(name),
-            Ok(false) => left = true,
-            Err(problem) => {
-                eprintln!("ide_terminal_not_ended code={}", problem.0);
-                left = true;
-            }
+        if end_pane(host.as_ref(), &name) {
+            gone.push(name);
+        } else {
+            left = true;
         }
     }
     let mut terminals = registry.lock().map_err(|_| not_ended())?;
