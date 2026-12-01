@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-const SF_DATALESS: u32 = 0x4000_0000;
+pub(super) const SF_DATALESS: u32 = 0x4000_0000;
 const BRCTL: &str = "/usr/bin/brctl";
 pub const BATCH_PATHS_MAX: usize = 128;
 pub const OPEN_FILES_MAX: usize = 512;
