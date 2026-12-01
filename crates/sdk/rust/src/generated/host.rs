@@ -1,6 +1,6 @@
 use super::{
-    context, context_rows, editor, events, fs, net, process, project_rows, projects, sandbox,
-    secrets, service, settings, storage, update,
+    context, context_rows, editor, events, fs, model, model_rows, net, process, project_rows,
+    projects, sandbox, secrets, service, settings, storage, update,
 };
 use crate::Refusal;
 
@@ -60,6 +60,46 @@ pub trait Host {
         after: core::option::Option<alloc::string::String>,
         limit: u16,
     ) -> Result<fs::HomeFolders, Refusal>;
+
+    /// Calls model.accounts (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_accounts(
+        &self,
+        after: core::option::Option<u64>,
+        limit: u16,
+    ) -> Result<model::AccountPage, Refusal>;
+
+    /// Calls model.pick (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_pick(
+        &self,
+        harness: alloc::string::String,
+        role: core::option::Option<alloc::string::String>,
+        project: core::option::Option<alloc::string::String>,
+        task: alloc::string::String,
+    ) -> Result<model::Pick, Refusal>;
+
+    /// Calls model.usage (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_usage(&self, account: u64, since_ms: u64) -> Result<model::Usage, Refusal>;
+
+    /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_rows_accounts(
+        &self,
+        after: core::option::Option<u64>,
+        limit: u16,
+    ) -> Result<model_rows::AccountRowPage, Refusal>;
+
+    /// Calls model_rows.choice (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_rows_choice(
+        &self,
+        harness: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<model_rows::ChoiceRows, Refusal>;
+
+    /// Calls model_rows.usage (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_rows_usage(
+        &self,
+        account: u64,
+        since_ms: u64,
+    ) -> Result<model_rows::UsageSums, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
