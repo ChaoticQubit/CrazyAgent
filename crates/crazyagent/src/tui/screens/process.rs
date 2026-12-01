@@ -330,6 +330,7 @@ pub(in crate::tui) fn message(code: &str) -> String {
         "process_import_unsafe" => "That file isn't a plain file you own, so CrazyAgent won't read it.".into(),
         "process_import_agents_can_write" => "That file, or a link on its way, sits where agents can write, so CrazyAgent won't import it.".into(),
         "process_import_unreadable" => "That file couldn't be read. Check it, then try again.".into(),
+        "plugin_call_refused" => "The Context plugin is off. Turn it on in Advanced to see or change these settings.".into(),
         "process_instructions_would_be_empty" => "That would leave agents with no instructions, so nothing was saved; write the instructions they should get first.".into(),
         "process_import_outside" => "That file links outside the project folder, so it stays where it is.".into(),
         "process_import_unmovable" => "The instruction files couldn't be moved aside, so nothing changed. Check the project folder, then try again.".into(),

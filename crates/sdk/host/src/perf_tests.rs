@@ -56,6 +56,36 @@ const STATE: service::ServiceState = service::ServiceState {
 /// provider and the output bound check.
 struct Noop;
 
+impl sdk::generated::context_rows::Provide for Noop {
+    fn texts(
+        &self,
+        _: &'static str,
+        project: alloc::string::String,
+        _: Option<u64>,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        black_box(project);
+        unreachable!("the perf rows call no context capability")
+    }
+
+    fn settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
+}
+
 impl storage::Provide for Noop {
     fn get(&self, _: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
         black_box(key);
@@ -291,6 +321,7 @@ fn capability_calls() {
     let grants = Grants::new(&[(PLUGIN, Tier::T2, &PERMISSIONS)]).unwrap();
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
+        context_rows: &Noop,
         editor: &Noop,
         events: &Noop,
         fs: &Noop,
