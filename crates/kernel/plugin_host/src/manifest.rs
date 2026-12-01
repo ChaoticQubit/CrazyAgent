@@ -51,7 +51,13 @@ pub const CAPABILITIES_MAX: usize = 16;
 const ESSENTIAL_KEY: &str = "essential";
 /// The kind word of a code plugin whose code is a WASM component.
 pub const CODE_KIND: &str = "wasm";
-/// The keys only a code plugin's `plugin.toml` holds: its module and its file list.
+/// The kind word of a UI plugin, whose module is one JavaScript file a client host runs.
+pub const UI_KIND: &str = "ui";
+/// The tier words a UI plugin may declare: it is always a t3 plugin.
+const UI_TIERS: [&str; 1] = ["t3"];
+/// Every permission a UI plugin may hold; none until a UI plugin needs one.
+pub const UI_PERMISSIONS: [&str; 0] = [];
+/// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.
 const CODE_KEYS: [&str; 2] = ["module", "files"];
 /// The most files one code plugin may list.
 pub const FILES_MAX: usize = 64;
@@ -82,7 +88,38 @@ pub struct Manifest {
     pub essential: bool,
     pub capabilities: Vec<String>,
     pub code: Option<Code>,
+    pub ui: Option<Ui>,
 }
+
+/// A UI plugin's files: the JavaScript module a client host runs and every file it ships,
+/// in the order the manifest lists them; the module is one of the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ui {
+    pub module: String,
+    pub files: Vec<String>,
+}
+
+/// What a module plugin kind allows: its tier words, its permission ceiling and its
+/// module's file extension.
+struct ModuleRule {
+    tiers: &'static [&'static str],
+    ceiling: &'static [&'static str],
+    extension: &'static str,
+}
+
+/// The rule of a WASM code plugin.
+const CODE_RULE: ModuleRule = ModuleRule {
+    tiers: &CODE_TIERS,
+    ceiling: &CODE_PERMISSIONS,
+    extension: ".wasm",
+};
+
+/// The rule of a UI plugin.
+const UI_RULE: ModuleRule = ModuleRule {
+    tiers: &UI_TIERS,
+    ceiling: &UI_PERMISSIONS,
+    extension: ".js",
+};
 
 /// A code plugin's files: the WASM component it runs and every file it ships, in the order
 /// the manifest lists them; the module is one of the files.
@@ -248,13 +285,15 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
     let table = text.parse::<Table>().map_err(|_| invalid(""))?;
     let embedding = table.get("kind").and_then(Value::as_str) == Some("embedding");
     let code = table.get("kind").and_then(Value::as_str) == Some(CODE_KIND);
+    let ui = table.get("kind").and_then(Value::as_str) == Some(UI_KIND);
+    let module = code || ui;
     if let Some(key) = table.keys().find(|key| {
         let key = key.as_str();
         !PLUGIN_KEYS.contains(&key)
-            && !(!code && (key == NET_KEY || key == CAPABILITIES_KEY))
+            && !(!module && (key == NET_KEY || key == CAPABILITIES_KEY))
             && !(embedding && EMBEDDING_KEYS.contains(&key))
-            && !(!embedding && !code && key == ESSENTIAL_KEY)
-            && !(code && CODE_KEYS.contains(&key))
+            && !(!embedding && !module && key == ESSENTIAL_KEY)
+            && !(module && CODE_KEYS.contains(&key))
     }) {
         return Err(invalid(key));
     }
@@ -302,10 +341,18 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         })
         .ok_or_else(|| invalid("permissions"))?;
     let code = if code {
-        Some(code_files(&table, text, &tier, &permissions)?)
+        let (module, files) = module_files(&table, text, &tier, &permissions, &CODE_RULE)?;
+        Some(Code { module, files })
     } else {
         None
     };
+    let ui = if ui {
+        let (module, files) = module_files(&table, text, &tier, &permissions, &UI_RULE)?;
+        Some(Ui { module, files })
+    } else {
+        None
+    };
+    assert!(!(code.is_some() && ui.is_some()));
     let net = match (
         table.get(NET_KEY),
         permissions.iter().any(|name| name == NET_PERMISSION),
@@ -360,30 +407,34 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         essential,
         capabilities,
         code,
+        ui,
     })
 }
 
-/// Checks a code plugin's part of its `plugin.toml`: a `t2` or `t3` tier, every permission
-/// one the code ceiling and the generated table allow, a file list of 1 to [`FILES_MAX`]
-/// safe paths where no two name one file or a file and its folder, and a `.wasm` module
-/// that is one of them. Inputs: the table, the text, the tier word and the read
-/// permissions. Output: the code part, or the refusal with the line of its key.
-fn code_files(
+/// Checks a code or UI plugin's part of its `plugin.toml`: a tier the kind allows, every
+/// permission one the kind's ceiling and the generated table allow, a file list of 1 to
+/// [`FILES_MAX`] safe paths where no two name one file or a file and its folder, and a
+/// module with the kind's extension that is one of them. Inputs: the table, the text, the
+/// tier word, the read permissions and the kind's rule. Output: the module and the files,
+/// or the refusal with the line of its key.
+fn module_files(
     table: &Table,
     text: &str,
     tier: &str,
     permissions: &[String],
-) -> Result<Code, Refused> {
+    rule: &ModuleRule,
+) -> Result<(String, Vec<String>), Refused> {
     let refused = |code: &'static str, needle: &str| Refused {
         code,
         line: line_of(text, needle),
     };
-    let tier = CODE_TIERS
+    let tier = rule
+        .tiers
         .contains(&tier)
         .then(|| Tier::from_word(tier))
         .flatten()
         .ok_or_else(|| refused("plugin_manifest_not_allowed", "tier"))?;
-    code_permissions(permissions, tier, &PERMISSIONS, &CODE_PERMISSIONS)
+    code_permissions(permissions, tier, &PERMISSIONS, rule.ceiling)
         .map_err(|code| refused(code, "permissions"))?;
     let files = table
         .get("files")
@@ -406,12 +457,14 @@ fn code_files(
     let module = table
         .get("module")
         .and_then(Value::as_str)
-        .filter(|module| module.ends_with(".wasm") && files.iter().any(|path| path == module))
+        .filter(|module| {
+            module.ends_with(rule.extension) && files.iter().any(|path| path == module)
+        })
         .map(str::to_owned)
         .ok_or_else(|| refused("plugin_manifest_invalid", "module"))?;
     assert!(!files.is_empty() && files.len() <= FILES_MAX);
     assert!(files.contains(&module));
-    Ok(Code { module, files })
+    Ok((module, files))
 }
 
 /// Checks a code plugin's permissions: each one some capability in the table needs, none
