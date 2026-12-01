@@ -163,7 +163,7 @@ fn same_user(name: &[u16], domain: &[u16], secret: &[u16]) -> OwnerCheck {
 
 #[cfg(test)]
 mod tests {
-    use super::{OwnerCheck, PACKED_BYTES_MAX, check_packed};
+    use super::{OwnerCheck, PACKED_BYTES_MAX, check_packed, logon_failure};
 
     #[test]
     fn a_malformed_packed_buffer_is_refused_and_wiped() {
@@ -182,5 +182,16 @@ mod tests {
         let mut packed = vec![0xCD_u8; PACKED_BYTES_MAX + 1];
         assert_eq!(check_packed(&mut packed), OwnerCheck::Failed);
         assert!(packed.iter().all(|byte| *byte == 0), "the buffer is wiped");
+    }
+
+    /// A wrong name or password is a wrong password; any other logon failure is an account
+    /// that cannot sign in here. Both count toward the backoff alike, so no logon error
+    /// gives a guesser free tries.
+    #[test]
+    fn a_logon_failure_is_a_wrong_password_and_any_other_an_account_refused() {
+        assert_eq!(logon_failure(1326), OwnerCheck::Failed);
+        for code in [1385, 1327, 1909, 1331, 1330, 1793, 1907, 0, 5, 87, u32::MAX] {
+            assert_eq!(logon_failure(code), OwnerCheck::AccountRefused, "{code}");
+        }
     }
 }

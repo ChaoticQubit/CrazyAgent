@@ -528,6 +528,7 @@ mod tests {
             Refusal::Busy,
             Refusal::UnsignedClient,
             Refusal::Backoff,
+            Refusal::AccountRefused,
         ]
         .map(Refusal::code)
         .to_vec();
@@ -539,7 +540,8 @@ mod tests {
                 "plugin_owner_proof_unavailable",
                 "plugin_owner_proof_busy",
                 "plugin_owner_proof_unsigned_client",
-                "plugin_owner_proof_backoff"
+                "plugin_owner_proof_backoff",
+                "plugin_owner_proof_account_refused"
             ]
         );
     }
@@ -775,6 +777,44 @@ mod tests {
                 .open(owner(), NONCE, after + Duration::from_secs(60))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn an_account_that_cannot_sign_in_counts_toward_backoff() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        for _ in 0..3 {
+            answered(&flights, Some(Answer::AccountRefused), true, now);
+        }
+        assert_eq!(
+            flights.open(owner(), NONCE, now).unwrap_err(),
+            Refusal::Backoff
+        );
+    }
+
+    #[test]
+    fn wrong_passwords_and_refused_accounts_count_in_one_run() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::AccountRefused), true, now);
+        assert_eq!(
+            flights.open(owner(), NONCE, now).unwrap_err(),
+            Refusal::Backoff
+        );
+    }
+
+    #[test]
+    fn success_after_a_refused_account_resets_the_count() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        answered(&flights, Some(Answer::AccountRefused), true, now);
+        answered(&flights, Some(Answer::AccountRefused), true, now);
+        answered(&flights, Some(Answer::Yes), true, now);
+        answered(&flights, Some(Answer::AccountRefused), true, now);
+        answered(&flights, Some(Answer::AccountRefused), true, now);
+        assert!(flights.open(owner(), NONCE, now).is_ok());
     }
 
     #[test]

@@ -1458,6 +1458,7 @@ fn every_advanced_code_is_listed_with_a_sentence_in_both_apps() {
         "plugin_owner_proof_unavailable",
         "plugin_owner_proof_unsigned_client",
         "plugin_owner_proof_backoff",
+        "plugin_owner_proof_account_refused",
     ] {
         assert!(
             kernel_plugin_host::problem::plain_problem(code).is_some(),
