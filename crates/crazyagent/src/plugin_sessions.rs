@@ -293,25 +293,29 @@ fn owner_key(admission: &Admission) -> String {
 }
 
 impl State {
-    /// The owner key of an admission, after dropping the sessions of any other registration
-    /// of the same owner. Input: the admission. Output: the key.
-    fn admit(&mut self, admission: &Admission) -> String {
-        let key = owner_key(admission);
-        let id = admission.owner_id.clone();
-        if let Some(older) = self.epochs.insert(id, admission.owner_epoch)
-            && older != admission.owner_epoch
-        {
+    /// The owner key of an admission. A newer registration of the same owner drops the
+    /// sessions of the older one; an admission older than the newest seen changes nothing
+    /// and gets no key. Input: the admission. Output: the key, or `None` when stale.
+    fn admit(&mut self, admission: &Admission) -> Option<String> {
+        let stored = self.epochs.get(&admission.owner_id).copied();
+        if stored.is_some_and(|epoch| epoch > admission.owner_epoch) {
+            return None;
+        }
+        if let Some(older) = stored.filter(|epoch| *epoch < admission.owner_epoch) {
             let older = Admission {
                 owner_epoch: older,
                 ..admission.clone()
             };
             self.sessions.drop_owner(&owner_key(&older));
         }
+        self.epochs
+            .insert(admission.owner_id.clone(), admission.owner_epoch);
         assert_eq!(
             self.epochs.get(&admission.owner_id),
             Some(&admission.owner_epoch)
         );
-        key
+        assert!(stored.is_none_or(|epoch| epoch <= admission.owner_epoch));
+        Some(owner_key(admission))
     }
 }
 
@@ -329,8 +333,10 @@ pub(crate) fn serve_plugin_session(
     admission: &Admission,
     action: Action,
 ) -> Result<Answer, EngineError> {
-    let owner = state.admit(admission);
     let refused = |code: &str| EngineError(code.to_owned());
+    let Some(owner) = state.admit(admission) else {
+        return Err(refused(SESSION_UNKNOWN));
+    };
     let answer = match action {
         Action::Open { plugin, sha256 } => Answer::Opened {
             session: state
