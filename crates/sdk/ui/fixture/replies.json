@@ -376,6 +376,40 @@
       "name": "an event kind with a space",
       "expect": "ui_bad_kind",
       "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": ["a kind"] }
+    },
+    {
+      "name": "an action name, a colon and a 128-byte identity",
+      "expect": "ok",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an id one byte over the id limit",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row holding a three-line block",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "list", "selectable": true }, "children": [1] },
+            { "component": { "kind": "list_row", "action": { "id": "open:tidepool" } }, "children": [2] },
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [3, 4, 5] },
+            { "component": { "kind": "heading", "text": "Tidepool" } },
+            { "component": { "kind": "text", "text": "Live dashboard", "tone": "muted" } },
+            { "component": { "kind": "status_chip", "text": "Idle", "tone": "normal" } }
+          ]
+        },
+        "kinds": []
+      }
     }
   ]
 }

@@ -7,7 +7,11 @@ export const TEXT_BYTES_MAX = 8_192;
 /** The most items one list inside a node, or the reply's kinds, may hold. */
 export const ITEMS_MAX = 64;
 /** The most bytes one field id, action id or event kind may hold. */
-export const ID_BYTES_MAX = 128;
+export const ID_BYTES_MAX = 192;
+/** The most bytes of an action name that leads an action id, before its `:` and target. */
+export const ACTION_NAME_BYTES_MAX = 63;
+/** The most bytes of an engine identity an action id may carry as its target. */
+export const IDENTITY_BYTES_MAX = 128;
 /** The line the TUI shows in place of a desktop-only view. */
 export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
@@ -109,6 +113,9 @@ function invariant(belief: boolean, name: string): asserts belief {
     throw new Error(`ui invariant broken: ${name}`);
   }
 }
+
+invariant(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX,
+  "an action id holds an action name, a colon and an engine identity");
 
 type Bag = { readonly [key: string]: unknown };
 
