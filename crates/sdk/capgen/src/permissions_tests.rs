@@ -164,6 +164,20 @@ fn a_bundled_plugin_named_unlike_its_folder_is_refused() {
 }
 
 #[test]
+fn capgen_refuses_bundled_wasm_kind() {
+    let text = "plugin = \"p\"\ntier = \"t2\"\nkind = \"wasm\"\nversion = 1\npermissions = []\nmodule = \"m.wasm\"\nfiles = [\"m.wasm\"]\n";
+    let root = plugins("wasm", &[("t2", "p", text)]);
+    let error = refused(&root);
+    assert_eq!(error.code, "capgen_plugin_kind");
+    assert_eq!(error.detail, "wasm");
+    assert!(
+        Path::new(&error.file).ends_with("t2/p/plugin.toml"),
+        "{error:?}"
+    );
+    fs::remove_dir_all(&root).expect("the folder is removed");
+}
+
+#[test]
 fn a_folder_outside_the_tier_folders_is_refused() {
     let root = plugins("kernel", &[("kernel", "p", &manifest("p", "t2", "[]"))]);
     assert_eq!(refused(&root).code, "capgen_plugin_tier");

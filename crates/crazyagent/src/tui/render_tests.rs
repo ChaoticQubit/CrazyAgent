@@ -47,10 +47,20 @@ pub(in crate::tui) fn ready(width: u16, height: u16) -> Ctx {
 }
 
 pub(in crate::tui) fn render(shell: &mut Shell, width: u16, height: u16) -> Vec<String> {
+    draw_rows(width, height, |frame| shell.draw(frame))
+}
+
+/// Paints one frame on a test terminal and reads it back as text rows, the cursor cell shown
+/// as a block. Inputs: the size and the painter. Output: one string per row.
+pub(in crate::tui) fn draw_rows(
+    width: u16,
+    height: u16,
+    paint: impl FnOnce(&mut ratatui::Frame),
+) -> Vec<String> {
     let away = Position::new(u16::MAX, u16::MAX);
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.backend_mut().set_cursor_position(away).unwrap();
-    terminal.draw(|frame| shell.draw(frame)).unwrap();
+    terminal.draw(paint).unwrap();
     let cursor = terminal.backend_mut().get_cursor_position().ok();
     let shown = cursor != Some(away);
     let buffer = terminal.backend().buffer().clone();
@@ -123,7 +133,7 @@ fn chars(row: &str, from: usize, to: usize) -> String {
     row.chars().skip(from).take(to - from).collect()
 }
 
-fn check_modal(name: &str, actual: &[String], title: &str) {
+pub(in crate::tui) fn check_modal(name: &str, actual: &[String], title: &str) {
     save(name, actual);
     let expected = fixture(name, &[]);
     let top = expected
@@ -181,7 +191,7 @@ fn pool(name: &str, ready: usize, waiting: usize, projects: usize) -> PoolSummar
     }
 }
 
-fn pools() -> Vec<PoolSummary> {
+pub(in crate::tui) fn pools() -> Vec<PoolSummary> {
     vec![
         pool("Main", 6, 1, 2),
         pool("Research", 3, 1, 0),
@@ -216,7 +226,7 @@ fn card(
     }
 }
 
-fn projects() -> Vec<ProjectCard> {
+pub(in crate::tui) fn projects() -> Vec<ProjectCard> {
     vec![
         card(
             "Tidepool",

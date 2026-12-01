@@ -24,7 +24,9 @@ const FORGED: Capability = Capability {
 };
 
 /// A served capability whose one kind, with the `note-p` id, is one byte over the 56 the
-/// stored kind holds, so the gateway passes it and the log refuses it.
+/// stored kind holds, so the gateway passes it and the log refuses it. It stays out of
+/// [`TABLE`]: the grant table refuses at build any served capability whose kind is over,
+/// and the gateway checks a call's kinds against the capability it serves, not the table.
 const LONG: Capability = Capability {
     name: "note.long",
     tier: Tier::T1,
@@ -36,8 +38,8 @@ const LONG: Capability = Capability {
 const LONG_KIND: &str = "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK";
 const _: () = assert!(LONG_KIND.len() == 51);
 
-/// The permission table of the three capabilities above.
-const TABLE: [Permission; 3] = [
+/// The permission table of the write and forge capabilities above.
+const TABLE: [Permission; 2] = [
     Permission {
         name: "note.write",
         tier: permission::Tier::T1,
@@ -49,12 +51,6 @@ const TABLE: [Permission; 3] = [
         tier: permission::Tier::T1,
         needs: "note.call",
         emits: &["RecordPut"],
-    },
-    Permission {
-        name: "note.long",
-        tier: permission::Tier::T1,
-        needs: "note.call",
-        emits: &[LONG_KIND],
     },
 ];
 
