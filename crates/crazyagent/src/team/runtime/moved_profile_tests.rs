@@ -2,11 +2,43 @@ use super::super::*;
 use super::{keyless_endpoint, listed_runtime};
 use crate::projects_home::{AddMode, Asked, Finished, Registered, Tally, finish, pending, plan};
 
+/// Moves the fixture's project folder out of the engine data folder into `outside`, where an
+/// owner's projects live, and points its stored setup there, since a move refuses a folder
+/// inside the engine data folder. Inputs: the fixture and a folder outside its data folder.
+/// Output: the canonical folder the project now has.
+fn outside_engine_root(fixture: &Fixture, outside: &Path) -> PathBuf {
+    let origin = outside.join("project");
+    std::fs::rename(fixture.setup.project_folder(), &origin).unwrap();
+    let body: String = fixture
+        .connection
+        .query_row(
+            "SELECT body FROM project_setups WHERE project=?1",
+            [PROJECT],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut setup: StoredSetup = serde_json::from_str(&body).unwrap();
+    setup.folder = origin.to_str().unwrap().into();
+    let body = serde_json::to_string(&setup).unwrap();
+    let changed = fixture
+        .connection
+        .execute(
+            "UPDATE project_setups SET body=?2 WHERE project=?1",
+            [PROJECT, body.as_str()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let origin = origin.canonicalize().unwrap();
+    assert!(!origin.starts_with(&fixture.base));
+    origin
+}
+
 /// Moves the fixture's project into a saved projects home the way the engine does: the
-/// plan in its own write, the disk work, then the record. Inputs: the fixture and its
-/// canonical folder. Output: the canonical folder the project now has.
-fn moved_into_home(fixture: &Fixture, origin: &Path) -> PathBuf {
-    let home = fixture.base.join("home");
+/// plan in its own write, the disk work, then the record. Inputs: the fixture, its
+/// canonical folder and the home, both outside the engine data folder. Output: the
+/// canonical folder the project now has.
+fn moved_into_home(fixture: &Fixture, origin: &Path, home: &Path) -> PathBuf {
+    let home = home.to_path_buf();
     std::fs::create_dir(&home).unwrap();
     crate::team::cleanup::initialize(&fixture.connection).unwrap();
     drop(crate::landing::open(&fixture.base).unwrap());
@@ -48,7 +80,12 @@ fn moved_into_home(fixture: &Fixture, origin: &Path) -> PathBuf {
 #[test]
 fn the_next_agent_profile_after_a_move_names_only_the_new_project_folder() {
     let fixture = Fixture::new(1);
-    let origin = fixture.setup.project_folder().canonicalize().unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("ca-moved-profile-")
+        .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
+        .unwrap();
+    let outside_path = outside.path().canonicalize().unwrap();
+    let origin = outside_engine_root(&fixture, &outside_path);
     std::fs::create_dir(origin.join("docs")).unwrap();
     std::fs::create_dir(origin.join("secret")).unwrap();
     crate::sandbox::access_store::read::save(&fixture.connection, PROJECT, &[origin.join("docs")])
@@ -59,7 +96,7 @@ fn the_next_agent_profile_after_a_move_names_only_the_new_project_folder() {
         &[origin.join("secret")],
     )
     .unwrap();
-    let root = moved_into_home(&fixture, &origin);
+    let root = moved_into_home(&fixture, &origin, &outside_path.join("home"));
     assert!(!root.starts_with(&origin) && !origin.starts_with(&root));
     let body: String = fixture
         .connection
