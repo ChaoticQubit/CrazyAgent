@@ -3,7 +3,7 @@ use crate::sdk_storage::StorageProvider;
 use crate::sdk_workflow::Graphs;
 use bus_gateway::{AllOn, Gateway, Grants};
 use crazyagent_plugin_workflow::{
-    Caller, Delta, Graph, Head, Pending, Value, decode_graph, decode_head, encode_delta,
+    Caller, Delta, EndReason, Graph, Head, Pending, Value, decode_graph, decode_head, encode_delta,
     encode_head, serve,
 };
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
@@ -741,7 +741,7 @@ fn a_pending_end_emits_run_ended_on_resume_then_frees_the_slot() {
         Ok(BlockDone::Accepted)
     );
     let kept = head(&db, &team, run).expect("the head waits to send its end");
-    assert_eq!(kept.pending, Some(Pending::End));
+    assert_eq!(kept.pending, Some(Pending::End(EndReason::End)));
     assert_eq!(kept.live, None);
     assert_eq!(kept.gaps, 1);
     assert_eq!(resume(&mut db), Ok(1));
@@ -839,4 +839,58 @@ fn a_poisoned_tx_log_fails_the_entry_and_commits_nothing() {
         head(&db, &team, run).unwrap().pending,
         Some(Pending::Announce)
     );
+}
+
+#[test]
+fn status_of_a_run_whose_graph_changed_shows_paused_and_gaps() {
+    let mut db = store();
+    let team = graph("team");
+    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    let mut changed = head(&db, &team, run).unwrap();
+    changed.graph_hash[0] ^= 1;
+    changed.gaps = 3;
+    put_head(&mut db, run, &changed);
+    let view = |db: &mut Connection| {
+        request(db, &workflow::STATUS, |host| serve::status(host, run)).unwrap()
+    };
+    let before = view(&mut db);
+    assert_eq!(before.paused.as_deref(), Some("workflow_graph_changed"));
+    let output = encode_delta(&set(field(&team, "done"), Value::Bool(true)));
+    let answer = done(&mut db, run, "master", None, Outcome::Done, output);
+    assert_eq!(answer, Ok(BlockDone::Stale));
+    let after = view(&mut db);
+    assert_eq!(after.run, run);
+    assert_eq!(after.project, PROJECT);
+    assert_eq!(after.workflow, "team");
+    assert_eq!(after.block, None);
+    assert_eq!(after.step, changed.step);
+    assert!(after.state.is_empty());
+    assert_eq!(after.paused.as_deref(), Some("workflow_graph_changed"));
+    assert_eq!(after.gaps, 3);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_budget_delayed_step_limit_end_keeps_its_reason() {
+    let mut db = store();
+    let team = graph("team");
+    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    let mut last = head(&db, &team, run).unwrap();
+    last.step = u32::from(team.steps);
+    put_head(&mut db, run, &last);
+    budget_spent(&db);
+    let output = encode_delta(&set(field(&team, "done"), Value::Bool(true)));
+    assert_eq!(
+        done(&mut db, run, "master", None, Outcome::Done, output),
+        Ok(BlockDone::Accepted)
+    );
+    let kept = head(&db, &team, run).expect("the head waits to send its end");
+    assert_eq!(kept.pending, Some(Pending::End(EndReason::StepLimit)));
+    budget_free(&db);
+    assert_eq!(resume(&mut db), Ok(0));
+    assert!(head(&db, &team, run).is_none());
+    let (kind, body) = events(&db).pop().unwrap();
+    assert_eq!(kind, "WorkflowRunEnded");
+    assert_eq!(body["reason"], "workflow_step_limit");
+    assert_eq!(body["gaps"], 1);
 }

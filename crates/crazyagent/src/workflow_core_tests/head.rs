@@ -109,7 +109,7 @@ fn a_pause_with_a_full_state_still_fits_one_value() {
         depth: SUB_DEPTH_MAX,
         paused: Some("x".repeat(PAUSED_BYTES_MAX)),
         gaps: u32::MAX,
-        pending: Some(Pending::End),
+        pending: Some(Pending::End(EndReason::StepLimit)),
         state,
     };
     let bytes = encode_head(&head).unwrap();
@@ -122,7 +122,13 @@ fn a_pause_with_a_full_state_still_fits_one_value() {
 fn a_pending_tag_past_end_is_refused() {
     let g = check_loop_graph();
     let mut head = full_head();
-    for pending in [None, Some(Pending::Announce), Some(Pending::End)] {
+    for pending in [
+        None,
+        Some(Pending::Announce),
+        Some(Pending::End(EndReason::End)),
+        Some(Pending::End(EndReason::StepLimit)),
+        Some(Pending::End(EndReason::NoEdge)),
+    ] {
         head.pending = pending;
         assert_eq!(
             decode_head(&g, &encode_head(&head).unwrap()),
@@ -130,11 +136,11 @@ fn a_pending_tag_past_end_is_refused() {
         );
     }
     head.paused = None;
-    head.pending = Some(Pending::End);
+    head.pending = Some(Pending::End(EndReason::NoEdge));
     let mut bytes = encode_head(&head).unwrap();
     let state_at = bytes.len() - encode_state(&head.state).len();
-    assert_eq!(bytes[state_at - 1], 2);
-    bytes[state_at - 1] = 3;
+    assert_eq!(bytes[state_at - 1], 4);
+    bytes[state_at - 1] = 5;
     assert_eq!(decode_head(&g, &bytes), Err("workflow_codec_tag"));
 }
 
@@ -143,8 +149,10 @@ fn a_heads_identity_reads_without_its_graph() {
     let head = full_head();
     let bytes = encode_head(&head).unwrap();
     let identity = Identity {
+        project: head.project.clone(),
         workflow: "fix".into(),
         graph_hash: head.graph_hash,
+        step: 3,
         gaps: 5,
         paused: Some("owner".into()),
     };
@@ -242,8 +250,17 @@ fn head_len_equals_the_encoded_length() {
     let mut big = bare_head(&g);
     big.state.values[0] = Some(Value::Text("s".repeat(1000)));
     big.gaps = 7;
-    big.pending = Some(Pending::End);
+    big.pending = Some(Pending::End(EndReason::NoEdge));
     for head in [full_head(), bare_head(&check_loop_graph()), big] {
         assert_eq!(encode_head(&head).unwrap().len(), head_len(&head));
     }
+}
+
+#[test]
+fn an_end_reason_round_trips_through_its_code() {
+    for reason in [EndReason::End, EndReason::StepLimit, EndReason::NoEdge] {
+        assert_eq!(EndReason::of_code(reason.code()), Some(reason));
+    }
+    assert_eq!(EndReason::StepLimit.code(), "workflow_step_limit");
+    assert_eq!(EndReason::of_code("owner"), None);
 }
