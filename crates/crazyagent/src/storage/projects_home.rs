@@ -1659,14 +1659,14 @@ fn pending_move(tx: &Transaction<'_>) -> Result<Option<PendingMove>, EngineError
 /// clears it. A folder counts as moved once it is a real folder in the new
 /// home and gone from the old one. Input: the transaction, database path and
 /// which pending move to finish. Output: None when no such move is pending;
-/// Applied when every planned folder moved and the new home is saved,
-/// otherwise Rejected. Either way exactly the set-up projects whose folders
-/// moved are pointed at the new home.
+/// else the outcome and the move's new home: Applied when every planned folder
+/// moved and the new home is saved, otherwise Rejected. Either way exactly the
+/// set-up projects whose folders moved are pointed at the new home.
 fn settle(
     tx: &Transaction<'_>,
     path: &Path,
     belongs: impl Fn(&PendingMove) -> bool,
-) -> Result<Option<Outcome>, EngineError> {
+) -> Result<Option<(Outcome, PathBuf)>, EngineError> {
     let Some(pending) = pending_move(tx)? else {
         return Ok(None);
     };
@@ -1683,11 +1683,9 @@ fn settle(
             code: "home_move_partial".into(),
         }
     };
-    rewrite_folders(tx, &pending.origin, &pending.target, |name| {
-        arrived.contains(&name)
-    })?;
+    rewrite_folders(tx, &pending.origin, &pending.target, &arrived)?;
     assert!(pending_move(tx)?.is_none());
-    Ok(Some(outcome))
+    Ok(Some((outcome, pending.target)))
 }
 
 /// Finishes or forgets a pending projects home move in its own transaction.
@@ -1706,24 +1704,26 @@ pub(super) fn settle_pending(
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(error)?;
-    let changed = match exchange {
-        None => settle(&tx, path, |_| true)?.is_some(),
+    let settled = match exchange {
+        None => settle(&tx, path, |_| true)?,
         Some(exchange) => {
             let exchange = i64::try_from(exchange).map_err(error)?;
             if ran {
-                settle(&tx, path, |pending| pending.exchange == exchange)?.is_some()
+                settle(&tx, path, |pending| pending.exchange == exchange)?
             } else {
                 tx.execute(
                     "DELETE FROM projects_home_move WHERE singleton=1 AND exchange=?1",
                     [exchange],
                 )
                 .map_err(error)?;
-                false
+                None
             }
         }
     };
     tx.commit().map_err(error)?;
-    Ok(changed)
+    Ok(home::copy_at::settle_target(
+        settled.map(|(_, target)| target),
+    ))
 }
 
 /// Whether a Delete everything is planned and not yet forgotten. It keeps the projects home
@@ -1749,7 +1749,7 @@ fn switch_home(tx: &Transaction<'_>, path: &Path, picked: &str) -> Result<Outcom
 }
 
 /// Points every set-up project whose folder sat anywhere inside a folder of the
-/// old home that `arrived` accepts at the same place in the new home, keeping an
+/// old home named in `arrived` at the same place in the new home, keeping an
 /// onboarded project's recorded `.crazyagent/` folder and its onboarding folder,
 /// carrying its GitHub publish job along, then every project's repository inside such a
 /// folder, where its master works.
@@ -1757,7 +1757,7 @@ fn rewrite_folders(
     tx: &Transaction<'_>,
     from: &Path,
     to: &Path,
-    arrived: impl Fn(&OsStr) -> bool,
+    arrived: &[&OsStr],
 ) -> Result<(), EngineError> {
     let rows: Vec<(String, String)> = {
         let mut statement = tx
@@ -1772,7 +1772,7 @@ fn rewrite_folders(
         let mut stored: crate::project_setup::StoredSetup =
             serde_json::from_str(&body).map_err(error)?;
         let folder = stored.project_folder();
-        let Some(moved) = moved_path(&folder, from, to, &arrived) else {
+        let Some(moved) = moved_path(&folder, from, to, arrived) else {
             continue;
         };
         let recorded = if Path::new(&stored.folder) == folder {
@@ -1798,22 +1798,17 @@ fn rewrite_folders(
         .map_err(error)?;
         crate::github::carry_publish(tx, &folder, &moved);
     }
-    move_repositories(tx, from, to, &arrived)
+    move_repositories(tx, from, to, arrived)
 }
 
 /// Says where a path inside the old home is after a move: the same place in the
 /// new home when the home folder holding it arrived, compared component by
 /// component. Inputs: the path, both homes and the arrived test. Output: the
 /// moved path, or None for a path that stays where it is.
-fn moved_path(
-    path: &Path,
-    from: &Path,
-    to: &Path,
-    arrived: &impl Fn(&OsStr) -> bool,
-) -> Option<PathBuf> {
+fn moved_path(path: &Path, from: &Path, to: &Path, arrived: &[&OsStr]) -> Option<PathBuf> {
     let rest = path.strip_prefix(from).ok()?;
     match rest.components().next()? {
-        Component::Normal(name) if arrived(name) => Some(to.join(rest)),
+        Component::Normal(name) if arrived.contains(&name) => Some(to.join(rest)),
         _ => None,
     }
 }
@@ -1826,7 +1821,7 @@ fn move_repositories(
     tx: &Transaction<'_>,
     from: &Path,
     to: &Path,
-    arrived: &impl Fn(&OsStr) -> bool,
+    arrived: &[&OsStr],
 ) -> Result<(), EngineError> {
     let rows: Vec<(String, String)> = {
         let mut statement = tx.prepare("SELECT id, body FROM projects").map_err(error)?;
@@ -1968,6 +1963,7 @@ pub(super) fn record(
             move_projects: true,
             ..
         } if real.is_none() => settle(tx, path, |pending| pending.request == request.as_str())?
+            .map(|(outcome, _)| outcome)
             .ok_or_else(|| error("home_record_invalid")),
         HomeAction::MoveProject { .. } if real.is_some() => {
             let finished = home::finish(tx, |pending| pending.request == request.as_str(), true)?

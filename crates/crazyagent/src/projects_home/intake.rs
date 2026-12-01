@@ -776,7 +776,7 @@ pub fn verify_tree(source: &Path, copy: &Path) -> Result<(), EngineError> {
 /// Project plans, so none is live. Input: the folder, the projects home. Output: how many
 /// were removed.
 pub fn sweep_staging(folder: &Path) -> usize {
-    Tree::open(folder).map_or(0, |folder| walk::sweep(&folder))
+    Tree::open(folder).map_or(0, |folder| walk::sweep(&folder, &staging_name))
 }
 
 pub(super) fn source_left(kept: u64) -> EngineError {

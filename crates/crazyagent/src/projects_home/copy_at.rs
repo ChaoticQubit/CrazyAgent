@@ -339,9 +339,31 @@ fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), Engine
 /// Removes the staging folders a stopped copy left in a held new home: only entries named
 /// `.crazyagent-adding-*` that are real folders, never through a link. Input: the held
 /// home. Output: how many were removed.
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 pub(crate) fn sweep_target(to: &Held) -> usize {
-    Tree::held(&to.fd, &to.path).map_or(0, |home| walk::sweep(&home))
+    let copy_staging = |name: &str| name.starts_with(".crazyagent-adding-");
+    Tree::held(&to.fd, &to.path).map_or(0, |home| walk::sweep(&home, &copy_staging))
+}
+
+/// Sweeps the copy staging a settled home move left in its new home, once the settle's
+/// transaction committed: the home is held with no link followed in any part and only
+/// if this user owns it. Input: the settled move's new home, None when no move settled.
+/// Output: whether a move settled.
+#[cfg(unix)]
+pub(crate) fn settle_target(target: Option<PathBuf>) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    let swept = hold(&target).map_or(0, |to| sweep_target(&to));
+    eprintln!("home_move_settle_swept staging={swept}");
+    true
+}
+
+/// Sweeps nothing on Windows, where a home move never copies. Input: the settled move's
+/// new home, None when no move settled. Output: whether a move settled.
+#[cfg(windows)]
+pub(crate) fn settle_target(target: Option<PathBuf>) -> bool {
+    target.is_some()
 }
 
 #[cfg(test)]

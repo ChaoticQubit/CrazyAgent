@@ -93,7 +93,7 @@
   "crates/crazyagent/src/storage/native_auth.rs": 2005,
   "crates/crazyagent/src/storage/plugins.rs": 2095,
   "crates/crazyagent/src/storage/plugins_tests.rs": 1618,
-  "crates/crazyagent/src/storage/projects_home.rs": 1987,
+  "crates/crazyagent/src/storage/projects_home.rs": 1983,
   "crates/crazyagent/src/storage/projects_home_tests.rs": 1675,
   "crates/crazyagent/src/storage/setup_tests.rs": 2346,
   "crates/crazyagent/src/team.rs": 5854,
