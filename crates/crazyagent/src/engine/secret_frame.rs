@@ -73,6 +73,15 @@ pub async fn write_secret_frame<S: AsyncWrite + Unpin>(
     secret: Option<AccountSecret>,
 ) -> std::io::Result<()> {
     let bytes = Zeroizing::new(secret.map(AccountSecret::into_bytes).unwrap_or_default());
+    write_secret_bytes(stream, bytes).await
+}
+
+/// Writes raw secret bytes to an owner stream as their 4-byte big-endian length and the
+/// bytes, and wipes them. Inputs: the stream and the bytes. Output: the write's result.
+pub async fn write_secret_bytes<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    bytes: Zeroizing<Vec<u8>>,
+) -> std::io::Result<()> {
     let mut framed = Zeroizing::new(Vec::with_capacity(4 + bytes.len()));
     framed.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     framed.extend_from_slice(&bytes);

@@ -370,12 +370,13 @@ async fn canary_child_answers_with_the_canary_password() {
     ];
     for (label, verifier) in verifiers {
         let frame = kernel_security::secret::Zeroizing::new(CANARY.as_bytes().to_vec());
+        let gate = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, verifier);
         let outcome = super::advanced_answer(
             &accepted,
             NONCE_HEX,
             &AdvancedAnswer::Credentials {},
             Some(frame),
-            verifier,
+            &gate,
         )
         .await;
         println!("{label} outcome {outcome:?}");
@@ -471,12 +472,13 @@ async fn a_packed_credentials_frame_reaches_the_check_byte_for_byte() {
     written.unwrap();
     let frame = frame.unwrap();
     assert_eq!(*frame, PACKED);
+    let gate = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, packed_verifier);
     let proof = super::advanced_answer(
         &accepted,
         NONCE_HEX,
         &AdvancedAnswer::Credentials {},
         Some(frame),
-        packed_verifier,
+        &gate,
     )
     .await;
     assert!(proof.is_ok(), "{proof:?}");
@@ -519,13 +521,14 @@ async fn an_empty_credentials_frame_is_refused_before_any_check() {
     use tokio::io::AsyncWriteExt;
     let (_folder, mut client, mut accepted) = owner_pair().await;
     let empty = 0u32.to_be_bytes();
+    let gate = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, counted_verifier);
     let (written, refused) = tokio::join!(
         client.write_all(&empty),
         super::answer_proof(
             &mut accepted,
             NONCE_HEX,
             &AdvancedAnswer::Credentials {},
-            counted_verifier,
+            &gate,
         )
     );
     written.unwrap();
@@ -566,6 +569,7 @@ async fn a_peer_that_never_reads_an_oversized_answer_cannot_hold_the_engine() {
         while client.write_all(&chunk).await.is_ok() {}
     });
     let bound = Duration::from_secs(5) + runtime.engine.timeout + Duration::from_secs(2);
+    let gate = super::OwnerGate::system();
     let served = tokio::time::timeout(
         bound,
         super::serve(
@@ -575,10 +579,14 @@ async fn a_peer_that_never_reads_an_oversized_answer_cannot_hold_the_engine() {
             &packet,
             &admission,
             &body,
+            &gate,
         ),
     )
     .await;
-    assert!(served.is_ok(), "serve returns while the peer writes on");
+    assert!(
+        matches!(served, Ok(Ok(()))),
+        "serve returns, with its reply written, while the peer writes on: {served:?}"
+    );
     drop(server);
     assert!(
         tokio::time::timeout(Duration::from_secs(5), writer)
@@ -918,6 +926,31 @@ fn outside_tests_only_the_system_gate_is_built_and_the_transport_passes_it() {
         .unwrap();
     assert_eq!(gate.matches("fn fake(").count(), 1);
     assert!(gate.contains("#[cfg(test)]\n    pub(super) const fn fake("));
+    assert_eq!(gate.matches("OwnerGate {").count(), 2);
+    assert!(gate.contains("pub(super) struct OwnerGate {"));
+    let start = gate.find("impl OwnerGate {").unwrap();
+    let block = &gate[start..start + gate[start..].find("\n}\n").unwrap()];
+    let literals = |text: &str| text.lines().filter(|line| line.trim() == "Self {").count();
+    assert_eq!(literals(block), 2);
+    let (system, fake) = block.split_once("#[cfg(test)]").unwrap();
+    assert!(system.contains("pub(super) const fn system() -> Self {"));
+    assert_eq!(literals(system), 1);
+    assert_eq!(literals(fake), 1);
+    let elsewhere: Vec<_> = sources
+        .iter()
+        .filter(|(path, test, text)| {
+            !*test
+                && text.contains("OwnerGate {")
+                && !path.ends_with(
+                    std::path::Path::new("engine")
+                        .join("owner")
+                        .join("transport")
+                        .join("app_plugins.rs"),
+                )
+        })
+        .map(|(path, _, _)| path)
+        .collect();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
     assert!(
         sources
             .iter()

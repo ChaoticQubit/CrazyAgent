@@ -160,6 +160,110 @@ type Verifier =
         kernel_security::owner_proof::Response<'_>,
     ) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal>;
 
+/// The owner gate an Advanced request goes through: who may ask, and the proof slot's
+/// challenge, cancel and check. Outside tests only [`OwnerGate::system`] builds one.
+pub(super) struct OwnerGate {
+    signed_peer: fn(&Stream) -> Result<(), EngineError>,
+    challenge: fn(
+        kernel_security::owner_proof::Peer,
+    ) -> Result<
+        kernel_security::owner_proof::Challenge,
+        kernel_security::owner_proof::Refusal,
+    >,
+    cancel: fn(
+        kernel_security::owner_proof::Peer,
+        &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    ) -> Result<(), kernel_security::owner_proof::Refusal>,
+    verify: Verifier,
+}
+
+impl OwnerGate {
+    /// The system's gate: the release signature check on macOS, and the engine's one proof
+    /// slot with the system's own owner check. Output: the gate.
+    pub(super) const fn system() -> Self {
+        Self {
+            signed_peer,
+            challenge: kernel_security::owner_proof::challenge,
+            cancel: kernel_security::owner_proof::cancel,
+            verify: kernel_security::owner_proof::verify,
+        }
+    }
+
+    /// A gate built from the given parts, for rows that test what the transport does with
+    /// each outcome. Inputs: the peer check, challenge, cancel and check. Output: the gate.
+    #[cfg(test)]
+    pub(super) const fn fake(
+        signed_peer: fn(&Stream) -> Result<(), EngineError>,
+        challenge: fn(
+            kernel_security::owner_proof::Peer,
+        ) -> Result<
+            kernel_security::owner_proof::Challenge,
+            kernel_security::owner_proof::Refusal,
+        >,
+        cancel: fn(
+            kernel_security::owner_proof::Peer,
+            &[u8; kernel_security::owner_proof::NONCE_BYTES],
+        ) -> Result<(), kernel_security::owner_proof::Refusal>,
+        verify: Verifier,
+    ) -> Self {
+        Self {
+            signed_peer,
+            challenge,
+            cancel,
+            verify,
+        }
+    }
+}
+
+/// The engine's challenge for turning Advanced on: the nonce to answer, as hex, and how
+/// long the answer may take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvancedChallenge {
+    pub nonce: String,
+    pub expires_in_ms: u64,
+}
+
+/// What the owner's own prompt answered: the typed credentials, held in memory zeroed on
+/// drop; polkit, which asks the owner itself; or a cancel. It has no Debug, so the
+/// credentials can never be printed.
+pub enum OwnerAnswer {
+    Credentials(zeroize::Zeroizing<Vec<u8>>),
+    Polkit,
+    Cancelled,
+}
+
+/// The request that answers a challenge, and the secret frame it carries: only credentials
+/// carry one. Inputs: the challenge's nonce and the answer. Output: the action and frame.
+fn answer_request(
+    nonce: String,
+    answer: OwnerAnswer,
+) -> (Action, Option<zeroize::Zeroizing<Vec<u8>>>) {
+    let (answer, frame) = match answer {
+        OwnerAnswer::Credentials(bytes) => (AdvancedAnswer::Credentials {}, Some(bytes)),
+        OwnerAnswer::Polkit => (AdvancedAnswer::Polkit {}, None),
+        OwnerAnswer::Cancelled => (AdvancedAnswer::Cancelled {}, None),
+    };
+    let action = Action::SetAdvanced {
+        on: true,
+        nonce: Some(nonce),
+        answer: Some(answer),
+    };
+    (action, frame)
+}
+
+/// Whether a request carries a secret frame after it: a key, or an answer's credentials.
+/// Input: the action. Output: whether a frame follows.
+fn carries_secret_frame(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SetKey { .. }
+            | Action::SetAdvanced {
+                answer: Some(AdvancedAnswer::Credentials {}),
+                ..
+            }
+    )
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
@@ -192,6 +296,7 @@ pub struct AppPluginsPage {
     pub words: Vec<PermissionWords>,
     pub notices: Vec<PluginChanged>,
     pub when_turned_off: WhenTurnedOff,
+    pub advanced: bool,
 }
 
 /// The "When a plugin is turned off" setting in force, and whether a project settings file
@@ -343,6 +448,7 @@ impl OwnerClient {
         secret: String,
         key: AccountSecret,
     ) -> Result<AppPluginsPage, EngineError> {
+        let key = zeroize::Zeroizing::new(key.into_bytes());
         self.app_plugins_page(Action::SetKey { name, secret }, Some(key))
             .await
     }
@@ -358,9 +464,9 @@ impl OwnerClient {
             .await
     }
 
-    /// Turns Advanced on or off with no challenge answer. Off needs none; on needs the
-    /// answer the client's own prompt gives, so the engine refuses it until the clients
-    /// carry that prompt. Input: the state. Output: the page.
+    /// Turns Advanced on or off with no challenge answer. Off needs none; on without an
+    /// answer is refused, so turning it on goes through [`Self::app_plugin_advanced_challenge`]
+    /// and [`Self::app_plugin_set_advanced_answer`]. Input: the state. Output: the page.
     pub async fn app_plugin_set_advanced(&self, on: bool) -> Result<AppPluginsPage, EngineError> {
         let action = Action::SetAdvanced {
             on,
@@ -368,6 +474,39 @@ impl OwnerClient {
             answer: None,
         };
         self.app_plugins_page(action, None).await
+    }
+
+    /// Asks the engine for a challenge to turn Advanced on, which the owner then answers in
+    /// the client's own prompt. Output: the challenge, or the refusal's code.
+    pub async fn app_plugin_advanced_challenge(&self) -> Result<AdvancedChallenge, EngineError> {
+        match self
+            .app_plugins_exchange(Action::AdvancedChallenge {}, None)
+            .await?
+        {
+            Reply::Challenge {
+                nonce,
+                expires_in_ms,
+            } => Ok(AdvancedChallenge {
+                nonce,
+                expires_in_ms,
+            }),
+            _ => Err(unknown()),
+        }
+    }
+
+    /// Answers a challenge with what the owner's prompt gave, which turns Advanced on once
+    /// the engine's check passes. Inputs: the challenge's nonce and the answer. Output: the
+    /// page, or the refusal's code.
+    pub async fn app_plugin_set_advanced_answer(
+        &self,
+        nonce: String,
+        answer: OwnerAnswer,
+    ) -> Result<AppPluginsPage, EngineError> {
+        let (action, frame) = answer_request(nonce, answer);
+        match self.app_plugins_exchange(action, frame).await? {
+            Reply::Plugins { page } => Ok(*page),
+            _ => Err(unknown()),
+        }
     }
 
     /// Saves what happens to running work when a plugin is turned off, in the global
@@ -383,7 +522,7 @@ impl OwnerClient {
     async fn app_plugins_page(
         &self,
         action: Action,
-        key: Option<AccountSecret>,
+        key: Option<zeroize::Zeroizing<Vec<u8>>>,
     ) -> Result<AppPluginsPage, EngineError> {
         match self.app_plugins_exchange(action, key).await? {
             Reply::Plugins { page } => Ok(*page),
@@ -401,15 +540,9 @@ impl OwnerClient {
     async fn app_plugins_exchange(
         &self,
         action: Action,
-        key: Option<AccountSecret>,
+        frame: Option<zeroize::Zeroizing<Vec<u8>>>,
     ) -> Result<Reply, EngineError> {
-        assert_eq!(matches!(action, Action::SetKey { .. }), key.is_some());
         tokio::time::timeout(self.timeout.max(ACTION_TIME), async {
-            let frame = encode_frame(&Envelope {
-                app_plugins: action,
-                secret_present: key.is_some(),
-            })
-            .map_err(|_| failure("app_plugin_request_bounds"))?;
             self.root.verify()?;
             let mut stream = self
                 .connect_checked(|_| failure("app_plugins_unavailable"))
@@ -419,27 +552,46 @@ impl OwnerClient {
                 crate::engine::secret_frame::client_tag(self.kind),
                 &self.token,
             );
-            stream
-                .write_all(&**packet)
-                .await
-                .map_err(|_| failure("app_plugins_unavailable"))?;
-            stream
-                .write_all(&frame)
-                .await
-                .map_err(|_| failure("app_plugins_unavailable"))?;
-            if let Some(key) = key {
-                crate::engine::secret_frame::write_secret_frame(&mut stream, Some(key))
-                    .await
-                    .map_err(|_| failure("app_plugins_unavailable"))?;
-            }
-            let frame = read_frame(&mut stream).await.map_err(|_| unknown())?;
-            match serde_json::from_slice(&frame[4..]).map_err(|_| unknown())? {
-                Reply::Rejected { code } => Err(EngineError(code)),
-                reply => Ok(reply),
-            }
+            exchange_on(&mut stream, &packet, action, frame).await
         })
         .await
         .map_err(|_| unknown())?
+    }
+}
+
+/// Sends one App plugins request on an open owner connection and reads its reply: the
+/// handshake packet, the request, then the secret frame a key or credentials answer
+/// carries. Inputs: the connection, the packet, the action and the frame. Output: the
+/// reply, or the refusal's code.
+async fn exchange_on(
+    stream: &mut Stream,
+    packet: &[u8; 37],
+    action: Action,
+    frame: Option<zeroize::Zeroizing<Vec<u8>>>,
+) -> Result<Reply, EngineError> {
+    assert_eq!(carries_secret_frame(&action), frame.is_some());
+    let request = encode_frame(&Envelope {
+        app_plugins: action,
+        secret_present: frame.is_some(),
+    })
+    .map_err(|_| failure("app_plugin_request_bounds"))?;
+    stream
+        .write_all(packet)
+        .await
+        .map_err(|_| failure("app_plugins_unavailable"))?;
+    stream
+        .write_all(&request)
+        .await
+        .map_err(|_| failure("app_plugins_unavailable"))?;
+    if let Some(bytes) = frame {
+        crate::engine::secret_frame::write_secret_bytes(stream, bytes)
+            .await
+            .map_err(|_| failure("app_plugins_unavailable"))?;
+    }
+    let reply = read_frame(stream).await.map_err(|_| unknown())?;
+    match serde_json::from_slice(&reply[4..]).map_err(|_| unknown())? {
+        Reply::Rejected { code } => Err(EngineError(code)),
+        reply => Ok(reply),
     }
 }
 
@@ -460,8 +612,9 @@ pub(super) async fn serve(
     packet: &[u8; 37],
     admission: &Admission,
     bytes: &[u8],
+    gate: &OwnerGate,
 ) -> Result<(), EngineError> {
-    let reply = match handle(stream, engine, authority, packet, admission, bytes).await {
+    let reply = match handle(stream, engine, authority, packet, admission, bytes, gate).await {
         Ok(reply) => reply,
         Err(error) => Reply::Rejected { code: error.0 },
     };
@@ -485,16 +638,16 @@ async fn handle(
     packet: &[u8; 37],
     admission: &Admission,
     bytes: &[u8],
+    gate: &OwnerGate,
 ) -> Result<Reply, EngineError> {
     let (action, key_present) = parse(bytes)?;
     if matches!(action, Action::AdvancedChallenge {}) {
         let peer = peer_of(stream)?;
-        signed_peer(stream)?;
+        (gate.signed_peer)(stream)?;
         if &authority.authenticate(packet)? != admission {
             return Err(failure("owner_grant_stale_or_revoked"));
         }
-        let challenge = kernel_security::owner_proof::challenge(peer)
-            .map_err(|refusal| failure(refusal.code()))?;
+        let challenge = (gate.challenge)(peer).map_err(|refusal| failure(refusal.code()))?;
         let expires_in_ms = u64::try_from(kernel_security::owner_proof::PROOF_WAIT.as_millis())
             .expect("the proof wait fits in u64 ms");
         return Ok(Reply::Challenge {
@@ -519,7 +672,7 @@ async fn handle(
             on: true,
             nonce: Some(nonce),
             answer: Some(answer),
-        } => Some(answer_proof(stream, nonce, answer, kernel_security::owner_proof::verify).await?),
+        } => Some(answer_proof(stream, nonce, answer, gate).await?),
         _ => None,
     };
     let barrier = engine.owner_egress.write().await;
@@ -537,6 +690,7 @@ async fn handle(
             notices,
             when_turned_off,
             project_override,
+            advanced,
         } => Reply::Plugins {
             page: Box::new(AppPluginsPage {
                 listing,
@@ -552,6 +706,7 @@ async fn handle(
                     value: when_turned_off,
                     project_override,
                 },
+                advanced,
             }),
         },
         Done::Preview(preview) => Reply::Preview {
@@ -637,15 +792,7 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
         app_plugins,
         secret_present,
     } = serde_json::from_slice(bytes).map_err(|_| failure("app_plugin_request_invalid"))?;
-    let secret_frame = matches!(
-        app_plugins,
-        Action::SetKey { .. }
-            | Action::SetAdvanced {
-                answer: Some(AdvancedAnswer::Credentials {}),
-                ..
-            }
-    );
-    if secret_frame != secret_present {
+    if carries_secret_frame(&app_plugins) != secret_present {
         return Err(failure("app_plugin_request_invalid"));
     }
     let names: Vec<&str> = match &app_plugins {
@@ -740,44 +887,45 @@ async fn bounded<T: Send + 'static>(
 /// Reads a credentials answer's frame, then checks the answer: an empty, cut short or
 /// oversized frame is refused before the signed client gate and before any check, so it
 /// never counts as a wrong password. Inputs: the connection, the nonce, the answer and the
-/// check. Output: the proof, or the refusal's code.
+/// gate. Output: the proof, or the refusal's code.
 async fn answer_proof(
     stream: &mut Stream,
     nonce: &str,
     answer: &AdvancedAnswer,
-    verify: Verifier,
+    gate: &OwnerGate,
 ) -> Result<kernel_security::owner_proof::Proof, EngineError> {
     let frame = match answer {
         AdvancedAnswer::Credentials {} => {
             let frame = receive_answer(stream).await?;
-            signed_peer(stream)?;
+            (gate.signed_peer)(stream)?;
             Some(frame)
         }
         AdvancedAnswer::Polkit {} | AdvancedAnswer::Cancelled {} => None,
     };
-    advanced_answer(stream, nonce, answer, frame, verify).await
+    advanced_answer(stream, nonce, answer, frame, gate).await
 }
 
 /// Takes a client's answer to its challenge, off the storage worker and before any owner
 /// write waits on it. A cancel frees the slot and refuses; polkit and a typed password are
 /// checked off the runtime within [`OWNER_CHECK_WAIT`]. The password is zeroed when the
 /// check returns. Inputs: the connection, the nonce, the answer, the secret frame, if
-/// any, and the check. Output: the proof, or the refusal's code.
+/// any, and the gate. Output: the proof, or the refusal's code.
 async fn advanced_answer(
     stream: &Stream,
     nonce: &str,
     answer: &AdvancedAnswer,
     frame: Option<zeroize::Zeroizing<Vec<u8>>>,
-    verify: Verifier,
+    gate: &OwnerGate,
 ) -> Result<kernel_security::owner_proof::Proof, EngineError> {
-    use kernel_security::owner_proof::{self, NONCE_BYTES, Response};
+    use kernel_security::owner_proof::{NONCE_BYTES, Response};
+    let verify = gate.verify;
     let peer = peer_of(stream)?;
     let nonce: [u8; NONCE_BYTES] = unhex(nonce)
         .try_into()
         .expect("parse checked the nonce length");
     let password = match answer {
         AdvancedAnswer::Cancelled {} => {
-            let _ = owner_proof::cancel(peer, &nonce);
+            let _ = (gate.cancel)(peer, &nonce);
             return Err(failure("plugin_owner_proof_refused"));
         }
         AdvancedAnswer::Polkit {} => None,

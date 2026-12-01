@@ -253,6 +253,7 @@ pub(crate) enum Done {
         notices: Vec<ChangeNotice>,
         when_turned_off: TurnOff,
         project_override: bool,
+        advanced: bool,
     },
     Preview(Preview),
     Users(Vec<Holder>),
@@ -370,6 +371,7 @@ fn run(
             .descriptors
             .get("plugins.when_turned_off")
             .is_some_and(|descriptor| descriptor.origin == crate::config::Origin::Project),
+        advanced: kernel_plugin_host::code_gate::advanced_enabled(db).map_err(error)?,
     })
 }
 

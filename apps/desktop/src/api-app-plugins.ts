@@ -33,7 +33,7 @@ export interface PermissionWords { name: string; words: string }
 export interface PluginChanged { plugin: string; trusted_sha256: string; current_sha256: string }
 export type TurnOff = "refuse_new_calls" | "stop_runs";
 export interface WhenTurnedOff { value: TurnOff; project_override: boolean }
-export interface AppPluginsPage { listing: Listing; words: PermissionWords[]; notices: PluginChanged[]; when_turned_off: WhenTurnedOff }
+export interface AppPluginsPage { listing: Listing; words: PermissionWords[]; notices: PluginChanged[]; when_turned_off: WhenTurnedOff; advanced: boolean }
 export interface TrustView {
   name: string;
   title: string;

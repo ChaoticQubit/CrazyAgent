@@ -2742,7 +2742,8 @@ async fn serve_admitted(
                     .map(|()| None);
             }
             Protocol::AppPlugins => {
-                return app_plugins::serve(stream, engine, authority, auth, &a, body)
+                let gate = app_plugins::OwnerGate::system();
+                return app_plugins::serve(stream, engine, authority, auth, &a, body, &gate)
                     .await
                     .map(|()| None);
             }

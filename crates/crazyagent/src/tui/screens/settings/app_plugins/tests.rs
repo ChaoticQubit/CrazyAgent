@@ -308,6 +308,7 @@ impl Fake {
                 value: self.stored,
                 project_override: self.project_override,
             },
+            advanced: false,
         }))
     }
 
