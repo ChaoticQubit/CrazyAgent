@@ -3,5 +3,6 @@
 pub fn served() -> sdk_host::generated::Served<'static> {
     sdk_host::generated::Served {
         projects: &crazyagent_plugin_projects::PROJECTS,
+        workflow: &crazyagent_plugin_workflow::WORKFLOW,
     }
 }

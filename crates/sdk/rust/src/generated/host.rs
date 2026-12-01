@@ -1,6 +1,6 @@
 use super::{
     editor, events, fs, net, process, project_rows, projects, sandbox, secrets, service, settings,
-    storage, update,
+    storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -112,4 +112,76 @@ pub trait Host {
 
     /// Calls update.set_channel (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(&self, channel: update::UpdateChannel) -> Result<(), Refusal>;
+
+    /// Calls workflow.start (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_start(
+        &self,
+        project: alloc::string::String,
+        workflow: alloc::string::String,
+        input: alloc::vec::Vec<u8>,
+    ) -> Result<u64, Refusal>;
+
+    /// Emits WorkflowRunStarted (workflow.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn workflow_emit_workflow_run_started(
+        &self,
+        body: &workflow::WorkflowRunStarted,
+    ) -> Result<(), Refusal>;
+
+    /// Emits WorkflowBlockStarted (workflow.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn workflow_emit_workflow_block_started(
+        &self,
+        body: &workflow::WorkflowBlockStarted,
+    ) -> Result<(), Refusal>;
+
+    /// Emits a batch of workflow.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn workflow_emit_batch(&self, events: &[workflow::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls workflow.status (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_status(&self, run: u64) -> Result<workflow::RunView, Refusal>;
+
+    /// Calls workflow.runs (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_runs(
+        &self,
+        after: core::option::Option<u64>,
+        limit: u16,
+    ) -> Result<workflow::RunPage, Refusal>;
+
+    /// Calls workflow.block_done (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_block_done(
+        &self,
+        run: u64,
+        block: alloc::string::String,
+        item: core::option::Option<u16>,
+        outcome: workflow::Outcome,
+        output: alloc::vec::Vec<u8>,
+    ) -> Result<workflow::BlockDone, Refusal>;
+
+    /// Emits WorkflowStepped (workflow.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn workflow_emit_workflow_stepped(
+        &self,
+        body: &workflow::WorkflowStepped,
+    ) -> Result<(), Refusal>;
+
+    /// Emits WorkflowRunEnded (workflow.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn workflow_emit_workflow_run_ended(
+        &self,
+        body: &workflow::WorkflowRunEnded,
+    ) -> Result<(), Refusal>;
+
+    /// Calls workflow.cancel (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_cancel(&self, run: u64) -> Result<(), Refusal>;
+
+    /// Calls workflow.resume (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_resume(&self) -> Result<u32, Refusal>;
+
+    /// Calls workflow_graphs.load (workflow_graphs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_graphs_load(
+        &self,
+        name: alloc::string::String,
+    ) -> Result<core::option::Option<workflow_graphs::LoadedGraph>, Refusal>;
 }
