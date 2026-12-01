@@ -8,6 +8,7 @@ members = [
     "crates/sdk/capgen",
     "crates/sdk/rust",
     "crates/sdk/host",
+    "crates/sdk/ui",
     "crates/kernel/bus_gateway",
     "crates/kernel/storage",
     "crates/kernel/processes",
