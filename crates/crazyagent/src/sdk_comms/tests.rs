@@ -676,3 +676,346 @@ fn absent_provider_refuses_every_message_rows_call() {
         );
     }
 }
+
+#[cfg(unix)]
+use bus_gateway::{AllOn, Grants, Switches};
+#[cfg(unix)]
+use kernel_plugin_host::permission::{BundledGrant, Tier};
+#[cfg(unix)]
+use sdk::generated::message_rows::Provide;
+
+/// The comms grant the rows hand the gateway: both message permissions, no capability.
+#[cfg(unix)]
+static COMMS: [BundledGrant; 1] = [BundledGrant {
+    plugin: COMMS_PLUGIN,
+    tier: Tier::T1,
+    permissions: &["message_rows.read", "message_rows.write"],
+    essential: true,
+    capabilities: &[],
+    subscribes: &[],
+}];
+
+/// The grant table holding only the comms grant. Output: the table.
+#[cfg(unix)]
+fn comms_grants() -> Grants {
+    Grants::from_table(&COMMS, &PERMISSIONS).unwrap()
+}
+
+/// Switches with only the comms plugin turned off.
+#[cfg(unix)]
+struct CommsOff;
+
+#[cfg(unix)]
+impl Switches for CommsOff {
+    fn is_on(&self, plugin: &str) -> bool {
+        plugin != COMMS_PLUGIN
+    }
+}
+
+/// How many messages the store holds. Input: the database. Output: the count.
+#[cfg(unix)]
+fn stored(connection: &Connection) -> i64 {
+    connection
+        .query_row("SELECT COUNT(*) FROM coord_messages", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A plugin send entry that returns an id without calling its host. Inputs: as the
+/// plugin's send. Output: a made-up id.
+#[cfg(unix)]
+fn skips_its_host(_: &dyn sdk::Host, _: message_rows::NewMessage, _: u64) -> Result<u64, Refusal> {
+    Ok(1)
+}
+
+/// A message to an agent from the owner, as the plugin carries it. Input: the agent and
+/// the project. Output: the message.
+#[cfg(unix)]
+fn sdk_prompt(to: u64, project: &str) -> message_rows::NewMessage {
+    message_rows::NewMessage {
+        project: project.to_owned(),
+        from: message_rows::Party {
+            kind: message_rows::PartyKind::Owner,
+            agent: None,
+        },
+        to: message_rows::Party {
+            kind: message_rows::PartyKind::Agent,
+            agent: Some(to),
+        },
+        kind: message_rows::MessageKind::Prompt,
+        question_for: None,
+        severity: None,
+        work: None,
+        reply_to: None,
+        body: "Write the docs.".to_owned(),
+        idempotency_key: None,
+    }
+}
+
+/// The refusal code a provider call returned. Input: the result. Output: the code.
+#[cfg(unix)]
+fn rejected<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
+    match result {
+        Err(Refusal::Rejected { code }) => code,
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switched_off_comms_refuses_a_send_and_stores_nothing() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let before = stored(&connection);
+    let sent = send_with(
+        message_rows::send,
+        &comms_grants(),
+        &CommsOff,
+        &EngineRefusals::new(),
+        &connection,
+        note(
+            Party::Owner,
+            Party::Agent(sub),
+            MessageKind::Prompt,
+            "Write the docs.",
+        ),
+        NOW,
+    );
+    assert_eq!(sent, Err(EngineError("plugin_call_refused".to_owned())));
+    assert_eq!(stored(&connection), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switched_off_comms_refuses_an_owner_answer_and_leaves_the_question_open() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let id = send(
+        &connection,
+        question(sub, QuestionFor::Me, Severity::Normal, "May I delete it?"),
+        NOW,
+    )
+    .unwrap();
+    let answered = reply_with(
+        message_rows::reply,
+        &comms_grants(),
+        &CommsOff,
+        &EngineRefusals::new(),
+        &connection,
+        Party::Owner,
+        id,
+        "Yes.".into(),
+        NOW,
+    );
+    assert_eq!(answered, Err(EngineError("plugin_call_refused".to_owned())));
+    assert_eq!(
+        super::message(&connection, id).unwrap().receipt,
+        Receipt::Sent
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switched_off_comms_refuses_a_withdraw_and_leaves_the_question_open() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let id = send(
+        &connection,
+        question(sub, QuestionFor::Me, Severity::Normal, "May I delete it?"),
+        NOW,
+    )
+    .unwrap();
+    let ended = withdraw_with(
+        message_rows::withdraw,
+        &comms_grants(),
+        &CommsOff,
+        &EngineRefusals::new(),
+        &connection,
+        id,
+        NOW,
+    );
+    assert_eq!(ended, Err(EngineError("plugin_call_refused".to_owned())));
+    assert_eq!(
+        super::message(&connection, id).unwrap().receipt,
+        Receipt::Sent
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_skips_its_host_call_is_plugin_call_invalid_and_stores_nothing() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let before = stored(&connection);
+    let sent = send_with(
+        skips_its_host,
+        &comms_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &connection,
+        note(
+            Party::Owner,
+            Party::Agent(sub),
+            MessageKind::Prompt,
+            "Write the docs.",
+        ),
+        NOW,
+    );
+    assert_eq!(sent, Err(EngineError("plugin_call_invalid".to_owned())));
+    assert_eq!(stored(&connection), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_send_through_comms_stores_the_same_row_as_the_direct_send() {
+    let through = db();
+    let direct = db();
+    let message = |connection: &Connection| {
+        let sub = agent(connection, "sub", None);
+        note(
+            Party::Owner,
+            Party::Agent(sub),
+            MessageKind::Prompt,
+            "Write the docs.",
+        )
+    };
+    let sent = message(&through);
+    let id = send_with(
+        message_rows::send,
+        &comms_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &through,
+        sent,
+        NOW,
+    )
+    .unwrap();
+    let kept = send(&direct, message(&direct), NOW).unwrap();
+    assert_eq!(
+        super::message(&through, id).unwrap(),
+        super::message(&direct, kept).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "the engine clock")]
+fn a_send_at_a_time_before_1970_is_an_engine_bug() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let _ = send_with(
+        message_rows::send,
+        &comms_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &connection,
+        note(
+            Party::Owner,
+            Party::Agent(sub),
+            MessageKind::Prompt,
+            "Write the docs.",
+        ),
+        -1,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_an_id_over_i64() {
+    let connection = db();
+    let rows = MessageRows { db: &connection };
+    assert_eq!(
+        rejected(rows.withdraw(COMMS_PLUGIN, u64::MAX, 0)),
+        "message_rows_id_invalid"
+    );
+    assert_eq!(
+        rejected(rows.send(COMMS_PLUGIN, sdk_prompt(u64::MAX, PROJECT), 0)),
+        "message_rows_id_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_question_with_one_tag() {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let rows = MessageRows { db: &connection };
+    let half = message_rows::NewMessage {
+        kind: message_rows::MessageKind::Question,
+        question_for: Some(message_rows::QuestionFor::Me),
+        severity: None,
+        ..sdk_prompt(u64::try_from(sub).unwrap(), PROJECT)
+    };
+    assert_eq!(
+        rejected(rows.send(COMMS_PLUGIN, half, 0)),
+        "coord_question_tags_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_party_whose_kind_and_agent_disagree() {
+    let connection = db();
+    let rows = MessageRows { db: &connection };
+    let nobody = message_rows::NewMessage {
+        to: message_rows::Party {
+            kind: message_rows::PartyKind::Agent,
+            agent: None,
+        },
+        ..sdk_prompt(1, PROJECT)
+    };
+    assert_eq!(
+        rejected(rows.send(COMMS_PLUGIN, nobody, 0)),
+        "message_rows_party_invalid"
+    );
+    let owner_with_id = message_rows::Party {
+        kind: message_rows::PartyKind::Owner,
+        agent: Some(1),
+    };
+    assert_eq!(
+        rejected(rows.reply(COMMS_PLUGIN, owner_with_id, 1, "Yes.".into(), 0)),
+        "message_rows_party_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_project_id_the_engine_would_refuse() {
+    let connection = db();
+    let rows = MessageRows { db: &connection };
+    assert_eq!(
+        rejected(rows.send(COMMS_PLUGIN, sdk_prompt(1, ""), 0)),
+        "message_rows_project_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_carried_list_over_the_pending_cap() {
+    let connection = db();
+    let rows = MessageRows { db: &connection };
+    let carried: Vec<u64> = (1..=u64::try_from(PENDING_MAX).unwrap() + 1).collect();
+    assert_eq!(
+        rejected(rows.delivered_into(COMMS_PLUGIN, carried, "turn-1".into())),
+        "message_rows_carried_too_many"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_refuses_a_turn_over_64_bytes_or_not_printable() {
+    let connection = db();
+    let rows = MessageRows { db: &connection };
+    let long = "t".repeat(crate::coord::delivery::codex::TURN_ID_BYTES_MAX + 1);
+    assert_eq!(
+        rejected(rows.delivered_into(COMMS_PLUGIN, vec![1], long.clone())),
+        "message_rows_turn_invalid"
+    );
+    assert_eq!(
+        rejected(rows.delivered_into(COMMS_PLUGIN, vec![1], "turn\n1".into())),
+        "message_rows_turn_invalid"
+    );
+    assert_eq!(
+        rejected(rows.requeue_aborted(COMMS_PLUGIN, 1, 1, long, 0)),
+        "message_rows_turn_invalid"
+    );
+}

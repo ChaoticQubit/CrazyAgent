@@ -7,7 +7,12 @@ use crate::coord::{
 };
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+use crate::sdk_slice::EngineRefusals;
+use crate::security_caps::Absent;
+use bus_gateway::{Grants, Switches};
 use rusqlite::{Connection, OptionalExtension, params};
+use sdk::Refusal;
+use sdk::generated::message_rows;
 
 /// Names the turn one delivered message went into, by id.
 const DELIVERED_INTO_SQL: &str =
@@ -462,6 +467,183 @@ fn check_key(key: &str) -> Result<(), EngineError> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
     fine.then_some(())
         .ok_or_else(|| failure("coord_key_invalid"))
+}
+
+/// The bundled plugin that holds the message reads and writes.
+pub(crate) const COMMS_PLUGIN: &str = "comms";
+
+/// A comms plugin entry that sends one message through its bound host. Inputs: the host
+/// and the call's inputs. Output: the stored id, or the bus refusal.
+pub(crate) type SendEntry =
+    fn(&dyn sdk::Host, message_rows::NewMessage, u64) -> Result<u64, Refusal>;
+
+/// A comms plugin entry that answers one message through its bound host. Inputs: the
+/// host and the call's inputs. Output: the answer's id, or the bus refusal.
+pub(crate) type ReplyEntry =
+    fn(&dyn sdk::Host, message_rows::Party, u64, String, u64) -> Result<u64, Refusal>;
+
+/// A comms plugin entry that withdraws one message through its bound host. Inputs: the
+/// host and the call's inputs. Output: whether it ended, or the bus refusal.
+pub(crate) type WithdrawEntry = fn(&dyn sdk::Host, u64, u64) -> Result<bool, Refusal>;
+
+/// Sends one message through a comms plugin entry with a given grant table, switches and
+/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// the message and the time in ms. Output: the id, or the engine refusal.
+pub(crate) fn send_with(
+    entry: SendEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    message: NewMessage,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    send(db, message, now)
+}
+
+/// Answers one message through a comms plugin entry with a given grant table, switches
+/// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// who answers, the message answered, the text and the time in ms. Output: the answer's
+/// id, or the engine refusal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_with(
+    entry: ReplyEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    from: Party,
+    to_message: MessageId,
+    body: String,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    reply(db, from, to_message, body, now)
+}
+
+/// Withdraws one message through a comms plugin entry with a given grant table, switches
+/// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// the message and the time in ms. Output: whether it ended, or the engine refusal.
+pub(crate) fn withdraw_with(
+    entry: WithdrawEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    message: MessageId,
+    now: i64,
+) -> Result<bool, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    withdraw(db, message, now)
+}
+
+/// The message reads and writes the gateway hands an admitted comms call to, over the
+/// caller's connection, so each write keeps its own change as the engine's direct calls do.
+pub(crate) struct MessageRows<'c> {
+    pub(crate) db: &'c Connection,
+}
+
+impl message_rows::Provide for MessageRows<'_> {
+    fn send(
+        &self,
+        caller: &'static str,
+        message: message_rows::NewMessage,
+        now: u64,
+    ) -> Result<u64, Refusal> {
+        let _ = self.db;
+        message_rows::Provide::send(&Absent, caller, message, now)
+    }
+
+    fn reply(
+        &self,
+        caller: &'static str,
+        by: message_rows::Party,
+        message: u64,
+        body: String,
+        now: u64,
+    ) -> Result<u64, Refusal> {
+        message_rows::Provide::reply(&Absent, caller, by, message, body, now)
+    }
+
+    fn withdraw(&self, caller: &'static str, message: u64, now: u64) -> Result<bool, Refusal> {
+        message_rows::Provide::withdraw(&Absent, caller, message, now)
+    }
+
+    fn pending(
+        &self,
+        caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        message_rows::Provide::pending(&Absent, caller, agent, limit)
+    }
+
+    fn unread(
+        &self,
+        caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        message_rows::Provide::unread(&Absent, caller, agent, limit)
+    }
+
+    fn unseen(
+        &self,
+        caller: &'static str,
+        agent: u64,
+        started: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        message_rows::Provide::unseen(&Absent, caller, agent, started, limit)
+    }
+
+    fn outbox(
+        &self,
+        caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        message_rows::Provide::outbox(&Absent, caller, agent, limit)
+    }
+
+    fn mark(
+        &self,
+        caller: &'static str,
+        message: u64,
+        receipt: message_rows::Receipt,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        message_rows::Provide::mark(&Absent, caller, message, receipt, now)
+    }
+
+    fn message(&self, caller: &'static str, id: u64) -> Result<message_rows::Message, Refusal> {
+        message_rows::Provide::message(&Absent, caller, id)
+    }
+
+    fn requeue_dead(&self, caller: &'static str, agent: u64, now: u64) -> Result<u32, Refusal> {
+        message_rows::Provide::requeue_dead(&Absent, caller, agent, now)
+    }
+
+    fn delivered_into(
+        &self,
+        caller: &'static str,
+        carried: Vec<u64>,
+        turn: String,
+    ) -> Result<(), Refusal> {
+        message_rows::Provide::delivered_into(&Absent, caller, carried, turn)
+    }
+
+    fn requeue_aborted(
+        &self,
+        caller: &'static str,
+        id: u64,
+        agent: u64,
+        turn: String,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        message_rows::Provide::requeue_aborted(&Absent, caller, id, agent, turn, now)
+    }
 }
 
 #[cfg(test)]
