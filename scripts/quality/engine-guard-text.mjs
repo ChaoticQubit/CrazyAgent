@@ -154,3 +154,137 @@ export function topGuards(text, fnBody) {
   }
   return found;
 }
+
+/** Steps that can hand back another value than the one they are called on. */
+const SWAPPING = new Set(["and", "and_then", "insert", "map", "map_or", "map_or_else", "or"]);
+for (const step of ["or_else", "replace", "take", "unwrap_or", "unwrap_or_else", "xor"]) {
+  SWAPPING.add(step);
+}
+
+/** A closure's parameter and the start of its body: `(|s| ` or `(move |s: T| `. */
+const CLOSURE = /^\(\s*(?:move\s+)?\|\s*(\w+)\s*(?::[^|]*)?\|\s*/;
+
+/** A loop block's header, labelled or not. */
+export const LOOP = /^\s*(?:'\w+\s*:\s*)?(?:for|while|loop)\b/;
+
+/**
+ * Whether a closure argument hands its input on: its body is the parameter or a chain on it,
+ * a call taking it first, or a `match` whose every arm is one of those or `Ok`/`Some` of it.
+ * Input: the masked call text from its `(`. Output: the answer.
+ */
+function passesOn(call) {
+  const closure = CLOSURE.exec(call);
+  if (closure === null) {
+    return false;
+  }
+  const lead = new RegExp(
+    `^\\s*(?:(?:Ok|Some)\\s*\\(\\s*${closure[1]}\\s*\\)|${closure[1]}\\b\\s*[.)?,]|` +
+      `[\\w:]+\\s*\\(\\s*${closure[1]}\\b\\s*[,)])`,
+  );
+  const rest = call.slice(closure[0].length);
+  const arms = /^match\b[^{]*\{/.exec(rest);
+  if (arms === null) {
+    return lead.test(rest);
+  }
+  let level = 1;
+  let at = arms[0].length;
+  for (; at < rest.length && level > 0; at += 1) {
+    level += rest[at] === "{" ? 1 : rest[at] === "}" ? -1 : 0;
+  }
+  const values = rest.slice(arms[0].length, at - 1).split("=>").slice(1);
+  return values.length > 0 && values.every((value) => lead.test(value));
+}
+
+/**
+ * Whether masked text holds a step that can swap the value it is called on for another, at
+ * its own chain level or an outer one: a closed call to one of [`SWAPPING`] that does not
+ * hand its input on ([`passesOn`]). A step still open where the text ends holds the point
+ * read, so it is not after it. Input: the text. Output: the answer.
+ */
+export function swaps(text) {
+  let level = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const step = level <= 0 ? /^\.\s*(\w+)\s*\(/.exec(text.slice(at)) : null;
+    if (step !== null && SWAPPING.has(step[1])) {
+      const open = at + step[0].length - 1;
+      let depth = 0;
+      let close = open;
+      for (; close < text.length; close += 1) {
+        depth += "([{".includes(text[close]) ? 1 : ")]}".includes(text[close]) ? -1 : 0;
+        if (depth === 0) {
+          break;
+        }
+      }
+      if (close < text.length && !passesOn(text.slice(open, close + 1))) {
+        return true;
+      }
+    }
+    level += "([{".includes(text[at]) ? 1 : ")]}".includes(text[at]) ? -1 : 0;
+  }
+  return false;
+}
+
+/**
+ * The parts of a tuple literal: `(a, b)` split at its top-level commas, as offsets. Inputs:
+ * the masked text and the span holding the literal, with its `?` or `;` tail. Output: the
+ * parts as `{ from, to }`, or null when the span is no single tuple literal.
+ */
+export function tupleParts(text, from, to) {
+  const span = text.slice(from, to);
+  const start = span.search(/\S/);
+  const end = span.replace(/[\s?;]*$/, "").length;
+  if (start === -1 || span[start] !== "(" || span[end - 1] !== ")") {
+    return null;
+  }
+  const parts = [];
+  let level = 0;
+  let part = from + start + 1;
+  for (let at = from + start; at < from + end; at += 1) {
+    const char = text[at];
+    level += "([{".includes(char) ? 1 : ")]}".includes(char) ? -1 : 0;
+    if (level === 0 && at < from + end - 1) {
+      return null;
+    }
+    if (level === 1 && char === ",") {
+      parts.push({ from: part, to: at });
+      part = at + 1;
+    }
+  }
+  parts.push({ from: part, to: from + end - 1 });
+  return parts.filter((p) => text.slice(p.from, p.to).trim() !== "");
+}
+
+/**
+ * The places of `ProjectSandbox` in what a function returns: under a `Result` or `Option`,
+ * each tuple element that is one, or null when the value is the sandbox itself. Input: the
+ * signature's text. Output: the element indexes, or null.
+ */
+export function sandboxPlaces(signature) {
+  let type = signature.slice(signature.lastIndexOf("->") + 2).trim();
+  const wrapped = /^(?:Result|Option)\s*<(.*)>$/s.exec(type);
+  if (wrapped !== null) {
+    let level = 0;
+    let end = 0;
+    for (; end < wrapped[1].length && !(level === 0 && wrapped[1][end] === ","); end += 1) {
+      level += "(<".includes(wrapped[1][end]) ? 1 : ")>".includes(wrapped[1][end]) ? -1 : 0;
+    }
+    type = wrapped[1].slice(0, end).trim();
+  }
+  if (!type.startsWith("(")) {
+    return null;
+  }
+  const kinds = [];
+  let level = 0;
+  let part = "";
+  for (const char of type.slice(1, -1)) {
+    level += "(<".includes(char) ? 1 : ")>".includes(char) ? -1 : 0;
+    if (level === 0 && char === ",") {
+      kinds.push(part.trim());
+      part = "";
+    } else {
+      part += char;
+    }
+  }
+  kinds.push(part.trim());
+  return kinds.flatMap((kind, index) => (kind === "ProjectSandbox" ? [index] : []));
+}
