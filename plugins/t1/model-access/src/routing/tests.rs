@@ -153,33 +153,33 @@ fn the_routing_checks_read_any_catalog_and_targets_through_the_read_traits() {
     };
     let some = Some(&catalog);
     let worker = Role::Worker;
-    let missing = Err("route_pool_missing");
-    let scope = Err("route_pool_scope_denied");
+    let missing = "route_pool_missing";
+    let scope = "route_pool_scope_denied";
     assert_eq!(
         checks(None, "p-one", "proj", worker, "acct-b"),
-        (missing, missing)
+        (Err(missing), Err(missing))
     );
     assert_eq!(
         checks(some, "p-x", "proj", worker, "acct-b"),
-        (missing, missing)
+        (Err(missing), Err(missing))
     );
     assert_eq!(
         checks(some, "p-one", "other", worker, "acct-b"),
-        (scope, scope)
+        (Err(scope), Err(scope))
     );
     let leader = Role::WorkspaceLeader;
     assert_eq!(
         checks(some, "p-one", "proj", leader, "acct-b"),
-        (scope, scope)
+        (Err(scope), Err(scope))
     );
-    let denied = Err("route_account_denied");
+    let denied = "route_account_denied";
     assert_eq!(
         checks(some, "p-one", "proj", worker, "acct-d"),
-        (denied, denied)
+        (Err(denied), Err(denied))
     );
-    let pool_denied = Err("route_pool_account_denied");
+    let pool_denied = "route_pool_account_denied";
     let refused = checks(some, "p-one", "proj", worker, "acct-a");
-    assert_eq!(refused, (pool_denied, pool_denied));
+    assert_eq!(refused, (Err(pool_denied), Err(pool_denied)));
     let ambiguous = Err("route_pool_connection_ambiguous");
     assert_eq!(
         checks(some, "p-two", "proj", worker, "acct-b"),
