@@ -2451,8 +2451,8 @@ fn finish_operation(
     if changed {
         persist_event(&transaction, config, request, next)?;
     }
-    if !replay {
-        let reply_bytes = if mutation { &frame[4..] } else { &[][..] };
+    if !replay && mutation {
+        let reply_bytes = &frame[4..];
         transaction
             .execute(
                 "INSERT INTO operations VALUES (?1,?2,?3,?4)",

@@ -11,10 +11,12 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS accounts (
 )";
 const REGISTRY_MAX: i64 = 1_000_000;
 
-/// Creates the saved accounts table, so the start sweep can check a key against it.
-/// Input: the engine connection. Output: any SQLite failure.
+/// Creates the saved accounts table, so the start sweep can check a key against it, and the
+/// usage tables each account's limits and extras live in, so a usage read finds them made and
+/// commits nothing. Input: the engine connection. Output: any SQLite or usage schema failure.
 pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
-    db.execute_batch(SCHEMA).map_err(error)
+    db.execute_batch(SCHEMA).map_err(error)?;
+    crate::usage::initialize(db)
 }
 
 pub(crate) enum Command {

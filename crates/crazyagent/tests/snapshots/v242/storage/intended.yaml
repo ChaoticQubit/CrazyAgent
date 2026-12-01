@@ -125,6 +125,29 @@
   },
   {
     "scenario": "storage/fresh",
+    "at": 931,
+    "commit": "71d3b762f9",
+    "reason": "2.5 engine start makes the chosen harness file table, so Check again commits nothing",
+    "security": false,
+    "golden": [],
+    "capture": [
+      "    {",
+      "      \"attached\": [],",
+      "      \"excluded\": [],",
+      "      \"row_count\": 0,",
+      "      \"rows\": [],",
+      "      \"schema\": [",
+      "        \"CREATE TABLE harness_chosen_paths (\",",
+      "        \"    id TEXT PRIMARY KEY CHECK(id IN ('codex', 'claude-code')),\",",
+      "        \"    path TEXT NOT NULL CHECK(length(path) BETWEEN 2 AND 1024)\",",
+      "        \")\"",
+      "      ],",
+      "      \"table\": \"harness_chosen_paths\"",
+      "    },"
+    ]
+  },
+  {
+    "scenario": "storage/fresh",
     "at": 953,
     "commit": "65f6affb1",
     "reason": "2.5 L10 creates the harness update settings table on a new store",
@@ -1451,6 +1474,29 @@
       "            \"topic\": \"unknown\"",
       "          },",
       "          \"cursor\": 47"
+    ]
+  },
+  {
+    "scenario": "storage/settings",
+    "at": 1369,
+    "commit": "71d3b762f9",
+    "reason": "2.5 engine start makes the chosen harness file table, so Check again commits nothing",
+    "security": false,
+    "golden": [],
+    "capture": [
+      "    {",
+      "      \"attached\": [],",
+      "      \"excluded\": [],",
+      "      \"row_count\": 0,",
+      "      \"rows\": [],",
+      "      \"schema\": [",
+      "        \"CREATE TABLE harness_chosen_paths (\",",
+      "        \"    id TEXT PRIMARY KEY CHECK(id IN ('codex', 'claude-code')),\",",
+      "        \"    path TEXT NOT NULL CHECK(length(path) BETWEEN 2 AND 1024)\",",
+      "        \")\"",
+      "      ],",
+      "      \"table\": \"harness_chosen_paths\"",
+      "    },"
     ]
   },
   {
