@@ -333,7 +333,10 @@ fn every_code_the_home_move_can_return_passes_the_engine_edge() {
                 .chars()
                 .take_while(|c| c.is_ascii_lowercase() || *c == '_')
                 .collect();
-            if !INTERNAL.contains(&code.as_str())
+            let whole = source[at + 1 + code.len()..].starts_with('"');
+            if whole
+                && code.len() > "home_".len()
+                && !INTERNAL.contains(&code.as_str())
                 && !super::HOME_MOVE_CODES.contains(&code.as_str())
                 && !missing.contains(&code)
             {
