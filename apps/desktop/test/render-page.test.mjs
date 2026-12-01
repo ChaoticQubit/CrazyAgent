@@ -117,6 +117,16 @@ test("inputs in an unselected tab stay drawn, hidden, so their values go with an
   assert.equal(drawn.match(/role="tabpanel" hidden=""/gu)?.length, 1);
 });
 
+test("a select shows and sends only a value its current choices offer", () => {
+  const select = (values, selected) => ({
+    kind: "select", id: "pick", label: "Pick", selected,
+    choices: values.map((value) => ({ value, label: value })),
+  });
+  assert.equal(render.offeredValue(select(["a", "b"], 0), "b"), "b");
+  assert.equal(render.offeredValue(select(["a", "c"], 0), "b"), "a");
+  assert.equal(render.offeredValue({ ...select(["a", "c"], 1), kind: "segmented" }, "b"), "c");
+});
+
 test("lists, rows and cards draw, pressable only with an action", () => {
   const drawn = markup({
     root: 0,
