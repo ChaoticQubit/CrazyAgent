@@ -565,3 +565,91 @@ fn an_unknown_plugin_kind_replays_as_opaque_and_leaves_plugin_records_and_app_pl
     );
     assert_eq!(plugin_tables(&db), before);
 }
+
+/// A savepoint close that fails whatever it is asked, as a lost savepoint would.
+fn failing_close(_: &rusqlite::Transaction<'_>, _: bool) -> rusqlite::Result<()> {
+    Err(rusqlite::Error::InvalidQuery)
+}
+
+#[test]
+fn a_failed_savepoint_close_poisons_the_log_and_every_later_emit_and_append_refuses() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 1 });
+    let grants = grants();
+    let broken = EngineEmits::new(&log, AT).with_close(failing_close);
+    let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&broken);
+    assert_eq!(
+        gateway.bind_for("note-p", &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+        failed("capability_emit_log")
+    );
+    assert!(log.is_poisoned());
+    let budget = counted(&tx).2;
+    assert_eq!(
+        call(&log, &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+        failed("capability_emit_log")
+    );
+    assert_eq!(counted(&tx).2, budget, "the later emit opened no savepoint");
+    assert_eq!(
+        log.with(|appender| Ok(appender.append(&engine_draft())?))
+            .err(),
+        Some(crate::engine::EngineError(
+            "plugin_emit_log_poisoned".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn an_autocommit_connection_poisons_the_log_before_any_savepoint() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("COMMIT").unwrap();
+    assert!(tx.is_autocommit());
+    let log = TxLog::new(&tx, Append::Own);
+    let before = counted(&tx);
+    assert_eq!(
+        call(&log, &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+        failed("capability_emit_log")
+    );
+    assert!(log.is_poisoned());
+    assert!(tx.is_autocommit(), "no savepoint opened a transaction");
+    assert_eq!(counted(&tx), before);
+    assert!(logged(&tx).is_empty());
+}
+
+#[test]
+fn a_poisoned_log_fails_the_owners_save_in_the_same_request() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 1 });
+    log.poison();
+    assert_eq!(
+        crate::settings_log::save_quit_in(&log, &quit()).err(),
+        Some(crate::engine::EngineError(
+            "plugin_emit_log_poisoned".to_owned()
+        ))
+    );
+    assert_eq!(
+        log.healthy().err(),
+        Some(crate::engine::EngineError(
+            "plugin_emit_log_poisoned".to_owned()
+        ))
+    );
+    assert_eq!(counted(&tx).0, 0);
+}
+
+#[test]
+fn a_refused_emit_whose_rollback_succeeds_keeps_the_log_usable() {
+    let mut db = store();
+    spent(&db, 600);
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 1 });
+    assert_eq!(
+        call(&log, &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+        failed("capability_emit_budget")
+    );
+    assert!(!log.is_poisoned());
+    assert_eq!(log.healthy(), Ok(()));
+    log.with(|appender| Ok(appender.append(&engine_draft())?))
+        .unwrap();
+}
