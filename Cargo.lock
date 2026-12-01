@@ -899,6 +899,7 @@ dependencies = [
  "crazyagent-plugin-projects",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "crazyagent-ui",
  "crazyagent-win-sandbox",
  "crossterm",
  "getrandom 0.4.3",
