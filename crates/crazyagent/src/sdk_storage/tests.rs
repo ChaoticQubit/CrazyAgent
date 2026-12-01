@@ -428,7 +428,8 @@ fn a_put_then_a_refused_emit_batch_commits_neither() {
     }
     assert_eq!(logged(&db), before);
     let tx = db.transaction().unwrap();
-    let provider = StorageProvider::reading(&tx, &TABLE, &facts());
+    let facts = facts();
+    let provider = StorageProvider::reading(&tx, &TABLE, &facts);
     let read = call(&provider, FLOW, |host| storage::get(host, "run/1".into()));
     assert_eq!(read, Ok(None));
 }
