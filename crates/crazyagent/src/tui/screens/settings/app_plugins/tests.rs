@@ -1212,10 +1212,10 @@ fn fed(fake: &mut Fake, index: usize) -> AppPluginsPage {
 fn the_key_bar_wraps_as_modelled_and_never_drops_a_hint() {
     let mut fake = Fake::new();
     let model: [(&str, usize, [[usize; 3]; 3]); 4] = [
-        ("bundled", 1, [[2, 2, 2], [1, 2, 2], [1, 1, 1]]),
+        ("bundled", 1, [[2, 2, 2], [2, 2, 2], [1, 1, 1]]),
         ("added, keys bound", 2, [[2, 2, 2], [2, 2, 2], [1, 1, 1]]),
-        ("changed", 4, [[2, 2, 2], [1, 1, 1], [1, 1, 1]]),
-        ("essential", 6, [[1, 2, 2], [1, 1, 1], [1, 1, 1]]),
+        ("changed", 4, [[2, 2, 2], [1, 2, 2], [1, 1, 1]]),
+        ("essential", 6, [[2, 2, 2], [1, 1, 1], [1, 1, 1]]),
     ];
     for (mix, index, counts) in model {
         let page = fed(&mut fake, index);

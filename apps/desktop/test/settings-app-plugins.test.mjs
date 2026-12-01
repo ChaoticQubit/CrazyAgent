@@ -243,7 +243,7 @@ test("App plugins: the Advanced switch shows the page's state and says what turn
   const advancedSwitch = (markup) => markup.match(/<button id="advanced-features"[^>]*>/u)?.[0] ?? "";
   assert.match(advancedSwitch(off), /aria-checked="false"/u);
   assert.ok(text(off).includes("Advanced features"));
-  assert.ok(text(off).includes("Let added plugins run code"), "the switch names what it allows");
+  assert.ok(text(off).includes("Let added plugins run code. Turning this on asks for your computer account password."), "the switch says what it allows and what it asks, in the owner's words");
   const on = render({ page: { kind: "ok", value: page({ advanced: true }) } });
   assert.match(advancedSwitch(on), /aria-checked="true"/u);
 });

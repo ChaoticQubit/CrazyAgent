@@ -255,7 +255,7 @@ export function AppPluginsView({ page, grants, dialog, accounts, busy, failure, 
           {whenOff.project_override && <p className="muted small">{PROJECT_OVERRIDE_LINE}</p>}
         </div>
       </SettingSection>
-      <SettingSection title="Advanced features" about="Let added plugins run code. Turning this on asks for your account password in this window.">
+      <SettingSection title="Advanced features" about="Let added plugins run code. Turning this on asks for your computer account password.">
         <div className="set-body">
           <Switch id="advanced-features" label="Advanced features" checked={page.value.advanced}
             onChecked={(on) => { if (!busy) actions.onAdvanced(on); }} />

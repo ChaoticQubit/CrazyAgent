@@ -3,6 +3,7 @@
   Plugins CrazyAgent itself runs, such as the embedding models search ranks with. Each one shows what it reaches        
   before you approve it.                                                                                                
   When turned off: Refuse new calls                                                                                     
+  Advanced features: Off                                                                                                
                                                                                                                         
   > OpenAI embeddings                                                                                    Built in  Off  
       openai, version 1. Built in.                                                                                      
@@ -24,7 +25,6 @@
     Cove embeddings                                                                                   Changed - review  
       cove, version 1. Added by you.                                                                                    
       Reaches api.cove.invalid                                                                                          
-      Its plugin.toml changed since you approved it. Review it to use it again.                                         
                                                                                                                         
- Enter Review   Space Turn on   k Set key   a Add plugin   w When turned off   ↑↓ Move   r Read again                   
+ Enter Review   Space Turn on   k Set key   a Add plugin   w When turned off   v Advanced   ↑↓ Move   r Read again      
  Esc Back                                                                                                        ? Help 

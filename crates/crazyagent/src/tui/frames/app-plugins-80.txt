@@ -3,6 +3,7 @@
   Plugins CrazyAgent itself runs, such as the embedding models search ranks     
   with. Each one shows what it reaches before you approve it.                   
   When turned off: Refuse new calls                                             
+  Advanced features: Off                                                        
                                                                                 
   > OpenAI embeddings                                            Built in  Off  
       openai, version 1. Built in.                                              
@@ -18,7 +19,6 @@
       api_key: Key you entered                                                  
     Harbor embeddings                                             Not approved  
       harbor, version 1. Added by you.                                          
-      Reaches api.harbor.invalid                                                
                                                                                 
  Enter Review  Space Turn on  k Set key  a Add plugin  w When turned off        
- ↑↓ Move  r Read again  Esc Back                                         ? Help 
+ v Advanced  ↑↓ Move  r Read again  Esc Back                             ? Help 
