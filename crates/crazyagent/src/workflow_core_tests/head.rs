@@ -29,7 +29,8 @@ fn full_head() -> Head {
         parent: Some((9, 2)),
         depth: 1,
         paused: Some("owner".into()),
-        unsent: vec![1, 2, 3],
+        gaps: 5,
+        pending: Some(Pending::Announce),
         state,
     }
 }
@@ -46,7 +47,8 @@ fn bare_head(g: &Graph) -> Head {
         parent: None,
         depth: 0,
         paused: None,
-        unsent: vec![],
+        gaps: 0,
+        pending: None,
         state: empty(g),
     }
 }
@@ -85,17 +87,80 @@ fn a_cut_or_trailing_head_is_refused() {
 }
 
 #[test]
-fn a_head_whose_parts_pass_the_value_bound_is_refused() {
+fn a_pause_with_a_full_state_still_fits_one_value() {
     let g = text_field_graph();
-    let mut head = bare_head(&g);
-    head.state.values[0] = Some(Value::Text("s".repeat(STATE_BYTES_MAX - 10)));
-    let fits = encode_head(&head).unwrap();
-    assert!(fits.len() <= VALUE_BYTES_MAX);
-    head.unsent = vec![0; UNSENT_BYTES_MAX];
+    let mut state = empty(&g);
+    state.values[0] = Some(Value::Text(String::new()));
+    let overhead = encode_state(&state).len();
+    state.values[0] = Some(Value::Text("s".repeat(STATE_BYTES_MAX - overhead)));
+    assert_eq!(encode_state(&state).len(), STATE_BYTES_MAX);
+    let mut head = Head {
+        project: "p".repeat(PROJECT_BYTES_MAX),
+        workflow: "w".repeat(HEAD_WORKFLOW_BYTES_MAX),
+        graph_hash: [1; 32],
+        step: u32::MAX,
+        live: Some(0),
+        join: Some(Join {
+            block: 0,
+            items: 64,
+            done: u64::MAX,
+        }),
+        parent: Some((u64::MAX, 0)),
+        depth: SUB_DEPTH_MAX,
+        paused: Some("x".repeat(PAUSED_BYTES_MAX)),
+        gaps: u32::MAX,
+        pending: Some(Pending::End),
+        state,
+    };
+    let bytes = encode_head(&head).unwrap();
+    assert!(bytes.len() <= VALUE_BYTES_MAX);
+    head.state.values[0] = Some(Value::Text("s".repeat(STATE_BYTES_MAX - overhead + 1)));
     assert_eq!(encode_head(&head), Err("workflow_state_too_large"));
-    head.unsent = vec![0; UNSENT_BYTES_MAX + 1];
-    head.state = empty(&g);
-    assert_eq!(encode_head(&head), Err("workflow_head_bounds"));
+}
+
+#[test]
+fn a_pending_tag_past_end_is_refused() {
+    let g = check_loop_graph();
+    let mut head = full_head();
+    for pending in [None, Some(Pending::Announce), Some(Pending::End)] {
+        head.pending = pending;
+        assert_eq!(
+            decode_head(&g, &encode_head(&head).unwrap()),
+            Ok(head.clone())
+        );
+    }
+    head.paused = None;
+    head.pending = Some(Pending::End);
+    let mut bytes = encode_head(&head).unwrap();
+    let state_at = bytes.len() - encode_state(&head.state).len();
+    assert_eq!(bytes[state_at - 1], 2);
+    bytes[state_at - 1] = 3;
+    assert_eq!(decode_head(&g, &bytes), Err("workflow_codec_tag"));
+}
+
+#[test]
+fn a_heads_identity_reads_without_its_graph() {
+    let head = full_head();
+    let bytes = encode_head(&head).unwrap();
+    assert_eq!(head_identity(&bytes), Ok(("fix".into(), head.graph_hash)));
+    assert_eq!(head_identity(&bytes[..20]), Err("workflow_codec_cut"));
+}
+
+#[test]
+fn pausing_encoded_head_bytes_sets_only_the_reason() {
+    let g = check_loop_graph();
+    let mut head = full_head();
+    head.paused = None;
+    let bytes = encode_head(&head).unwrap();
+    let paused = pause_encoded(&bytes, "workflow_graph_changed").unwrap();
+    head.paused = Some("workflow_graph_changed".into());
+    assert_eq!(decode_head(&g, &paused), Ok(head.clone()));
+    let off_graph = text_field_graph();
+    assert!(decode_head(&off_graph, &bytes).is_err());
+    let again = pause_encoded(&paused, "workflow_graph_changed").unwrap();
+    assert_eq!(again, paused);
+    let long = "x".repeat(PAUSED_BYTES_MAX + 1);
+    assert_eq!(pause_encoded(&bytes, &long), Err("workflow_head_bounds"));
 }
 
 #[test]
@@ -170,7 +235,8 @@ fn head_len_equals_the_encoded_length() {
     let g = text_field_graph();
     let mut big = bare_head(&g);
     big.state.values[0] = Some(Value::Text("s".repeat(1000)));
-    big.unsent = vec![9; UNSENT_BYTES_MAX];
+    big.gaps = 7;
+    big.pending = Some(Pending::End);
     for head in [full_head(), bare_head(&check_loop_graph()), big] {
         assert_eq!(encode_head(&head).unwrap().len(), head_len(&head));
     }
