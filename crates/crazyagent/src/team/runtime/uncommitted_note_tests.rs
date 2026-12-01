@@ -11,7 +11,7 @@ const AGENT_LINE: &str = "Your edits from your last turn are not committed, so t
 /// the project's agents to Own branch, so each works in its own clone. Inputs: the fixture
 /// and the choice.
 fn owner_checkout(fixture: &Fixture, own_clone: bool) {
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("notes.md"), "Owner notes.\n").unwrap();
     let home = fixture.base.join("owner-home");
     std::fs::create_dir(&home).unwrap();
@@ -50,7 +50,7 @@ fn stopped_writer(
     ready: &dyn Fn(&Path) -> bool,
     before_stop: &dyn Fn(i64),
 ) -> (TeamRuntime, i64, PathBuf) {
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     owner_checkout(fixture, own_clone);
     let bin = fixture.base.join("bin");
     std::fs::create_dir(&bin).unwrap();

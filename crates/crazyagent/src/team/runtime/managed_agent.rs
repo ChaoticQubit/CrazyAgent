@@ -222,6 +222,7 @@ const SESSION_FOLDERS_OPEN_MAX: usize = 64;
 /// [`keep_rollouts`], so a failed live row keeps them. Holds the folder and the agent home.
 struct Root {
     folder: tempfile::TempDir,
+    _projects: tempfile::TempDir,
     home: PathBuf,
 }
 
@@ -598,7 +599,8 @@ impl ManagedAgent {
         crate::team::initialize(&connection).unwrap();
         crate::project_setup::initialize(&connection).unwrap();
         std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let project = base.join("project");
+        let projects = crate::temp_support::private_tmp("ca-dec-090-project-");
+        let project = projects.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let setup = StoredSetup {
             project_id: ProjectId::new(PROJECT).unwrap(),
@@ -796,6 +798,7 @@ impl ManagedAgent {
         let working_dir = plan.working_dir.clone();
         let root = Root {
             folder: root,
+            _projects: projects,
             home: home.clone(),
         };
         Self {
