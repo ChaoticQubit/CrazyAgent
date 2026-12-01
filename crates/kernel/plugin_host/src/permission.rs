@@ -81,6 +81,48 @@ pub fn check_subscribes<P: AsRef<str>, C: AsRef<str>, S: AsRef<str>>(
     subscribes: &[S],
     table: &[Permission],
 ) -> Result<(), &'static str> {
-    let _ = (permissions, serves, subscribes, table);
+    check_subscribes_by(permissions, serves, subscribes, |stem, kind| {
+        table.iter().any(|permission| {
+            permission
+                .name
+                .split_once('.')
+                .is_some_and(|(owner, _)| owner == stem)
+                && permission.emits.contains(&kind)
+        })
+    })
+}
+
+/// [`check_subscribes`] with the emitted kinds read through a function, for a caller
+/// whose capability table is not the generated one. Inputs: as [`check_subscribes`], with
+/// `emitted(stem, kind)` telling whether a capability of the stem emits the kind. Output:
+/// as [`check_subscribes`].
+pub fn check_subscribes_by<P: AsRef<str>, C: AsRef<str>, S: AsRef<str>>(
+    permissions: &[P],
+    serves: &[C],
+    subscribes: &[S],
+    emitted: impl Fn(&str, &str) -> bool,
+) -> Result<(), &'static str> {
+    for subscription in subscribes {
+        let Some((stem, kind)) = subscription
+            .as_ref()
+            .split_once('.')
+            .filter(|(stem, kind)| !stem.is_empty() && !kind.is_empty())
+        else {
+            return Err("subscribes_malformed");
+        };
+        let granted = serves.iter().any(|served| served.as_ref() == stem)
+            || permissions
+                .iter()
+                .any(|held| held.as_ref().strip_suffix(EVENTS_SUFFIX) == Some(stem));
+        if !granted {
+            return Err("subscribes_stem_not_granted");
+        }
+        if !emitted(stem, kind) {
+            return Err("subscribes_kind_not_emitted");
+        }
+    }
     Ok(())
 }
+
+/// The suffix of the permission that reads a served stem's plugin events.
+const EVENTS_SUFFIX: &str = ".events";

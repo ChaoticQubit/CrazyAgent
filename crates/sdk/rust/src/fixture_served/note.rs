@@ -187,8 +187,24 @@ pub fn deliver(
     kind: &str,
     body: Option<&[u8]>,
 ) -> Result<(), Refusal> {
-    let _ = (subscriber, host, seq, kind, body);
-    Err(Refusal::Failed {
-        code: "subscriber_unimplemented".into(),
-    })
+    let unknown = || {
+        Err(Refusal::Failed {
+            code: "subscriber_kind_unknown".into(),
+        })
+    };
+    let Some(body) = body else {
+        return match kind {
+            "NoteWritten" | "NoteCleared" => subscriber.on_pruned(host, seq, kind),
+            _ => unknown(),
+        };
+    };
+    match kind {
+        "NoteWritten" => {
+            subscriber.on_note_written(host, seq, &crate::event_decode::<NoteWritten>(body)?)
+        }
+        "NoteCleared" => {
+            subscriber.on_note_cleared(host, seq, &crate::event_decode::<NoteCleared>(body)?)
+        }
+        _ => unknown(),
+    }
 }

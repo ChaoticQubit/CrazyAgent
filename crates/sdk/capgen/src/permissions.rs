@@ -39,6 +39,7 @@ pub(crate) fn files(
     let grants = bundled(plugins)?;
     served(files, &grants)?;
     let events = events(files, &grants)?;
+    subscribed(files, &grants)?;
     let mut capabilities: Vec<_> = files
         .iter()
         .flat_map(|(_, file)| file.capabilities.iter())
@@ -127,6 +128,37 @@ pub(crate) fn files(
     }
     text.push_str("];\n");
     Ok(vec![("permissions.rs".to_owned(), text)])
+}
+
+/// Checks every bundled plugin's subscriptions with the shared subscription check the grant
+/// table runs at load, the emitted kinds read from the `.cap` files. Inputs: the parsed
+/// files and the grants. Output: `Ok`, or the check's refusal naming the plugin's file and
+/// the subscriptions.
+fn subscribed(files: &[(&str, File)], grants: &[Grant]) -> Result<(), CapgenError> {
+    for grant in grants {
+        permission::check_subscribes_by(
+            &grant.permissions,
+            &grant.capabilities,
+            &grant.subscribes,
+            |stem, kind| {
+                files.iter().any(|(_, file)| {
+                    file.capabilities.iter().any(|capability| {
+                        capability
+                            .name
+                            .split_once('.')
+                            .is_some_and(|(owner, _)| owner == stem)
+                            && capability.emits.iter().any(|event| event.kind == kind)
+                    })
+                })
+            },
+        )
+        .map_err(|code| CapgenError {
+            file: grant.file.clone(),
+            code,
+            detail: grant.subscribes.join(", "),
+        })?;
+    }
+    Ok(())
 }
 
 /// Checks the stems the bundled plugins serve against the `.cap` files: each stem is served

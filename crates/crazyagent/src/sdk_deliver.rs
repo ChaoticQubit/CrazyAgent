@@ -60,7 +60,7 @@ pub(crate) trait Deliver {
 pub(crate) struct Subscription<'h> {
     pub(crate) plugin: &'static str,
     pub(crate) stem: &'static str,
-    pub(crate) kinds: &'static [&'static str],
+    pub(crate) kinds: Vec<&'static str>,
     pub(crate) handler: &'h dyn Deliver,
 }
 
@@ -468,21 +468,65 @@ pub(crate) fn subscriptions<'h>(
     grants: &'static [kernel_plugin_host::permission::BundledGrant],
     handlers: &[(&'static str, &'h dyn Deliver)],
 ) -> Result<Vec<Subscription<'h>>, &'static str> {
-    let _ = (grants, handlers);
-    Ok(Vec::new())
+    let mut built: Vec<Subscription<'h>> = Vec::new();
+    for grant in grants.iter().filter(|grant| !grant.subscribes.is_empty()) {
+        let Some((_, handler)) = handlers.iter().find(|(plugin, _)| *plugin == grant.plugin) else {
+            return Err("deliver_subscription_without_handler");
+        };
+        for subscription in grant.subscribes {
+            let (stem, kind) = subscription
+                .split_once('.')
+                .expect("a granted subscription is checked as <stem>.<Kind>");
+            match built
+                .iter_mut()
+                .find(|built| built.plugin == grant.plugin && built.stem == stem)
+            {
+                Some(built) => built.kinds.push(kind),
+                None => built.push(Subscription {
+                    plugin: grant.plugin,
+                    stem,
+                    kinds: vec![kind],
+                    handler: *handler,
+                }),
+            }
+        }
+    }
+    if handlers.iter().any(|(plugin, _)| {
+        !grants
+            .iter()
+            .any(|grant| grant.plugin == *plugin && !grant.subscribes.is_empty())
+    }) {
+        return Err("deliver_handler_without_subscription");
+    }
+    if built.len() > SUBSCRIPTIONS_MAX {
+        return Err("deliver_subscriptions_too_many");
+    }
+    check(&built);
+    Ok(built)
 }
 
-/// The bundled subscriptions: none until a bundled plugin's manifest subscribes.
-pub(crate) const BUNDLED: &[Subscription<'static>] = &[];
+/// The handler of each bundled plugin that subscribes, by plugin id: none until a bundled
+/// plugin's manifest subscribes.
+const HANDLERS: &[(&str, &dyn Deliver)] = &[];
 
-/// [`floor`] of the [`BUNDLED`] subscriptions under the bundled grants and the app
-/// switches. Input: the store. Output: as [`floor`].
+/// The bundled subscriptions: the generated grants' subscriptions handed to [`HANDLERS`].
+/// Output: the subscriptions, or the refusal of [`subscriptions`].
+fn bundled() -> Result<Vec<Subscription<'static>>, EngineError> {
+    subscriptions(
+        &kernel_plugin_host::generated::permissions::BUNDLED_GRANTS,
+        HANDLERS,
+    )
+    .map_err(|code| EngineError(code.to_owned()))
+}
+
+/// [`floor`] of the bundled subscriptions under the bundled grants and the app switches.
+/// Input: the store. Output: as [`floor`].
 pub(crate) fn bundled_floor(db: &Connection) -> Result<Option<u64>, EngineError> {
     floor(
         db,
         crate::sdk_slice::bundled_grants(),
         crate::app_plugins::switches(),
-        BUNDLED,
+        &bundled()?,
     )
 }
 
@@ -493,7 +537,7 @@ const TICK_EVERY_MS: u64 = plugin_emits::MINUTE_MS;
 
 /// The dispatcher's thread, "plugin-deliver": a read-only connection samples
 /// `PRAGMA data_version` every [`SAMPLE_EVERY`], and each change runs one delivery step
-/// of the [`BUNDLED`] subscriptions on a write connection of its own; a prune tick runs at
+/// of the bundled subscriptions on a write connection of its own; a prune tick runs at
 /// start and every [`TICK_EVERY_MS`]. Dropping it wakes, stops and joins it.
 pub(crate) struct Thread {
     stop: Arc<AtomicBool>,
@@ -562,11 +606,19 @@ fn run(mut db: Connection, sampler: &Connection, stop: &AtomicBool) {
     let grants = crate::sdk_slice::bundled_grants();
     let switches = crate::app_plugins::switches();
     let mut dispatcher = Dispatcher::default();
-    logged_failure("start", Dispatcher::start(&mut db, BUNDLED, grants));
+    let subscribed = match bundled() {
+        Ok(subscribed) => subscribed,
+        Err(problem) => {
+            logged_failure::<()>("subscriptions", Err(problem));
+            Vec::new()
+        }
+    };
+    let subscribed = subscribed.as_slice();
+    logged_failure("start", Dispatcher::start(&mut db, subscribed, grants));
     let mut ticked_at = Clock::System.now_ms();
     logged_failure(
         "tick",
-        prune_tick(&mut db, ticked_at, grants, switches, BUNDLED),
+        prune_tick(&mut db, ticked_at, grants, switches, subscribed),
     );
     let Ok(mut last) = data_version(sampler) else {
         return;
@@ -583,13 +635,16 @@ fn run(mut db: Connection, sampler: &Connection, stop: &AtomicBool) {
             last = now;
             logged_failure(
                 "step",
-                dispatcher.deliver(&mut db, &|| grants, switches, BUNDLED),
+                dispatcher.deliver(&mut db, &|| grants, switches, subscribed),
             );
         }
         let at = Clock::System.now_ms();
         if at.saturating_sub(ticked_at) >= TICK_EVERY_MS || at < ticked_at {
             ticked_at = at;
-            logged_failure("tick", prune_tick(&mut db, at, grants, switches, BUNDLED));
+            logged_failure(
+                "tick",
+                prune_tick(&mut db, at, grants, switches, subscribed),
+            );
         }
     }
 }

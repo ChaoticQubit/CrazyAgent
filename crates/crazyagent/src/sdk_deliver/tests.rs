@@ -122,7 +122,7 @@ fn written(book: &Book) -> Subscription<'_> {
     Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["NoteWritten"],
+        kinds: vec!["NoteWritten"],
         handler: book,
     }
 }
@@ -261,7 +261,7 @@ fn every_granted_subscription_starts_at_the_log_max_seq_once() {
         Subscription {
             plugin: "out-p",
             stem: "note",
-            kinds: &["NoteWritten"],
+            kinds: vec!["NoteWritten"],
             handler: &out,
         },
     ];
@@ -407,7 +407,7 @@ fn a_kind_outside_the_grant_is_never_delivered() {
         Subscription {
             plugin: "out-p",
             stem: "note",
-            kinds: &["NoteWritten"],
+            kinds: vec!["NoteWritten"],
             handler: &out,
         },
     ];
@@ -803,7 +803,7 @@ fn a_quiet_subscriber_does_not_hold_back_pruning() {
     let subs = [Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["NoteCleared"],
+        kinds: vec!["NoteCleared"],
         handler: &book,
     }];
     let granted = table(true);
@@ -950,7 +950,6 @@ fn bundled_manifest_subscriptions_become_the_dispatcher_list() {
     )
     .expect("the bundled grants subscribe to nothing yet");
     assert!(bundled.is_empty());
-    assert!(BUNDLED.is_empty());
 }
 
 #[test]
@@ -1040,7 +1039,7 @@ fn a_subscriber_whose_handler_emits_its_own_kind_is_bounded_by_hops_and_the_emit
     let subs = [Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["NoteWritten"],
+        kinds: vec!["NoteWritten"],
         handler: &looper,
     }];
     let granted = Grants::new_serving(

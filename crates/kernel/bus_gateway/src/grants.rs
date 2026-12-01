@@ -48,10 +48,11 @@ pub(crate) fn sdk_tier(tier: permission::Tier) -> Tier {
 impl Grants {
     /// Builds the table from generated grants, checked against the generated permission
     /// table first: every granted permission is one some capability needs, or a
-    /// `<stem>.events` of a served stem that emits, and none sits above the plugin's tier.
-    /// Inputs: the bundled grants and the permission table. Each grant's capability stems
-    /// become the stems it serves. Output: the table, `grants_unknown_permission`,
-    /// `grants_events_unknown_stem`, `grants_tier_too_high`, or a refusal of the shared and
+    /// `<stem>.events` of a served stem that emits, and none sits above the plugin's tier;
+    /// every subscription passes the shared subscription check. Inputs: the bundled grants
+    /// and the permission table. Each grant's capability stems become the stems it serves.
+    /// Output: the table, `grants_unknown_permission`, `grants_events_unknown_stem`,
+    /// `grants_tier_too_high`, a subscription refusal, or a refusal of the shared and
     /// served-stem checks.
     pub fn from_table(
         grants: &[BundledGrant],
@@ -85,6 +86,12 @@ impl Grants {
                     return Err("grants_tier_too_high");
                 }
             }
+            permission::check_subscribes(
+                grant.permissions,
+                grant.capabilities,
+                grant.subscribes,
+                permissions,
+            )?;
             entries.push((grant.plugin, sdk_tier(grant.tier), grant.permissions));
         }
         assert_eq!(entries.len(), grants.len());
