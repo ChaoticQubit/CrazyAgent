@@ -1,0 +1,271 @@
+#![forbid(unsafe_code)]
+
+mod check;
+
+pub use check::{check, decode_reply};
+
+use serde::{Deserialize, Serialize};
+
+/// The most nodes one page may hold.
+pub const NODES_MAX: usize = 2_048;
+/// The most levels from the root to the deepest node, the root counting as one.
+pub const DEPTH_MAX: usize = 16;
+/// The most bytes one text value of a node may hold, as UTF-8.
+pub const TEXT_BYTES_MAX: usize = 8_192;
+/// The most items one list inside a node, or the reply's kinds, may hold.
+pub const ITEMS_MAX: usize = 64;
+/// The most bytes one field id, action id or event kind may hold.
+pub const ID_BYTES_MAX: usize = 192;
+/// The most bytes of an action name that leads an action id, before its `:` and target.
+pub const ACTION_NAME_BYTES_MAX: usize = 63;
+/// The most bytes of an engine identity an action id may carry as its target.
+pub const IDENTITY_BYTES_MAX: usize = 128;
+/// The most bytes one encoded reply may hold before it is decoded.
+pub const REPLY_BYTES_MAX: usize = 4_194_304;
+
+const _: () = assert!(NODES_MAX <= u16::MAX as usize);
+const _: () = assert!(DEPTH_MAX <= NODES_MAX);
+const _: () = assert!(ITEMS_MAX <= u16::MAX as usize);
+const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
+const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
+
+/// Which client asks a plugin for a page; a plugin may return different trees to each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Client {
+    Desktop,
+    Tui,
+}
+
+/// One key and what it does, as a key list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyHint {
+    pub keys: String,
+    pub meaning: String,
+}
+
+/// What a client hands a plugin's `render`: which client it is and the keys of its own screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderInput {
+    pub client: Client,
+    pub keys: Vec<KeyHint>,
+}
+
+/// What a plugin's `render` returns: the page, and the event kinds whose arrival draws it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderReply {
+    pub page: Page,
+    pub kinds: Vec<String>,
+}
+
+/// A page: a flat table of nodes, children named by index so a tree crosses any boundary as
+/// plain data, and the index of the root node. Clients draw only a page that passes [`check`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub nodes: Vec<Node>,
+    pub root: u16,
+}
+
+/// One node: its component and the indexes of its children, in drawing order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub component: Component,
+    #[serde(default)]
+    pub children: Vec<u16>,
+}
+
+/// What an owner key or click asks the plugin's `act` to do: an id unique in the page, and the
+/// ids of the input components whose values go with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub id: String,
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+/// One option of a select or a segmented control: the value sent and the label shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+/// The axis a stack lays its children along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Row,
+    Column,
+}
+
+/// The colour role of a text, chip or notice, mapped by each client to its own theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Normal,
+    Muted,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// A view only the desktop can draw; the TUI shows its fallback line instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    Chart,
+    Terminal,
+    Graph,
+}
+
+/// The components a page is built from. Containers are stack, list, list row, card, dialog,
+/// drawer and tabs; every other component is a leaf. `OwnerConfirmation` is reserved for the
+/// clients' own drawing and is refused in any page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Component {
+    Stack {
+        direction: Direction,
+        gap: u8,
+    },
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+        tone: Tone,
+    },
+    Button {
+        label: String,
+        action: Action,
+        key: Option<String>,
+    },
+    List {
+        selectable: bool,
+    },
+    ListRow {
+        action: Option<Action>,
+    },
+    Card {
+        action: Option<Action>,
+    },
+    KeyList {
+        title: String,
+        rows: Vec<KeyHint>,
+    },
+    Field {
+        id: String,
+        label: String,
+        value: String,
+        multiline: bool,
+    },
+    Select {
+        id: String,
+        label: String,
+        choices: Vec<Choice>,
+        selected: u16,
+    },
+    Segmented {
+        id: String,
+        label: String,
+        choices: Vec<Choice>,
+        selected: u16,
+    },
+    Switch {
+        id: String,
+        label: String,
+        on: bool,
+    },
+    Dialog {
+        title: String,
+    },
+    Drawer {
+        title: String,
+    },
+    Tabs {
+        id: String,
+        labels: Vec<String>,
+        selected: u16,
+    },
+    StatusChip {
+        text: String,
+        tone: Tone,
+    },
+    Notice {
+        text: String,
+        tone: Tone,
+    },
+    Empty {
+        text: String,
+    },
+    Loading {
+        text: String,
+    },
+    LoadError {
+        text: String,
+    },
+    Icon {
+        name: String,
+    },
+    DesktopOnly {
+        feature: Feature,
+        title: String,
+    },
+    OwnerConfirmation {},
+}
+
+/// How the TUI draws a component: like the desktop, not at all, or as one fixed line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuiForm {
+    Drawn,
+    Nothing,
+    Line(&'static str),
+}
+
+/// The line the TUI shows in place of a desktop-only view.
+pub const DESKTOP_ONLY_LINE: &str = "Open in the desktop app";
+
+impl Component {
+    /// Whether this component may have children. Input: the component. Output: true for the
+    /// containers named on [`Component`].
+    pub fn is_container(&self) -> bool {
+        matches!(
+            self,
+            Self::Stack { .. }
+                | Self::List { .. }
+                | Self::ListRow { .. }
+                | Self::Card { .. }
+                | Self::Dialog { .. }
+                | Self::Drawer { .. }
+                | Self::Tabs { .. }
+        )
+    }
+
+    /// How the TUI draws this component. Input: the component. Output: `Nothing` for an icon,
+    /// the desktop-only line for a chart, terminal or graph, else `Drawn`.
+    pub fn tui_form(&self) -> TuiForm {
+        match self {
+            Self::Icon { .. } => TuiForm::Nothing,
+            Self::DesktopOnly { .. } => TuiForm::Line(DESKTOP_ONLY_LINE),
+            _ => TuiForm::Drawn,
+        }
+    }
+}
+
+/// Why a reply was refused: a fixed code, and the node it was found at when there is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiRefusal {
+    pub code: &'static str,
+    pub node: Option<u16>,
+}
+
+#[cfg(test)]
+mod tests;
