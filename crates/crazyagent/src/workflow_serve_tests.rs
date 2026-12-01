@@ -202,9 +202,19 @@ fn put_head(db: &mut Connection, run: u64, head: &Head) {
     tx.commit().unwrap();
 }
 
-/// The workflow events logged so far, as kind and JSON body, in seq order. Input: the
-/// store. Output: them.
+/// The workflow events logged so far, as kind and JSON body, in seq order; none before
+/// the first append creates the log table. Input: the store. Output: them.
 fn events(db: &Connection) -> Vec<(String, serde_json::Value)> {
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='state_log'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if tables == 0 {
+        return Vec::new();
+    }
     db.prepare("SELECT kind, body FROM state_log WHERE kind LIKE 'plugin.workflow.%' ORDER BY seq")
         .unwrap()
         .query_map([], |row| {
@@ -325,7 +335,7 @@ fn block_done_merges_steps_puts_the_head_and_emits_one_batch() {
     assert_eq!(answer, Ok(BlockDone::Accepted));
     let head = head(&db, &team, run).unwrap();
     assert_eq!(head.live, Some(block(&team, "approve")));
-    assert_eq!(head.step, 2);
+    assert_eq!(head.step, 1);
     let logged = events(&db);
     let kinds: Vec<&str> = logged.iter().map(|(kind, _)| kind.as_str()).collect();
     assert_eq!(
@@ -350,7 +360,7 @@ fn a_stale_block_done_returns_stale_and_changes_nothing() {
     let records_before = records(&db);
     let kinds_before = kinds(&db);
     let revision_before = revision(&db);
-    let answer = done(&mut db, run, "lead", None, Outcome::Done, nothing());
+    let answer = done(&mut db, run, "land", None, Outcome::Done, nothing());
     assert_eq!(answer, Ok(BlockDone::Stale));
     assert_eq!(records(&db), records_before);
     assert_eq!(kinds(&db), kinds_before);
@@ -503,14 +513,26 @@ fn a_fan_out_of_3_announces_3_and_steps_once_after_the_third() {
 #[test]
 fn an_empty_fan_out_steps_on_at_once() {
     let mut db = store();
-    let team = graph("team");
-    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
-    let output = encode_delta(&set(field(&team, "spawns"), Value::List(Vec::new())));
-    let answer = done(&mut db, run, "master", None, Outcome::Done, output);
+    let fix = graph("fix");
+    let run = start(&mut db, "fix", &Delta { sets: Vec::new() }).unwrap();
+    assert_eq!(
+        done(&mut db, run, "diagnose", None, Outcome::Done, nothing()),
+        Ok(BlockDone::Accepted)
+    );
+    assert_eq!(
+        head(&db, &fix, run).unwrap().live,
+        Some(block(&fix, "plan"))
+    );
+    let output = encode_delta(&set(field(&fix, "parts"), Value::List(Vec::new())));
+    let answer = done(&mut db, run, "plan", None, Outcome::Done, output);
     assert_eq!(answer, Ok(BlockDone::Accepted));
-    let head = head(&db, &team, run).unwrap();
-    assert_eq!(head.live, Some(block(&team, "master")));
+    let head = head(&db, &fix, run).unwrap();
+    assert_eq!(head.live, Some(block(&fix, "review")));
     assert_eq!(head.join, None);
+    let (kind, body) = events(&db).pop().unwrap();
+    assert_eq!(kind, "WorkflowBlockStarted");
+    assert_eq!(body["block"], "review");
+    assert!(events(&db).iter().all(|(_, body)| body["block"] != "lead"));
 }
 
 #[test]
