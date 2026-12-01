@@ -36,7 +36,8 @@ pub fn check_crate(dir: &Path) -> Result<(), Vec<Violation>> {
 }
 
 /// Checks every bundled plugin: each entry of the plugins folder is a tier folder `t1`,
-/// `t2` or `t3`, each entry of a tier is a crate passing `check_crate`, and its
+/// `t2` or `t3`, each entry of a tier is a crate passing `check_crate` or, in `t3` with
+/// kind `ui`, a TypeScript UI plugin passing `ui::check_ui`, and its
 /// `plugin.toml` id is its folder name, unique across the tiers. Input: the plugins
 /// folder. Output: nothing, or every violation, files relative to that folder.
 pub fn check_plugins(root: &Path) -> Result<(), Vec<Violation>> {
@@ -60,12 +61,15 @@ pub fn check_plugins(root: &Path) -> Result<(), Vec<Violation>> {
                 out.push(tree(below));
                 continue;
             }
-            if let Err(violations) = check_crate(&root.join(&below)) {
-                out.extend(violations.into_iter().map(|violation| Violation {
-                    file: below.join(violation.file),
-                    ..violation
-                }));
-            }
+            let checked = if ui::is_ui_plugin(&name, &root.join(&below)) {
+                ui::check_ui(&root.join(&below))
+            } else {
+                check_crate(&root.join(&below)).err().unwrap_or_default()
+            };
+            out.extend(checked.into_iter().map(|violation| Violation {
+                file: below.join(violation.file),
+                ..violation
+            }));
             if let Ok(manifest) = read_manifest(&root.join(&below)) {
                 let id_at = |code| Violation {
                     file: below.join("plugin.toml"),
@@ -190,5 +194,7 @@ mod manifest;
 mod source;
 #[cfg(test)]
 mod tests;
+mod ui;
 
 pub use source::STD_ALLOWED;
+pub use ui::{UI_BUNDLE, UI_BUNDLE_BYTES_MAX, UI_KIND, UI_SOURCES_MAX, UI_TIER};
