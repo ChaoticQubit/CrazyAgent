@@ -575,3 +575,13 @@ test("a test-only module inside a production module's folder stays test code", (
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a semicolon in a parameter or return type does not make a function a declaration", () => {
+  const sized = builder("launch", true).replace(
+    "profile: &Path) -> Result<(), Error> {",
+    "profile: &Path, keys: [u8; 32]) -> Result<[u8; 2], Error> {",
+  );
+  assert.deepEqual(scan(FILE, sized).sites, [{ line: 5, fn: "launch", guarded: true }]);
+  const declared = "pub fn launch(profile: &Path);\n";
+  assert.deepEqual(scan(FILE, declared).sites, []);
+});
