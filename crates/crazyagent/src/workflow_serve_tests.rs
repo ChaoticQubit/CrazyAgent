@@ -156,7 +156,7 @@ fn own() -> Namespace {
 /// The stored head of a run, decoded against a graph. Inputs: the store, the graph and
 /// the run. Output: the head, none when the run has no head.
 fn head(db: &Connection, graph: &Graph, run: u64) -> Option<Head> {
-    let bytes = namespace::get(db, &own(), &format!("run/{run}")).unwrap()?;
+    let bytes = namespace::get(db, &own(), &format!("run/{run:020}")).unwrap()?;
     Some(decode_head(graph, &bytes).unwrap())
 }
 
@@ -179,7 +179,7 @@ fn put_head(db: &mut Connection, run: u64, head: &Head) {
     let tx = db.transaction().unwrap();
     let log = TxLog::new(&tx, Append::Request { next });
     log.with(|appender| {
-        namespace::put(appender, &own(), &format!("run/{run}"), &bytes, AT)
+        namespace::put(appender, &own(), &format!("run/{run:020}"), &bytes, AT)
             .map_err(|error| crate::engine::EngineError(error.0))
     })
     .unwrap();

@@ -6,6 +6,7 @@ extern crate alloc;
 mod codec;
 mod graph;
 mod head;
+pub mod serve;
 mod state;
 mod step;
 mod transit;
@@ -18,11 +19,12 @@ pub use crate::head::{
     HEAD_WORKFLOW_BYTES_MAX, Head, Identity, JOIN_ITEMS_MAX, Join, PAUSED_BYTES_MAX,
     PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity, head_len, pause_encoded,
 };
+pub use crate::serve::WORKFLOW;
 pub use crate::state::{Delta, State, Value, answer_delta, merge};
 pub use crate::step::{Next, Run, step};
 pub use crate::transit::{
     Answer, Caller, EVENTS_MAX, Event, FAN_OUT_ITEM_BYTES_MAX, NOT_LIVE, Outcome, UNKNOWN,
-    decode_answer, encode_answer, finish, start,
+    announces, decode_answer, encode_answer, finish, start,
 };
 pub use sdk::LIST_ITEMS_MAX;
 

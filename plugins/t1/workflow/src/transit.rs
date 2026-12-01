@@ -318,6 +318,49 @@ fn advance(
     }
 }
 
+/// Rebuilds the announces a head owes from the head alone: its live block, or each unset
+/// item of its live fan-out with the item's text read from the list the fan-out runs over.
+/// Inputs: the graph and a head decoded against it. Output: the announces, none for an
+/// ended head, or `workflow_codec_bounds` for a join on a block that is not a fan-out.
+pub fn announces(graph: &Graph, head: &Head) -> Result<Vec<Event>, &'static str> {
+    let Some(live) = head.live else {
+        return Ok(Vec::new());
+    };
+    let kind = &graph.blocks[usize::from(live)].kind;
+    let Some(join) = head.join else {
+        return Ok(vec![Event::BlockStarted {
+            step: head.step,
+            block: live,
+            kind: kind_name(kind),
+            index: None,
+            item: None,
+        }]);
+    };
+    let BlockKind::FanOut { over, block: child } = *kind else {
+        return Err("workflow_codec_bounds");
+    };
+    let items = match &head.state.values[usize::from(over)] {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let child_kind = kind_name(&graph.blocks[usize::from(child)].kind);
+    let mut events = Vec::new();
+    for index in 0..join.items {
+        if join.done & (1_u64 << index) != 0 {
+            continue;
+        }
+        events.push(Event::BlockStarted {
+            step: head.step,
+            block: child,
+            kind: child_kind,
+            index: Some(index),
+            item: items.get(usize::from(index)).cloned(),
+        });
+    }
+    assert!(events.len() <= usize::from(join.items));
+    Ok(events)
+}
+
 /// Ends a run: clears what it waits on and emits its end. Inputs: the head, the events and
 /// the reason. Output: true.
 fn ended(head: &mut Head, events: &mut Vec<Event>, reason: &'static str) -> bool {
