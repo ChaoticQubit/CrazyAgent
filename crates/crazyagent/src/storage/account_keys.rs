@@ -6,6 +6,7 @@ use kernel_security::store::{Store, checked_name, reference};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 
 /// The most bytes of one account key: the most the platform secret store holds.
 pub(crate) const ACCOUNT_KEY_BYTES_MAX: usize = SECRET_BYTES_MAX;
@@ -121,7 +122,73 @@ impl AccountKeys {
     /// what stayed, and the code lines it logged.
     #[cfg(test)]
     pub(crate) fn move_files(&self) -> Moved {
-        Moved::default()
+        match super::accounts::key_file_names(&self.root) {
+            Ok(names) => self.move_named(&names),
+            Err(failed) => Moved {
+                lines: vec![failed.0],
+                ..Moved::default()
+            },
+        }
+    }
+
+    /// Moves the named key files into the store, each kept on any failure, every file kept
+    /// with one code line when the store did not open. Input: the key names. Output: what
+    /// moved, what stayed, and the code lines.
+    fn move_named(&self, names: &[String]) -> Moved {
+        let mut moved = Moved::default();
+        if names.is_empty() {
+            return moved;
+        }
+        let Some(store) = &self.store else {
+            moved.kept = names.len();
+            moved.lines.push("credential_store_unavailable".to_owned());
+            return moved;
+        };
+        for name in names {
+            match self.move_file(store, name, &mut moved.lines) {
+                Ok(true) => moved.moved += 1,
+                Ok(false) => {}
+                Err(failed) => {
+                    moved.kept += 1;
+                    moved.lines.push(failed.0);
+                }
+            }
+        }
+        assert!(moved.moved + moved.kept <= names.len());
+        moved
+    }
+
+    /// Moves one key file: a size check before any read, the owner-only read, the put, a
+    /// read-back compared in constant time, then the file removed with its folder synced.
+    /// A mismatch deletes the new item. Inputs: the store, the key name and the lines to log
+    /// to. Output: true once moved, false when the file is gone, else the step's failure.
+    fn move_file(
+        &self,
+        store: &Arc<dyn Store>,
+        name: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<bool, EngineError> {
+        let credential =
+            CredentialRef::new(name).map_err(|_| failure("account_key_reference_invalid"))?;
+        let Some(len) = super::accounts::key_file_len(&self.root, &credential)? else {
+            return Ok(false);
+        };
+        if len > ACCOUNT_KEY_BYTES_MAX as u64 {
+            return Err(failure("account_key_too_large"));
+        }
+        let Some(key) = super::accounts::read_key_file(&self.root, &credential)? else {
+            return Ok(false);
+        };
+        self.put(&credential, &key)?;
+        let item = self.item(&credential)?;
+        if !same_key(&key, &store.get(&item)?) {
+            if let Err(failed) = store.delete(&item) {
+                lines.push(failed.0);
+            }
+            return Err(failure("account_key_move_mismatch"));
+        }
+        super::accounts::remove_key_synced(&self.root, name)?;
+        Ok(true)
     }
 
     /// The store item of one credential reference. Input: the reference. Output: the
@@ -143,12 +210,34 @@ impl AccountKeys {
 
 /// What one move of key files did: how many keys moved to the store, how many files
 /// stayed, and the code lines logged, none of which carries a key byte.
-#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Moved {
     pub(crate) moved: usize,
     pub(crate) kept: usize,
     pub(crate) lines: Vec<String>,
+}
+
+/// Moves the engine root's 2.4.4 key files into the secret store when the engine opens for
+/// writing, logging only codes and never failing the open. A root with no key file opens no
+/// store. Input: the engine root. Output: none.
+pub(crate) fn move_files_at_start(root: &Path) {
+    let moved = match super::accounts::key_file_names(root) {
+        Ok(names) if names.is_empty() => return,
+        Ok(names) => AccountKeys::open(root).move_named(&names),
+        Err(failed) => Moved {
+            lines: vec![failed.0],
+            ..Moved::default()
+        },
+    };
+    for line in &moved.lines {
+        eprintln!("{line}");
+    }
+}
+
+/// Whether two keys hold the same bytes, compared in constant time over the bytes, so the
+/// compare tells no matching prefix. Inputs: the two keys. Output: the answer.
+fn same_key(one: &SecretString, other: &SecretString) -> bool {
+    bool::from(one.expose().as_bytes().ct_eq(other.expose().as_bytes()))
 }
 
 /// Runs secret store work on the blocking pool, so a store that waits, on an unlock prompt
