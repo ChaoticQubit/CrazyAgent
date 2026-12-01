@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA: u16 = 1;
 
 /// Every plugin store event kind, in the order [`Event`] lists them.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 8] = [
     "AppPluginSwitched",
     "AppPluginCodeSwitched",
     "AppPluginTrusted",
@@ -22,7 +22,6 @@ pub const KINDS: [&str; 9] = [
     "AppPluginForgotten",
     "AppPluginCodeApproved",
     "AppPluginAdvancedSet",
-    "AppPluginOwnerKeyEnrolled",
 ];
 
 /// The kinds a plugin's removal tombstones: everything logged about it except the removal
@@ -116,10 +115,6 @@ pub enum Event {
         on: bool,
         set_ms: u64,
     },
-    OwnerKeyEnrolled {
-        public_key: String,
-        enrolled_ms: u64,
-    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,23 +170,6 @@ struct AdvancedBody {
     set_ms: u64,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OwnerKeyBody {
-    public_key: String,
-    enrolled_ms: u64,
-}
-
-/// Whether a text is an uncompressed P-256 public key in X9.63 form as 130 lowercase hex
-/// digits, starting with `04`. Input: the text. Output: the answer.
-pub fn valid_owner_key(public_key: &str) -> bool {
-    public_key.len() == 130
-        && public_key.starts_with("04")
-        && public_key
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 /// Whether a sha256 is 64 lowercase hex digits. Input: the text. Output: the answer.
 fn valid_sha(sha256: &str) -> bool {
     sha256.len() == 64
@@ -229,13 +207,12 @@ impl Event {
             Self::Forgotten { .. } => 5,
             Self::CodeApproved { .. } => 6,
             Self::AdvancedSet { .. } => 7,
-            Self::OwnerKeyEnrolled { .. } => 8,
         };
         KINDS[at]
     }
 
     /// The plugin the event is about, the field delete redaction matches. Output: the name,
-    /// none for the Advanced switch and the owner key, which are about no plugin.
+    /// none for the Advanced switch, which is about no plugin.
     pub fn plugin(&self) -> Option<&str> {
         Some(match self {
             Self::Switched { plugin, .. }
@@ -245,7 +222,7 @@ impl Event {
             | Self::Unbound { plugin, .. }
             | Self::Forgotten { plugin }
             | Self::CodeApproved { plugin, .. } => plugin,
-            Self::AdvancedSet { .. } | Self::OwnerKeyEnrolled { .. } => return None,
+            Self::AdvancedSet { .. } => return None,
         })
     }
 
@@ -254,14 +231,10 @@ impl Event {
     /// have their store shapes. Output: the answer.
     fn valid(&self) -> bool {
         let Some(plugin) = self.plugin() else {
-            return match self {
-                Self::AdvancedSet { set_ms, .. } => i64::try_from(*set_ms).is_ok(),
-                Self::OwnerKeyEnrolled {
-                    public_key,
-                    enrolled_ms,
-                } => valid_owner_key(public_key) && i64::try_from(*enrolled_ms).is_ok(),
-                _ => unreachable!("only the Advanced switch and the owner key name no plugin"),
+            let Self::AdvancedSet { set_ms, .. } = self else {
+                unreachable!("only the Advanced switch names no plugin");
             };
+            return i64::try_from(*set_ms).is_ok();
         };
         if !valid_name(plugin) {
             return false;
@@ -293,9 +266,7 @@ impl Event {
             }
             Self::Unbound { secret, .. } => !is_code_plugin(plugin) && valid_secret(secret),
             Self::Forgotten { .. } => true,
-            Self::AdvancedSet { .. } | Self::OwnerKeyEnrolled { .. } => {
-                unreachable!("events about no plugin are checked above")
-            }
+            Self::AdvancedSet { .. } => unreachable!("the Advanced switch is checked above"),
             Self::CodeApproved {
                 sha256,
                 approved_ms,
@@ -318,18 +289,6 @@ impl Event {
         if let Self::AdvancedSet { on, set_ms } = *self {
             let body =
                 serde_json::to_vec(&AdvancedBody { on, set_ms }).map_err(|_| refused(REFUSED))?;
-            return Ok(body);
-        }
-        if let Self::OwnerKeyEnrolled {
-            public_key,
-            enrolled_ms,
-        } = self
-        {
-            let body = serde_json::to_vec(&OwnerKeyBody {
-                public_key: public_key.clone(),
-                enrolled_ms: *enrolled_ms,
-            })
-            .map_err(|_| refused(REFUSED))?;
             return Ok(body);
         }
         let plugin = self
@@ -373,9 +332,7 @@ impl Event {
                 sha256,
                 approved_ms,
             }),
-            Self::AdvancedSet { .. } | Self::OwnerKeyEnrolled { .. } => {
-                unreachable!("events about no plugin returned above")
-            }
+            Self::AdvancedSet { .. } => unreachable!("the Advanced switch returned above"),
         }
         .map_err(|_| refused(REFUSED))?;
         assert!(
@@ -455,16 +412,6 @@ impl Event {
             "AppPluginAdvancedSet" => {
                 let AdvancedBody { on, set_ms } = read(body)?;
                 Self::AdvancedSet { on, set_ms }
-            }
-            "AppPluginOwnerKeyEnrolled" => {
-                let OwnerKeyBody {
-                    public_key,
-                    enrolled_ms,
-                } = read(body)?;
-                Self::OwnerKeyEnrolled {
-                    public_key,
-                    enrolled_ms,
-                }
             }
             _ => return Err(refused(REFUSED)),
         };
@@ -553,21 +500,6 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
             .map_err(sqlite)
         }
         Event::AdvancedSet { on, .. } => set_flag_row(db, crate::code_gate::ADVANCED_ROW, *on),
-        Event::OwnerKeyEnrolled {
-            public_key,
-            enrolled_ms,
-        } => {
-            let enrolled_ms = i64::try_from(*enrolled_ms).map_err(|_| refused(REFUSED))?;
-            let (x, y) = public_key[2..].split_at(64);
-            db.execute(
-                "INSERT INTO app_plugin_trust (name, sha256, hosts, trusted_ms) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(name) DO UPDATE SET sha256=excluded.sha256, hosts=excluded.hosts,
-                 trusted_ms=excluded.trusted_ms",
-                rusqlite::params![crate::code_gate::OWNER_KEY_ROW, x, y, enrolled_ms],
-            )
-            .map(drop)
-            .map_err(sqlite)
-        }
     }
 }
 

@@ -91,6 +91,7 @@ export const APP_PLUGIN_REFUSALS: Record<string, string> = {
   app_plugin_setting_unreadable: "Your settings file has an error, so CrazyAgent didn't change it. Fix the file and try again.",
   app_plugin_setting_unavailable: "CrazyAgent couldn't save this setting. Nothing was changed; try again.",
   plugin_code_unloadable: "Code plugins can't run yet in this version.",
+  plugin_owner_proof_backoff: "Too many wrong passwords. Wait a few minutes, then try again.",
   plugin_owner_proof_busy: "A device owner check is already open on this computer's screen.",
   plugin_owner_proof_refused: "The device owner check did not pass, so Advanced stays off.",
   plugin_owner_proof_timeout: "Nobody answered the device owner check on this computer's screen in time, so Advanced stays off.",

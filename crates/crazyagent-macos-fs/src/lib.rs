@@ -799,9 +799,9 @@ fn volume_keeps_lists(reply: &[u8], device: u64, fs_type: u32, root: Option<(u64
 #[cfg(target_os = "macos")]
 mod cf;
 
-/// Checks a signature by the owner's enrolled presence-gated key.
+/// Checks the password of the user that runs the engine with OpenDirectory.
 #[cfg(target_os = "macos")]
-pub mod owner_key;
+pub mod od_password;
 
 /// Checks the code signature of the process on the other end of a local socket.
 #[cfg(target_os = "macos")]

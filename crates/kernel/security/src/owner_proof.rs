@@ -11,9 +11,14 @@ pub const REASON: &str = "turn on Advanced features, which let added plugins run
 /// The length of the engine's single-use challenge.
 pub const NONCE_BYTES: usize = 32;
 
-/// The version and purpose every signed answer starts with, so a signature made for
-/// anything else never passes here.
-const PURPOSE: &[u8] = b"crazyagent-advanced-v1";
+/// Wrong passwords answered before the engine makes the owner wait.
+const FREE_FAILURES: u32 = 2;
+
+/// The first wait, after the third wrong password; each further one doubles it.
+const BACKOFF_FIRST: Duration = Duration::from_secs(30);
+
+/// The longest wait between password answers.
+const BACKOFF_CAP: Duration = Duration::from_secs(15 * 60);
 
 /// The client process asking: its user, its pid and the pid's start, which differs for a
 /// later process that reuses the pid. The start is the process start time on Linux and
@@ -60,8 +65,8 @@ impl Proof {
 }
 
 /// Why no proof came: the owner said no or failed the check, nobody answered in time,
-/// this computer cannot ask, another proof is still out, or the client is not the signed
-/// release app.
+/// this computer cannot ask, another proof is still out, the client is not the signed
+/// release app, or too many wrong passwords came in a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Refused,
@@ -69,6 +74,7 @@ pub enum Refusal {
     Unavailable,
     Busy,
     UnsignedClient,
+    Backoff,
 }
 
 impl Refusal {
@@ -80,21 +86,20 @@ impl Refusal {
             Self::Unavailable => "plugin_owner_proof_unavailable",
             Self::Busy => "plugin_owner_proof_busy",
             Self::UnsignedClient => "plugin_owner_proof_unsigned_client",
+            Self::Backoff => "plugin_owner_proof_backoff",
         }
     }
 }
 
-/// What a client sends back after its own prompt: a signature by the enrolled key on
-/// macOS, the packed credentials the owner typed on Windows, or, on Linux, nothing, since
-/// polkit asks the owner itself.
+/// What a client sends back after its own prompt: the password the owner typed on macOS,
+/// the packed credentials the owner typed on Windows, or, on Linux, nothing, since polkit
+/// asks the owner itself.
 pub enum Response<'a> {
-    Signature { key: &'a [u8], signature: &'a [u8] },
     Credentials(&'a mut [u8]),
     Polkit,
 }
 
-/// What the system's check answered. Only polkit on Linux can time out, and macOS never
-/// reports its check unavailable.
+/// What the system's check answered. Only polkit on Linux can time out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Answer {
@@ -116,9 +121,19 @@ enum Slot {
     Checking,
 }
 
-/// The engine's proof slot. One challenge at a time; an answer takes its nonce once.
+/// The slot and the run of wrong passwords: how many came in a row and until when the
+/// engine refuses a new challenge.
 #[derive(Debug)]
-struct Flights(Mutex<Slot>);
+struct State {
+    slot: Slot,
+    failures: u32,
+    wait_until: Option<Instant>,
+}
+
+/// The engine's proof slot. One challenge at a time; an answer takes its nonce once; after
+/// [`FREE_FAILURES`] wrong passwords in a row each further one makes the owner wait.
+#[derive(Debug)]
+struct Flights(Mutex<State>);
 
 impl Default for Flights {
     fn default() -> Self {
@@ -128,25 +143,33 @@ impl Default for Flights {
 
 impl Flights {
     const fn new() -> Self {
-        Self(Mutex::new(Slot::Idle))
+        Self(Mutex::new(State {
+            slot: Slot::Idle,
+            failures: 0,
+            wait_until: None,
+        }))
     }
 
-    fn slot(&self) -> MutexGuard<'_, Slot> {
+    fn state(&self) -> MutexGuard<'_, State> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Hands out a challenge unless one is still out or being checked; an expired one is
-    /// replaced. Inputs: the peer, the nonce and now. Output: the challenge, or busy.
+    /// Hands out a challenge unless the owner must wait after wrong passwords, or one is
+    /// still out or being checked; an expired one is replaced. Inputs: the peer, the nonce
+    /// and now. Output: the challenge, backoff or busy.
     fn open(
         &self,
         peer: Peer,
         nonce: [u8; NONCE_BYTES],
         now: Instant,
     ) -> Result<Challenge, Refusal> {
-        let mut slot = self.slot();
-        let free = match &*slot {
+        let mut state = self.state();
+        if state.wait_until.is_some_and(|until| now < until) {
+            return Err(Refusal::Backoff);
+        }
+        let free = match &state.slot {
             Slot::Idle => true,
             Slot::Out { expires, .. } => now >= *expires,
             Slot::Checking => false,
@@ -155,7 +178,7 @@ impl Flights {
             return Err(Refusal::Busy);
         }
         let expires = now + PROOF_WAIT;
-        *slot = Slot::Out {
+        state.slot = Slot::Out {
             peer,
             nonce,
             expires,
@@ -181,64 +204,86 @@ impl Flights {
     /// or nonce leaves the slot as it was. Inputs: the peer, the nonce and now. Output: Ok,
     /// refused, or timeout for an expired challenge.
     fn close(&self, peer: Peer, nonce: &[u8; NONCE_BYTES], now: Instant) -> Result<(), Refusal> {
-        let mut slot = self.slot();
-        if !Self::holds(&slot, peer, nonce) {
+        let mut state = self.state();
+        if !Self::holds(&state.slot, peer, nonce) {
             return Err(Refusal::Refused);
         }
-        let Slot::Out { expires, .. } = *slot else {
+        let Slot::Out { expires, .. } = state.slot else {
             unreachable!("a held challenge is out");
         };
         if now >= expires {
-            *slot = Slot::Idle;
+            state.slot = Slot::Idle;
             return Err(Refusal::Timeout);
         }
-        *slot = Slot::Checking;
+        state.slot = Slot::Checking;
         Ok(())
     }
 
     /// Withdraws the peer's challenge when the owner cancelled the prompt. Inputs: the peer
     /// and the nonce. Output: Ok, or refused when the slot holds no such challenge.
     fn cancel(&self, peer: Peer, nonce: &[u8; NONCE_BYTES]) -> Result<(), Refusal> {
-        let mut slot = self.slot();
-        if !Self::holds(&slot, peer, nonce) {
+        let mut state = self.state();
+        if !Self::holds(&state.slot, peer, nonce) {
             return Err(Refusal::Refused);
         }
-        *slot = Slot::Idle;
+        state.slot = Slot::Idle;
         Ok(())
     }
 
-    /// Frees the slot once an answer's check returned.
-    fn checked(&self) {
-        let mut slot = self.slot();
+    /// Frees the slot once an answer's check returned and counts the outcome: a wrong
+    /// password adds to the run and may start a wait, a pass ends the run, and a timeout,
+    /// an unavailable check, a panic or any polkit answer leave it as it was. Inputs: the
+    /// answer, none after a panic, whether a password was checked, and now.
+    fn checked(&self, answer: Option<Answer>, password: bool, now: Instant) {
+        let mut state = self.state();
         assert!(
-            matches!(*slot, Slot::Checking),
+            matches!(state.slot, Slot::Checking),
             "only a check in flight ends"
         );
-        *slot = Slot::Idle;
+        state.slot = Slot::Idle;
+        match answer {
+            Some(Answer::Yes) => {
+                state.failures = 0;
+                state.wait_until = None;
+            }
+            Some(Answer::No) if password => {
+                state.failures = state.failures.saturating_add(1);
+                state.wait_until = backoff_after(state.failures).map(|wait| now + wait);
+            }
+            Some(Answer::No | Answer::Timeout | Answer::Unavailable) | None => {}
+        }
     }
 }
 
 /// The engine's one proof slot.
 static FLIGHTS: Flights = Flights::new();
 
-/// Frees the slot when the check it guards returns, whatever it answered.
-struct Checking(&'static Flights);
+/// Frees the slot when the check it guards returns, whatever it answered, and counts the
+/// answer it was given; a check that panicked leaves none.
+struct Checking {
+    flights: &'static Flights,
+    password: bool,
+    answer: Option<Answer>,
+}
 
 impl Drop for Checking {
     fn drop(&mut self) {
-        self.0.checked();
+        self.flights
+            .checked(self.answer, self.password, Instant::now());
     }
 }
 
-/// The bytes a client's enrolled key signs: the version and purpose, the nonce, and the
-/// owner's uid as 4 big-endian bytes. Inputs: the nonce and the uid. Output: the message.
-pub fn signed_message(nonce: &[u8; NONCE_BYTES], uid: u32) -> Vec<u8> {
-    let mut message = Vec::with_capacity(PURPOSE.len() + NONCE_BYTES + 4);
-    message.extend_from_slice(PURPOSE);
-    message.extend_from_slice(nonce);
-    message.extend_from_slice(&uid.to_be_bytes());
-    assert_eq!(message.len(), PURPOSE.len() + NONCE_BYTES + 4);
-    message
+/// How long the owner waits before a new challenge after a run of wrong passwords: none
+/// for the first [`FREE_FAILURES`], then [`BACKOFF_FIRST`] doubling per further one, at
+/// most [`BACKOFF_CAP`]. Input: the wrong passwords in a row. Output: the wait, if any.
+pub fn backoff_after(failures: u32) -> Option<Duration> {
+    let doublings = failures.checked_sub(FREE_FAILURES + 1)?;
+    let factor = 1u32.checked_shl(doublings).unwrap_or(u32::MAX);
+    let wait = BACKOFF_FIRST
+        .checked_mul(factor)
+        .map_or(BACKOFF_CAP, |wait| wait.min(BACKOFF_CAP));
+    assert!(wait >= BACKOFF_FIRST && wait <= BACKOFF_CAP);
+    Some(wait)
 }
 
 /// Gives a client the engine's challenge for turning Advanced on: a fresh random nonce
@@ -257,10 +302,11 @@ pub fn cancel(peer: Peer, nonce: &[u8; NONCE_BYTES]) -> Result<(), Refusal> {
 }
 
 /// Checks a client's answer to its own challenge and makes the proof only when the system
-/// says the owner passed: the enrolled key's signature on macOS, a logon with the typed
-/// password on Windows, polkit for the client's session on Linux. The nonce is spent first,
-/// so an answer counts once. Inputs: the client, the nonce and the response. Output: the
-/// proof, or why there is none.
+/// says the owner passed: the typed password of the engine's own user, checked with
+/// OpenDirectory on macOS, a logon with the typed password on Windows, polkit for the
+/// client's session on Linux. The nonce is spent first, so an answer counts once; a wrong
+/// password counts toward the backoff. Inputs: the client, the nonce and the response.
+/// Output: the proof, or why not.
 pub fn verify(
     peer: Peer,
     nonce: &[u8; NONCE_BYTES],
@@ -270,8 +316,15 @@ pub fn verify(
         os::discard(response);
         return Err(refusal);
     }
-    let _checking = Checking(&FLIGHTS);
-    match os::check(peer, nonce, response) {
+    let mut checking = Checking {
+        flights: &FLIGHTS,
+        password: matches!(response, Response::Credentials(_)),
+        answer: None,
+    };
+    let answer = os::check(peer, nonce, response);
+    checking.answer = Some(answer);
+    drop(checking);
+    match answer {
         Answer::Yes => Ok(Proof(())),
         Answer::No => Err(Refusal::Refused),
         Answer::Timeout => Err(Refusal::Timeout),
@@ -387,25 +440,25 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{Answer, NONCE_BYTES, Peer, Response, signed_message};
+    use super::{Answer, NONCE_BYTES, Peer, Response};
+    use crazyagent_macos_fs::od_password::{self, OdAnswer};
 
-    /// Checks the signature over this challenge for this user by the enrolled key; any
-    /// other response is not one macOS takes. Inputs: the client, the nonce and the
-    /// response. Output: the answer.
-    pub(super) fn check(peer: Peer, nonce: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
+    /// Checks the typed password of the engine's own user with OpenDirectory, only for a
+    /// client of that user; the password is zeroed whatever the answer. Any other response
+    /// is not one macOS takes. Inputs: the client, the nonce and the response. Output: the
+    /// answer.
+    pub(super) fn check(peer: Peer, _: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
         match response {
-            Response::Signature { key, signature } => {
-                let message = signed_message(nonce, peer.uid);
-                if crazyagent_macos_fs::owner_key::verify(key, &message, signature) {
-                    Answer::Yes
-                } else {
-                    Answer::No
+            Response::Credentials(password) => {
+                let answer = od_password::verify_own(peer.uid, password);
+                zeroize::Zeroize::zeroize(password);
+                match answer {
+                    OdAnswer::Yes => Answer::Yes,
+                    OdAnswer::No | OdAnswer::NotOwner => Answer::No,
+                    OdAnswer::Unavailable => Answer::Unavailable,
                 }
             }
-            other => {
-                discard(other);
-                Answer::No
-            }
+            Response::Polkit => Answer::No,
         }
     }
 
@@ -432,7 +485,7 @@ mod os {
                 OwnerCheck::Failed => Answer::No,
                 OwnerCheck::Unavailable => Answer::Unavailable,
             },
-            Response::Signature { .. } | Response::Polkit => Answer::No,
+            Response::Polkit => Answer::No,
         }
     }
 

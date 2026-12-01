@@ -13,7 +13,7 @@ const ACCOUNT_BYTES_MAX: usize = 128;
 const FOLDER_BYTES_MAX: usize = 4096;
 const ACTION_TIME: Duration = Duration::from_secs(30);
 const NONCE_HEX: usize = kernel_security::owner_proof::NONCE_BYTES * 2;
-const SIGNATURE_HEX_MAX: usize = 144;
+const OWNER_CHECK_WAIT: Duration = Duration::from_secs(30);
 
 /// Every code an App plugins request can answer an owner client with: the plugin store's
 /// refusals, this protocol's own, the owner connection's, and storage's change that waits
@@ -59,6 +59,7 @@ pub const APP_PLUGINS_CODES: &[&str] = &[
     "owner_socket_unsafe",
     "peer_owner_mismatch",
     "plugin_code_unloadable",
+    "plugin_owner_proof_backoff",
     "plugin_owner_proof_busy",
     "plugin_owner_proof_refused",
     "plugin_owner_proof_timeout",
@@ -129,31 +130,25 @@ enum Action {
     },
 }
 
-/// What a client answers the engine's challenge with after its own prompt: a signature by
-/// its presence-gated key, with the public key when it enrolls one (macOS); the typed
-/// credentials, in the secret frame after the request (Windows); polkit, which asks the
-/// owner itself (Linux); or that the owner cancelled the prompt.
+/// What a client answers the engine's challenge with after its own prompt: the typed
+/// password (macOS) or credentials (Windows), in the secret frame after the request;
+/// polkit, which asks the owner itself (Linux); or that the owner cancelled the prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum AdvancedAnswer {
-    Signature {
-        sig: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        public_key: Option<String>,
-    },
     Credentials {},
     Polkit {},
     Cancelled {},
 }
 
-/// A signed answer the storage worker checks against the enrolled key, since that key
-/// lives in the plugin store.
-struct Signed {
-    peer: kernel_security::owner_proof::Peer,
-    nonce: [u8; kernel_security::owner_proof::NONCE_BYTES],
-    signature: Vec<u8>,
-    enroll: Option<Vec<u8>>,
-}
+/// The owner check an answer goes through: the system's own in the engine, a fixed one in
+/// rows that test what the transport does with its outcome.
+type Verifier =
+    fn(
+        kernel_security::owner_proof::Peer,
+        &[u8; kernel_security::owner_proof::NONCE_BYTES],
+        kernel_security::owner_proof::Response<'_>,
+    ) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -502,19 +497,31 @@ async fn handle(
     } else {
         None
     };
-    let (proof, signed) = match &action {
+    let proof = match &action {
         Action::SetAdvanced {
             on: true,
             nonce: Some(nonce),
             answer: Some(answer),
-        } => advanced_answer(stream, nonce, answer, key.take()).await?,
-        _ => (None, None),
+        } => Some({
+            if matches!(answer, AdvancedAnswer::Credentials {}) {
+                signed_peer(stream)?;
+            }
+            advanced_answer(
+                stream,
+                nonce,
+                answer,
+                key.take(),
+                kernel_security::owner_proof::verify,
+            )
+            .await?
+        }),
+        _ => None,
     };
     let barrier = engine.owner_egress.write().await;
     if &authority.authenticate(packet)? != admission {
         return Err(failure("owner_grant_stale_or_revoked"));
     }
-    let command = command(action, key.map(AccountSecret::into_bytes), proof, signed);
+    let command = command(action, key.map(AccountSecret::into_bytes), proof);
     let done = engine
         .owner_job(|reply| Job::AppPlugins(command, reply))
         .await?;
@@ -563,7 +570,6 @@ fn command(
     action: Action,
     key: Option<Vec<u8>>,
     proof: Option<kernel_security::owner_proof::Proof>,
-    signed: Option<Signed>,
 ) -> Command {
     match action {
         Action::List {} => Command::List,
@@ -606,20 +612,7 @@ fn command(
         },
         Action::Unbind { name, secret } => Command::Unbind { name, secret },
         Action::SetWhenOff { when_off } => Command::SetWhenOff { when_off },
-        Action::SetAdvanced { on, .. } => match signed {
-            Some(Signed {
-                peer,
-                nonce,
-                signature,
-                enroll,
-            }) => Command::SetAdvancedSigned {
-                peer,
-                nonce,
-                signature,
-                enroll,
-            },
-            None => Command::SetAdvanced { on, proof },
-        },
+        Action::SetAdvanced { on, .. } => Command::SetAdvanced { on, proof },
         Action::AdvancedChallenge {} => {
             unreachable!("a challenge is answered before any command")
         }
@@ -712,89 +705,69 @@ fn unhex(text: &str) -> Vec<u8> {
 }
 
 /// Whether an Advanced switch request has the wrong shape: off carries nothing; on carries
-/// a 32-byte lowercase hex nonce and an answer, and a signature is 1 to 72 bytes of
-/// lowercase hex with an optional X9.63 P-256 public key. Inputs: the switch, the nonce and
-/// the answer. Output: the answer.
+/// a 32-byte lowercase hex nonce and an answer. Inputs: the switch, the nonce and the
+/// answer. Output: the answer.
 fn advanced_invalid(on: bool, nonce: Option<&str>, answer: Option<&AdvancedAnswer>) -> bool {
     match (on, nonce, answer) {
         (false, None, None) => false,
-        (true, Some(nonce), Some(answer)) => {
-            nonce.len() != NONCE_HEX
-                || !lower_hex(nonce)
-                || match answer {
-                    AdvancedAnswer::Signature { sig, public_key } => {
-                        sig.is_empty()
-                            || !sig.len().is_multiple_of(2)
-                            || sig.len() > SIGNATURE_HEX_MAX
-                            || !lower_hex(sig)
-                            || public_key.as_deref().is_some_and(|key| {
-                                !kernel_plugin_host::store_log::valid_owner_key(key)
-                            })
-                    }
-                    AdvancedAnswer::Credentials {}
-                    | AdvancedAnswer::Polkit {}
-                    | AdvancedAnswer::Cancelled {} => false,
-                }
-        }
+        (true, Some(nonce), Some(_)) => nonce.len() != NONCE_HEX || !lower_hex(nonce),
         _ => true,
     }
 }
 
+/// Runs an owner check off the async runtime and gives up on it after `wait`, which
+/// refuses as a timeout; the check keeps the proof slot until it returns, so another
+/// answer meanwhile is busy. A check that panicked is an unknown outcome. Inputs: the wait
+/// and the check. Output: its result, or the refusal's code.
+async fn bounded<T: Send + 'static>(
+    wait: Duration,
+    check: impl FnOnce() -> Result<T, kernel_security::owner_proof::Refusal> + Send + 'static,
+) -> Result<T, EngineError> {
+    match tokio::time::timeout(wait, tokio::task::spawn_blocking(check)).await {
+        Err(_) => Err(failure(
+            kernel_security::owner_proof::Refusal::Timeout.code(),
+        )),
+        Ok(Err(_)) => Err(unknown()),
+        Ok(Ok(checked)) => checked.map_err(|refusal| failure(refusal.code())),
+    }
+}
+
 /// Takes a client's answer to its challenge, off the storage worker and before any owner
-/// write waits on it. A cancel frees the slot and refuses; polkit and typed credentials are
-/// checked here, where a prompt may take a while; a signature goes to the storage worker,
-/// which holds the enrolled key, and enrolling a key needs the signed release app. Inputs:
-/// the connection, the nonce, the answer and the secret frame, if any. Output: the proof or
-/// the signed answer, or the refusal's code.
+/// write waits on it. A cancel frees the slot and refuses; polkit and a typed password are
+/// checked off the runtime within [`OWNER_CHECK_WAIT`]. The password is zeroed when the
+/// check returns. Inputs: the connection, the nonce, the answer, the secret frame, if
+/// any, and the check. Output: the proof, or the refusal's code.
 async fn advanced_answer(
     stream: &Stream,
     nonce: &str,
     answer: &AdvancedAnswer,
     frame: Option<AccountSecret>,
-) -> Result<(Option<kernel_security::owner_proof::Proof>, Option<Signed>), EngineError> {
+    verify: Verifier,
+) -> Result<kernel_security::owner_proof::Proof, EngineError> {
     use kernel_security::owner_proof::{self, NONCE_BYTES, Response};
     let peer = peer_of(stream)?;
     let nonce: [u8; NONCE_BYTES] = unhex(nonce)
         .try_into()
         .expect("parse checked the nonce length");
-    let checked = |packed: Option<AccountSecret>| async move {
-        tokio::task::spawn_blocking(move || {
-            let mut packed = packed.map(|frame| zeroize::Zeroizing::new(frame.into_bytes()));
-            let response = match packed.as_mut() {
-                Some(bytes) => Response::Credentials(bytes.as_mut_slice()),
-                None => Response::Polkit,
-            };
-            owner_proof::verify(peer, &nonce, response)
-        })
-        .await
-        .map_err(|_| unknown())?
-        .map_err(|refusal| failure(refusal.code()))
-    };
-    match answer {
+    let password = match answer {
         AdvancedAnswer::Cancelled {} => {
             let _ = owner_proof::cancel(peer, &nonce);
-            Err(failure("plugin_owner_proof_refused"))
+            return Err(failure("plugin_owner_proof_refused"));
         }
-        AdvancedAnswer::Polkit {} => Ok((Some(checked(None).await?), None)),
+        AdvancedAnswer::Polkit {} => None,
         AdvancedAnswer::Credentials {} => {
-            let frame = frame.expect("parse admits credentials only with their frame");
-            Ok((Some(checked(Some(frame)).await?), None))
+            Some(frame.expect("parse admits credentials only with their frame"))
         }
-        AdvancedAnswer::Signature { sig, public_key } => {
-            if public_key.is_some() {
-                signed_peer(stream)?;
-            }
-            Ok((
-                None,
-                Some(Signed {
-                    peer,
-                    nonce,
-                    signature: unhex(sig),
-                    enroll: public_key.as_deref().map(unhex),
-                }),
-            ))
-        }
-    }
+    };
+    bounded(OWNER_CHECK_WAIT, move || {
+        let mut password = password.map(|frame| zeroize::Zeroizing::new(frame.into_bytes()));
+        let response = match password.as_mut() {
+            Some(bytes) => Response::Credentials(bytes.as_mut_slice()),
+            None => Response::Polkit,
+        };
+        verify(peer, &nonce, response)
+    })
+    .await
 }
 
 fn proof_unavailable() -> EngineError {

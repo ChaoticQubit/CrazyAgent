@@ -294,6 +294,10 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "only the signed CrazyAgent release app can turn on Advanced; this build is not signed.",
     ),
     (
+        "plugin_owner_proof_backoff",
+        "too many wrong passwords. Wait a few minutes, then try again.",
+    ),
+    (
         "plugin_code_file_unsafe",
         "a file of this code plugin is a link, not a plain file, or sits outside the plugin folder.",
     ),

@@ -395,16 +395,20 @@ async fn canary_child_answers_with_the_canary_password() {
 #[cfg(unix)]
 #[test]
 fn a_password_never_reaches_a_log_an_error_or_an_event() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "engine::owner::transport::app_plugins::tests::canary_child_answers_with_the_canary_password",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CANARY_CHILD, "1")
-        .output()
-        .unwrap();
+    let output = kernel_processes::spawn_gate::output(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "engine::owner::transport::app_plugins::tests::canary_child_answers_with_the_canary_password",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CANARY_CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )
+    .unwrap();
     let written = [output.stdout, output.stderr].concat();
     let text = String::from_utf8_lossy(&written);
     assert!(output.status.success(), "{text}");

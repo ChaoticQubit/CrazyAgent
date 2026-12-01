@@ -10,14 +10,15 @@ pub(crate) struct Opaque {
 }
 
 const UTF8: u32 = 0x0800_0100;
-const SINT32: isize = 3;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 #[allow(unsafe_code)]
 unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: Opaque;
     static kCFTypeDictionaryValueCallBacks: Opaque;
+    static kCFAllocatorNull: CfRef;
     fn CFRelease(object: CfRef);
+    fn CFGetRetainCount(object: CfRef) -> isize;
     fn CFDataCreate(allocator: CfRef, bytes: *const u8, length: isize) -> CfRef;
     fn CFStringCreateWithBytes(
         allocator: CfRef,
@@ -26,7 +27,14 @@ unsafe extern "C" {
         encoding: u32,
         external: u8,
     ) -> CfRef;
-    fn CFNumberCreate(allocator: CfRef, kind: isize, value: *const c_void) -> CfRef;
+    fn CFStringCreateWithBytesNoCopy(
+        allocator: CfRef,
+        bytes: *const u8,
+        length: isize,
+        encoding: u32,
+        external: u8,
+        deallocator: CfRef,
+    ) -> CfRef;
     fn CFDictionaryCreate(
         allocator: CfRef,
         keys: *const CfRef,
@@ -80,14 +88,6 @@ pub(crate) fn string(text: &str) -> Option<Owned> {
     Owned::new(unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), length, UTF8, 0) })
 }
 
-/// A `CFNumber` holding a 32-bit integer. Safety contract of its unsafe call: the value is
-/// a local that outlives the call, which copies it. Input: the value. Output: the object,
-/// none when it could not be made.
-#[allow(unsafe_code)]
-pub(crate) fn number(value: i32) -> Option<Owned> {
-    Owned::new(unsafe { CFNumberCreate(std::ptr::null(), SINT32, (&raw const value).cast()) })
-}
-
 /// A `CFDictionary` of the given pairs, retaining each key and value. Safety contract of its
 /// unsafe call: both arrays are locals of the same length that outlive the call, and every
 /// entry is a live Core Foundation object; the callbacks are the system's own statics.
@@ -111,5 +111,67 @@ pub(crate) fn dictionary(pairs: &[(CfRef, CfRef)]) -> Option<Owned> {
             &raw const kCFTypeDictionaryKeyCallBacks,
             &raw const kCFTypeDictionaryValueCallBacks,
         )
+    })
+}
+
+/// A `CFString` that reads the caller's UTF-8 bytes in place instead of copying them, so a
+/// secret has one copy the caller zeroes. It cannot outlive the borrowed text, and it must
+/// be the only reference to the string when it is released.
+pub(crate) struct Borrowed<'a> {
+    object: CfRef,
+    text: std::marker::PhantomData<&'a str>,
+}
+
+impl Borrowed<'_> {
+    /// The reference, valid while this value lives. Output: the reference.
+    pub(crate) fn get(&self) -> CfRef {
+        self.object
+    }
+
+    /// How many references the string has; one while only this value holds it. Safety
+    /// contract of its unsafe call: the reference is live while this value lives. Output:
+    /// the count.
+    #[allow(unsafe_code)]
+    pub(crate) fn retain_count(&self) -> isize {
+        unsafe { CFGetRetainCount(self.object) }
+    }
+}
+
+impl Drop for Borrowed<'_> {
+    /// Releases the string before its text can be zeroed, after asserting nobody else
+    /// still holds it, so no reference reads the text once it is gone. Safety contract of
+    /// its unsafe call: the reference is non-null and owned by this value alone.
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        assert_eq!(
+            self.retain_count(),
+            1,
+            "a borrowed string is released only when nobody else holds it"
+        );
+        unsafe { CFRelease(self.object) };
+    }
+}
+
+/// A `CFString` over the text in place, with no deallocator, so the text stays the
+/// caller's to zero after the string is released. Safety contract of its unsafe calls: the
+/// text is valid for its length for the borrow `'a`, which the result cannot outlive; the
+/// null deallocator is the system's static, so the string never frees the text. Input: the
+/// text. Output: the string, none when it could not be made.
+#[allow(unsafe_code)]
+pub(crate) fn borrowed_string(text: &str) -> Option<Borrowed<'_>> {
+    let length = isize::try_from(text.len()).ok()?;
+    let object = unsafe {
+        CFStringCreateWithBytesNoCopy(
+            std::ptr::null(),
+            text.as_ptr(),
+            length,
+            UTF8,
+            0,
+            kCFAllocatorNull,
+        )
+    };
+    (!object.is_null()).then_some(Borrowed {
+        object,
+        text: std::marker::PhantomData,
     })
 }

@@ -84,6 +84,9 @@ pub(in crate::tui) fn sentence(code: &str) -> String {
         "plugin_owner_proof_unsigned_client" => {
             "Only the signed CrazyAgent release app can turn on Advanced; this build is not signed."
         }
+        "plugin_owner_proof_backoff" => {
+            "Too many wrong passwords. Wait a few minutes, then try again."
+        }
         _ => return coded("CrazyAgent couldn't do that.", code),
     };
     known.to_owned()
