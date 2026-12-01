@@ -1,48 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ALLOW_MAX, ALLOWLIST, check, run, scan } from "./engine-guard.mjs";
+import { ADVICE, FILE, builder, repository } from "./engine-guard-fixtures.mjs";
 
 const script = fileURLToPath(new URL("./engine-guard.mjs", import.meta.url));
-const FILE = "crates/a/src/launch.rs";
-const ADVICE = `guard it against the engine root or name its guard in ${ALLOWLIST}`;
-
-/**
- * A Rust function that builds a project sandbox and installs it, guarded or not.
- * Inputs: the function's name and whether it guards. Output: the function's text.
- */
-function builder(name, guarded) {
-  const guard = guarded ? "        .guard_engine(engine)?\n" : "";
-  return (
-    `pub fn ${name}(root: &Path, engine: &Path, profile: &Path) -> Result<(), Error> {\n` +
-    "    let sandbox = ProjectSandbox::new(&HOOKS, root, root, root, network())?\n" +
-    `${guard}        .allow_read(root)?;\n` +
-    "    sandbox.install(profile)?;\n" +
-    "    Ok(())\n" +
-    "}\n"
-  );
-}
-
-/**
- * A throwaway git repository holding the given files, all tracked, and the allowlist.
- * Inputs: a map of relative path to text, and the allowlist. Output: the repository folder.
- */
-function repository(files, allow) {
-  const root = mkdtempSync(path.join(tmpdir(), "engine-guard-"));
-  execFileSync("git", ["init", "-q"], { cwd: root });
-  for (const [name, text] of Object.entries({ ...files, [ALLOWLIST]: JSON.stringify(allow) })) {
-    const file = path.join(root, name);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, text);
-  }
-  execFileSync("git", ["add", "-A"], { cwd: root });
-  return root;
-}
 
 /**
  * An allowlist entry for a function with one unguarded install. Input: its guards.
@@ -451,19 +417,6 @@ test("the check reads every tracked file of a repository and fails on a planted 
   }
 });
 
-test("a module declared only for tests is test code with its folder", () => {
-  const files = {
-    "crates/a/src/lib.rs": '#[cfg(all(test, windows))]\nmod engine_rows;\n',
-    "crates/a/src/engine_rows.rs": builder("planted", false),
-  };
-  const root = repository(files, {});
-  try {
-    assert.deepEqual(run(root), []);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("the command exits 1 with the problems on a planted builder and 0 on a clean tree", () => {
   const root = repository({ [FILE]: builder("launch", false) }, {});
   try {
@@ -475,21 +428,6 @@ test("the command exits 1 with the problems on a planted builder and 0 on a clea
     const passed = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
     assert.equal(passed.status, 0, passed.stderr);
     assert.equal(passed.stdout, "every sandbox install is guarded against the engine root\n");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a module a production mod declares stays read when a test-only #[path] names it too", () => {
-  const files = {
-    "crates/a/src/lib.rs": 'mod launch;\n#[cfg(test)]\n#[path = "launch.rs"]\nmod twin;\n',
-    "crates/a/src/launch.rs": builder("planted", false),
-  };
-  const root = repository(files, {});
-  try {
-    assert.deepEqual(run(root), [
-      `crates/a/src/launch.rs:4: fn planted installs a sandbox with no guard_engine; ${ADVICE}`,
-    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

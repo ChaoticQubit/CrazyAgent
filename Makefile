@@ -64,7 +64,7 @@ engine-guard-check:
 	node scripts/quality/engine-guard.mjs
 
 test-engine-guard-script:
-	node --test scripts/quality/engine-guard.test.mjs
+	node --test scripts/quality/engine-guard.test.mjs scripts/quality/engine-guard-modules.test.mjs
 
 owner-packets-check:
 	node scripts/quality/owner-packets.mjs
