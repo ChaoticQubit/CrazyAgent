@@ -104,7 +104,7 @@ fn wiring_a_shell_stand_in_in_a_real_tmux_pane_gets_the_prompt_as_one_paste_and_
     std::fs::write(&executable, STAND_IN).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile = root_path.join("agent.sb");
-    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    std::fs::write(&profile, CONFINED).unwrap();
     let request = LaunchRequest {
         harness: "claude-code".into(),
         executable,
@@ -199,7 +199,7 @@ fn wiring_the_first_prompt_waits_until_the_app_reads_keys_itself() {
     std::fs::write(&executable, SLOW_STAND_IN).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile = root_path.join("agent.sb");
-    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    std::fs::write(&profile, CONFINED).unwrap();
     let request = LaunchRequest {
         harness: "claude-code".into(),
         executable,
@@ -372,7 +372,7 @@ fn stops_keeping_its_last_screen(pane: StandIn) {
 /// last screen for its finished card (N-D21, OP-39).
 #[test]
 fn a_sandboxed_pane_stopped_through_its_keeper_keeps_its_last_screen() {
-    stops_keeping_its_last_screen(stand_in_on(STAND_IN, "stand-in-11", Some(ALLOW_ALL), true));
+    stops_keeping_its_last_screen(stand_in_on(STAND_IN, "stand-in-11", Some(CONFINED), true));
 }
 
 /// B19-KEPT: a Full access pane, which stops without a keeper, keeps its last screen on the
@@ -416,7 +416,7 @@ fn written_pid(home: &Path) -> Pid {
 /// ended when the session stops, so no agent process outlives the run that started it.
 #[test]
 fn stopping_a_pane_session_ends_every_process_left_in_its_group() {
-    let pane = stand_in(SERVER_STAND_IN, "stand-in-3", ALLOW_ALL);
+    let pane = stand_in(SERVER_STAND_IN, "stand-in-3", CONFINED);
     let group = Pid::from_raw(i32::try_from(pane.session.process_group()).unwrap()).unwrap();
     let server = background(&pane.home, group);
 
@@ -454,12 +454,15 @@ fn stopping_a_full_access_pane_session_ends_every_process_left_in_its_group() {
     assert_eq!(test_kill_process(server), Err(rustix::io::Errno::SRCH));
 }
 
-/// RV-DS-75: a pane whose harness exited unseen for longer than a pane id stays proven
-/// its own leaves its group alone, since the id may name a reused group by then, and its
-/// stop reports the cleanup uncertain instead of a confirmed stop while that group runs.
+/// A pane whose harness exited unseen for longer than a pane id stays proven its own
+/// leaves its group alone, since the id may name a reused group by then, and its stop
+/// reports the cleanup uncertain instead of a confirmed stop while that group runs. The pane
+/// runs with Full access: a sandboxed pane cannot be gone unseen with a survivor, as an
+/// armed warden empties its group and an unarmed keeper keeps the pane, so Full access is
+/// the one path left where this can happen.
 #[test]
 fn a_pane_gone_unseen_reports_its_surviving_group_uncertain_without_killing_it() {
-    let pane = stand_in(EXITING_SERVER_STAND_IN, "stand-in-4", ALLOW_ALL);
+    let pane = stand_in_on(EXITING_SERVER_STAND_IN, "stand-in-4", None, false);
     let group = Pid::from_raw(i32::try_from(pane.session.process_group()).unwrap()).unwrap();
     let server = background(&pane.home, group);
     assert!(

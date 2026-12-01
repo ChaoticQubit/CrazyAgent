@@ -1,7 +1,13 @@
 use super::*;
 
+/// The installed profile a lead's servers run under: everything allowed but signals outside
+/// its own sandbox, so each server keeper's warden arms and ends the server's sandbox.
+#[cfg(target_os = "macos")]
+const CONFINED: &str =
+    "(version 1)\n(allow default)\n(deny signal)\n(allow signal (target same-sandbox))\n";
+
 /// One engine root with team agent 1 ready to lead in its own server: its home, its short
-/// private temp folder that holds its own and its teammates' sockets and allow-default
+/// private temp folder that holds its own and its teammates' sockets and signal-confined
 /// installed profiles for it and its teammates.
 #[cfg(target_os = "macos")]
 struct Lead {
@@ -25,10 +31,10 @@ impl Lead {
         kernel_sandbox::toolchains::make_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
         let profile = crazyagent::team::runtime::agent_profile(&team, 1);
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-        std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+        std::fs::write(&profile, CONFINED).unwrap();
         std::fs::write(
             crazyagent::team::runtime::agent_teammates_profile(&team, 1),
-            "(version 1)\n(allow default)\n",
+            CONFINED,
         )
         .unwrap();
         let socket =
