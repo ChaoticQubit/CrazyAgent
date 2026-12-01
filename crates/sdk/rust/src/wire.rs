@@ -251,6 +251,9 @@ pub const CALL_INPUT_TOO_LARGE: &str = "capability_input_too_large";
 /// The failure of a call output over [`CALL_BYTES_MAX`] once encoded.
 pub const CALL_OUTPUT_TOO_LARGE: &str = "capability_output_too_large";
 
+/// The failure of a call output that cannot be written as JSON.
+pub const CALL_OUTPUT_INVALID: &str = "capability_output_invalid";
+
 /// Reads one call's input envelope from the wire, its size checked before it is decoded.
 /// Input: the input bytes, JSON. Output: the envelope, or a `Rejected` refusal with
 /// `capability_input_too_large` or `capability_input_invalid`.
@@ -268,14 +271,15 @@ pub fn call_input<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, cra
 
 /// Writes one call's outcome for the wire: the output envelope as JSON, or the refusal
 /// unchanged. Input: the call's outcome. Output: the JSON bytes, at most
-/// [`CALL_BYTES_MAX`], else a `Failed` refusal with `capability_output_too_large`.
+/// [`CALL_BYTES_MAX`], else a `Failed` refusal with `capability_output_invalid` when it
+/// cannot be written as JSON or `capability_output_too_large`.
 pub fn call_output<T: Serialize>(
     outcome: Result<T, crate::Refusal>,
 ) -> Result<Vec<u8>, crate::Refusal> {
     let failed = |code: &str| crate::Refusal::Failed {
         code: code.to_owned(),
     };
-    let bytes = serde_json::to_vec(&outcome?).map_err(|_| failed(CALL_OUTPUT_TOO_LARGE))?;
+    let bytes = serde_json::to_vec(&outcome?).map_err(|_| failed(CALL_OUTPUT_INVALID))?;
     if bytes.len() > CALL_BYTES_MAX {
         return Err(failed(CALL_OUTPUT_TOO_LARGE));
     }

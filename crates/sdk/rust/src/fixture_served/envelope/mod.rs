@@ -12,7 +12,8 @@ pub mod tick;
 /// calling plugin is the host's own, never the wire's. Inputs: the host, the
 /// capability name and the input JSON. Output: the output JSON, the host's refusal
 /// unchanged, or `capability_unknown`, `capability_input_too_large`,
-/// `capability_input_invalid` or `capability_output_too_large`.
+/// `capability_input_invalid`, `capability_output_invalid` or
+/// `capability_output_too_large`.
 pub fn call_wire<H: super::host::Host + ?Sized>(
     host: &H,
     capability: &str,
