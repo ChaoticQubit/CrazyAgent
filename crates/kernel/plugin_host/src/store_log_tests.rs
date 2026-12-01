@@ -385,4 +385,30 @@ fn advanced_set_writes_its_switch_row_and_names_no_plugin() {
         set_ms: u64::MAX,
     };
     assert_eq!(code(past.body()), Some(REFUSED));
+
+/// Forgetting a leftover under a bundled code plugin's id keeps that plugin's own switch
+/// under its code key, so an owner's off stays off.
+#[test]
+fn forgetting_a_bundled_code_plugin_id_keeps_its_code_switch() {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    apply(
+        &db,
+        &Event::CodeSwitched {
+            plugin: QUIT.into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    apply(
+        &db,
+        &Event::Forgotten {
+            plugin: QUIT.into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&db, "app_plugin_state"),
+        vec![vec![text(&format!("code:{QUIT}")), Value::Integer(0)]]
+    );
 }

@@ -75,7 +75,8 @@ impl Source {
 
 /// One change to the plugin store as the log keeps it: plugin names, hashes, hosts and key
 /// references only, never a secret value. A user or bundled plugin and a bundled code plugin
-/// switch under separate kinds, so a plugin's removal never touches a code plugin's switch.
+/// switch under separate kinds, so a plugin's removal never touches a bundled code plugin's
+/// switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Switched {
@@ -423,8 +424,9 @@ impl Event {
 
 /// Writes one event into the plugin store tables, as the statement it replaces did; a
 /// code plugin's switch and approval are kept under `code:<id>`, and forgetting a plugin
-/// drops its approval too, so the same bytes added again ask again. Inputs: the connection, inside the
-/// caller's transaction, and the event. Output: Ok, or the database's refusal.
+/// drops both, so the same bytes added again ask again and start off. A bundled code
+/// plugin's own switch is never forgotten. Inputs: the connection,
+/// inside the caller's transaction, and the event. Output: Ok, or the database's refusal.
 pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
     match event {
         Event::Switched { plugin, enabled } => set_flag_row(db, plugin, *enabled),
@@ -466,15 +468,22 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
             )
             .map(drop)
             .map_err(sqlite),
-        Event::Forgotten { plugin } => [
-            ("DELETE FROM app_plugin_secrets WHERE plugin=?1", plugin.clone()),
-            ("DELETE FROM app_plugin_state WHERE name=?1", plugin.clone()),
-            ("DELETE FROM app_plugin_trust WHERE name=?1", plugin.clone()),
-            ("DELETE FROM app_plugin_trust WHERE name=?1", code_key(plugin)),
-        ]
-        .iter()
-        .try_for_each(|(sql, name)| db.execute(sql, [name]).map(drop))
-        .map_err(sqlite),
+        Event::Forgotten { plugin } => {
+            let own = [
+                ("DELETE FROM app_plugin_secrets WHERE plugin=?1", plugin.clone()),
+                ("DELETE FROM app_plugin_state WHERE name=?1", plugin.clone()),
+                ("DELETE FROM app_plugin_trust WHERE name=?1", plugin.clone()),
+            ];
+            let code = [
+                ("DELETE FROM app_plugin_trust WHERE name=?1", code_key(plugin)),
+                ("DELETE FROM app_plugin_state WHERE name=?1", code_key(plugin)),
+            ];
+            let code: &[(&str, String)] = if is_code_plugin(plugin) { &[] } else { &code };
+            own.iter()
+                .chain(code)
+                .try_for_each(|(sql, name)| db.execute(sql, [name]).map(drop))
+                .map_err(sqlite)
+        }
         Event::CodeApproved {
             plugin,
             sha256,
