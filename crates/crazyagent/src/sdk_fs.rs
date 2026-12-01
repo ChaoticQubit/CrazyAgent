@@ -208,6 +208,7 @@ pub(crate) fn move_with(
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
         editor: &crate::security_caps::Absent,
+        events: &crate::security_caps::Absent,
         fs: provider,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -216,6 +217,7 @@ pub(crate) fn move_with(
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
