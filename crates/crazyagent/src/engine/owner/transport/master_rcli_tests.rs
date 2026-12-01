@@ -315,6 +315,8 @@ fn an_rcli_instruction_file_holds_the_startup_instruction_and_the_owner_text() {
 /// the owner's text again.
 #[test]
 fn an_rcli_master_turn_after_an_instruction_change_is_given_the_new_text() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
     let data = tempfile::tempdir().unwrap();
     let project = crate::agent_home::AgentProject {
         data: data.path().canonicalize().unwrap(),
