@@ -304,3 +304,85 @@ fn a_direction_control_is_refused() {
         .count();
     assert_eq!(refused, 12);
 }
+
+/// A TUI render input with these arrows and keys. Inputs: the four arrows and the keys.
+/// Output: the input.
+fn input(arrows: [&str; 4], keys: Vec<crate::KeyHint>) -> crate::RenderInput {
+    let [left, right, up, down] = arrows.map(str::to_owned);
+    crate::RenderInput {
+        client: crate::Client::Tui,
+        keys,
+        arrows: crate::Arrows {
+            left,
+            right,
+            up,
+            down,
+        },
+        modifier: crate::Modifier::Ctrl,
+    }
+}
+
+/// The refusal code of a render input. Input: the input. Output: "ok" or the code.
+fn input_verdict(value: &crate::RenderInput) -> &'static str {
+    crate::check_input(value).map_or_else(|refusal| refusal.code, |()| "ok")
+}
+
+#[test]
+fn a_render_input_arrow_that_is_empty_too_long_or_unsafe_is_refused() {
+    assert_eq!(
+        input_verdict(&input(["←", "→", "↑", "↓"], Vec::new())),
+        "ok"
+    );
+    assert_eq!(
+        input_verdict(&input(["<", ">", "^", "v"], Vec::new())),
+        "ok"
+    );
+    assert_eq!(
+        input_verdict(&input(["", ">", "^", "v"], Vec::new())),
+        "ui_bad_arrow"
+    );
+    assert_eq!(
+        input_verdict(&input(["<", "<<<<<", "^", "v"], Vec::new())),
+        "ui_bad_arrow"
+    );
+    assert_eq!(
+        input_verdict(&input(["<", ">", "\u{1b}", "v"], Vec::new())),
+        "ui_text_control"
+    );
+    assert_eq!(
+        input_verdict(&input(["<", ">", "^", "\u{202e}"], Vec::new())),
+        "ui_text_bidi"
+    );
+    assert_eq!(crate::ARROW_CHARS_MAX, 4);
+}
+
+#[test]
+fn a_render_input_key_that_is_unsafe_or_one_too_many_is_refused() {
+    let hint = |keys: &str, meaning: &str| crate::KeyHint {
+        keys: keys.to_owned(),
+        meaning: meaning.to_owned(),
+    };
+    let arrows = ["<", ">", "^", "v"];
+    let bad = input(arrows, vec![hint("q", "Quit \u{9b}")]);
+    assert_eq!(input_verdict(&bad), "ui_text_control");
+    let long = input(arrows, vec![hint(&"k".repeat(TEXT_BYTES_MAX + 1), "Long")]);
+    assert_eq!(input_verdict(&long), "ui_text_too_long");
+    let many = input(arrows, (0..=ITEMS_MAX).map(|_| hint("k", "Key")).collect());
+    assert_eq!(input_verdict(&many), "ui_too_many_items");
+    let full = input(arrows, (0..ITEMS_MAX).map(|_| hint("k", "Key")).collect());
+    assert_eq!(input_verdict(&full), "ok");
+}
+
+#[test]
+fn a_render_input_modifier_other_than_cmd_or_ctrl_does_not_decode() {
+    let encoded = |modifier: &str| {
+        json!({ "client": "desktop", "keys": [], "modifier": modifier,
+            "arrows": { "left": "<", "right": ">", "up": "^", "down": "v" } })
+    };
+    for modifier in ["Cmd", "Ctrl"] {
+        assert!(serde_json::from_value::<crate::RenderInput>(encoded(modifier)).is_ok());
+    }
+    for modifier in ["Alt", "cmd", "Meta", ""] {
+        assert!(serde_json::from_value::<crate::RenderInput>(encoded(modifier)).is_err());
+    }
+}

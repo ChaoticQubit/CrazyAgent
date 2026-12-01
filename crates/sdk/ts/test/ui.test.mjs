@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  DEPTH_MAX, DESKTOP_ONLY_LINE, ITEMS_MAX, NODES_MAX, TEXT_BYTES_MAX, checkReply, tuiForm,
+  ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, ITEMS_MAX, NODES_MAX, TEXT_BYTES_MAX,
+  checkInput, checkReply, tuiForm,
 } from "../src/ui.ts";
 
 const shared = JSON.parse(
@@ -111,4 +112,36 @@ test("a direction control is refused", () => {
     assert.equal(verdict(reply([text(control)])), "ui_text_bidi", JSON.stringify(control));
   }
   assert.equal(verdict(reply([text("\u0645\u0631 \u05e9\u05dc")])), "ok");
+});
+
+/** A desktop render input with these arrows, keys and modifier. */
+function input(arrows, keys = [], modifier = "Cmd") {
+  const [left, right, up, down] = arrows;
+  return { client: "desktop", keys, arrows: { left, right, up, down }, modifier };
+}
+
+test("a render input arrow that is empty, too long or unsafe is refused", () => {
+  assert.equal(checkInput(input(["←", "→", "↑", "↓"])), null);
+  assert.equal(checkInput(input(["", ">", "^", "v"])), "ui_bad_arrow");
+  assert.equal(checkInput(input(["<", "<<<<<", "^", "v"])), "ui_bad_arrow");
+  assert.equal(checkInput(input(["<", ">", "\u001b", "v"])), "ui_text_control");
+  assert.equal(checkInput(input(["<", ">", "^", "‮"])), "ui_text_bidi");
+  assert.equal(ARROW_CHARS_MAX, 4);
+});
+
+test("a render input key that is unsafe or one too many is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  const bad = input(arrows, [{ keys: "q", meaning: "Quit \u009b" }]);
+  assert.equal(checkInput(bad), "ui_text_control");
+  const many = Array.from({ length: ITEMS_MAX + 1 }, () => ({ keys: "k", meaning: "Key" }));
+  assert.equal(checkInput(input(arrows, many)), "ui_too_many_items");
+  assert.equal(checkInput(input(arrows, many.slice(1))), null);
+});
+
+test("a render input modifier other than Cmd or Ctrl is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  assert.equal(checkInput(input(arrows, [], "Ctrl")), null);
+  for (const modifier of ["Alt", "cmd", "Meta", ""]) {
+    assert.equal(checkInput(input(arrows, [], modifier)), "ui_bad_modifier", modifier);
+  }
 });

@@ -1,6 +1,7 @@
 import type { WireReply } from "../../../../crates/sdk/ts/src/core.ts";
 import {
-  checkReply, type CheckedPage, type CheckedReply, type KeyHint, type Page,
+  checkInput, checkReply, type Arrows, type CheckedPage, type CheckedReply, type KeyHint,
+  type Modifier, type Page, type RenderInput,
 } from "../../../../crates/sdk/ts/src/ui.ts";
 import { ACTION_ID_BYTES_MAX, readFromWorker, type ToWorker } from "./protocol.ts";
 
@@ -37,9 +38,9 @@ export type PluginState =
 export interface WorkerLike {
   postMessage(message: ToWorker): void;
   terminate(): void;
-  onmessage: ((event: { readonly data: unknown }) => void) | null;
-  onerror: ((event: unknown) => void) | null;
-  onmessageerror: ((event: unknown) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
 }
 
 /** The timers the host arms the wall-clock cap with. */
@@ -48,10 +49,17 @@ export interface Timers {
   clear(handle: unknown): void;
 }
 
+/** The arrow glyphs the desktop draws, as a plugin's render input carries them. */
+export const DESKTOP_ARROWS: Arrows = Object.freeze({
+  left: "←", right: "→", up: "↑", down: "↓",
+});
+
 /** What opening a plugin needs: its title, its built worker's URL, how to start a worker,
- * the timers, whether this is the dev server, and where its state goes. */
+ * the timers, whether this is the dev server, the shortcut key this platform names (Cmd on
+ * macOS) and where its state goes. */
 export interface Opening {
   readonly title: string;
+  readonly modifier: Modifier;
   readonly url: string;
   readonly start: (url: string) => WorkerLike;
   readonly timers: Timers;
@@ -164,7 +172,7 @@ export function openPlugin(opening: Opening, keys: readonly KeyHint[]): PluginHa
   const loading = hostPage(title, { kind: "loading", text: "Loading" });
   invariant(loading !== null, "the loading page passes checkReply");
   opening.show({ kind: "loading", page: loading });
-  host.start({ type: "render", call: 0, input: { client: "desktop", keys } });
+  host.render(keys);
   return host.handle();
 }
 
@@ -205,11 +213,24 @@ class Running {
   /** The handle the app holds. Output: the handle. */
   handle(): PluginHandle {
     return {
-      render: (keys) => this.idle()
-        && this.start({ type: "render", call: this.next, input: { client: "desktop", keys } }),
+      render: (keys) => this.idle() && this.render(keys),
       act: (id, inputs) => this.idle() && this.act(id, inputs),
       close: () => this.end(),
     };
+  }
+
+  /** Starts a render with the desktop's input, checked first: a refused input stops the
+   * plugin before its worker sees it. Input: the screen's keys. Output: whether it started. */
+  render(keys: readonly KeyHint[]): boolean {
+    const input: RenderInput = {
+      client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
+    };
+    const refused = checkInput(input);
+    if (refused !== null) {
+      this.stop({ kind: "refused", code: refused });
+      return false;
+    }
+    return this.start({ type: "render", call: this.next, input });
   }
 
   /** Whether a new call may start: not stopped and none running. Output: the answer. */

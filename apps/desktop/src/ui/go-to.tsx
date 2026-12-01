@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { keyLabel, shortcutKey } from "./keys";
+import { shortcutKey } from "./keys";
 import { Dialog } from "./overlay";
+import { KeysHelpLayer } from "../plugins/keys-help";
 import { formatRoute, navigate, type Route } from "./router";
 import { cachedIdeView, ideReplacesTabs } from "../api-ide";
 import { loadTeamStatus } from "../api-projects";
@@ -25,20 +26,6 @@ export interface GoToAgent { key: string; label: string }
 
 /** The open project's running agents and files, as Go to lists them. */
 export interface OpenProject { id: string; agents: readonly GoToAgent[]; files: readonly string[] }
-
-/** The shortcuts the shortcuts dialog lists, in order. */
-export const SHORTCUTS: readonly (readonly [string, string])[] = [
-  ["Cmd+K", "Go to anything"],
-  ["Cmd+/", "Keyboard shortcuts"],
-  ["Cmd+N", "New project"],
-  ["Cmd+,", "Settings"],
-  ["Cmd+[  Cmd+]", "Back, forward"],
-  ["Cmd+1  Cmd+2  ...", "Project tabs, in the order shown"],
-  ["Enter", "Send a message or prompt"],
-  ["Shift+Enter", "New line in a message or prompt"],
-  ["Esc", "Close a dialog or panel"],
-  ["Arrow keys", "Move a focused box in the team graph"],
-];
 
 /** Lists every Go to destination, like the TUI: each project with every project page tab
  * plus the IDE, the open project's running agents and files, Home, Profile (a dialog from the
@@ -180,32 +167,22 @@ export function GoToDialog({ open, projects, project = null, onGo, onClose }: {
   </Dialog>;
 }
 
-/** The keyboard shortcuts dialog. Inputs: whether it is open and the close action. */
-export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return <Dialog open={open} title="Keyboard shortcuts" onClose={onClose}>
-    <dl className="shortcuts">
-      {SHORTCUTS.map(([keys, what]) => <div key={keys} className="shortcut"><dt><kbd>{keyLabel(keys)}</kbd></dt><dd>{what}</dd></div>)}
-    </dl>
-  </Dialog>;
-}
-
-/** Go to and the shortcuts list for the whole app: Cmd+K opens Go to, Cmd+/ the shortcuts
+/** Go to and the keys help for the whole app: Cmd+K opens Go to, Cmd+/ the keys help plugin
  * (Ctrl on Windows and Linux). Inputs: the projects Go to lists and the open project's id,
  * if any. Output: the two dialogs, closed until asked for. */
 export function GoToLayer({ projects, project = null }: { projects: readonly { id: string; name: string }[]; project?: string | null }) {
-  const [open, setOpen] = useState<"go-to" | "shortcuts" | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!shortcutKey(event)) return;
-      if (event.key === "k") { event.preventDefault(); setOpen("go-to"); }
-      else if (event.key === "/") { event.preventDefault(); setOpen("shortcuts"); }
+      if (event.key === "k") { event.preventDefault(); setOpen(true); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return <>
-    <GoToDialog open={open === "go-to"} projects={projects} project={project} onClose={() => setOpen(null)}
-      onGo={(route) => { setOpen(null); navigate(route); }} />
-    <ShortcutsDialog open={open === "shortcuts"} onClose={() => setOpen(null)} />
+    <GoToDialog open={open} projects={projects} project={project} onClose={() => setOpen(false)}
+      onGo={(route) => { setOpen(false); navigate(route); }} />
+    <KeysHelpLayer />
   </>;
 }
