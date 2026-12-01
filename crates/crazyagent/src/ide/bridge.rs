@@ -1421,6 +1421,8 @@ mod extensions;
 pub(crate) mod remote_git;
 #[cfg(test)]
 mod residue_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod revoke_tests;
 #[cfg(unix)]
 mod terminal;
 #[cfg(all(test, unix))]
