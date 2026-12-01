@@ -71,7 +71,7 @@ async fn owner_fixture() -> (
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
     let engine = Arc::new(
-        Engine::open(&root.path().join("db"), config.clone())
+        Engine::open(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );
@@ -126,7 +126,7 @@ async fn ordinary_wire_cannot_allocate_baselines_or_exhaust_trusted_capacity() {
     trusted.expected_revision = Cursor::new(revision + 1);
     let trusted_result = engine.apply(trusted).await;
     println!("actual ordinary allocations={allocated}; trusted proposal={trusted_result:?}");
-    let database = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let database = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     let unknown_rows: i64 = database
         .query_row(
             "SELECT COUNT(*) FROM verification_baselines WHERE project LIKE 'nonexistent-%'",
@@ -254,7 +254,7 @@ async fn authenticated_proposals_require_projects_preserve_history_and_bound_new
     };
     assert_eq!(operation.result, OwnerResult::Applied);
     revision += 1;
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     let counts = || {
         db.query_row("SELECT (SELECT COUNT(*) FROM verification_baselines),(SELECT COUNT(*) FROM events),(SELECT COUNT(*) FROM owner_operations),(SELECT COUNT(*) FROM owner_operations WHERE event_cursor IS NOT NULL)", [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).unwrap()
     };
@@ -454,7 +454,7 @@ async fn owner_baseline_effect_is_atomic_replayable_and_restart_authenticated() 
     engine.close().await.unwrap();
     drop(engine);
     let engine = Arc::new(
-        Engine::open(&root.path().join("db"), config.clone())
+        Engine::open(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );
@@ -490,7 +490,7 @@ async fn owner_baseline_effect_is_atomic_replayable_and_restart_authenticated() 
     drop(host);
     engine.close().await.unwrap();
     drop(engine);
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM operations", [], |r| r
             .get::<_, i64>(0))
@@ -861,7 +861,7 @@ async fn owner_root_and_socket_replacement_preserve_unknown_artifacts() {
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = resolve_config(&runtime.join("g"), &runtime.join("p")).unwrap();
     let engine = Arc::new(
-        Engine::open(&runtime.join("db"), config.clone())
+        Engine::open(&runtime.join("engine.db"), config.clone())
             .await
             .unwrap(),
     );
@@ -907,7 +907,7 @@ async fn readonly_actor_does_not_install_owner_schema_or_publish_capabilities() 
     engine.close().await.unwrap();
     drop(engine);
     let readonly = Arc::new(
-        Engine::open_readonly(&root.path().join("db"), config.clone())
+        Engine::open_readonly(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );
@@ -919,7 +919,7 @@ async fn readonly_actor_does_not_install_owner_schema_or_publish_capabilities() 
     assert!(!root.path().join("owner-tui.cap").exists());
     assert!(!root.path().join("owner.sock").exists());
     readonly.close().await.unwrap();
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     assert_eq!(
         db.query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name GLOB 'owner_*'",
@@ -1130,7 +1130,7 @@ async fn owner_candidate_discovery_reports_actual_unavailable_verification() {
     task.await.unwrap().unwrap();
     engine.close().await.unwrap();
     drop(engine);
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .unwrap()
@@ -1596,7 +1596,7 @@ async fn owner_socket_authenticates_reconnects_and_reconciles_exact_mutation() {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
     let engine = Arc::new(
-        Engine::open(&root.path().join("db"), config.clone())
+        Engine::open(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );

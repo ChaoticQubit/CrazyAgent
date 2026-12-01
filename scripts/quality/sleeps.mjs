@@ -79,7 +79,7 @@ const COMMENT = /^\s*(?:\/\/|\/\*|\*)/;
  * The kind of a tracked path. Input: its repository-relative path.
  * Output: "rust", "js" for JS and TS scripts, or null when the check never reads it.
  */
-function kindOf(file) {
+export function kindOf(file) {
   if (file.endsWith(".rs")) {
     return "rust";
   }
@@ -208,7 +208,7 @@ function testItem(lines, index) {
  * folder; an indented `#[path]` is not followed. Inputs: the file's path and lines.
  * Output: each module's path without extension; its `.rs` file and folder are test code.
  */
-function testModules(file, lines) {
+export function testModules(file, lines) {
   assert.ok(file.endsWith(".rs"), `${file} is no Rust file`);
   const base = path.posix.basename(file);
   const roots = ["mod.rs", "lib.rs", "main.rs"];
@@ -228,6 +228,35 @@ function testModules(file, lines) {
       modules.push(path.posix.join(folder, declared[1]));
     }
   }
+  return modules;
+}
+
+/**
+ * The module paths a Rust file declares for every build, as a top-level `mod name;` under no
+ * test-only cfg: beside the file by Rust's rules, or where its `#[path]` names, from the
+ * file's folder. Inputs: the file's path and lines. Output: each module's path without
+ * extension; a file a test-only `mod` names is still built when one of these names it.
+ */
+export function buildModules(file, lines) {
+  assert.ok(file.endsWith(".rs"), `${file} is no Rust file`);
+  const base = path.posix.basename(file);
+  const roots = ["mod.rs", "lib.rs", "main.rs"];
+  const folder = roots.includes(base) ? path.posix.dirname(file) : file.slice(0, -".rs".length);
+  const mask = inlineTestLines(lines);
+  const modules = [];
+  lines.forEach((line, index) => {
+    const declared = /^\S/.test(line) ? MOD.exec(line) : null;
+    if (declared === null || mask[index]) {
+      return;
+    }
+    let first = index;
+    while (first > 0 && /^#\[/.test(lines[first - 1])) {
+      first -= 1;
+    }
+    const named = lines.slice(first, index).map((a) => PATH_ATTRIBUTE.exec(a)).find(Boolean);
+    const place = named === undefined ? path.posix.join(folder, declared[1]) : null;
+    modules.push(place ?? path.posix.join(path.posix.dirname(file), named[1]).slice(0, -3));
+  });
   return modules;
 }
 
@@ -292,7 +321,7 @@ function callsOf(text, name) {
  * and whether a test-only `mod` declares the file. Output: one flag per line, or null when the
  * file holds no test code.
  */
-function testLines(kind, file, lines, whole) {
+export function testLines(kind, file, lines, whole) {
   if (kind === null || (kind === "js" && !testPath(kind, file))) {
     return null;
   }

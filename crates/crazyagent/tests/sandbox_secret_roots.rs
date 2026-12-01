@@ -50,7 +50,9 @@ fn sandbox(case: &Case) -> ProjectSandbox {
 }
 
 fn guarded(case: &Case) -> ProjectSandbox {
-    sandbox(case).guard_engine(&case.runtime).unwrap()
+    sandbox(case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap()
 }
 
 fn owner_home() -> PathBuf {
@@ -120,13 +122,13 @@ fn a_root_that_holds_engine_secrets_is_refused_in_either_order() {
         sandbox(&case)
             .allow_read(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         sandbox(&case)
             .allow_worktree(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         ProjectSandbox::new(
@@ -137,7 +139,7 @@ fn a_root_that_holds_engine_secrets_is_refused_in_either_order() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -153,7 +155,7 @@ fn a_root_inside_an_engine_secret_is_refused_in_either_order() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(
@@ -165,7 +167,7 @@ fn a_root_inside_an_engine_secret_is_refused_in_either_order() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -185,7 +187,7 @@ fn the_native_profiles_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&profiles));
@@ -207,7 +209,7 @@ fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&keys));
@@ -217,7 +219,8 @@ fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
 /// kept with them and the dated copy a restore keeps of the data it replaces, account and
 /// plugin keys included, is an engine secret like the saved account keys: no read root,
 /// worktree or project may be it or sit inside one backup or dated copy in it, in either
-/// order, and the guarded sandbox names it among its secret paths.
+/// order: a read root or worktree meets the secret wall, a project the refusal of a project
+/// in the engine folder. The guarded sandbox names it among its secret paths.
 #[test]
 fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
     let case = case();
@@ -234,19 +237,24 @@ fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
-        walled(
-            ProjectSandbox::new(
-                &crazyagent::sandbox::PROFILE_HOOKS,
-                root,
-                &case.home,
-                &case.tmp,
-                SandboxNetwork::Only(Vec::new()),
-            )
-            .unwrap()
-            .guard_engine(&case.runtime),
-        );
+        let in_engine = ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            root,
+            &case.home,
+            &case.tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap()
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap());
+        match in_engine {
+            Err(SandboxError::Invalid(reason)) => assert_eq!(
+                reason,
+                kernel_sandbox::lines::project_in_engine_line(&case.runtime)
+            ),
+            other => panic!("expected the project in engine refusal, got {other:?}"),
+        }
     }
     assert!(guarded(&case).secret_paths().contains(&backups));
 }
@@ -268,7 +276,7 @@ fn the_configured_sdk_homes_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(guarded(&case).allow_read(&case.runtime));
@@ -281,7 +289,7 @@ fn the_configured_sdk_homes_folder_is_an_engine_secret_no_root_may_cover() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     assert!(guarded(&case).secret_paths().contains(&homes));
 }
@@ -314,7 +322,7 @@ fn unrelated_roots_and_look_alike_names_still_pass() {
         .unwrap()
         .allow_worktree(&worktree)
         .unwrap()
-        .guard_engine(&case.runtime)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
         .unwrap();
     assert_eq!(regrouped.read_roots(), [sibling].as_slice());
     let secrets = regrouped.secret_paths();

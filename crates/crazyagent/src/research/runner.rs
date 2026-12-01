@@ -22,6 +22,7 @@ use crate::provider_reach::ProviderReach;
 #[cfg(unix)]
 use crate::setup::AGENT_GIT_NEEDS_TOOLS;
 use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::model_proxy::{ModelHost, ModelProxy};
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
@@ -516,6 +517,7 @@ impl From<io::Error> for RunError {
 /// planning reply to `context/roadmap.md` and `context/release-process.md`.
 pub struct ResearchRunner {
     database: PathBuf,
+    engine: EngineRoot,
     state: PathBuf,
     codex: Option<PathBuf>,
     claude: Option<PathBuf>,
@@ -729,10 +731,16 @@ impl ResearchRunner {
         {
             return Err(RunError::Invalid("research limits out of range".into()));
         }
+        ResearchJobs::open(database)?;
+        let engine = EngineRoot::of_database(database)?;
+        if !state.starts_with(engine.path()) {
+            return Err(RunError::Invalid(
+                "state directory must be inside the engine folder".into(),
+            ));
+        }
         for directory in ["profiles", "agents"] {
             private_directory(&state.join(directory))?;
         }
-        ResearchJobs::open(database)?;
         let custody = database
             .canonicalize()
             .and_then(|canonical| fs::symlink_metadata(&canonical).map(|meta| (canonical, meta)))
@@ -744,6 +752,7 @@ impl ResearchRunner {
             .as_nanos();
         Ok(Self {
             database: database.to_path_buf(),
+            engine,
             state: state.to_path_buf(),
             codex: codex.map(Path::to_path_buf),
             claude: None,
@@ -906,6 +915,12 @@ impl ResearchRunner {
     /// agent state.
     pub(crate) fn state(&self) -> &Path {
         &self.state
+    }
+
+    /// The engine root this runner's database names, the root its sandboxes are guarded
+    /// against. Output: the root.
+    pub(crate) fn engine(&self) -> &EngineRoot {
+        &self.engine
     }
 
     /// Stops claiming, stops every running agent's process group and returns
@@ -1136,11 +1151,9 @@ impl ResearchRunner {
     }
 
     /// The engine folder, which holds `engine.db` and the saved account keys.
-    /// Output: the folder, or a refusal for a database path with no parent.
+    /// Output: the folder.
     fn engine_folder(&self) -> Result<&Path, RunError> {
-        self.database
-            .parent()
-            .ok_or_else(|| RunError::Invalid("engine folder".into()))
+        Ok(self.engine.path())
     }
 
     /// Checks that a claimed job can launch and names its run: the canonical project
@@ -1335,9 +1348,7 @@ impl ResearchRunner {
         let mut sandbox =
             ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)?
                 .keep_ports(&kept)?;
-        if let Some(runtime) = self.state.parent() {
-            sandbox = sandbox.guard_engine(runtime)?;
-        }
+        sandbox = sandbox.guard_engine(&self.engine)?;
         let extra = jobs
             .read_paths(&project)
             .map_err(|_| RunError::Invalid("project read-only folders unreadable".into()))?;
@@ -2137,18 +2148,17 @@ impl ResearchRunner {
                 None
             }
         };
-        let work = agent.join("work");
-        private_directory(&work)?;
+        let work = crate::sandbox::engine_scratch(self.engine_folder()?, &agent, "work")?;
         let tmp = agent.join("tmp");
         private_directory(&tmp)?;
-        let mut sandbox = ProjectSandbox::new(
+        let mut sandbox = ProjectSandbox::in_engine_scratch(
             &crate::sandbox::PROFILE_HOOKS,
             &work,
             &home,
             &tmp,
             SandboxNetwork::Only(vec![model_remote(account)?]),
         )?
-        .guard_engine(self.engine_folder()?)?
+        .guard_engine(&self.engine)?
         .allow_read(&folder)?;
         let program =
             crate::paths::launch_executable(executable, std::env::var_os("PATH").as_deref())?;
@@ -4832,6 +4842,7 @@ fn write_report(root: &Path, kind: &str, report: &str) -> io::Result<PathBuf> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    mod labels_tests;
     use super::*;
     use crate::config::{ModelAuthentication, ModelEndpoint, ModelReference};
     use crate::harnesses::launch::CLAUDE_NO_TOOLS_PROMPT;
@@ -5239,25 +5250,6 @@ mod tests {
                 rusqlite::params![id, serde_json::to_string(&setup).unwrap()],
             )
             .unwrap();
-    }
-
-    /// V243-FIRMLINK-STATE (#448 r2 LOW): a research state named through
-    /// /System/Volumes/Data is refused, since the folder gates compare it with one-spelled
-    /// roots and its sandbox rules would never match, so a folder inside it would see other
-    /// agents' homes and tmp. The short name of the same folder opens.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_research_state_named_through_the_data_volume_is_refused() {
-        let root = engine_root();
-        let long = PathBuf::from(format!("/System/Volumes/Data{}", root.state.display()));
-        assert!(matches!(
-            ResearchRunner::without_codex(&root.database, &long, ResearchLimits::default()),
-            Err(RunError::Invalid(reason)) if reason == "state directory must be canonical"
-        ));
-        assert!(
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .is_ok()
-        );
     }
 
     /// A run that waits for its repository's setup lock longer than the stale limit keeps
@@ -6545,14 +6537,6 @@ mod tests {
     }
 
     #[test]
-    fn links_are_collected_once_without_trailing_punctuation() {
-        let links = links_in(
-            "See [Vet](https://vet.example/a), https://vet.example/a. and <http://b.example/x>; https://",
-        );
-        assert_eq!(links, vec!["https://vet.example/a", "http://b.example/x"]);
-    }
-
-    #[test]
     fn a_report_question_block_is_raised_and_left_out_of_the_report() {
         let body = "## Findings\n\nRivals charge less.\n\n```json\n{\"questions\":[{\"question\":\"Which rival matters most?\",\"kind\":\"single\",\"options\":[\"Scite\",\"Elicit\"],\"recommended\":\"Scite\"},{\"question\":\"No recommended one?\",\"kind\":\"multi\",\"options\":[\"A\",\"B\"]}]}\n```\n\n## Links and references\n\n- <https://a.example/x>\n";
         let (report, asks) = report_questions(
@@ -6849,13 +6833,6 @@ mod tests {
             read_bounded(&agent, &agent.join("prompt.md"), 64).unwrap(),
             "Plan\n"
         );
-    }
-
-    #[test]
-    fn kind_labels_are_plain() {
-        assert_eq!(kind_label("market_research"), "Market research");
-        assert_eq!(kind_label("front_end_design"), "Front-end design");
-        assert_eq!(kind_label("pricing-study"), "Pricing study");
     }
 
     #[test]

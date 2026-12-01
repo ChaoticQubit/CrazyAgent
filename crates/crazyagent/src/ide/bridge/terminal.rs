@@ -10,11 +10,12 @@ use kernel_processes::terminal::buffer::Chunk;
 use kernel_processes::terminal::{
     AgentId, CHUNK_BYTES_MAX, Host, HostError, INPUT_BYTES_MAX, SIZE_MAX, SIZE_MIN, TerminalStream,
 };
+use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::ide_shell::{self, Launch, TERMINAL_VARIABLES};
 use kernel_sandbox::policy::AgentAccess;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -101,7 +102,7 @@ async fn open(
     size: (u16, u16),
     level: AgentAccess,
 ) -> Result<(Arc<dyn Host>, Arc<Mutex<Terminals>>, TerminalStream), EngineError> {
-    let root = runtime.ide()?.root;
+    let engine = runtime.ide()?.engine;
     let settings = runtime.ide_servers().settings_files();
     let host = runtime.terminal_off_worker().await?;
     let registry = runtime.ide_grants().terminals.clone();
@@ -109,7 +110,7 @@ async fn open(
     let project = project.clone();
     let (started_host, started_registry) = (host.clone(), registry.clone());
     let started = tokio::task::spawn_blocking(move || {
-        let command = prepare(&root, &project, level, settings.as_ref())?;
+        let command = prepare(&engine, &project, level, settings.as_ref())?;
         claim(&started_registry, started_host.as_ref(), &name)?;
         let viewer = start(started_host.as_ref(), &name, &command, size);
         if viewer.is_err() {
@@ -217,11 +218,12 @@ pub(super) fn shell_refusal(error: SandboxError) -> EngineError {
 /// `ide_terminal_unavailable`, `cleanup_walk_too_long` or `ide_terminal_refused`
 /// ([`shell_refusal`]).
 pub(super) fn prepare(
-    root: &Path,
+    engine: &EngineRoot,
     project: &ProjectId,
     asked: AgentAccess,
     settings: Option<&(PathBuf, PathBuf)>,
 ) -> Result<InteractiveCommand, EngineError> {
+    let root = engine.path();
     let place = crate::sandbox::ide_shell::project_place(root, project)
         .map_err(|_| failure("ide_terminal_project_unavailable"))?;
     let level = terminal_level(place.access, asked).map_err(failure)?;
@@ -244,7 +246,7 @@ pub(super) fn prepare(
     let pane = ide_shell::interactive(
         &crate::sandbox::PROFILE_HOOKS,
         &Launch {
-            root,
+            root: engine,
             project: project.as_str(),
             folder: &place.folder,
             cwd: &place.folder,

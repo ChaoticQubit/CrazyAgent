@@ -2626,57 +2626,6 @@ fn a_turn_ended_at_an_engine_bound_leaves_its_code_on_the_agent() {
     assert_eq!(turn_problem(TurnEnd::Interrupted, None), None);
 }
 
-#[test]
-fn a_launch_error_that_closes_an_agent_names_its_plain_code_on_the_agent_and_its_task() {
-    assert_eq!(
-        launch_end(LaunchError("launch_deadline".into(), None)),
-        (TurnEnd::TimedOut, Some("launch_deadline".to_owned()))
-    );
-    let (end, cause) = launch_end(LaunchError("launch_protocol_failed".into(), None));
-    assert_eq!(end, TurnEnd::Closed);
-    assert_eq!(
-        with_code(PROCESS_CLOSED, cause.as_deref()),
-        "The agent process closed. (launch_protocol_failed)"
-    );
-    assert_eq!(
-        with_code(
-            "The agent could not start",
-            Some("No such file: /Users/mira/key")
-        ),
-        "The agent could not start. (engine_text_withheld)"
-    );
-    assert_eq!(with_code(PROCESS_CLOSED, None), PROCESS_CLOSED);
-    assert_eq!(
-        with_code(
-            "The master stopped before it replied.",
-            Some("launch_input_closed")
-        ),
-        "The master stopped before it replied. (launch_input_closed)"
-    );
-    let fixture = Fixture::new(1);
-    let mut team = fixture.runtime();
-    fixture
-        .connection
-        .execute(
-            "INSERT INTO team_tasks(project,source,harness,tools,prompt,status,created_ms) VALUES (?1,'master','codex',0,'Write the page','running',1)",
-            [PROJECT],
-        )
-        .unwrap();
-    let task = fixture.connection.last_insert_rowid();
-    team.finish_task(task, "", TurnEnd::Closed, Some("launch_input_closed"))
-        .unwrap();
-    let problem: String = fixture
-        .connection
-        .query_row("SELECT error FROM team_tasks WHERE id=?1", [task], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(
-        problem,
-        "The sub-agent stopped unexpectedly. (launch_input_closed)"
-    );
-}
-
 /// The owner stops a sub-agent while its harness has not drawn its screen yet, which a
 /// slow first launch, an update check or a sign-in screen can make last up to the whole
 /// ready wait. The stop ends the agent, its pane and its process group within one bound,
@@ -32008,57 +31957,6 @@ fn own_branch_access(fixture: &Fixture) {
     .unwrap();
 }
 
-/// AGENT-REF-ALLOW-NARROW r1 L1: the runtime hands both teammate ref rules the lead's branch
-/// as the engine records it. A native lead in its own clone has its claimed task branch
-/// named in its teammates' profile, and the setup git for a linked lead's teammates names
-/// that lead's branch; neither profile keeps the old any-task teammate pattern.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_teammate_ref_rules_name_the_lead_s_recorded_branch() {
-    let fixture = Fixture::new(1);
-    own_branch_access(&fixture);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Clone, false);
-    let branch = crate::landing::agent_branch(
-        &fixture.connection,
-        &plan.working_dir,
-        &crate::agent_git::git_dir(&plan.working_dir),
-    )
-    .unwrap()
-    .expect("the clone lead's task branch is recorded");
-    assert!(
-        crate::agent_git::is_agent_branch(&branch) && branch.starts_with("crazyagent/"),
-        "{branch}"
-    );
-    let teammates = std::fs::read_to_string(agent_teammates_profile(&runtime.state, id)).unwrap();
-    assert!(
-        teammates.contains(&format!("refs/heads/{branch}--[a-z0-9-]+(\\.lock)?$")),
-        "the teammates' profile names {branch}"
-    );
-    assert!(!teammates.contains("refs/heads/crazyagent/[a-z0-9-]+--"));
-
-    let fixture = Fixture::new(1);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Linked, false);
-    let link = std::fs::read_to_string(plan.working_dir.join(".git")).unwrap();
-    let git_dir = PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
-    let branch = crate::landing::agent_branch(&fixture.connection, &plan.working_dir, &git_dir)
-        .unwrap()
-        .expect("the linked lead's branch is named");
-    assert!(crate::agent_git::is_agent_branch(&branch), "{branch}");
-    let repository = fixture.base.join("project").canonicalize().unwrap();
-    let (_, profile) = runtime
-        .teammates_git(&repository, &plan.working_dir, &git_dir, id)
-        .unwrap();
-    assert_eq!(profile, agent_teammates_setup_profile(&runtime.state, id));
-    let setup = std::fs::read_to_string(&profile).unwrap();
-    assert!(
-        setup.contains(&format!(
-            "refs/heads/(crazyagent|{branch}--[a-z0-9-]+(\\.lock)?)$"
-        )),
-        "the setup profile names {branch}"
-    );
-    assert!(!setup.contains("refs/heads/crazyagent(/[a-z0-9-]+--"));
-}
-
 /// AGENT-REF-ALLOW-NARROW r1 L1: a native lead adopted in its own clone with no recorded
 /// agent branch, as a clone made before task branches were on `agent/<folder>`, leaves its
 /// teammates no ref write at all: their profile has no teammate ref exemption. The old clone
@@ -34985,8 +34883,13 @@ fn only_codex_and_claude_code_name_model_hosts_for_a_signed_in_agent_with_no_net
 #[path = "launch_home_hooks_tests.rs"]
 mod launch_home_hooks_tests;
 
+#[path = "tests/launch_codes.rs"]
+mod launch_codes;
 #[cfg(target_os = "macos")]
 #[path = "tests/run_time.rs"]
 mod run_time;
 #[path = "tests/status_log.rs"]
 mod status_log;
+#[cfg(target_os = "macos")]
+#[path = "tests/teammates_git.rs"]
+mod teammates_git;

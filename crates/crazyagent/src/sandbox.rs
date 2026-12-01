@@ -170,6 +170,16 @@ pub const ACCESS_HOOKS: AccessHooks = AccessHooks {
     untracked: access_untracked,
 };
 
+/// Names the engine root by the engine database a connection is open on, the one way a
+/// caller holding only a connection reaches it. Input: the connection. Output: the root, or
+/// none for a connection on any other file, in memory or temporary.
+pub(crate) fn engine_of(
+    connection: &rusqlite::Connection,
+) -> Option<kernel_sandbox::engine_root::EngineRoot> {
+    let database = std::path::Path::new(connection.path()?);
+    kernel_sandbox::engine_root::EngineRoot::of_database(database).ok()
+}
+
 /// The engine's real profile hooks, the only [`ProfileHooks`] production code passes: its
 /// access and toolchain hooks, and the engine's own folder and file names, agent home lists
 /// and checks the Seatbelt rules name.
@@ -211,6 +221,13 @@ pub const PROFILE_HOOKS: ProfileHooks = ProfileHooks {
     answer_part_suffix: crate::team::tool::ANSWER_PART_SUFFIX,
     key_folders: &crate::storage::accounts::KEY_FOLDERS,
     engine_secret_folders: ENGINE_SECRET_FOLDERS,
+    plain_record_folders: &[
+        crate::agent_home::SKILLS_FOLDER,
+        crate::agent_home::FILES_FOLDER,
+        crate::agent_home::GIVEN_FOLDER,
+        crate::agent_home::LEVELS_FOLDER,
+        crate::agent_home::WRITTEN_FOLDER,
+    ],
     #[cfg(target_os = "windows")]
     windows_agent_command: windows_agent_command_hook,
     #[cfg(target_os = "windows")]
@@ -353,6 +370,33 @@ fn access_owner_git(root: &Path) -> Result<Option<std::process::Command>, ()> {
         Err(NoOwnerGit::Absent) => Ok(None),
         Err(NoOwnerGit::Refused | NoOwnerGit::Unavailable) => Err(()),
     }
+}
+
+/// Makes a scratch folder the engine owns for one run: a new private folder `name` in
+/// `folder`, which must sit in the engine folder
+/// ([`kernel_sandbox::engine_scratch::EngineScratch::make`]). Inputs: the engine folder,
+/// the folder in it and the new name. Output: the scratch, or `Invalid` when the folder is
+/// not in the engine folder or the make refuses.
+pub(crate) fn engine_scratch(
+    engine: &Path,
+    folder: &Path,
+    name: &str,
+) -> Result<kernel_sandbox::engine_scratch::EngineScratch, kernel_sandbox::error::SandboxError> {
+    let engine = kernel_sandbox::paths::canonical(engine)?;
+    let folder = kernel_sandbox::paths::canonical(folder)?;
+    let parts = folder
+        .strip_prefix(&engine)
+        .ok()
+        .and_then(|inside| {
+            inside
+                .iter()
+                .map(|part| part.to_str())
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| {
+            kernel_sandbox::error::invalid("engine scratch parent is not in the engine folder")
+        })?;
+    kernel_sandbox::engine_scratch::EngineScratch::make(&PROFILE_HOOKS, &engine, &parts, name)
 }
 
 /// The folders and files in the owner's home that belong to a harness, as every harness

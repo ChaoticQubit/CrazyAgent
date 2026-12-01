@@ -379,15 +379,14 @@ fn regenerated(
         return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
     };
     let uv_clash = paths.iter().any(|path| program_for(path) == Some("uv"));
-    let (sandbox, listed) = match confined(
-        db, &record, &root, &runtime, &worktree, &scratch, settings, uv_clash,
-    ) {
-        Ok(confined) => confined,
-        Err(code) => {
-            eprintln!("landing_regenerate_unconfined code={code}");
-            return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
-        }
-    };
+    let (sandbox, listed) =
+        match confined(db, &record, &root, &worktree, &scratch, settings, uv_clash) {
+            Ok(confined) => confined,
+            Err(code) => {
+                eprintln!("landing_regenerate_unconfined code={code}");
+                return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
+            }
+        };
     let profile = scratch.folder.join("profile.sb");
     let (first, total) = match test_tools(&repository) {
         Some((folder, total)) => (Some(worktree.join(folder)), total),
@@ -654,21 +653,22 @@ const REGENERATE_CACHE: &str = "regenerate";
 /// tool's PATH finds a uv the engine may run, a tool cache primed for this run in the
 /// scratch folder, so uv's `.git` cache markers are the engine's `/dev/null` links the
 /// SM1-R rule allows (T8); another lockfile's clash never waits on uv priming. Installs its
-/// profile. Inputs: the store, the change set, the owner checkout's canonical root, the
-/// engine runtime folder, the temporary worktree, the scratch folders, the owner's settings
-/// files and whether a uv.lock clashes. Output: the sandbox with the hidden folders list's
-/// guard, held while the tools run (SA-VID14-R2-N2), or the plain code of what refused it.
+/// profile. Inputs: the store, whose engine database names the engine root the sandbox is
+/// guarded against, the change set, the owner checkout's canonical root, the temporary
+/// worktree, the scratch folders, the owner's settings files and whether a uv.lock clashes.
+/// Output: the sandbox with the hidden folders list's guard, held while the tools run
+/// (SA-VID14-R2-N2), or the plain code of what refused it.
 #[allow(clippy::too_many_arguments)]
 fn confined(
     db: &Connection,
     record: &Record,
     root: &Path,
-    runtime: &Path,
     worktree: &Path,
     scratch: &Scratch,
     settings: Option<&(PathBuf, PathBuf)>,
     uv_clash: bool,
 ) -> Result<(ProjectSandbox, kernel_sandbox::hidden_paths::HiddenRun), &'static str> {
+    let engine = crate::sandbox::engine_of(db).ok_or("sandbox_refused")?;
     let kept = match settings {
         Some((global, project)) => crate::sandbox::settings_owner_ports(global, project)?,
         None => Vec::new(),
@@ -701,7 +701,7 @@ fn confined(
         policy.network.sandbox(None),
     )
     .and_then(|sandbox| sandbox.keep_ports(&kept))
-    .and_then(|sandbox| sandbox.guard_engine(runtime))
+    .and_then(|sandbox| sandbox.guard_engine(&engine))
     .and_then(|sandbox| sandbox.allow_tools(&Toolchains::grant(&homes, &policy.allowed(root))))
     .and_then(|sandbox| sandbox.allow_scratch(&tmp))
     .and_then(|sandbox| sandbox.confine_to_worktree(worktree))

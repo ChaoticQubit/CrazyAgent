@@ -1,4 +1,5 @@
 use super::profile::WindowsSandbox;
+use crate::engine_root::EngineRoot;
 use crate::error::{SandboxError, invalid};
 use crate::net::SandboxNetwork;
 use crate::paths::{canonical, clean_absolute};
@@ -72,12 +73,14 @@ pub fn install_root(git: &Path) -> Option<&Path> {
 }
 
 /// The policy owner git runs under for one project: no network, the project and its own home
-/// and temp folder writable, nothing guarded, since publish's `git init` makes `.git` there, and
-/// Git for Windows' install folder readable once it holds the markers ([`marked`]) and neither
-/// is nor holds the project or owner git's folder (the owner home is `allow_read`'s check).
-/// Inputs: the canonical project, git's program and the places. Output: the policy, or why not.
+/// and temp folder writable, since publish's `git init` makes `.git` there, the engine root's
+/// secrets guarded, and Git for Windows' install folder readable once it holds the markers
+/// ([`marked`]) and neither is nor holds the project or owner git's folder (the owner home is
+/// `allow_read`'s check). Inputs: the hooks, the engine root, the canonical project, git's
+/// program and the places. Output: the policy, or why not.
 pub fn policy(
     hooks: &'static ProfileHooks,
+    engine: &EngineRoot,
     project: &Path,
     git: &Path,
     places: &OwnerGitPlaces,
@@ -99,6 +102,7 @@ pub fn policy(
         SandboxNetwork::Only(Vec::new()),
     )?
     .as_job_folder()
+    .guard_engine(engine)?
     .allow_read(&root)
 }
 
@@ -149,11 +153,12 @@ pub struct OwnerGit {
 impl OwnerGit {
     /// Makes the project's places under `folder` and writes its boundary profile there for
     /// `git` in its plain form ([`plain_program`]), bound to `helper` and recording grants in
-    /// `grants`. Inputs: the owner-git folder, the project, git's absolute program, the helper
-    /// and the grants folder. Output: owner git, or the refusal: a project or git no boundary
-    /// can hold, or a missing helper.
+    /// `grants`. Inputs: the hooks, the engine root, the owner-git folder, the project, git's
+    /// absolute program, the helper and the grants folder. Output: owner git, or the refusal:
+    /// a project or git no boundary can hold, or a missing helper.
     pub fn install(
         hooks: &'static ProfileHooks,
+        engine: &EngineRoot,
         folder: &Path,
         project: &Path,
         git: &Path,
@@ -167,7 +172,7 @@ impl OwnerGit {
         fs::create_dir_all(&places.home)?;
         fs::create_dir_all(&places.tmp)?;
         let git = plain_program(git)?;
-        let policy = policy(hooks, &project, &git, &places)?;
+        let policy = policy(hooks, engine, &project, &git, &places)?;
         let boundary = WindowsSandbox::install(policy, helper, &places.profile, grants)?;
         assert_eq!(boundary.profile(), places.profile);
         Ok(Self {

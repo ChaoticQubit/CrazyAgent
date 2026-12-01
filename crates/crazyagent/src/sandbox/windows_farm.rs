@@ -96,10 +96,11 @@ pub(crate) fn own(folder: &Path) {
 }
 
 /// Installs owner git for `project` with the helper beside the test binary's folder and
-/// owner git's and the grants' folders in `place`, making the grants folder as the engine's
-/// data root holds it, then runs one wrapped `git --version` to exit 0, as a prepare would
-/// before any timed step. Inputs: the temp folder, the project and git's program. Output:
-/// owner git; a refusal, or a contained git that fails, fails the row with its stderr.
+/// owner git's and the grants' folders in an engine root made as `place`'s `engine` folder,
+/// beside the project as the engine's data root sits, then runs one wrapped `git --version`
+/// to exit 0, as a prepare would before any timed step. Inputs: the temp folder, the project
+/// outside its engine folder and git's program. Output: owner git; a refusal, or a contained
+/// git that fails, fails the row with its stderr.
 pub(crate) fn installed(place: &Path, project: &Path, git: &Path) -> OwnerGit {
     let tests = std::env::current_exe().unwrap();
     let helper: PathBuf = tests.parent().unwrap().with_file_name(HELPER_NAME);
@@ -108,11 +109,13 @@ pub(crate) fn installed(place: &Path, project: &Path, git: &Path) -> OwnerGit {
         "build crazyagent-win-boundary first: {}",
         helper.display()
     );
-    let grants = place.join(GRANTS_FOLDER);
+    let engine = place.join("engine");
+    let grants = engine.join(GRANTS_FOLDER);
     std::fs::create_dir_all(&grants).unwrap();
     let owner = OwnerGit::install(
         &crate::sandbox::PROFILE_HOOKS,
-        &place.join(OWNER_GIT_FOLDER),
+        &kernel_sandbox::engine_root::fixture_root(&engine).unwrap(),
+        &engine.join(OWNER_GIT_FOLDER),
         project,
         git,
         &helper,

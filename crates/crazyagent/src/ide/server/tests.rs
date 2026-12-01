@@ -422,7 +422,7 @@ async fn token_file_is_0600_new_per_launch_and_outside_every_agent_read_allowlis
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(data.path())
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(data.path()).unwrap())
     .unwrap();
     let ide = data.path().join(crate::ide::FOLDER);
     assert!(sandbox.secret_paths().contains(&ide));

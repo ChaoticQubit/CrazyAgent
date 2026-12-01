@@ -993,3 +993,32 @@ pub(super) fn tool_started(case: &Case, id: &ChangeSetId, mark: &str) {
 
 #[path = "prune_rows.rs"]
 mod prune_rows;
+
+/// A store connection on any file but the engine database names no engine root, so the
+/// lockfile tool is never confined or run: the regeneration is refused as setup, the set
+/// stays as it was and nothing temporary is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_store_off_the_engine_database_regenerates_nothing() {
+    let mut case = Case::new();
+    cargo_workspace(&mut case);
+    let id = lockfile_clash(&case, "b = { path = \"../b\" }", "b");
+    let engine = Path::new(case.db.path().unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let other = engine.join("other.db");
+    case.db
+        .execute("VACUUM INTO ?1", [other.to_str().unwrap()])
+        .unwrap();
+    let copy = Connection::open(&other).unwrap();
+    let mut record = store::load(&copy, &id).unwrap();
+    let before = (record.head.clone(), record.base.clone(), record.state);
+    assert_eq!(
+        lockfiles::regenerate(&copy, &mut record, &["Cargo.lock".to_owned()], None).unwrap(),
+        None
+    );
+    assert_refused(went_back::Why::Setup);
+    assert_eq!((record.head, record.base, record.state), before);
+    assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
+}

@@ -58,6 +58,116 @@ fn a_path_longer_than_the_limit_is_refused() {
     assert!(windows_clean_text(&fits));
 }
 
+/// Today's rule for Windows path text, kept as the reference the byte loop must answer as:
+/// the drive prefix, then `\` parts checked by `split` and `chars`. Input: the text. Output:
+/// true when plain.
+fn split_rule(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if text.len() > PATH_BYTES_MAX
+        || bytes.len() < 4
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || bytes[2] != b'\\'
+    {
+        return false;
+    }
+    text[3..].split('\\').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.ends_with(' ')
+            && !part.ends_with('.')
+            && !part.chars().any(|c| {
+                c.is_control() || matches!(c, '"' | '\'' | '/' | ':' | '<' | '>' | '|' | '?' | '*')
+            })
+    })
+}
+
+/// The cases the Windows text rule is compared on: drive and prefix forms, dots, spaces,
+/// every C0 control, DEL, C1 controls and their UTF-8 neighbours, each forbidden character,
+/// the length bound on a multi-byte boundary, and every part of one to three characters from a
+/// small alphabet. Takes nothing. Returns the texts.
+fn windows_text_cases() -> Vec<String> {
+    let mut cases: Vec<String> = [
+        "",
+        "C",
+        "C:",
+        r"C:\",
+        r"C:\\",
+        "C:/x",
+        r"a:\x",
+        r"Z:\x",
+        r"1:\x",
+        r"C:x\y",
+        r"\\s\h",
+        r"\\?\C:\x",
+        r"C:\.",
+        r"C:\..",
+        r"C:\a.",
+        r"C:\a ",
+        r"C:\a..b",
+        r"C:\.a",
+        r"C:\ a",
+        r"C:\a\\b",
+        r"C:\a\",
+        r"C:\a.\b",
+        r"C:\a \b",
+        r"C:\é",
+        r"C:\日本\x",
+        r"C:\aé",
+        "C:\\a\u{80}",
+        "C:\\a\u{85}",
+        "C:\\a\u{9f}",
+        "C:\\a\u{a0}",
+        "C:\\a\u{100}",
+        "C:\\a\u{140}",
+        "C:\\a\u{800}",
+        "C:\\a\u{10000}",
+        "C:\\a\u{7f}",
+        "C:\\\u{85}\\b",
+    ]
+    .iter()
+    .map(|case| (*case).to_owned())
+    .collect();
+    for byte in 0u8..0x20 {
+        cases.push(format!("C:\\a{}b", char::from(byte)));
+    }
+    for forbidden in ['"', '\'', '/', ':', '<', '>', '|', '?', '*'] {
+        cases.push(format!("C:\\a{forbidden}b"));
+    }
+    for tail in ["", "é", "日"] {
+        let fill = PATH_BYTES_MAX - 3 - tail.len();
+        for extra in 0..3 {
+            if fill + extra >= 1 {
+                cases.push(format!(r"C:\{}{tail}", "a".repeat(fill + extra - 1)));
+                cases.push(format!(r"C:\{}{tail}", "a".repeat(fill + extra)));
+            }
+        }
+    }
+    let alphabet = ["a", ".", " ", "\\", "\"", "é", "\u{85}", "\0", ":"];
+    for first in alphabet {
+        cases.push(format!(r"C:\{first}"));
+        for second in alphabet {
+            cases.push(format!(r"C:\{first}{second}"));
+            for third in alphabet {
+                cases.push(format!(r"C:\{first}{second}{third}"));
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn windows_clean_text_answers_as_the_split_rule_does() {
+    let cases = windows_text_cases();
+    assert!(cases.len() >= 800, "{}", cases.len());
+    let clean = cases.iter().filter(|text| split_rule(text)).count();
+    assert!(clean > 0 && clean < cases.len(), "{clean}");
+    for text in &cases {
+        assert_eq!(windows_clean_text(text), split_rule(text), "{text:?}");
+    }
+}
+
 #[test]
 fn a_verbatim_disk_path_turns_plain() {
     assert_eq!(
