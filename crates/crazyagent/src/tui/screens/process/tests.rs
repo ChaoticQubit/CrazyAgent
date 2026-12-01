@@ -1731,6 +1731,14 @@ fn a_save_that_would_leave_agents_no_instructions_says_so_in_one_sentence() {
     );
 }
 
+#[test]
+fn the_context_plugin_switched_off_says_so_in_one_sentence() {
+    assert_eq!(
+        message("plugin_call_refused"),
+        "The Context plugin is off. Turn it on in Advanced to see or change these settings."
+    );
+}
+
 fn proposal(query: ProcessQuery, text: &str, base_version: u64) -> Arrival {
     answered(
         query,

@@ -297,12 +297,22 @@ fn context_switched_off_refuses_the_settings_read_and_save() {
         badge,
         Some(0),
     );
-    assert_eq!(saved.unwrap_err().0, "plugin_call_refused");
+    let refused = saved.unwrap_err();
+    assert_eq!(refused.0, "plugin_call_refused");
+    assert_eq!(public_code(refused), "plugin_call_refused");
     assert_eq!(calls, 0);
     let (calls, read) = read_through(&root, &project, bundled_grants(), &ContextOff);
-    assert_eq!(read.unwrap_err().0, "plugin_call_refused");
+    let refused = read.unwrap_err();
+    assert_eq!(refused.0, "plugin_call_refused");
+    assert_eq!(public_code(refused), "plugin_call_refused");
     assert_eq!(calls, 0);
     assert_eq!(stored(&root, &project), (InstructionSettings::default(), 0));
+    for unlisted in ["plugin_call_invalid", "context_budget_fixed"] {
+        assert_eq!(
+            public_code(EngineError(unlisted.to_owned())),
+            "process_outcome_unknown"
+        );
+    }
 }
 
 #[test]
