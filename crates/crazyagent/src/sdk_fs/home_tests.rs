@@ -19,6 +19,7 @@ const FOLDERS: [&str; 2] = ["alpha", "beta"];
 struct Case {
     _temp: tempfile::TempDir,
     db: Connection,
+    #[cfg(unix)]
     root: PathBuf,
     home: PathBuf,
     next: PathBuf,
@@ -45,6 +46,7 @@ impl Case {
         Self {
             _temp: temp,
             db,
+            #[cfg(unix)]
             root,
             home,
             next,
