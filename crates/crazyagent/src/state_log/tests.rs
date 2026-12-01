@@ -377,7 +377,7 @@ fn a_snapshot_chunk_over_the_cap_is_refused_before_any_chunk_is_appended() {
 
 /// Every kind a writer appends to the log. [`no_event_body_can_carry_a_secret`] holds a body
 /// rule for each and fails for a kind listed here without one.
-const KINDS: [&str; 63] = [
+const KINDS: [&str; 64] = [
     SNAPSHOT_CHUNK,
     SNAPSHOT_DONE,
     replay::PROCESS_EXITED,
@@ -441,6 +441,7 @@ const KINDS: [&str; 63] = [
     kernel_plugin_host::store_log::KINDS[4],
     kernel_plugin_host::store_log::KINDS[5],
     kernel_plugin_host::store_log::KINDS[6],
+    kernel_plugin_host::store_log::KINDS[7],
 ];
 
 /// The one body key per kind that may hold free text, each by name (leader 07:16, A): a file
@@ -1376,6 +1377,7 @@ fn plugin_store_body_is_closed(kind: &str) {
             json!({"plugin": "counter", "sha256": sha, "approved_ms": 9}),
             &["plugin", "sha256", "approved_ms"],
         ),
+        Some(7) => (json!({"on": true, "set_ms": 9}), &["on", "set_ms"]),
         _ => panic!("{kind} is no plugin store kind"),
     };
     let decodes = |body: &[u8]| Event::decode(kind, SCHEMA, body).is_ok();

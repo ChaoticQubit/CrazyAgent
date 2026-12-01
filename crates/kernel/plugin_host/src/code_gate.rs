@@ -1,10 +1,21 @@
 use std::convert::Infallible;
 
+use kernel_security::owner_proof::Proof;
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::Refused;
 use crate::manifest::Manifest;
 use crate::problem::Problem;
+use crate::store::sqlite;
+use crate::store_log::{Event, record};
 
 /// The refusal of every code plugin load while code plugins are off.
 pub const CODE_OFF: &str = "plugin_code_off";
+/// The refusal of a code plugin load while Advanced is on but this version runs no code.
+pub const CODE_UNLOADABLE: &str = "plugin_code_unloadable";
+/// The plugin store switch row that holds Advanced. A plugin id never holds a colon, so no
+/// plugin's row takes this name.
+pub(crate) const ADVANCED_ROW: &str = ":advanced";
 
 /// Where a code plugin's files come from: shipped with the app, a folder of the owner's,
 /// a git repository, or a project's `.crazyagent` folder.
@@ -16,23 +27,59 @@ pub enum CodeSource {
     Project,
 }
 
-/// Whether the owner has turned on Advanced, which code plugins need. Output: false;
-/// nothing turns it on yet.
-pub fn advanced_enabled() -> bool {
-    false
+/// Whether the owner has turned on Advanced, which code plugins need, as the last logged
+/// Advanced switch left it. Read once per code plugin load, never per call. Input: the
+/// store. Output: the answer, off when never set, or `app_plugins_unavailable`.
+pub fn advanced_enabled(db: &Connection) -> Result<bool, Refused> {
+    let on: Option<bool> = db
+        .query_row(
+            "SELECT enabled FROM app_plugin_state WHERE name=?1",
+            [ADVANCED_ROW],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite)?;
+    Ok(on.unwrap_or(false))
 }
 
-/// The one entry that loads a code plugin. Code plugins are off, so it refuses every
-/// source. Inputs: a plugin's manifest and where its files come from. Output:
-/// `plugin_manifest_invalid` at `kind` for a manifest with no code, else the
-/// `plugin_code_off` problem.
-pub fn load_code(manifest: &Manifest, source: CodeSource) -> Result<Infallible, Problem> {
+/// The one entry that loads a code plugin. With Advanced off it refuses every source; with
+/// it on, this version still runs no code, so it refuses as unloadable. Inputs: the store,
+/// a plugin's manifest and where its files come from. Output: `plugin_manifest_invalid` at
+/// `kind` for a manifest with no code, `plugin_code_off`, `plugin_code_unloadable`, or
+/// `app_plugins_unavailable` when the store cannot be read.
+pub fn load_code(
+    db: &Connection,
+    manifest: &Manifest,
+    source: CodeSource,
+) -> Result<Infallible, Problem> {
     if manifest.code.is_none() {
         return Err(Problem::new("plugin_manifest_invalid", None, Some("kind")));
     }
+    let on =
+        advanced_enabled(db).map_err(|_| Problem::new("app_plugins_unavailable", None, None))?;
     match source {
-        CodeSource::Bundled | CodeSource::Folder | CodeSource::Git | CodeSource::Project => {
-            Err(Problem::new(CODE_OFF, None, None))
-        }
+        CodeSource::Bundled | CodeSource::Folder | CodeSource::Git | CodeSource::Project => Err(
+            Problem::new(if on { CODE_UNLOADABLE } else { CODE_OFF }, None, None),
+        ),
     }
+}
+
+/// Turns Advanced on or off as a logged switch. Turning it on takes a proof the device
+/// owner gave for this very request and uses it up; turning it off takes none. Inputs: the
+/// store inside the engine's capture, the state, the proof and the time in ms. Output: Ok,
+/// `plugin_owner_proof_refused` for on with no proof, or the store's refusal.
+pub fn set_advanced(
+    db: &Connection,
+    on: bool,
+    proof: Option<Proof>,
+    now_ms: i64,
+) -> Result<(), Problem> {
+    if on && proof.is_none() {
+        return Err(Problem::new("plugin_owner_proof_refused", None, None));
+    }
+    drop(proof);
+    let set_ms =
+        u64::try_from(now_ms).map_err(|_| Problem::new("app_plugins_unavailable", None, None))?;
+    record(db, Event::AdvancedSet { on, set_ms })
+        .map_err(|_| Problem::new("app_plugins_unavailable", None, None))
 }

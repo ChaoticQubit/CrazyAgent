@@ -21,6 +21,7 @@ url = "=2.5.8"
 zeroize = "=1.9.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+crazyagent-macos-fs = { path = "../../crazyagent-macos-fs" }
 crazyagent-kernel-processes = { path = "../processes" }
 nix = { version = "=0.28.0", default-features = false, features = ["user"] }
 rustix = { version = "=1.1.5", features = ["fs", "process"] }
@@ -32,7 +33,11 @@ keyring-core = "=1.0.1"
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+crazyagent-win-sandbox = { path = "../../crazyagent-win-sandbox" }
 windows-native-keyring-store = { version = "=1.1.0", default-features = false }
+
+[features]
+test-support = []
 
 [dev-dependencies]
 tempfile = "=3.27.0"

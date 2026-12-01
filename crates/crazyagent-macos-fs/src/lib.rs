@@ -796,6 +796,12 @@ fn volume_keeps_lists(reply: &[u8], device: u64, fs_type: u32, root: Option<(u64
         && set & valid & libc::VOL_CAP_INT_EXTENDED_SECURITY != 0
 }
 
+/// The system's device owner check, Touch ID or the account password.
+#[cfg(target_os = "macos")]
+mod owner_check;
+#[cfg(target_os = "macos")]
+pub use owner_check::{OwnerCheck, owner_check};
+
 /// Reads of entries through open folder handles, one `getattrlist` per entry for its type,
 /// owner, group, mode, identity and access list, so a walk down a path never looks a name
 /// up twice.

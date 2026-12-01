@@ -270,6 +270,26 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "code plugins are off. Turn on Advanced in Settings to run them.",
     ),
     (
+        "plugin_code_unloadable",
+        "code plugins can't run yet in this version.",
+    ),
+    (
+        "plugin_owner_proof_refused",
+        "the device owner check did not pass, so Advanced stays off.",
+    ),
+    (
+        "plugin_owner_proof_timeout",
+        "nobody answered the device owner check on this computer's screen in time, so Advanced stays off.",
+    ),
+    (
+        "plugin_owner_proof_unavailable",
+        "this computer cannot run the device owner check, so Advanced stays off.",
+    ),
+    (
+        "plugin_owner_proof_busy",
+        "a device owner check is already open on this computer's screen.",
+    ),
+    (
         "plugin_code_file_unsafe",
         "a file of this code plugin is a link, not a plain file, or sits outside the plugin folder.",
     ),

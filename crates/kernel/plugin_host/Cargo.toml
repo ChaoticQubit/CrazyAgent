@@ -25,6 +25,7 @@ rustix = { version = "=1.1.5", features = ["fs", "process"] }
 crazyagent-win-sandbox = { path = "../../crazyagent-win-sandbox", optional = true }
 
 [dev-dependencies]
+crazyagent-kernel-security = { path = "../security", features = ["test-support"] }
 tempfile = "=3.27.0"
 
 [features]

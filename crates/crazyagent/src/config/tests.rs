@@ -887,3 +887,22 @@ fn plugins_essential_unlocked_is_a_working_setting() {
         .is_err()
     );
 }
+
+/// Advanced is no setting: `plugins.advanced` in the global settings file is refused, so
+/// editing the file can never turn code plugins on.
+#[test]
+fn config_file_edit_cannot_turn_on() {
+    let version = format!("version = {SETTINGS_VERSION}\n");
+    for value in ["true", "false"] {
+        assert!(
+            resolve_config_bytes(&format!("{version}[plugins]\nadvanced = {value}\n"), "").is_err()
+        );
+    }
+}
+
+/// A project's settings file setting `plugins.advanced` is refused the same way.
+#[test]
+fn project_file_setting_it_is_refused() {
+    let version = format!("version = {SETTINGS_VERSION}\n");
+    assert!(resolve_config_bytes(&version, "[plugins]\nadvanced = true\n").is_err());
+}

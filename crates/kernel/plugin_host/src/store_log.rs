@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA: u16 = 1;
 
 /// Every plugin store event kind, in the order [`Event`] lists them.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 8] = [
     "AppPluginSwitched",
     "AppPluginCodeSwitched",
     "AppPluginTrusted",
@@ -21,6 +21,7 @@ pub const KINDS: [&str; 7] = [
     "AppPluginUnbound",
     "AppPluginForgotten",
     "AppPluginCodeApproved",
+    "AppPluginAdvancedSet",
 ];
 
 /// The kinds a plugin's removal tombstones: everything logged about it except the removal
@@ -109,6 +110,10 @@ pub enum Event {
         sha256: String,
         approved_ms: u64,
     },
+    AdvancedSet {
+        on: bool,
+        set_ms: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +162,13 @@ struct CodeApprovedBody {
     approved_ms: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvancedBody {
+    on: bool,
+    set_ms: u64,
+}
+
 /// Whether a sha256 is 64 lowercase hex digits. Input: the text. Output: the answer.
 fn valid_sha(sha256: &str) -> bool {
     sha256.len() == 64
@@ -193,13 +205,15 @@ impl Event {
             Self::Unbound { .. } => 4,
             Self::Forgotten { .. } => 5,
             Self::CodeApproved { .. } => 6,
+            Self::AdvancedSet { .. } => 7,
         };
         KINDS[at]
     }
 
-    /// The plugin the event is about, the field delete redaction matches. Output: the name.
-    pub fn plugin(&self) -> &str {
-        match self {
+    /// The plugin the event is about, the field delete redaction matches. Output: the name,
+    /// none for the Advanced switch, which is about no plugin.
+    pub fn plugin(&self) -> Option<&str> {
+        Some(match self {
             Self::Switched { plugin, .. }
             | Self::CodeSwitched { plugin, .. }
             | Self::Trusted { plugin, .. }
@@ -207,14 +221,20 @@ impl Event {
             | Self::Unbound { plugin, .. }
             | Self::Forgotten { plugin }
             | Self::CodeApproved { plugin, .. } => plugin,
-        }
+            Self::AdvancedSet { .. } => return None,
+        })
     }
 
     /// Whether every field is within its bounds: a switched plugin is never a code plugin,
     /// a code switch names one, a trusted plugin is the owner's, a secret and a reference
     /// have their store shapes. Output: the answer.
     fn valid(&self) -> bool {
-        let plugin = self.plugin();
+        let Some(plugin) = self.plugin() else {
+            let Self::AdvancedSet { set_ms, .. } = self else {
+                unreachable!("only the Advanced switch names no plugin");
+            };
+            return i64::try_from(*set_ms).is_ok();
+        };
         if !valid_name(plugin) {
             return false;
         }
@@ -245,6 +265,7 @@ impl Event {
             }
             Self::Unbound { secret, .. } => !is_code_plugin(plugin) && valid_secret(secret),
             Self::Forgotten { .. } => true,
+            Self::AdvancedSet { .. } => unreachable!("the Advanced switch is checked above"),
             Self::CodeApproved {
                 sha256,
                 approved_ms,
@@ -264,7 +285,15 @@ impl Event {
         if !self.valid() {
             return Err(refused(REFUSED));
         }
-        let plugin = self.plugin().to_owned();
+        if let Self::AdvancedSet { on, set_ms } = *self {
+            let body =
+                serde_json::to_vec(&AdvancedBody { on, set_ms }).map_err(|_| refused(REFUSED))?;
+            return Ok(body);
+        }
+        let plugin = self
+            .plugin()
+            .expect("every other event names a plugin")
+            .to_owned();
         let body = match self.clone() {
             Self::Switched { enabled, .. } | Self::CodeSwitched { enabled, .. } => {
                 serde_json::to_vec(&SwitchBody { plugin, enabled })
@@ -302,6 +331,7 @@ impl Event {
                 sha256,
                 approved_ms,
             }),
+            Self::AdvancedSet { .. } => unreachable!("the Advanced switch returned above"),
         }
         .map_err(|_| refused(REFUSED))?;
         assert!(
@@ -377,6 +407,10 @@ impl Event {
                     sha256,
                     approved_ms,
                 }
+            }
+            "AppPluginAdvancedSet" => {
+                let AdvancedBody { on, set_ms } = read(body)?;
+                Self::AdvancedSet { on, set_ms }
             }
             _ => return Err(refused(REFUSED)),
         };
@@ -454,6 +488,7 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
             .map(drop)
             .map_err(sqlite)
         }
+        Event::AdvancedSet { on, .. } => set_flag_row(db, crate::code_gate::ADVANCED_ROW, *on),
     }
 }
 

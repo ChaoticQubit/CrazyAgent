@@ -18,6 +18,7 @@ pub mod grants;
 pub mod generated {
     pub mod permissions;
 }
+#[cfg(feature = "store")]
 pub mod code_gate;
 pub mod manifest;
 pub mod permission;
@@ -36,7 +37,7 @@ pub mod trust;
 pub mod usage;
 pub mod views;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "store"))]
 mod code_gate_tests;
 #[cfg(all(test, feature = "store"))]
 mod embedding_tests;

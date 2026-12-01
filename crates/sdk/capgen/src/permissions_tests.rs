@@ -624,7 +624,7 @@ fn note_emitting(kind: &str) -> String {
 fn capgen_refuses_an_engine_kind_on_a_plugin_tier_capability() {
     assert_eq!(
         kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS.len(),
-        10
+        11
     );
     for kind in kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS {
         let source = note_emitting(kind);

@@ -111,6 +111,9 @@ enum Action {
     SetWhenOff {
         when_off: TurnOff,
     },
+    SetAdvanced {
+        on: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,6 +313,13 @@ impl OwnerClient {
             .await
     }
 
+    /// Turns Advanced on or off. On asks the device owner for the system's owner check on
+    /// this computer first; off asks nothing. Input: the state. Output: the page.
+    pub async fn app_plugin_set_advanced(&self, on: bool) -> Result<AppPluginsPage, EngineError> {
+        self.app_plugins_page(Action::SetAdvanced { on }, None)
+            .await
+    }
+
     /// Saves what happens to running work when a plugin is turned off, in the global
     /// settings file. Input: the choice. Output: the page, with the choice now in force.
     pub async fn app_plugin_set_when_off(
@@ -432,11 +442,15 @@ async fn handle(
     } else {
         None
     };
+    let proof = match action {
+        Action::SetAdvanced { on: true } => Some(owner_proof(stream).await?),
+        _ => None,
+    };
     let barrier = engine.owner_egress.write().await;
     if &authority.authenticate(packet)? != admission {
         return Err(failure("owner_grant_stale_or_revoked"));
     }
-    let command = command(action, key.map(AccountSecret::into_bytes));
+    let command = command(action, key.map(AccountSecret::into_bytes), proof);
     let done = engine
         .owner_job(|reply| Job::AppPlugins(command, reply))
         .await?;
@@ -481,7 +495,11 @@ async fn handle(
 
 /// The storage command for one parsed action. Inputs: the action and the key bytes that
 /// came with a `set_key`. Output: the command.
-fn command(action: Action, key: Option<Vec<u8>>) -> Command {
+fn command(
+    action: Action,
+    key: Option<Vec<u8>>,
+    proof: Option<kernel_security::owner_proof::Proof>,
+) -> Command {
     match action {
         Action::List {} => Command::List,
         Action::Preview { folder } => Command::Preview { folder },
@@ -523,6 +541,7 @@ fn command(action: Action, key: Option<Vec<u8>>) -> Command {
         },
         Action::Unbind { name, secret } => Command::Unbind { name, secret },
         Action::SetWhenOff { when_off } => Command::SetWhenOff { when_off },
+        Action::SetAdvanced { on } => Command::SetAdvanced { on, proof },
     }
 }
 
@@ -554,7 +573,8 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
         Action::List {}
         | Action::Preview { .. }
         | Action::Add { .. }
-        | Action::SetWhenOff { .. } => Vec::new(),
+        | Action::SetWhenOff { .. }
+        | Action::SetAdvanced { .. } => Vec::new(),
     };
     let folder_invalid =
         |folder: &PathBuf| !folder.is_absolute() || folder.as_os_str().len() > FOLDER_BYTES_MAX;
@@ -572,6 +592,34 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
         return Err(failure("app_plugin_request_invalid"));
     }
     Ok((app_plugins, secret_present))
+}
+
+/// Asks the device owner for the system's owner check before a change that turns
+/// Advanced on, off the storage worker and before any owner write waits on it. On Linux
+/// polkit asks in the session of the client on the other end of this connection.
+/// Input: the connection. Output: the proof, or the refusal's code.
+async fn owner_proof(stream: &Stream) -> Result<kernel_security::owner_proof::Proof, EngineError> {
+    let subject = proof_subject(stream);
+    tokio::task::spawn_blocking(move || kernel_security::owner_proof::prove(subject))
+        .await
+        .map_err(|_| unknown())?
+        .map_err(|refusal| failure(refusal.code()))
+}
+
+#[cfg(target_os = "linux")]
+fn proof_subject(stream: &Stream) -> kernel_security::owner_proof::Subject {
+    use kernel_security::owner_proof::Subject;
+    stream
+        .peer_cred()
+        .ok()
+        .and_then(|peer| peer.pid())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .map_or(Subject::Engine, |pid| Subject::Client { pid })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proof_subject(_: &Stream) -> kernel_security::owner_proof::Subject {
+    kernel_security::owner_proof::Subject::Engine
 }
 
 async fn receive_key(stream: &mut Stream) -> Result<AccountSecret, EngineError> {

@@ -1,0 +1,348 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// The longest the engine waits for the owner to answer the system's prompt.
+pub const PROOF_WAIT: Duration = Duration::from_secs(120);
+
+/// What the system's prompt says the proof is for, after the app's name.
+pub const REASON: &str = "turn on Advanced features, which let added plugins run code";
+
+/// Whose session the system asks in: the engine's own, or, where the system decides by
+/// the asking process's login session, the owner client connected to the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Engine,
+    Client { pid: u32 },
+}
+
+/// That the device owner answered the system's own owner check just now. Only [`prove`]
+/// builds one, so a request that carries it has passed the check.
+///
+/// ```compile_fail
+/// let _ = kernel_security::owner_proof::Proof::for_rows();
+/// ```
+#[derive(Debug)]
+pub struct Proof(());
+
+impl Proof {
+    /// A proof for rows that test what follows a passed check. It exists only in this
+    /// crate's tests and behind the `test-support` feature, which only dev builds enable.
+    /// Output: the proof.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_rows() -> Self {
+        Self(())
+    }
+}
+
+/// Why no proof came: the owner said no or failed the check, nobody answered in time,
+/// this computer cannot ask, or another proof is still being asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Refused,
+    Timeout,
+    Unavailable,
+    Busy,
+}
+
+impl Refusal {
+    /// The problem code the engine shows for this refusal. Output: the code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Refused => "plugin_owner_proof_refused",
+            Self::Timeout => "plugin_owner_proof_timeout",
+            Self::Unavailable => "plugin_owner_proof_unavailable",
+            Self::Busy => "plugin_owner_proof_busy",
+        }
+    }
+}
+
+/// What the system's prompt answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Yes,
+    No,
+    Unavailable,
+}
+
+/// Whether a proof is being asked for in this engine.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Holds the one proof in flight until the system's prompt itself returns, which may be
+/// after the engine stopped waiting.
+struct Flight(&'static AtomicBool);
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Asks the device owner to pass the system's own owner check: Touch ID or the account
+/// password on macOS, polkit for the owner client's session on Linux, the account password
+/// through the credential prompt on Windows. One proof at a time; it never falls back.
+/// Input: whose session to ask in. Output: the proof, or why there is none.
+pub fn prove(subject: Subject) -> Result<Proof, Refusal> {
+    prove_within(&PENDING, PROOF_WAIT, move || os::ask(subject))
+}
+
+/// Runs one ask on its own thread and waits at most `wait` for it. A second call while an
+/// ask is still out is refused as busy. An answer after the wait is dropped with the
+/// thread, so no proof is made once this returned. Inputs: the in-flight flag, the wait and
+/// the ask. Output: as [`prove`].
+fn prove_within(
+    pending: &'static AtomicBool,
+    wait: Duration,
+    ask: impl FnOnce() -> Answer + Send + 'static,
+) -> Result<Proof, Refusal> {
+    if pending
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(Refusal::Busy);
+    }
+    let flight = Flight(pending);
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("owner-proof".into())
+        .spawn(move || {
+            let answer = ask();
+            drop(flight);
+            let _ = send.send(answer);
+        })
+        .map_err(|_| Refusal::Unavailable)?;
+    match receive.recv_timeout(wait) {
+        Ok(Answer::Yes) => Ok(Proof(())),
+        Ok(Answer::No) => Err(Refusal::Refused),
+        Ok(Answer::Unavailable) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(Refusal::Unavailable)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(Refusal::Timeout),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use super::{Answer, PROOF_WAIT, Subject};
+    use std::os::unix::fs::MetadataExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// The polkit action the system package installs; without it nothing can prove.
+    pub(super) const POLICY: &str = "/usr/share/polkit-1/actions/dev.crazyagent.advanced.policy";
+    const PKCHECK: &str = "/usr/bin/pkcheck";
+    const ACTION: &str = "dev.crazyagent.advanced";
+    const POLL: Duration = Duration::from_millis(100);
+
+    /// Asks polkit whether the owner client's session may take the Advanced action,
+    /// letting polkit's agent prompt in that session. The engine is a user service with
+    /// no session, so only a client of the same user can be the subject. Input: the
+    /// subject. Output: the answer.
+    pub(super) fn ask(subject: Subject) -> Answer {
+        let Subject::Client { pid } = subject else {
+            return Answer::Unavailable;
+        };
+        if !std::path::Path::new(POLICY).is_file() {
+            return Answer::Unavailable;
+        }
+        let Some((start, uid)) = process(pid) else {
+            return Answer::No;
+        };
+        let Ok(own) = std::fs::metadata("/proc/self").map(|metadata| metadata.uid()) else {
+            return Answer::Unavailable;
+        };
+        if uid != own {
+            return Answer::No;
+        }
+        let spawned = Command::new(PKCHECK)
+            .env_clear()
+            .args(["--action-id", ACTION, "--process"])
+            .arg(format!("{pid},{start},{uid}"))
+            .arg("--allow-user-interaction")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else {
+            return Answer::Unavailable;
+        };
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return match status.code() {
+                        Some(0) => Answer::Yes,
+                        Some(127) | None => Answer::Unavailable,
+                        Some(_) => Answer::No,
+                    };
+                }
+                Ok(None) if started.elapsed() < PROOF_WAIT => std::thread::sleep(POLL),
+                Ok(None) | Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Answer::No;
+                }
+            }
+        }
+    }
+
+    /// A process's start time in clock ticks, field 22 of its stat line, and its owner.
+    /// Input: the pid. Output: both, none when the process is gone or the line is unread.
+    pub(super) fn process(pid: u32) -> Option<(u64, u32)> {
+        let path = format!("/proc/{pid}");
+        let uid = std::fs::metadata(&path).ok()?.uid();
+        let stat = std::fs::read_to_string(format!("{path}/stat")).ok()?;
+        let (_, after) = stat.rsplit_once(')')?;
+        let start = after.split_whitespace().nth(19)?.parse().ok()?;
+        Some((start, uid))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::{Answer, PROOF_WAIT, REASON, Subject};
+    use crazyagent_macos_fs::OwnerCheck;
+
+    /// Shows the system's device owner prompt, Touch ID or the account password. Input:
+    /// the subject, unused here. Output: the answer.
+    pub(super) fn ask(_: Subject) -> Answer {
+        match crazyagent_macos_fs::owner_check(REASON, PROOF_WAIT) {
+            OwnerCheck::Passed => Answer::Yes,
+            OwnerCheck::Failed => Answer::No,
+            OwnerCheck::Unavailable => Answer::Unavailable,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod os {
+    use super::{Answer, REASON, Subject};
+    use crazyagent_win_sandbox::OwnerCheck;
+
+    /// Shows the credential prompt and checks the typed password is the engine user's.
+    /// Input: the subject, unused here. Output: the answer.
+    pub(super) fn ask(_: Subject) -> Answer {
+        match crazyagent_win_sandbox::owner_check(REASON) {
+            OwnerCheck::Passed => Answer::Yes,
+            OwnerCheck::Failed => Answer::No,
+            OwnerCheck::Unavailable => Answer::Unavailable,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+mod os {
+    use super::{Answer, Subject};
+
+    /// No owner check on this system. Input: the subject. Output: unavailable.
+    pub(super) fn ask(_: Subject) -> Answer {
+        Answer::Unavailable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::Barrier;
+    use std::time::Instant;
+
+    #[test]
+    fn a_yes_proves_and_a_no_refuses() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
+        assert_eq!(
+            prove_within(&FLAG, PROOF_WAIT, || Answer::No).unwrap_err(),
+            Refusal::Refused
+        );
+        assert_eq!(
+            prove_within(&FLAG, PROOF_WAIT, || Answer::Unavailable).unwrap_err(),
+            Refusal::Unavailable
+        );
+        assert!(!FLAG.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn second_proof_while_pending_is_busy() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let gate = Arc::new(Barrier::new(2));
+        let held = Arc::clone(&gate);
+        let first = std::thread::spawn(move || {
+            prove_within(&FLAG, PROOF_WAIT, move || {
+                held.wait();
+                Answer::Yes
+            })
+        });
+        while !FLAG.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).unwrap_err(),
+            Refusal::Busy
+        );
+        gate.wait();
+        assert!(first.join().unwrap().is_ok());
+        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
+    }
+
+    #[test]
+    fn late_answer_after_timeout_is_dropped() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let (answered, seen) = mpsc::channel();
+        let late = prove_within(&FLAG, Duration::from_millis(20), move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = answered.send(());
+            Answer::Yes
+        });
+        assert_eq!(late.unwrap_err(), Refusal::Timeout);
+        assert_eq!(
+            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).unwrap_err(),
+            Refusal::Busy,
+            "the prompt still out keeps the flight"
+        );
+        seen.recv().unwrap();
+        let started = Instant::now();
+        while FLAG.load(Ordering::Acquire) {
+            assert!(started.elapsed() < PROOF_WAIT);
+            std::thread::yield_now();
+        }
+        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
+    }
+
+    #[test]
+    fn every_refusal_has_its_code() {
+        let codes: Vec<&str> = [
+            Refusal::Refused,
+            Refusal::Timeout,
+            Refusal::Unavailable,
+            Refusal::Busy,
+        ]
+        .map(Refusal::code)
+        .to_vec();
+        assert_eq!(
+            codes,
+            [
+                "plugin_owner_proof_refused",
+                "plugin_owner_proof_timeout",
+                "plugin_owner_proof_unavailable",
+                "plugin_owner_proof_busy"
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_cannot_prove_for_the_engine_or_without_the_policy() {
+        assert_eq!(os::ask(Subject::Engine), Answer::Unavailable);
+        if !std::path::Path::new(os::POLICY).exists() {
+            let pid = std::process::id();
+            assert_eq!(os::ask(Subject::Client { pid }), Answer::Unavailable);
+        }
+        let (start, uid) = os::process(std::process::id()).expect("this process reads");
+        assert!(start > 0);
+        assert_eq!(
+            uid,
+            std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
+        );
+    }
+}

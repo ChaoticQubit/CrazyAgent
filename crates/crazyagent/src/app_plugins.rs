@@ -223,6 +223,10 @@ pub(crate) enum Command {
     SetWhenOff {
         when_off: TurnOff,
     },
+    SetAdvanced {
+        on: bool,
+        proof: Option<kernel_security::owner_proof::Proof>,
+    },
 }
 
 impl Command {
@@ -232,7 +236,10 @@ impl Command {
     pub(crate) fn narrows_access(&self) -> bool {
         matches!(
             self,
-            Self::SetEnabled { enabled: false, .. } | Self::Remove { .. } | Self::Unbind { .. }
+            Self::SetEnabled { enabled: false, .. }
+                | Self::Remove { .. }
+                | Self::Unbind { .. }
+                | Self::SetAdvanced { on: false, .. }
         )
     }
 }
@@ -284,7 +291,8 @@ pub(crate) fn execute(
                 Switch::Off {
                     usage: usage(),
                     when_off: when_off.unwrap_or(policy.when_turned_off),
-                    essential_unlocked: policy.essential_unlocked,
+                    essential_unlocked: policy.essential_unlocked
+                        && kernel_plugin_host::code_gate::advanced_enabled(db).map_err(error)?,
                 }
             };
             switches().switch(db, &engine(root), &name, switch)?;
@@ -346,6 +354,10 @@ fn run(
         }
         Command::SetWhenOff { .. } => {
             return Err(EngineError("app_plugin_setting_unavailable".into()));
+        }
+        Command::SetAdvanced { on, proof } => {
+            kernel_plugin_host::code_gate::set_advanced(db, on, proof, now)
+                .map_err(|problem| EngineError(problem.code))?;
         }
     }
     let listing = registry::list(db, &engine).map_err(error)?;

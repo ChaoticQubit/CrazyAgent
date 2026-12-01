@@ -221,7 +221,7 @@ fn emit_from_a_capability_without_emits_is_refused() {
 
 #[test]
 fn emit_of_each_engine_kind_is_refused() {
-    assert_eq!(ENGINE_PLUGIN_KINDS.len(), 10);
+    assert_eq!(ENGINE_PLUGIN_KINDS.len(), 11);
     for kind in ENGINE_PLUGIN_KINDS {
         let (result, emitted, _) = serving(&FORGED, |provider| provider.emit(kind, b"{}"));
         assert_eq!(result, Err(failed("capability_emit_engine_kind")), "{kind}");

@@ -50,6 +50,10 @@ fn every() -> Vec<Event> {
             sha256: SHA.into(),
             approved_ms: 9,
         },
+        Event::AdvancedSet {
+            on: true,
+            set_ms: 11,
+        },
     ]
 }
 
@@ -356,4 +360,29 @@ fn engine_plugin_kinds_lists_every_store_kind() {
             "{kind} is an engine kind"
         );
     }
+}
+
+/// The Advanced switch names no plugin, writes the store's `:advanced` switch row, and is
+/// refused for a time past i64.
+#[test]
+fn advanced_set_writes_its_switch_row_and_names_no_plugin() {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    let on = Event::AdvancedSet {
+        on: true,
+        set_ms: 11,
+    };
+    assert_eq!(on.kind(), "AppPluginAdvancedSet");
+    assert_eq!(on.plugin(), None);
+    let ((), captured) = capture(&db, || record(&db, on.clone()).unwrap());
+    assert_eq!(captured.events, vec![on]);
+    assert_eq!(
+        rows(&db, "app_plugin_state"),
+        vec![vec![text(":advanced"), Value::Integer(1)]]
+    );
+    let past = Event::AdvancedSet {
+        on: false,
+        set_ms: u64::MAX,
+    };
+    assert_eq!(code(past.body()), Some(REFUSED));
 }

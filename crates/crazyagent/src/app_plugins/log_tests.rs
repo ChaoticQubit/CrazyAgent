@@ -109,6 +109,15 @@ fn switch(name: &str, enabled: bool) -> Command {
     }
 }
 
+/// Turning Advanced on or off, with a proof the device owner passed or none. Inputs: the
+/// state and whether a proof comes with it. Output: the command.
+fn advanced(on: bool, proven: bool) -> Command {
+    Command::SetAdvanced {
+        on,
+        proof: proven.then(kernel_security::owner_proof::Proof::for_rows),
+    }
+}
+
 /// An entered key for acme's one secret. Input: the key bytes. Output: the command.
 fn set_key(key: &[u8]) -> Command {
     Command::SetKey {
@@ -256,6 +265,7 @@ fn replaying_the_plugin_events_rebuilds_the_three_tables_equal_to_live() {
     case.run(set_key(b"sk-row-three-key-02")).unwrap();
     let changed = ACME.replace("title = \"Acme embeddings\"", "title = \"Acme two\"");
     case.add("acme-two", &changed, true).unwrap();
+    case.run(advanced(true, true)).unwrap();
 
     let kinds: Vec<String> = case.logged().into_iter().map(|(kind, _)| kind).collect();
     for kind in kernel_plugin_host::store_log::KINDS {
@@ -774,4 +784,45 @@ fn only_app_plugins_code_reaches_the_plugin_store_writers() {
         .filter(|path| **path != &src.join("app_plugins.rs") && !path.starts_with(&owned))
         .collect();
     assert!(outside.is_empty(), "store writers reached from {outside:?}");
+}
+
+/// Turning Advanced on needs a fresh owner proof and logs nothing without one; turning it
+/// off needs none and is logged.
+#[test]
+fn advanced_on_needs_a_proof_and_off_needs_none() {
+    let case = case(true);
+    let before = case.logged().len();
+    assert_eq!(
+        case.run(advanced(true, false)),
+        Err("plugin_owner_proof_refused".to_owned())
+    );
+    assert_eq!(case.logged().len(), before);
+    case.run(advanced(true, true)).unwrap();
+    case.run(advanced(false, false)).unwrap();
+    let kinds: Vec<String> = case.logged().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(
+        kinds[before..],
+        ["AppPluginAdvancedSet", "AppPluginAdvancedSet"]
+    );
+    assert!(!kernel_plugin_host::code_gate::advanced_enabled(&case.db).unwrap());
+    assert!(advanced(false, false).narrows_access());
+    assert!(!advanced(true, true).narrows_access());
+}
+
+/// The `plugins.essential_unlocked` setting lifts the lock on an essential plugin only
+/// while Advanced is on.
+#[test]
+fn essential_unlock_needs_advanced_on() {
+    let mut case = case(true);
+    case.config = resolve_config_bytes(
+        &format!("version = {SETTINGS_VERSION}\n[plugins]\nessential_unlocked = true\n"),
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        case.run(switch(QUIT, false)),
+        Err("app_plugin_essential".to_owned())
+    );
+    case.run(advanced(true, true)).unwrap();
+    case.run(switch(QUIT, false)).unwrap();
 }

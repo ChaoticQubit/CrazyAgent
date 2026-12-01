@@ -293,7 +293,7 @@ fn dependency_names(text: &str, root: &str) -> Vec<(String, String, String)> {
 /// SDK crate and no engine crate. rustix is the unix no-follow open of manifests and assets;
 /// crazyagent-win-sandbox is the Windows private open of the plugins folder; tempfile is for
 /// test rows.
-const ALLOWED: [(&str, &str); 10] = [
+const ALLOWED: [(&str, &str); 11] = [
     ("dependencies", "crazyagent-kernel-common"),
     ("dependencies", "crazyagent-kernel-security"),
     ("dependencies", "rusqlite"),
@@ -301,6 +301,7 @@ const ALLOWED: [(&str, &str); 10] = [
     ("dependencies", "serde_json"),
     ("dependencies", "toml"),
     ("dependencies", "url"),
+    ("dev-dependencies", "crazyagent-kernel-security"),
     ("dev-dependencies", "tempfile"),
     ("target.cfg(unix).dependencies", "rustix"),
     ("target.cfg(windows).dependencies", "crazyagent-win-sandbox"),
