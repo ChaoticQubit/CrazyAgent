@@ -12,7 +12,7 @@ fn a_tools_on_master_writes_only_in_its_worktree_and_own_folders_and_runs_the_en
     let base = owner_generation(&temporary);
     let root = Root::open(&base).unwrap();
     let repository = base.join("repository");
-    let worktree = base.join("worktrees").join("lease");
+    let worktree = lease_worktree(&base);
     let home = base.join("profile-home");
     let install = base.join("install").join("bin");
     let engine_bin = base.join("engine").join("bin");

@@ -1500,6 +1500,19 @@ mod tests {
         generation
     }
 
+    /// The name the engine gives a lease worktree, 64 lowercase hex characters.
+    const LEASE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// The lease worktree of a master in an owner generation from owner_generation, where
+    /// the engine puts one: `<engine>/worktrees/<LEASE>`, its worktrees folder made private
+    /// here and the worktree itself left for the row to make. Input: the generation. Output:
+    /// the worktree's path.
+    fn lease_worktree(generation: &Path) -> PathBuf {
+        let leases = generation.parent().unwrap().join("worktrees");
+        private_directory(&leases);
+        leases.join(LEASE)
+    }
+
     /// Names the engine root of an owner generation from owner_generation by the engine
     /// database in the folder around it. Input: the generation's root. Output: the root.
     fn engine_of(root: &Root) -> EngineRoot {
@@ -1513,7 +1526,7 @@ mod tests {
     fn master_in_generation(base: &Path) -> Result<InstalledSandbox, EngineError> {
         let root = Root::open(base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -1537,55 +1550,6 @@ mod tests {
         )
     }
 
-    /// V243-FIRMLINK-LAUNCH-ROOT (rv-sec2 19:24): a master turn of a project stored under the
-    /// data volume's long name builds its sandbox on the short name, while a worktree reached
-    /// through a link is still refused, never followed.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_master_turn_takes_the_long_name_of_its_folders_but_never_follows_a_link() {
-        let long = |path: &Path| PathBuf::from(format!("/System/Volumes/Data{}", path.display()));
-        let temporary = private_root();
-        let base = owner_generation(&temporary);
-        let root = Root::open(&base).unwrap();
-        let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
-        let home = base.join("profile-home");
-        let install = base.join("install").join("bin");
-        for directory in [&repository, &worktree, &home, &install] {
-            private_directory(directory);
-        }
-        let linked = base.join("worktrees").join("linked");
-        std::os::unix::fs::symlink(&worktree, &linked).unwrap();
-        let executable = install.join("codex");
-        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let build = |repository: &Path, worktree: &Path| {
-            let (runtime_ref, _, _capture) = allocate_master_capture(&root).unwrap();
-            master_sandbox(
-                &root,
-                &engine_of(&root),
-                &runtime_ref,
-                repository,
-                worktree,
-                &home,
-                &executable,
-                &ModelEndpoint::Native {},
-                &AgentPolicy::default(),
-                &[],
-            )
-            .is_ok()
-        };
-        assert!(long(&worktree).is_dir());
-        assert!(
-            build(&long(&repository), &long(&worktree)),
-            "a long-named project must build its master sandbox"
-        );
-        assert!(
-            !build(&repository, &linked),
-            "a linked worktree must be refused, not followed"
-        );
-    }
-
     /// rv-code2 b8 F1: a master turn whose home the owner chose outside the engine's data
     /// root, as a configured RCLI home may be one of the owner's own folders, keeps the links
     /// a dotfile manager made at `.config` and `.cargo` and what they name, while a turn home
@@ -1606,7 +1570,7 @@ mod tests {
             std::os::unix::fs::symlink(dotfiles.join(name), home.join(format!(".{name}"))).unwrap();
         }
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -1666,7 +1630,7 @@ mod tests {
         let home = owner_folder.path().canonicalize().unwrap().join("home");
         private_directory(&home);
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -2117,7 +2081,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2192,7 +2156,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2244,7 +2208,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2310,7 +2274,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2633,7 +2597,7 @@ mod tests {
             std::fs::write(home.join(".backboard").join("config.json"), text).unwrap();
         }
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&homes, &repository, &worktree, &install] {
             private_directory(directory);
@@ -2737,7 +2701,7 @@ mod tests {
             std::fs::write(home.join("mcp.json"), text).unwrap();
         }
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -2849,7 +2813,7 @@ mod tests {
         std::fs::write(record(&codex, CODEX_RECORD), "{}").unwrap();
         std::fs::write(record(&claude, CLAUDE_RECORD), "{}").unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -2897,7 +2861,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -2965,7 +2929,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -3037,7 +3001,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -3101,7 +3065,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let leases = base.join("worktrees");
+        let leases = lease_worktree(&base).parent().unwrap().to_path_buf();
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &leases, &home, &install] {
@@ -3145,7 +3109,7 @@ mod tests {
         std::fs::write(repository.join("main.txt"), "owner\n").unwrap();
         owner(&["commit", "-q", "-am", "owner"]);
         let tip = owner(&["rev-parse", "HEAD"]);
-        let worktree = leases.join("lease");
+        let worktree = leases.join(LEASE);
         let other = leases.join("other");
         for (path, branch) in [(&worktree, "lease"), (&other, "other")] {
             owner(&[
@@ -3157,11 +3121,12 @@ mod tests {
                 path.to_str().unwrap(),
             ]);
         }
+        private_directory(&worktree);
         let refs = owner(&["for-each-ref", "--format=%(refname) %(objectname)"]);
         let git_dir = repository.join(".git");
         let head = std::fs::read(git_dir.join("HEAD")).unwrap();
         let reflog = std::fs::read(git_dir.join("logs/HEAD")).unwrap();
-        let lease_head = std::fs::read(git_dir.join("worktrees/lease/HEAD")).unwrap();
+        let lease_head = std::fs::read(git_dir.join(format!("worktrees/{LEASE}/HEAD"))).unwrap();
         let other_head = std::fs::read(git_dir.join("worktrees/other/HEAD")).unwrap();
         let executable = install.join("codex");
         std::fs::write(&executable, "#!/bin/sh\n").unwrap();
@@ -3225,12 +3190,13 @@ mod tests {
         for args in refused {
             assert!(!run(git, args), "git {args:?}");
         }
+        let lease_admin = format!("worktrees/{LEASE}/HEAD");
         for file in [
             "HEAD",
             "packed-refs",
             "logs/HEAD",
             "refs/heads/planted",
-            "worktrees/lease/HEAD",
+            lease_admin.as_str(),
             "worktrees/other/HEAD",
         ] {
             let target = git_dir.join(file);
@@ -3250,7 +3216,7 @@ mod tests {
         assert_eq!(std::fs::read(git_dir.join("HEAD")).unwrap(), head);
         assert_eq!(std::fs::read(git_dir.join("logs/HEAD")).unwrap(), reflog);
         assert_eq!(
-            std::fs::read(git_dir.join("worktrees/lease/HEAD")).unwrap(),
+            std::fs::read(git_dir.join(format!("worktrees/{LEASE}/HEAD"))).unwrap(),
             lease_head
         );
         assert_eq!(
@@ -3280,7 +3246,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let engine_bin = base.join("engine").join("bin");
@@ -3337,6 +3303,7 @@ mod tests {
     }
 
     mod capture_tests;
+    mod lease_tests;
     mod tools_on_tests;
 }
 
