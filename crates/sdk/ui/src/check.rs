@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Action, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint, NODES_MAX, Node, Page,
-    REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal, WIDTH_CELLS_MAX,
+    Action, CheckedPage, CheckedReply, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX,
+    KeyHint, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal,
+    WIDTH_CELLS_MAX,
 };
 
 /// Builds a refusal. Inputs: the code and the node it was found at, if any. Output: the
@@ -17,24 +18,34 @@ pub(crate) fn refuse(code: &'static str, node: Option<u16>) -> UiRefusal {
 /// reply, or `ui_reply_too_large`, `ui_malformed` (bad JSON, an unknown or missing field, an
 /// unknown component, a value out of its type), a page refusal from [`check`], or a kinds
 /// refusal (`ui_too_many_items`, `ui_bad_kind`).
-pub fn decode_reply(bytes: &[u8]) -> Result<RenderReply, UiRefusal> {
+pub fn decode_reply(bytes: &[u8]) -> Result<CheckedReply, UiRefusal> {
     if bytes.len() > REPLY_BYTES_MAX {
         return Err(refuse("ui_reply_too_large", None));
     }
     let reply: RenderReply =
         serde_json::from_slice(bytes).map_err(|_| refuse("ui_malformed", None))?;
-    check(&reply.page)?;
+    let page = check(reply.page)?;
     check_kinds(&reply.kinds)?;
-    assert!(reply.page.nodes.len() <= NODES_MAX);
+    assert!(page.page().nodes.len() <= NODES_MAX);
     assert!(reply.kinds.len() <= ITEMS_MAX);
-    Ok(reply)
+    Ok(CheckedReply {
+        page,
+        kinds: reply.kinds,
+    })
 }
 
 /// Checks a page once, in O(nodes): its size and root, each node's own fields, that the child
 /// indexes form one tree under the root no deeper than [`DEPTH_MAX`], that list rows sit in
 /// lists, and that input and action ids are unique and every action input names an input.
-/// Input: the page. Output: nothing, or the first refusal found in that order.
-pub fn check(page: &Page) -> Result<(), UiRefusal> {
+/// Input: the page. Output: the checked page, or the first refusal found in that order.
+pub fn check(page: Page) -> Result<CheckedPage, UiRefusal> {
+    check_page(&page)?;
+    Ok(CheckedPage::passed(page))
+}
+
+/// The checks of [`check`] on a borrowed page. Input: the page. Output: nothing, or the first
+/// refusal.
+fn check_page(page: &Page) -> Result<(), UiRefusal> {
     let count = page.nodes.len();
     if count == 0 {
         return Err(refuse("ui_page_empty", None));
@@ -221,7 +232,7 @@ fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
 
 /// Whether a character is a control a terminal could act on: C0 other than a line feed, DEL
 /// or C1. Input: the character. Output: the answer.
-pub(crate) fn is_refused_control(char: char) -> bool {
+pub fn is_refused_control(char: char) -> bool {
     let c0 = char < ' ' && char != '\n';
     c0 || ('\u{7f}'..='\u{9f}').contains(&char)
 }
