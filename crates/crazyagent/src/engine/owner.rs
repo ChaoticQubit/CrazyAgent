@@ -1476,27 +1476,10 @@ pub struct OwnerControlReply {
     pub epoch_exhausted_revoked: bool,
 }
 
-pub(crate) fn failure(code: &str) -> EngineError {
-    EngineError(code.into())
-}
-
-pub(crate) fn is_hex_id(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub(crate) fn random_id() -> Result<String, EngineError> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| failure("owner_entropy_unavailable"))?;
-    use std::fmt::Write;
-    let mut id = String::with_capacity(64);
-    for byte in bytes {
-        write!(&mut id, "{byte:02x}").map_err(|_| failure("owner_identity_encoding"))?;
-    }
-    assert!(is_hex_id(&id));
-    Ok(id)
-}
+/// The owner's error builder and random 64-hex ids: `failure` wraps a code, `is_hex_id`
+/// checks an id's shape and `random_id` draws one from the OS entropy source.
+mod ids;
+pub(crate) use ids::{failure, is_hex_id, random_id};
 
 /// The owner request checks: a request's protocol version, frame size and operation fields
 /// (page limits, cursors, hashes) are validated, and an Apply request's mutation hash is
