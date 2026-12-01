@@ -1,27 +1,54 @@
 use super::super::Grants;
-use super::{TERMINALS_MAX, claim, release};
+use super::{TERMINALS_MAX, claim, claim_and_start, release};
 use crate::engine::owner::failure;
 use crate::protocol::ProjectId;
 use kernel_processes::terminal::{AgentId, Host, HostError, PaneCommand, PaneRef, TerminalStream};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// A terminal host that starts nothing and answers each kill with `answer`, empty for Ok,
-/// naming no process for any pane, so a pane ends once killed and no longer listed. It
-/// keeps the names it was asked to kill. With a gate, its first kill says it started and
-/// then waits for the gate's release.
+type Gate = Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>;
+
+/// A terminal host whose panes run nothing: a spawn and an attach succeed, and each kill is
+/// answered with `answer`, empty for Ok. A pane has the process `pane` names, none when
+/// unset, and is unknown once killed when it had one. It keeps the names it was asked to
+/// kill. With a gate, its first kill says it started and then waits for the gate's release;
+/// with `spawned`, its first spawn does the same.
 struct Stub {
     answer: &'static str,
     killed: Mutex<Vec<AgentId>>,
-    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    gate: Gate,
+    spawned: Gate,
+    pane: Mutex<Option<u32>>,
+}
+
+/// Says a gated call started, then waits for its release. Input: the gate.
+fn pass_gate(gate: &Gate) {
+    let gate = gate.lock().unwrap().take();
+    if let Some((started, opened)) = gate {
+        started.send(()).unwrap();
+        opened.recv().unwrap();
+    }
 }
 
 impl Host for Stub {
-    fn spawn(&self, _: &AgentId, _: &PaneCommand) -> Result<PaneRef, HostError> {
-        Err(HostError("terminal_unavailable".to_owned()))
+    fn spawn(&self, agent: &AgentId, _: &PaneCommand) -> Result<PaneRef, HostError> {
+        pass_gate(&self.spawned);
+        Ok(PaneRef {
+            agent: agent.clone(),
+            pane: "%1".to_owned(),
+            pid: 0,
+        })
     }
 
-    fn attach(&self, _: &AgentId) -> Result<TerminalStream, HostError> {
-        Err(HostError("terminal_unavailable".to_owned()))
+    fn attach(&self, agent: &AgentId) -> Result<TerminalStream, HostError> {
+        Ok(TerminalStream {
+            agent: agent.clone(),
+            cols: 80,
+            rows: 24,
+            history: Vec::new(),
+            screen: Vec::new(),
+            chunks: kernel_processes::terminal::buffer::buffer().1,
+            at: None,
+        })
     }
 
     fn input(&self, _: &AgentId, _: &[u8]) -> Result<(), HostError> {
@@ -34,11 +61,7 @@ impl Host for Stub {
 
     fn kill(&self, agent: &AgentId) -> Result<(), HostError> {
         self.killed.lock().unwrap().push(agent.clone());
-        let gate = self.gate.lock().unwrap().take();
-        if let Some((started, opened)) = gate {
-            started.send(()).unwrap();
-            opened.recv().unwrap();
-        }
+        pass_gate(&self.gate);
         if self.answer.is_empty() {
             Ok(())
         } else {
@@ -50,8 +73,12 @@ impl Host for Stub {
         Ok(Vec::new())
     }
 
-    fn pane_pid(&self, _: &AgentId) -> Result<Option<u32>, HostError> {
-        Ok(None)
+    fn pane_pid(&self, agent: &AgentId) -> Result<Option<u32>, HostError> {
+        let pane = *self.pane.lock().unwrap();
+        if pane.is_some() && self.killed.lock().unwrap().contains(agent) {
+            return Err(HostError("terminal_agent_unknown".to_owned()));
+        }
+        Ok(pane)
     }
 }
 
@@ -62,6 +89,8 @@ fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
         answer,
         killed: Mutex::default(),
         gate: Mutex::default(),
+        spawned: Mutex::default(),
+        pane: Mutex::default(),
     });
     let host: Arc<dyn Host> = stub.clone();
     (stub, host)
@@ -210,4 +239,42 @@ fn a_pane_its_viewer_could_not_end_on_close_is_tried_again_by_the_revoke() {
         Err(failure("ide_terminal_not_ended"))
     );
     assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1), pane(1)]);
+}
+
+#[test]
+fn a_pane_started_while_its_projects_revoke_runs_refuses_the_revoke_then_is_ended() {
+    let grants = Grants::default();
+    let (stub, host) = stub("");
+    let (started, started_seen) = mpsc::channel();
+    let (released, held) = mpsc::channel();
+    *stub.spawned.lock().unwrap() = Some((started, held));
+    let alpha = project("alpha");
+    let command = PaneCommand {
+        argv: vec!["/bin/sh".to_owned()],
+        cwd: std::path::PathBuf::from("/"),
+        env: Vec::new(),
+    };
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| {
+            claim_and_start(
+                &grants.terminals,
+                &host,
+                &pane(1),
+                &alpha,
+                &command,
+                (80, 24),
+            )
+        });
+        started_seen.recv().unwrap();
+        assert_eq!(
+            grants.revoke(&alpha),
+            Err(failure("ide_terminal_not_ended"))
+        );
+        released.send(()).unwrap();
+        let opened = opening.join().expect("the open did not panic");
+        assert_eq!(opened.err(), Some(failure("ide_capability_revoked")));
+    });
+    assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1)]);
+    assert!(grants.terminals.lock().unwrap().live.is_empty());
+    assert_eq!(grants.revoke(&alpha), Ok(()));
 }
