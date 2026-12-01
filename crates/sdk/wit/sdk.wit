@@ -15,6 +15,96 @@ interface sdk-types {
   }
 }
 
+interface context-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record bundle {
+    items: list<string>,
+    bytes: u32,
+  }
+}
+
+interface context {
+  use sdk-types.{refusal};
+  use context-types.{bundle as context-bundle, order};
+
+  bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
+
+  save-settings: func(project: string, order: order) -> result<_, refusal>;
+}
+
+interface context-rows-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record texts {
+    app: list<string>,
+    project: list<string>,
+    agent: list<string>,
+    mode: mode,
+    repeated: repeated,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record stored-order {
+    order: order,
+    version: u64,
+  }
+}
+
+interface context-rows {
+  use sdk-types.{refusal};
+  use context-rows-types.{order, stored-order, texts as context-rows-texts};
+
+  texts: func(project: string, agent: option<u64>) -> result<context-rows-texts, refusal>;
+
+  settings: func(project: string) -> result<stored-order, refusal>;
+
+  save-settings: func(project: string, order: order, version: option<u64>) -> result<_, refusal>;
+}
+
 interface editor-types {
   record editor-launch {
     project: string,
@@ -356,6 +446,8 @@ interface update {
 }
 
 world plugin {
+  import context;
+  import context-rows;
   import editor;
   import events;
   import fs;
