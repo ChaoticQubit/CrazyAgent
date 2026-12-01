@@ -110,6 +110,7 @@ pub(crate) fn open(namespace: &str) -> Option<Arc<dyn Store>> {
 
 /// Marks whether a namespace's store opens. Inputs: the namespace and whether it opens.
 /// Output: none.
+#[cfg(unix)]
 pub(crate) fn set_opens(namespace: &str, opens: bool) {
     let mut seams = seams();
     if opens {
@@ -121,11 +122,13 @@ pub(crate) fn set_opens(namespace: &str, opens: bool) {
 
 /// Sets the store a namespace opens to, in place of its memory store. Inputs: the
 /// namespace and the store. Output: none.
+#[cfg(unix)]
 pub(crate) fn set_store(namespace: &str, store: Arc<dyn Store>) {
     seams().stores.insert(namespace.to_owned(), store);
 }
 
 /// How many times a namespace's store was opened. Input: the namespace. Output: the count.
+#[cfg(unix)]
 pub(crate) fn opens(namespace: &str) -> usize {
     seams().opens.get(namespace).copied().unwrap_or(0)
 }
