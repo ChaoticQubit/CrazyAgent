@@ -1,4 +1,5 @@
 use super::{StorageProvider, stored_kind};
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::state_log::fence;
 use bus_gateway::{AllOn, Gateway, Grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
@@ -6,10 +7,9 @@ use kernel_plugin_host::permission::{BundledGrant, ENGINE_PLUGIN_KINDS, Permissi
 use kernel_storage::state_log::page::PAGE_KINDS_MAX;
 use kernel_storage::state_log::{Appender, Draft, TOMBSTONE};
 use rusqlite::{Connection, Transaction, params};
-use sdk::Refusal;
 use sdk::generated::{events, storage};
+use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
-use std::cell::RefCell;
 
 /// The test plugin that serves the `flow` stem, whose one capability emits `FlowStepped`.
 const FLOW: &str = "flow";
@@ -93,18 +93,52 @@ fn entry_event(body: &[u8]) -> Draft<'_> {
     }
 }
 
-/// Calls one SDK function as `caller` through the real gateway, with the given provider for
-/// both `storage` and `events`. Inputs: the provider, the caller and the call. Output: the
+/// One entry event appended through the request's log, as an entry's own append would be.
+/// Input: the log. Output: the event's seq.
+fn entry(log: &TxLog<'_, '_>) -> u64 {
+    log.with(|appender| {
+        appender
+            .append(&entry_event(b"{}"))
+            .map_err(|error| crate::engine::EngineError(error.0))
+    })
+    .unwrap()
+}
+
+/// The served `flow` capability the emit rows act for.
+const STEP: Capability = Capability {
+    name: "flow.step",
+    tier: sdk::Tier::T1,
+    needs: "flow.run",
+    emits: &["FlowStepped", "FlowEnded"],
+};
+
+/// The time the emit rows run at: minute 1000.
+const AT: u64 = 1_000 * 60_000;
+
+/// Runs one exported call of the `flow` plugin acting for `flow.step`, with the given
+/// provider for `storage` and `events` and an emit sink on the request's log. Inputs: the
+/// provider, the log and the call, which gets the bound caller and its host. Output: the
 /// call's result.
-fn call<T>(
+fn serve(
     provider: &StorageProvider<'_, '_, '_>,
-    caller: &'static str,
-    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
+    log: &TxLog<'_, '_>,
+    act: impl FnOnce(bus_gateway::Caller<'_>, &Bound<'_, '_>) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let grants = Grants::from_table(&TABLE, &facts()).expect("the test grants build");
     let refusals = crate::sdk_slice::EngineRefusals::new();
-    let gateway = Gateway::new(&grants, &refusals, &AllOn);
-    let providers = Providers {
+    let emits = EngineEmits::new(log, AT);
+    let gateway = Gateway::new(&grants, &refusals, &AllOn).with_emits(&emits);
+    let providers = providers(provider);
+    gateway.bind_for(FLOW, &STEP, |caller| {
+        act(caller, &Bound::new(caller, &providers))
+    })
+}
+
+/// The providers the rows call through: the given one for `storage` and `events`, and
+/// `Absent` or an unregistered provider for every other stem. Input: the provider.
+/// Output: them.
+fn providers<'p>(provider: &'p StorageProvider<'_, '_, '_>) -> Providers<'p> {
+    Providers {
         editor: &crate::security_caps::Absent,
         events: provider,
         fs: &crate::security_caps::Absent,
@@ -117,7 +151,21 @@ fn call<T>(
         settings: &crate::security_caps::Absent,
         storage: provider,
         update: &crate::security_caps::Absent,
-    };
+    }
+}
+
+/// Calls one SDK function as `caller` through the real gateway, with the given provider for
+/// both `storage` and `events`. Inputs: the provider, the caller and the call. Output: the
+/// call's result.
+fn call<T>(
+    provider: &StorageProvider<'_, '_, '_>,
+    caller: &'static str,
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let grants = Grants::from_table(&TABLE, &facts()).expect("the test grants build");
+    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let gateway = Gateway::new(&grants, &refusals, &AllOn);
+    let providers = providers(provider);
     let host = Bound::new(gateway.bind(caller), &providers);
     act(&host)
 }
@@ -136,7 +184,7 @@ fn logged(db: &Connection) -> Vec<(i64, String, Vec<u8>)> {
 fn a_plugin_reads_back_what_it_put() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     call(&provider, FLOW, |host| {
@@ -151,7 +199,7 @@ fn a_plugin_reads_back_what_it_put() {
 fn a_plugin_never_reads_another_plugins_key() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     call(&provider, FLOW, |host| {
@@ -176,7 +224,7 @@ fn a_plugin_never_reads_another_plugins_key() {
 fn put_over_32_kib_is_namespace_value_bounds() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     let value = vec![0_u8; kernel_storage::namespace::VALUE_BYTES_MAX + 1];
@@ -196,7 +244,7 @@ fn put_over_32_kib_is_namespace_value_bounds() {
 fn the_4097th_record_is_namespace_full() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     for n in 0..kernel_storage::namespace::RECORDS_PER_PLUGIN_MAX {
@@ -220,7 +268,7 @@ fn the_4097th_record_is_namespace_full() {
 fn remove_redacts_the_old_value_in_the_log() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     call(&provider, FLOW, |host| {
@@ -242,7 +290,7 @@ fn a_refused_put_rolls_back_with_its_request() {
     let mut db = store();
     {
         let tx = db.transaction().unwrap();
-        let log = RefCell::new(appender(&tx));
+        let log = TxLog::new(&tx, Append::Request { next: 2 });
         let facts = facts();
         let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
         call(&provider, FLOW, |host| {
@@ -265,8 +313,8 @@ fn a_put_inside_a_served_call_commits_in_the_calls_transaction() {
     let mut db = store();
     {
         let tx = db.transaction().unwrap();
-        let log = RefCell::new(appender(&tx));
-        log.borrow_mut().append(&entry_event(b"{}")).unwrap();
+        let log = TxLog::new(&tx, Append::Request { next: 2 });
+        entry(&log);
         let facts = facts();
         let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
         call(&provider, FLOW, |host| {
@@ -283,8 +331,8 @@ fn a_put_inside_a_served_call_commits_in_the_calls_transaction() {
 fn an_entry_append_after_a_served_put_succeeds() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
-    let first = log.borrow_mut().append(&entry_event(b"{}")).unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
+    let first = entry(&log);
     {
         let facts = facts();
         let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
@@ -293,7 +341,7 @@ fn an_entry_append_after_a_served_put_succeeds() {
         })
         .unwrap();
     }
-    let last = log.borrow_mut().append(&entry_event(b"{}")).unwrap();
+    let last = entry(&log);
     drop(log);
     tx.commit().unwrap();
     let rows = logged(&db);
@@ -306,7 +354,7 @@ fn an_entry_append_after_a_served_put_succeeds() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(revisions, vec![1]);
+    assert_eq!(revisions, vec![2]);
 }
 
 #[test]
@@ -319,6 +367,70 @@ fn a_second_appender_in_one_request_is_not_newer() {
         .err()
         .map(|error| error.0);
     assert_eq!(second.as_deref(), Some("state_log_revision_not_newer"));
+}
+
+#[test]
+fn a_put_and_an_emit_in_one_served_call_commit_together() {
+    let mut db = store();
+    kernel_storage::plugin_emits::initialize(&db).unwrap();
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
+    let facts = facts();
+    let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
+    let result = serve(&provider, &log, |caller, host| {
+        storage::put(host, "run/1".into(), b"head".to_vec())?;
+        caller.emit("FlowStepped", b"{}")
+    });
+    assert_eq!(result, Ok(()));
+    log.healthy().unwrap();
+    drop(log);
+    tx.commit().unwrap();
+    let kinds: Vec<String> = logged(&db).into_iter().map(|(_, kind, _)| kind).collect();
+    assert_eq!(
+        kinds,
+        [String::from("RecordPut"), stored_kind(FLOW, "FlowStepped")]
+    );
+    let revisions: Vec<i64> = db
+        .prepare("SELECT DISTINCT revision FROM state_log")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(revisions, vec![2]);
+}
+
+#[test]
+fn a_put_then_a_refused_emit_batch_commits_neither() {
+    let mut db = store();
+    kernel_storage::plugin_emits::initialize(&db).unwrap();
+    db.execute(
+        "INSERT INTO plugin_emit_minutes VALUES (?1, ?2, 600)",
+        params![FLOW, (AT / 60_000) as i64],
+    )
+    .unwrap();
+    let before = logged(&db);
+    {
+        let tx = db.transaction().unwrap();
+        let log = TxLog::new(&tx, Append::Request { next: 2 });
+        let facts = facts();
+        let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
+        let result = serve(&provider, &log, |caller, host| {
+            storage::put(host, "run/1".into(), b"head".to_vec())?;
+            caller.emit_batch(&[("FlowStepped", b"{}"), ("FlowEnded", b"{}")])
+        });
+        assert_eq!(
+            result,
+            Err(Refusal::Failed {
+                code: "capability_emit_budget".to_owned()
+            })
+        );
+    }
+    assert_eq!(logged(&db), before);
+    let tx = db.transaction().unwrap();
+    let provider = StorageProvider::reading(&tx, &TABLE, &facts());
+    let read = call(&provider, FLOW, |host| storage::get(host, "run/1".into()));
+    assert_eq!(read, Ok(None));
 }
 
 #[test]
@@ -353,7 +465,7 @@ fn put_from_a_read_only_entry_is_storage_read_only() {
 fn keys_pages_64_after_the_cursor() {
     let mut db = store();
     let tx = db.transaction().unwrap();
-    let log = RefCell::new(appender(&tx));
+    let log = TxLog::new(&tx, Append::Request { next: 2 });
     let facts = facts();
     let provider = StorageProvider::writing(&tx, &log, 7, &TABLE, &facts);
     for n in 0..130 {
