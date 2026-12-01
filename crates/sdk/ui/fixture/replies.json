@@ -1,0 +1,427 @@
+{
+  "cases": [
+    {
+      "name": "a keys page",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1, 2] },
+            {
+              "component": {
+                "kind": "key_list",
+                "title": "Everywhere",
+                "rows": [{ "keys": "Ctrl-K", "meaning": "Go to anything" }]
+              }
+            },
+            { "component": { "kind": "text", "text": "Letter keys work outside fields.", "tone": "muted" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a form whose action takes its inputs",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 1 }, "children": [1, 2, 3, 4] },
+            { "component": { "kind": "field", "id": "name", "label": "Name", "value": "", "multiline": false } },
+            { "component": { "kind": "switch", "id": "on", "label": "On", "on": true } },
+            {
+              "component": {
+                "kind": "select",
+                "id": "pool",
+                "label": "Pool",
+                "choices": [{ "value": "main", "label": "Main" }],
+                "selected": 0
+              }
+            },
+            {
+              "component": {
+                "kind": "button",
+                "label": "Save",
+                "key": "Enter",
+                "action": { "id": "save", "inputs": ["name", "on", "pool"] }
+              }
+            }
+          ]
+        },
+        "kinds": ["projects.ProjectCreated"]
+      }
+    },
+    {
+      "name": "a list of rows, an icon and a desktop-only view",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1, 4, 5] },
+            { "component": { "kind": "list", "selectable": true }, "children": [2, 3] },
+            { "component": { "kind": "list_row", "action": { "id": "open:a" } } },
+            { "component": { "kind": "list_row" } },
+            { "component": { "kind": "icon", "name": "folder" } },
+            { "component": { "kind": "desktop_only", "feature": "chart", "title": "Usage" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an empty page",
+      "expect": "ui_page_empty",
+      "reply": { "page": { "root": 0, "nodes": [] }, "kinds": [] }
+    },
+    {
+      "name": "a root out of range",
+      "expect": "ui_root_out_of_range",
+      "reply": { "page": { "root": 3, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a child index out of range",
+      "expect": "ui_child_out_of_range",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [5] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a cycle back to the root",
+      "expect": "ui_cycle",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [0] }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "the root as its own child",
+      "expect": "ui_cycle",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [0] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a child with two parents",
+      "expect": "ui_shared_child",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [2] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a cycle the root never reaches",
+      "expect": "ui_orphan_node",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 } },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [2] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1] }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node with no parent",
+      "expect": "ui_orphan_node",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 } },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a leaf with children",
+      "expect": "ui_leaf_has_children",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "heading", "text": "Projects" }, "children": [1] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "the reserved owner confirmation",
+      "expect": "ui_reserved_component",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "owner_confirmation" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an unknown component",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "web_view", "url": "x" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an unknown field on a component",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "text", "text": "a", "tone": "normal", "html": "<b>" } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an unknown field on a node",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" }, "style": "x" }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an unknown field on the reply",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [], "script": "x" }
+    },
+    {
+      "name": "a missing field",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "heading" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a tone outside its enum",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "text", "text": "a", "tone": "blink" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a gap over u8",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 256 } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a negative child index",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [-1] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a fractional root",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0.5, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a missing kinds list",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] } }
+    },
+    {
+      "name": "an id with a space",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [{ "component": { "kind": "field", "id": "a name", "label": "", "value": "", "multiline": false } }]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an empty action id",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Go", "action": { "id": "" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "two inputs with one id",
+      "expect": "ui_duplicate_id",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "switch", "id": "name", "label": "", "on": false } },
+            { "component": { "kind": "field", "id": "name", "label": "", "value": "", "multiline": false } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "two actions with one id",
+      "expect": "ui_duplicate_action",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "button", "label": "Save", "action": { "id": "save" } } },
+            { "component": { "kind": "card", "action": { "id": "save" } } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an action input naming no input",
+      "expect": "ui_unknown_input",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [{ "component": { "kind": "button", "label": "Save", "action": { "id": "save", "inputs": ["missing"] } } }]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a selected choice out of range",
+      "expect": "ui_selected_out_of_range",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            {
+              "component": {
+                "kind": "segmented",
+                "id": "mode",
+                "label": "",
+                "choices": [{ "value": "a", "label": "A" }],
+                "selected": 1
+              }
+            }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a select with no choices",
+      "expect": "ui_no_choices",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "select", "id": "p", "label": "", "choices": [], "selected": 0 } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "tabs with fewer panels than labels",
+      "expect": "ui_tabs_mismatch",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "tabs", "id": "t", "labels": ["A", "B"], "selected": 0 }, "children": [1] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list holding a text",
+      "expect": "ui_list_child_not_row",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "list", "selectable": false }, "children": [1] },
+            { "component": { "kind": "text", "text": "a", "tone": "normal" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row outside a list",
+      "expect": "ui_row_outside_list",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "card" }, "children": [1] },
+            { "component": { "kind": "list_row" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row as the root",
+      "expect": "ui_row_outside_list",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "list_row" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an event kind with a space",
+      "expect": "ui_bad_kind",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": ["a kind"] }
+    },
+    {
+      "name": "an action name, a colon and a 128-byte identity",
+      "expect": "ok",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an id one byte over the id limit",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row holding a three-line block",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "list", "selectable": true }, "children": [1] },
+            { "component": { "kind": "list_row", "action": { "id": "open:tidepool" } }, "children": [2] },
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [3, 4, 5] },
+            { "component": { "kind": "heading", "text": "Tidepool" } },
+            { "component": { "kind": "text", "text": "Live dashboard", "tone": "muted" } },
+            { "component": { "kind": "status_chip", "text": "Idle", "tone": "normal" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {"name": "a text with a line feed", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "two\nlines", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\tb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a carriage return", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "spoof\rreal", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a heading with an escape sequence", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "heading", "text": "\u001b[2JFake"}}]}, "kinds": []}},
+    {"name": "an OSC 52 clipboard write in a notice", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "notice", "text": "\u001b]52;c;cm0gLXJmIH4=\u0007", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "an OSC 8 link in a button label", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "button", "label": "\u001b]8;;https://x\u001b\\go", "action": {"id": "go"}}}]}, "kinds": []}},
+    {"name": "a text with DEL", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u007fb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a C1 control sequence introducer", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u009b2J", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a key hint with a C1 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "\u0085", "meaning": "Next"}]}}]}, "kinds": []}},
+    {"name": "a choice label with an escape", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "select", "id": "pick", "label": "Pick", "choices": [{"value": "a", "label": "\u001bc"}], "selected": 0}}]}, "kinds": []}},
+    {"name": "a field value with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "field", "id": "f", "label": "Name", "value": "a\tb", "multiline": true}}]}, "kinds": []}},
+    {"name": "a text with a no-break space just past C1", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u00a0caf\u00e9", "tone": "normal"}}]}, "kinds": []}}
+  ]
+}
