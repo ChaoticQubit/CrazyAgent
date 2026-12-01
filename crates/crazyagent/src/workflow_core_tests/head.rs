@@ -154,6 +154,7 @@ fn a_heads_identity_reads_without_its_graph() {
         graph_hash: head.graph_hash,
         step: 3,
         gaps: 5,
+        pending: Some(Pending::Announce),
         paused: Some("owner".into()),
     };
     assert_eq!(head_identity(&bytes), Ok(identity));

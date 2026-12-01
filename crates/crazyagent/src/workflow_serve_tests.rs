@@ -894,3 +894,52 @@ fn a_budget_delayed_step_limit_end_keeps_its_reason() {
     assert_eq!(body["reason"], "workflow_step_limit");
     assert_eq!(body["gaps"], 1);
 }
+
+/// A team run whose end the emit budget delayed, its head then written back with a changed
+/// graph hash and the given pause reason. Inputs: the store and the pause reason. Output:
+/// the run.
+fn pending_end_on_a_changed_graph(db: &mut Connection, paused: Option<&str>) -> u64 {
+    let team = graph("team");
+    let run = start(db, "team", &Delta { sets: Vec::new() }).unwrap();
+    budget_spent(db);
+    let output = encode_delta(&set(field(&team, "done"), Value::Bool(true)));
+    assert_eq!(
+        done(db, run, "master", None, Outcome::Done, output),
+        Ok(BlockDone::Accepted)
+    );
+    let mut changed = head(db, &team, run).unwrap();
+    assert_eq!(changed.pending, Some(Pending::End(EndReason::End)));
+    changed.graph_hash[0] ^= 1;
+    changed.paused = paused.map(str::to_owned);
+    put_head(db, run, &changed);
+    budget_free(db);
+    run
+}
+
+/// Checks a run's delayed end went out on resume and freed its slot. Inputs: the store and
+/// the run. Output: none.
+fn ended_and_freed(db: &mut Connection, run: u64) {
+    let team = graph("team");
+    assert_eq!(resume(db), Ok(0));
+    assert!(head(db, &team, run).is_none());
+    let (kind, body) = events(db).pop().unwrap();
+    assert_eq!(kind, "WorkflowRunEnded");
+    assert_eq!(body["reason"], "end");
+    assert_eq!(body["gaps"], 1);
+    assert_eq!(record(db, "runs/count").unwrap(), 0_u64.to_le_bytes());
+    assert_eq!(resume(db), Ok(0));
+}
+
+#[test]
+fn a_pending_end_whose_graph_changed_still_ends_on_resume_and_frees_the_slot() {
+    let mut db = store();
+    let run = pending_end_on_a_changed_graph(&mut db, None);
+    ended_and_freed(&mut db, run);
+}
+
+#[test]
+fn a_pending_end_paused_as_graph_changed_still_ends_on_resume() {
+    let mut db = store();
+    let run = pending_end_on_a_changed_graph(&mut db, Some("workflow_graph_changed"));
+    ended_and_freed(&mut db, run);
+}
