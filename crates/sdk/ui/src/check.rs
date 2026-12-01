@@ -181,14 +181,25 @@ fn check_action(action: &Action, at: u16) -> Result<(), UiRefusal> {
         .try_for_each(|input| check_id(input, at))
 }
 
-/// Checks one text value. Inputs: the text and its node index. Output: nothing, or
-/// `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes.
+/// Checks one text value, which the TUI writes into terminal cells. Inputs: the text and its
+/// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes, or
+/// `ui_text_control` for any control character other than a line feed.
 fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     if text.len() > TEXT_BYTES_MAX {
         return Err(refuse("ui_text_too_long", Some(at)));
     }
+    if text.chars().any(is_refused_control) {
+        return Err(refuse("ui_text_control", Some(at)));
+    }
     Ok(())
+}
+
+/// Whether a character is a control a terminal could act on: C0 other than a line feed, DEL
+/// or C1. Input: the character. Output: the answer.
+pub(crate) fn is_refused_control(char: char) -> bool {
+    let c0 = char < ' ' && char != '\n';
+    c0 || ('\u{7f}'..='\u{9f}').contains(&char)
 }
 
 /// Whether a value is a well-formed id: 1 to [`ID_BYTES_MAX`] bytes of ASCII letters, digits,
