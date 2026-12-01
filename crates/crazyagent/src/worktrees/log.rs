@@ -601,10 +601,28 @@ fn forget_admissions(db: &Connection, project: &str) -> Result<(), EngineError> 
 /// Q9). Input: the transaction. Output: the fence, or `owner_runtime_stale` for a store
 /// whose owner runtime never started or is not active.
 pub(crate) fn store_fence(tx: &Transaction<'_>) -> Result<Fence, EngineError> {
+    Ok(Fence::Engine(read_store_fence(tx)?.host))
+}
+
+/// The store's own host as read inside one transaction, bound to that transaction's borrow
+/// so it cannot be carried into another: the row it came from already met every store
+/// predicate of the engine fence check.
+pub(crate) struct StoreFence<'a, 'c> {
+    pub(crate) tx: &'a Transaction<'c>,
+    pub(crate) host: HostStamp,
+}
+
+/// Reads the store's own host in the transaction: its `owner_meta` row with schema 1 and an
+/// active runtime, the same predicates the engine fence check reads. Input: the
+/// transaction. Output: the fence bound to it, or `owner_runtime_stale` for a store whose
+/// owner runtime never started or is not active.
+pub(crate) fn read_store_fence<'a, 'c>(
+    tx: &'a Transaction<'c>,
+) -> Result<StoreFence<'a, 'c>, EngineError> {
     let host = tx
         .prepare_cached(
             "SELECT db_instance, engine_epoch FROM owner_meta
-             WHERE singleton=1 AND runtime_state='active'",
+             WHERE singleton=1 AND schema_version=1 AND runtime_state='active'",
         )
         .and_then(|mut statement| {
             statement.query_row([], |row| {
@@ -625,7 +643,7 @@ pub(crate) fn store_fence(tx: &Transaction<'_>) -> Result<Fence, EngineError> {
         .ok_or_else(|| error("owner_runtime_stale"))?;
     assert_eq!(host.db_instance.len(), 64, "owner_meta checks its instance");
     assert_eq!(host.engine_epoch.len(), 64, "owner_meta checks its epoch");
-    Ok(Fence::Engine(host))
+    Ok(StoreFence { tx, host })
 }
 
 /// Tells whether a read failed only because the store has no `owner_meta` table, as a store
