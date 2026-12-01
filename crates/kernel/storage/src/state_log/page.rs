@@ -1,4 +1,5 @@
 use crate::StorageError;
+use crate::state_log::appender::log_missing;
 use crate::state_log::{BODY_BYTES_MAX, TOMBSTONE, error};
 use rusqlite::{Connection, params, params_from_iter};
 use std::collections::BTreeSet;
@@ -59,13 +60,16 @@ pub fn read(db: &Connection, kinds: &[&str], after: u64) -> Result<Page, Storage
         more: false,
     };
     let kinds: BTreeSet<&str> = kinds.iter().copied().collect();
-    if kinds.is_empty() || !logged(db)? {
+    if kinds.is_empty() {
         return Ok(empty);
     }
     let after_value = i64::try_from(after).map_err(error)?;
     let per_kind = PAGE_EVENTS_MAX as i64 + 1;
     let mut found: Vec<u64> = Vec::new();
-    let mut statement = db.prepare_cached(PAGE_SQL).map_err(error)?;
+    let mut statement = match db.prepare_cached(PAGE_SQL) {
+        Err(failed) if log_missing(&failed) => return Ok(empty),
+        prepared => prepared.map_err(error)?,
+    };
     for kind in &kinds {
         let seqs = statement
             .query_map(params![kind, after_value, per_kind], |row| {
