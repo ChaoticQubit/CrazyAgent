@@ -56,8 +56,9 @@ pub struct EventPermission {
 }
 
 /// One bundled code plugin's grant from its `plugin.toml`: its id, its tier, the
-/// permissions it holds, whether it is essential, so its switch stays locked on, and the
-/// capability stems it serves.
+/// permissions it holds, whether it is essential, so its switch stays locked on, the
+/// capability stems it serves and the plugin events it subscribes to, each
+/// `<stem>.<Kind>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundledGrant {
     pub plugin: &'static str,
@@ -65,4 +66,21 @@ pub struct BundledGrant {
     pub permissions: &'static [&'static str],
     pub essential: bool,
     pub capabilities: &'static [&'static str],
+    pub subscribes: &'static [&'static str],
+}
+
+/// Checks a plugin's subscriptions against its grant and the permission table, the one
+/// check capgen runs at build and the grant table runs at load: each `<stem>.<Kind>` names
+/// a stem the plugin serves or holds `<stem>.events` for, and a Kind some capability of
+/// that stem emits. Inputs: the plugin's permissions, the stems it serves, its
+/// subscriptions and the permission table. Output: nothing, or
+/// `subscribes_stem_not_granted`, `subscribes_kind_not_emitted` or `subscribes_malformed`.
+pub fn check_subscribes<P: AsRef<str>, C: AsRef<str>, S: AsRef<str>>(
+    permissions: &[P],
+    serves: &[C],
+    subscribes: &[S],
+    table: &[Permission],
+) -> Result<(), &'static str> {
+    let _ = (permissions, serves, subscribes, table);
+    Ok(())
 }

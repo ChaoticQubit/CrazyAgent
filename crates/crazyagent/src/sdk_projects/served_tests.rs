@@ -26,6 +26,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: READER,
@@ -33,6 +34,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: &["projects.read"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: PROJECTS_PLUGIN,
@@ -40,6 +42,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: &["project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     },
 ];
 

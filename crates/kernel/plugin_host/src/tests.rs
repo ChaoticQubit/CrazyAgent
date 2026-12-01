@@ -39,6 +39,7 @@ fn a_valid_manifest_reads_its_five_keys() {
             net: None,
             essential: false,
             capabilities: Vec::new(),
+            subscribes: Vec::new(),
             code: None,
         })
     );
@@ -1208,4 +1209,95 @@ fn wasm_manifest_refuses_essential_capabilities_and_net() {
             "{extra}"
         );
     }
+}
+
+/// The five-key manifest of `agent-quit` with one `subscribes` line. Input: the line's
+/// value as TOML. Output: the text, `subscribes` on line 6.
+fn subscribing(value: &str) -> String {
+    format!("{}subscribes = {value}\n", manifest_text("agent-quit"))
+}
+
+/// The refusal code of a manifest text, read from its own folder. Inputs: a row-unique
+/// name and the text. Output: the code and line.
+fn refusal(name: &str, text: &str) -> (&'static str, usize) {
+    let refused = manifest::read(&plugin_dir(name, text)).expect_err("the manifest is refused");
+    (refused.code, refused.line)
+}
+
+#[test]
+fn a_manifest_subscription_list_is_read_in_order() {
+    let dir = plugin_dir(
+        "subscribes",
+        &subscribing("[\"note.NoteWritten\", \"note.NoteCleared\"]"),
+    );
+    let read = manifest::read(&dir).expect("the manifest reads");
+    assert_eq!(read.subscribes, ["note.NoteWritten", "note.NoteCleared"]);
+    let none = manifest::read(&plugin_dir("subscribes-none", &manifest_text("agent-quit")))
+        .expect("the manifest reads");
+    assert!(none.subscribes.is_empty());
+    let longest = format!("n.{}", "K".repeat(manifest::NAME_BYTES_MAX - 2));
+    let at_bound = manifest::read(&plugin_dir(
+        "subscribes-bound",
+        &subscribing(&format!("[\"{longest}\"]")),
+    ))
+    .expect("an entry of 64 bytes reads");
+    assert_eq!(at_bound.subscribes, [longest]);
+}
+
+#[test]
+fn a_wildcard_or_malformed_subscription_is_refused() {
+    let over = format!("n.{}", "K".repeat(manifest::NAME_BYTES_MAX - 1));
+    let malformed = [
+        "[\"note.*\"]".to_owned(),
+        "[\"*.NoteWritten\"]".to_owned(),
+        "[\"note\"]".to_owned(),
+        "[\"note.\"]".to_owned(),
+        "[\".NoteWritten\"]".to_owned(),
+        "[\"note.Note.Written\"]".to_owned(),
+        "[\"Note.NoteWritten\"]".to_owned(),
+        "[\"note.noteWritten\"]".to_owned(),
+        "[\"note.Note-Written\"]".to_owned(),
+        "[\"\"]".to_owned(),
+        "[1]".to_owned(),
+        "\"note.NoteWritten\"".to_owned(),
+        format!("[\"{over}\"]"),
+    ];
+    for (at, value) in malformed.iter().enumerate() {
+        assert_eq!(
+            refusal(&format!("subscribes-malformed-{at}"), &subscribing(value)),
+            ("plugin_subscribes_malformed", 6),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        refusal(
+            "subscribes-duplicate",
+            &subscribing("[\"note.NoteWritten\", \"note.NoteWritten\"]")
+        ),
+        ("plugin_subscribes_duplicate", 6)
+    );
+    let many: Vec<String> = (0..=manifest::SUBSCRIBES_MAX)
+        .map(|at| format!("\"note.Kind{at}\""))
+        .collect();
+    assert_eq!(
+        refusal(
+            "subscribes-too-many",
+            &subscribing(&format!("[{}]", many.join(", ")))
+        ),
+        ("plugin_subscribes_too_many", 6)
+    );
+}
+
+#[test]
+fn a_code_or_embedding_plugin_may_not_subscribe() {
+    let code = "plugin = \"counter\"\ntier = \"t3\"\nkind = \"wasm\"\nversion = 1\npermissions = [\"projects.read\"]\nmodule = \"m.wasm\"\nfiles = [\"m.wasm\"]\nsubscribes = [\"note.NoteWritten\"]\n";
+    assert_eq!(
+        refusal("subscribes-code", code),
+        ("plugin_subscribes_code", 8)
+    );
+    let embedding = "plugin = \"words\"\ntier = \"t3\"\nkind = \"embedding\"\nversion = 1\npermissions = []\nsubscribes = [\"note.NoteWritten\"]\n";
+    assert_eq!(
+        refusal("subscribes-embedding", embedding),
+        ("plugin_manifest_invalid", 6)
+    );
 }
