@@ -438,7 +438,13 @@ pub(crate) fn binding(
             text.push('\n');
         }
         bound_method(&mut text, call, served.contains(&call.stem), root);
-        emit::bound_methods(&mut text, call, root, &mut emits);
+        let events = emit::stem_events(
+            calls
+                .iter()
+                .filter(|other| other.stem == call.stem)
+                .map(|other| other.capability),
+        );
+        emit::bound_methods(&mut text, call, &events, root, &mut emits);
     }
     text.push_str("}\n");
     Ok(vec![("mod.rs".to_owned(), text)])
@@ -708,7 +714,13 @@ fn host_trait(text: &mut String, calls: &[(&Call<'_>, Option<&str>)]) {
             output(call.capability, *module)
         );
         text.push_str(&list(1, &format!("fn {}(", call.method), &params, &tail));
-        emit::host_methods(text, call, *module, &mut emits);
+        let events = emit::stem_events(
+            calls
+                .iter()
+                .filter(|(other, _)| other.stem == call.stem)
+                .map(|(other, _)| other.capability),
+        );
+        emit::host_methods(text, call, &events, *module, &mut emits);
     }
     text.push_str("}\n");
 }

@@ -516,3 +516,22 @@ fn grants_too_many_served_pairs() {
         Err("grants_too_many")
     );
 }
+
+/// A served stem whose provider id and one emitted Kind pass 56 bytes together is refused
+/// when the table loads, since its stored `plugin.<id>.<Kind>` would pass 64; 56 loads.
+#[test]
+fn grants_emit_kind_too_long() {
+    const FITS: &str = "Nkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+    const _: () = assert!(FITS.len() == 51);
+    let table = [Permission {
+        name: "note.write",
+        tier: permission::Tier::T1,
+        needs: "note.call",
+        emits: &[FITS],
+    }];
+    assert!(Grants::new_serving(&[("one-p", Tier::T1, &[])], &[("note", "one-p")], &table).is_ok());
+    assert_eq!(
+        Grants::new_serving(&[("two-pp", Tier::T1, &[])], &[("note", "two-pp")], &table),
+        Err("grants_emit_kind_too_long")
+    );
+}
