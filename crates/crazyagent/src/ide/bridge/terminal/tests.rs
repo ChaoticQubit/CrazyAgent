@@ -51,7 +51,9 @@ impl Host for Stub {
 /// The pid of a process that already ended and was reaped, so no group answers to it.
 /// Output: the pid.
 fn gone_pid() -> u32 {
-    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let mut child =
+        kernel_processes::spawn_gate::spawn(&mut std::process::Command::new("/usr/bin/true"))
+            .unwrap();
     let pid = child.id();
     child.wait().unwrap();
     pid
