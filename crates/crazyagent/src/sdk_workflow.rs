@@ -3,12 +3,19 @@ use std::sync::OnceLock;
 
 use crate::engine::EngineError;
 use crate::engine::owner::failure;
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
+use crate::sdk_storage::StorageProvider;
+use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_workflow::{
     BLOCKS_MAX, Block, BlockKind, EDGES_MAX, END, Edge, FIELDS_MAX, FieldSpec, GRAPH_BYTES_MAX,
     Graph, Kind, Merge, START, STEPS_DEFAULT, When, decode_graph, encode_graph, validate,
 };
+use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
+use sdk::generated::workflow;
 use sdk::generated::workflow_graphs::{LoadedGraph, Provide};
+use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -109,6 +116,75 @@ impl Provide for Graphs {
             hash: hash.to_vec(),
         }))
     }
+}
+
+/// Runs one resume tick as the engine, in a transaction of its own that the engine writes
+/// as itself: the workflow plugin sends what its pending runs owe, and the head writes and
+/// the events commit together after the log's health check. Inputs: the store, the grants,
+/// the plugin switches and the time the events carry. Output: how many runs still owe
+/// events, or the store's, the log's or the plugin's refusal as an engine code.
+pub fn resume_entry(
+    db: &mut Connection,
+    grants: &Grants,
+    switches: &dyn Switches,
+    at_ms: u64,
+) -> Result<u32, EngineError> {
+    let tx = db
+        .transaction()
+        .map_err(|_| failure("workflow_drive_store"))?;
+    let log = TxLog::new(&tx, Append::Own);
+    let still = resume_in(&tx, &log, grants, switches, at_ms)?;
+    commit_checked(&log)?;
+    drop(log);
+    tx.commit().map_err(|_| failure("workflow_drive_store"))?;
+    Ok(still)
+}
+
+/// Calls `workflow.resume` as the engine inside a given transaction and log: storage writes
+/// and emits both go through the log. Inputs: the transaction, its log, the grants, the
+/// plugin switches and the time the events carry. Output: how many runs still owe events,
+/// or the plugin's refusal as an engine code.
+pub(crate) fn resume_in(
+    tx: &Transaction<'_>,
+    log: &TxLog<'_, '_>,
+    grants: &Grants,
+    switches: &dyn Switches,
+    at_ms: u64,
+) -> Result<u32, EngineError> {
+    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let storage = StorageProvider::writing(tx, log, at_ms, &BUNDLED_GRANTS, &PERMISSIONS);
+    let emits = EngineEmits::new(log, at_ms);
+    let gateway = Gateway::new(grants, &refusals, switches).with_emits(&emits);
+    let absent = &crate::security_caps::Absent;
+    let providers = Providers {
+        editor: absent,
+        events: absent,
+        fs: absent,
+        net: absent,
+        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: absent,
+        sandbox: absent,
+        secrets: absent,
+        service: absent,
+        settings: absent,
+        storage: &storage,
+        update: absent,
+        workflow_graphs: &Graphs,
+    };
+    let resumed = gateway.bind_for(WORKFLOW_PLUGIN, &workflow::RESUME, |caller| {
+        crazyagent_plugin_workflow::serve::resume(&Bound::new(caller, &providers))
+    });
+    resumed.map_err(|refusal| match refusal {
+        Refusal::Rejected { code } | Refusal::Failed { code } => failure(&code),
+        _ => failure("workflow_drive_refused"),
+    })
+}
+
+/// Refuses to commit an entry's transaction whose log was poisoned, so a failed savepoint
+/// close or autocommit fails the request with nothing committed. Input: the log. Output:
+/// Ok, or `plugin_emit_log_poisoned`.
+pub(crate) fn commit_checked(log: &TxLog<'_, '_>) -> Result<(), EngineError> {
+    log.healthy()
 }
 
 /// A graph file as written.
