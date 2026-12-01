@@ -16,6 +16,10 @@ pub const CODE_UNLOADABLE: &str = "plugin_code_unloadable";
 /// The plugin store switch row that holds Advanced. A plugin id never holds a colon, so no
 /// plugin's row takes this name.
 pub(crate) const ADVANCED_ROW: &str = ":advanced";
+/// The trust row that holds the owner's enrolled public key: its X coordinate in the hash
+/// column and its Y coordinate in the hosts column, as lowercase hex. A plugin id never
+/// holds a colon, so no plugin's row takes this name.
+pub(crate) const OWNER_KEY_ROW: &str = ":owner_key";
 
 /// Where a code plugin's files come from: shipped with the app, a folder of the owner's,
 /// a git repository, or a project's `.crazyagent` folder.
@@ -81,4 +85,54 @@ pub fn set_advanced(
         u64::try_from(now_ms).map_err(|_| Problem::new("app_plugins_unavailable", None, None))?;
     record(db, Event::AdvancedSet { on, set_ms })
         .map_err(|_| Problem::new("app_plugins_unavailable", None, None))
+}
+
+/// Records the owner's presence-gated public key as a logged event, replacing any earlier
+/// one. Only a client the engine checked is the signed release app enrolls. Inputs: the
+/// store inside the engine's capture, the X9.63 key and the time in ms. Output: Ok,
+/// `plugin_owner_proof_refused` for a key of the wrong shape, or the store's refusal.
+pub fn enroll_owner_key(db: &Connection, public_x963: &[u8], now_ms: i64) -> Result<(), Problem> {
+    let public_key: String = public_x963
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if !crate::store_log::valid_owner_key(&public_key) {
+        return Err(Problem::new("plugin_owner_proof_refused", None, None));
+    }
+    let enrolled_ms =
+        u64::try_from(now_ms).map_err(|_| Problem::new("app_plugins_unavailable", None, None))?;
+    record(
+        db,
+        Event::OwnerKeyEnrolled {
+            public_key,
+            enrolled_ms,
+        },
+    )
+    .map_err(|_| Problem::new("app_plugins_unavailable", None, None))
+}
+
+/// The owner's enrolled public key in X9.63 form, as the last logged enrollment left it.
+/// Input: the store. Output: the key, none when never enrolled, or `app_plugins_unavailable`.
+pub fn owner_key(db: &Connection) -> Result<Option<Vec<u8>>, Refused> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT sha256, hosts FROM app_plugin_trust WHERE name=?1",
+            [OWNER_KEY_ROW],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlite)?;
+    let Some((x, y)) = row else {
+        return Ok(None);
+    };
+    let hex = format!("04{x}{y}");
+    if !crate::store_log::valid_owner_key(&hex) {
+        return Err(crate::store::refused("app_plugins_unavailable"));
+    }
+    let key: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("checked hex"))
+        .collect();
+    assert_eq!(key.len(), 65);
+    Ok(Some(key))
 }

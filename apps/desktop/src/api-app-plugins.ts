@@ -95,6 +95,7 @@ export const APP_PLUGIN_REFUSALS: Record<string, string> = {
   plugin_owner_proof_refused: "The device owner check did not pass, so Advanced stays off.",
   plugin_owner_proof_timeout: "Nobody answered the device owner check on this computer's screen in time, so Advanced stays off.",
   plugin_owner_proof_unavailable: "This computer cannot run the device owner check, so Advanced stays off.",
+  plugin_owner_proof_unsigned_client: "Only the signed CrazyAgent release app can turn on Advanced; this build is not signed.",
 };
 
 /** The words of each turn-off choice, as the setting and the confirm show them. */

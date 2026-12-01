@@ -81,6 +81,9 @@ pub(in crate::tui) fn sentence(code: &str) -> String {
         "plugin_owner_proof_unavailable" => {
             "This computer cannot run the device owner check, so Advanced stays off."
         }
+        "plugin_owner_proof_unsigned_client" => {
+            "Only the signed CrazyAgent release app can turn on Advanced; this build is not signed."
+        }
         _ => return coded("CrazyAgent couldn't do that.", code),
     };
     known.to_owned()

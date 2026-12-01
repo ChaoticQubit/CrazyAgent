@@ -12,6 +12,8 @@ const NAME_BYTES_MAX: usize = 64;
 const ACCOUNT_BYTES_MAX: usize = 128;
 const FOLDER_BYTES_MAX: usize = 4096;
 const ACTION_TIME: Duration = Duration::from_secs(30);
+const NONCE_HEX: usize = kernel_security::owner_proof::NONCE_BYTES * 2;
+const SIGNATURE_HEX_MAX: usize = 144;
 
 /// Every code an App plugins request can answer an owner client with: the plugin store's
 /// refusals, this protocol's own, the owner connection's, and storage's change that waits
@@ -61,6 +63,7 @@ pub const APP_PLUGINS_CODES: &[&str] = &[
     "plugin_owner_proof_refused",
     "plugin_owner_proof_timeout",
     "plugin_owner_proof_unavailable",
+    "plugin_owner_proof_unsigned_client",
 ];
 
 /// One App plugins request. Reads: `list`, `preview` (the trust screen of a folder the
@@ -116,9 +119,40 @@ enum Action {
     SetWhenOff {
         when_off: TurnOff,
     },
+    AdvancedChallenge {},
     SetAdvanced {
         on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<AdvancedAnswer>,
     },
+}
+
+/// What a client answers the engine's challenge with after its own prompt: a signature by
+/// its presence-gated key, with the public key when it enrolls one (macOS); the typed
+/// credentials, in the secret frame after the request (Windows); polkit, which asks the
+/// owner itself (Linux); or that the owner cancelled the prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum AdvancedAnswer {
+    Signature {
+        sig: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_key: Option<String>,
+    },
+    Credentials {},
+    Polkit {},
+    Cancelled {},
+}
+
+/// A signed answer the storage worker checks against the enrolled key, since that key
+/// lives in the plugin store.
+struct Signed {
+    peer: kernel_security::owner_proof::Peer,
+    nonce: [u8; kernel_security::owner_proof::NONCE_BYTES],
+    signature: Vec<u8>,
+    enroll: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,6 +223,7 @@ enum Reply {
     Plugins { page: Box<AppPluginsPage> },
     Preview { preview: Box<Preview> },
     Users { users: Vec<PluginUser> },
+    Challenge { nonce: String, expires_in_ms: u64 },
     Rejected { code: String },
 }
 
@@ -318,11 +353,16 @@ impl OwnerClient {
             .await
     }
 
-    /// Turns Advanced on or off. On asks the device owner for the system's owner check on
-    /// this computer first; off asks nothing. Input: the state. Output: the page.
+    /// Turns Advanced on or off with no challenge answer. Off needs none; on needs the
+    /// answer the client's own prompt gives, so the engine refuses it until the clients
+    /// carry that prompt. Input: the state. Output: the page.
     pub async fn app_plugin_set_advanced(&self, on: bool) -> Result<AppPluginsPage, EngineError> {
-        self.app_plugins_page(Action::SetAdvanced { on }, None)
-            .await
+        let action = Action::SetAdvanced {
+            on,
+            nonce: None,
+            answer: None,
+        };
+        self.app_plugins_page(action, None).await
     }
 
     /// Saves what happens to running work when a plugin is turned off, in the global
@@ -442,20 +482,39 @@ async fn handle(
     bytes: &[u8],
 ) -> Result<Reply, EngineError> {
     let (action, key_present) = parse(bytes)?;
-    let key = if key_present {
+    if matches!(action, Action::AdvancedChallenge {}) {
+        let peer = peer_of(stream)?;
+        signed_peer(stream)?;
+        if &authority.authenticate(packet)? != admission {
+            return Err(failure("owner_grant_stale_or_revoked"));
+        }
+        let challenge = kernel_security::owner_proof::challenge(peer)
+            .map_err(|refusal| failure(refusal.code()))?;
+        let expires_in_ms = u64::try_from(kernel_security::owner_proof::PROOF_WAIT.as_millis())
+            .expect("the proof wait fits in u64 ms");
+        return Ok(Reply::Challenge {
+            nonce: hex(&challenge.nonce),
+            expires_in_ms,
+        });
+    }
+    let mut key = if key_present {
         Some(receive_key(stream).await?)
     } else {
         None
     };
-    let proof = match action {
-        Action::SetAdvanced { on: true } => Some(owner_proof(stream).await?),
-        _ => None,
+    let (proof, signed) = match &action {
+        Action::SetAdvanced {
+            on: true,
+            nonce: Some(nonce),
+            answer: Some(answer),
+        } => advanced_answer(stream, nonce, answer, key.take()).await?,
+        _ => (None, None),
     };
     let barrier = engine.owner_egress.write().await;
     if &authority.authenticate(packet)? != admission {
         return Err(failure("owner_grant_stale_or_revoked"));
     }
-    let command = command(action, key.map(AccountSecret::into_bytes), proof);
+    let command = command(action, key.map(AccountSecret::into_bytes), proof, signed);
     let done = engine
         .owner_job(|reply| Job::AppPlugins(command, reply))
         .await?;
@@ -504,6 +563,7 @@ fn command(
     action: Action,
     key: Option<Vec<u8>>,
     proof: Option<kernel_security::owner_proof::Proof>,
+    signed: Option<Signed>,
 ) -> Command {
     match action {
         Action::List {} => Command::List,
@@ -546,7 +606,23 @@ fn command(
         },
         Action::Unbind { name, secret } => Command::Unbind { name, secret },
         Action::SetWhenOff { when_off } => Command::SetWhenOff { when_off },
-        Action::SetAdvanced { on } => Command::SetAdvanced { on, proof },
+        Action::SetAdvanced { on, .. } => match signed {
+            Some(Signed {
+                peer,
+                nonce,
+                signature,
+                enroll,
+            }) => Command::SetAdvancedSigned {
+                peer,
+                nonce,
+                signature,
+                enroll,
+            },
+            None => Command::SetAdvanced { on, proof },
+        },
+        Action::AdvancedChallenge {} => {
+            unreachable!("a challenge is answered before any command")
+        }
     }
 }
 
@@ -563,7 +639,15 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
         app_plugins,
         secret_present,
     } = serde_json::from_slice(bytes).map_err(|_| failure("app_plugin_request_invalid"))?;
-    if matches!(app_plugins, Action::SetKey { .. }) != secret_present {
+    let secret_frame = matches!(
+        app_plugins,
+        Action::SetKey { .. }
+            | Action::SetAdvanced {
+                answer: Some(AdvancedAnswer::Credentials {}),
+                ..
+            }
+    );
+    if secret_frame != secret_present {
         return Err(failure("app_plugin_request_invalid"));
     }
     let names: Vec<&str> = match &app_plugins {
@@ -579,6 +663,7 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
         | Action::Preview { .. }
         | Action::Add { .. }
         | Action::SetWhenOff { .. }
+        | Action::AdvancedChallenge {}
         | Action::SetAdvanced { .. } => Vec::new(),
     };
     let folder_invalid =
@@ -591,6 +676,9 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
                 account.is_empty() || account.len() > ACCOUNT_BYTES_MAX
             }
             Action::Preview { folder } | Action::Add { folder, .. } => folder_invalid(folder),
+            Action::SetAdvanced { on, nonce, answer } => {
+                advanced_invalid(*on, nonce.as_deref(), answer.as_ref())
+            }
             _ => false,
         };
     if invalid {
@@ -599,32 +687,187 @@ fn parse(bytes: &[u8]) -> Result<(Action, bool), EngineError> {
     Ok((app_plugins, secret_present))
 }
 
-/// Asks the device owner for the system's owner check before a change that turns
-/// Advanced on, off the storage worker and before any owner write waits on it. On Linux
-/// polkit asks in the session of the client on the other end of this connection.
-/// Input: the connection. Output: the proof, or the refusal's code.
-async fn owner_proof(stream: &Stream) -> Result<kernel_security::owner_proof::Proof, EngineError> {
-    let subject = proof_subject(stream);
-    tokio::task::spawn_blocking(move || kernel_security::owner_proof::prove(subject))
+/// Whether a text is lowercase hex digits only. Input: the text. Output: the answer.
+fn lower_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Lowercase hex of bytes. Input: the bytes. Output: the text.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Bytes of lowercase hex that [`parse`] already checked. Input: the text. Output: the
+/// bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2) && lower_hex(text),
+        "parse checked the hex"
+    );
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("checked hex"))
+        .collect()
+}
+
+/// Whether an Advanced switch request has the wrong shape: off carries nothing; on carries
+/// a 32-byte lowercase hex nonce and an answer, and a signature is 1 to 72 bytes of
+/// lowercase hex with an optional X9.63 P-256 public key. Inputs: the switch, the nonce and
+/// the answer. Output: the answer.
+fn advanced_invalid(on: bool, nonce: Option<&str>, answer: Option<&AdvancedAnswer>) -> bool {
+    match (on, nonce, answer) {
+        (false, None, None) => false,
+        (true, Some(nonce), Some(answer)) => {
+            nonce.len() != NONCE_HEX
+                || !lower_hex(nonce)
+                || match answer {
+                    AdvancedAnswer::Signature { sig, public_key } => {
+                        sig.is_empty()
+                            || !sig.len().is_multiple_of(2)
+                            || sig.len() > SIGNATURE_HEX_MAX
+                            || !lower_hex(sig)
+                            || public_key.as_deref().is_some_and(|key| {
+                                !kernel_plugin_host::store_log::valid_owner_key(key)
+                            })
+                    }
+                    AdvancedAnswer::Credentials {}
+                    | AdvancedAnswer::Polkit {}
+                    | AdvancedAnswer::Cancelled {} => false,
+                }
+        }
+        _ => true,
+    }
+}
+
+/// Takes a client's answer to its challenge, off the storage worker and before any owner
+/// write waits on it. A cancel frees the slot and refuses; polkit and typed credentials are
+/// checked here, where a prompt may take a while; a signature goes to the storage worker,
+/// which holds the enrolled key, and enrolling a key needs the signed release app. Inputs:
+/// the connection, the nonce, the answer and the secret frame, if any. Output: the proof or
+/// the signed answer, or the refusal's code.
+async fn advanced_answer(
+    stream: &Stream,
+    nonce: &str,
+    answer: &AdvancedAnswer,
+    frame: Option<AccountSecret>,
+) -> Result<(Option<kernel_security::owner_proof::Proof>, Option<Signed>), EngineError> {
+    use kernel_security::owner_proof::{self, NONCE_BYTES, Response};
+    let peer = peer_of(stream)?;
+    let nonce: [u8; NONCE_BYTES] = unhex(nonce)
+        .try_into()
+        .expect("parse checked the nonce length");
+    let checked = |packed: Option<AccountSecret>| async move {
+        tokio::task::spawn_blocking(move || {
+            let mut packed = packed.map(|frame| zeroize::Zeroizing::new(frame.into_bytes()));
+            let response = match packed.as_mut() {
+                Some(bytes) => Response::Credentials(bytes.as_mut_slice()),
+                None => Response::Polkit,
+            };
+            owner_proof::verify(peer, &nonce, response)
+        })
         .await
         .map_err(|_| unknown())?
         .map_err(|refusal| failure(refusal.code()))
+    };
+    match answer {
+        AdvancedAnswer::Cancelled {} => {
+            let _ = owner_proof::cancel(peer, &nonce);
+            Err(failure("plugin_owner_proof_refused"))
+        }
+        AdvancedAnswer::Polkit {} => Ok((Some(checked(None).await?), None)),
+        AdvancedAnswer::Credentials {} => {
+            let frame = frame.expect("parse admits credentials only with their frame");
+            Ok((Some(checked(Some(frame)).await?), None))
+        }
+        AdvancedAnswer::Signature { sig, public_key } => {
+            if public_key.is_some() {
+                signed_peer(stream)?;
+            }
+            Ok((
+                None,
+                Some(Signed {
+                    peer,
+                    nonce,
+                    signature: unhex(sig),
+                    enroll: public_key.as_deref().map(unhex),
+                }),
+            ))
+        }
+    }
 }
 
+fn proof_unavailable() -> EngineError {
+    failure("plugin_owner_proof_unavailable")
+}
+
+/// The client on the other end of this connection, as the proof slot binds a challenge
+/// to it: uid, pid and the process start, so a later process reusing the pid differs.
+/// Input: the connection. Output: the peer, or `plugin_owner_proof_unavailable`.
 #[cfg(target_os = "linux")]
-fn proof_subject(stream: &Stream) -> kernel_security::owner_proof::Subject {
-    use kernel_security::owner_proof::Subject;
-    stream
-        .peer_cred()
-        .ok()
-        .and_then(|peer| peer.pid())
+fn peer_of(stream: &Stream) -> Result<kernel_security::owner_proof::Peer, EngineError> {
+    let credentials = stream.peer_cred().map_err(|_| proof_unavailable())?;
+    let pid = credentials
+        .pid()
         .and_then(|pid| u32::try_from(pid).ok())
-        .map_or(Subject::Engine, |pid| Subject::Client { pid })
+        .ok_or_else(proof_unavailable)?;
+    let start = kernel_security::owner_proof::process_start(pid).ok_or_else(proof_unavailable)?;
+    Ok(kernel_security::owner_proof::Peer::new(
+        credentials.uid(),
+        pid,
+        start,
+    ))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn proof_subject(_: &Stream) -> kernel_security::owner_proof::Subject {
-    kernel_security::owner_proof::Subject::Engine
+/// The client on the other end of this connection, from its audit token: uid, pid and the
+/// pid's version. Input: the connection. Output: the peer, or
+/// `plugin_owner_proof_unavailable`.
+#[cfg(target_os = "macos")]
+fn peer_of(stream: &Stream) -> Result<kernel_security::owner_proof::Peer, EngineError> {
+    use std::os::fd::AsFd;
+    let token =
+        crazyagent_macos_fs::peer_code::peer_token(stream.as_fd()).ok_or_else(proof_unavailable)?;
+    Ok(kernel_security::owner_proof::Peer::new(
+        token.uid,
+        token.pid,
+        u64::from(token.version),
+    ))
+}
+
+/// The client on the other end of this pipe: its process ID and creation time; Windows
+/// has no uid, so the user is checked by the pipe's own peer check. Input: the connection.
+/// Output: the peer, or `plugin_owner_proof_unavailable`.
+#[cfg(windows)]
+fn peer_of(stream: &Stream) -> Result<kernel_security::owner_proof::Peer, EngineError> {
+    let (pid, created) = crate::ipc::client_process(stream).map_err(|_| proof_unavailable())?;
+    Ok(kernel_security::owner_proof::Peer::new(0, pid, created))
+}
+
+/// No owner proof on this system. Output: `plugin_owner_proof_unavailable`.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn peer_of(_: &Stream) -> Result<kernel_security::owner_proof::Peer, EngineError> {
+    Err(proof_unavailable())
+}
+
+/// On macOS only the signed release desktop app may ask for or enroll the owner key: the
+/// peer's code signature, found by its audit token, must meet the release requirement.
+/// Input: the connection. Output: Ok, or `plugin_owner_proof_unsigned_client`.
+#[cfg(target_os = "macos")]
+fn signed_peer(stream: &Stream) -> Result<(), EngineError> {
+    use crazyagent_macos_fs::peer_code::{PeerCode, RELEASE_TEAM, check_release};
+    use std::os::fd::AsFd;
+    match check_release(stream.as_fd(), RELEASE_TEAM) {
+        PeerCode::Valid => Ok(()),
+        PeerCode::Invalid | PeerCode::Unavailable => {
+            Err(failure("plugin_owner_proof_unsigned_client"))
+        }
+    }
+}
+
+/// Elsewhere the system's own check decides who may answer. Output: Ok.
+#[cfg(not(target_os = "macos"))]
+fn signed_peer(_: &Stream) -> Result<(), EngineError> {
+    Ok(())
 }
 
 async fn receive_key(stream: &mut Stream) -> Result<AccountSecret, EngineError> {

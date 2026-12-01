@@ -33,21 +33,24 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// Shows the credential prompt for the signed-in user with the reason, checks the typed
-/// password with a network logon, and passes only when that logon is the engine's own
-/// user. The password and every buffer are zeroed before returning; an account with no
-/// password to type cannot pass. Safety contract of its unsafe calls: the prompt info, its
-/// strings and every out pointer are locals that outlive the calls; the packed buffer is
-/// read only within its returned length, zeroed and freed once with `CoTaskMemFree`; the
-/// unpack writes at most the lengths given for each local buffer. Input: the reason.
-/// Output: the answer.
+/// The largest packed credential buffer the engine reads from a client.
+pub const PACKED_BYTES_MAX: usize = 8192;
+
+/// Shows the credential prompt for the signed-in user with the reason, parented to the
+/// client's own window so it opens where the owner is working, and hands back the packed
+/// buffer for the engine to check. The system's copy is zeroed and freed before returning.
+/// Safety contract of its unsafe calls: the prompt info, its strings and every out pointer
+/// are locals that outlive the call; the packed buffer is read only within its returned
+/// length, zeroed and freed once with `CoTaskMemFree`. Inputs: the parent window, null for
+/// none, and the reason. Output: the packed buffer, or `Failed` when the owner cancelled
+/// and `Unavailable` when no prompt could be shown.
 #[allow(unsafe_code)]
-pub fn owner_check(reason: &str) -> OwnerCheck {
+pub fn prompt_packed(parent: *mut core::ffi::c_void, reason: &str) -> Result<Vec<u8>, OwnerCheck> {
     let caption = wide("CrazyAgent");
     let message = wide(reason);
     let info = CREDUI_INFOW {
         cbSize: size_of::<CREDUI_INFOW>() as u32,
-        hwndParent: std::ptr::null_mut(),
+        hwndParent: parent,
         pszMessageText: message.as_ptr(),
         pszCaptionText: caption.as_ptr(),
         hbmBanner: std::ptr::null_mut(),
@@ -70,10 +73,31 @@ pub fn owner_check(reason: &str) -> OwnerCheck {
         )
     };
     if shown == ERROR_CANCELLED {
-        return OwnerCheck::Failed;
+        return Err(OwnerCheck::Failed);
     }
     if shown != 0 || packed.is_null() {
-        return OwnerCheck::Unavailable;
+        return Err(OwnerCheck::Unavailable);
+    }
+    let system =
+        unsafe { std::slice::from_raw_parts_mut(packed.cast::<u8>(), packed_len as usize) };
+    let copy = (system.len() <= PACKED_BYTES_MAX).then(|| system.to_vec());
+    wipe(system);
+    unsafe { CoTaskMemFree(packed) };
+    copy.ok_or(OwnerCheck::Unavailable)
+}
+
+/// Checks a packed credential buffer a client sent: unpacks the typed account, logs it on
+/// over the network and passes only when that logon is the engine's own user. The buffer
+/// and every unpacked string are zeroed before returning, whatever the answer; an empty,
+/// oversized or malformed buffer and an account with no password to type fail. Safety
+/// contract of its unsafe call: the packed buffer is borrowed for the call and read within
+/// its length; the unpack writes at most the lengths given for each local buffer. Input:
+/// the packed buffer. Output: the answer.
+#[allow(unsafe_code)]
+pub fn check_packed(packed: &mut [u8]) -> OwnerCheck {
+    if packed.is_empty() || packed.len() > PACKED_BYTES_MAX {
+        wipe(packed);
+        return OwnerCheck::Failed;
     }
     let mut name = [0u16; NAME_MAX];
     let mut domain = [0u16; NAME_MAX];
@@ -83,8 +107,8 @@ pub fn owner_check(reason: &str) -> OwnerCheck {
     let unpacked = unsafe {
         CredUnPackAuthenticationBufferW(
             0,
-            packed,
-            packed_len,
+            packed.as_mut_ptr().cast(),
+            packed.len() as u32,
             name.as_mut_ptr(),
             &mut name_len,
             domain.as_mut_ptr(),
@@ -93,10 +117,9 @@ pub fn owner_check(reason: &str) -> OwnerCheck {
             &mut secret_len,
         )
     };
-    wipe(unsafe { std::slice::from_raw_parts_mut(packed.cast::<u8>(), packed_len as usize) });
-    unsafe { CoTaskMemFree(packed) };
+    wipe(packed);
     let answer = if unpacked == 0 || secret_len <= 1 {
-        OwnerCheck::Unavailable
+        OwnerCheck::Failed
     } else {
         same_user(&name, &domain, &secret)
     };

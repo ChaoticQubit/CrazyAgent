@@ -227,6 +227,12 @@ pub(crate) enum Command {
         on: bool,
         proof: Option<kernel_security::owner_proof::Proof>,
     },
+    SetAdvancedSigned {
+        peer: kernel_security::owner_proof::Peer,
+        nonce: [u8; kernel_security::owner_proof::NONCE_BYTES],
+        signature: Vec<u8>,
+        enroll: Option<Vec<u8>>,
+    },
 }
 
 impl Command {
@@ -357,6 +363,28 @@ fn run(
         }
         Command::SetAdvanced { on, proof } => {
             kernel_plugin_host::code_gate::set_advanced(db, on, proof, now)
+                .map_err(|problem| EngineError(problem.code))?;
+        }
+        Command::SetAdvancedSigned {
+            peer,
+            nonce,
+            signature,
+            enroll,
+        } => {
+            use kernel_plugin_host::code_gate;
+            let stored = code_gate::owner_key(db).map_err(error)?;
+            let key = enroll.clone().or(stored).unwrap_or_default();
+            let response = kernel_security::owner_proof::Response::Signature {
+                key: &key,
+                signature: &signature,
+            };
+            let proof = kernel_security::owner_proof::verify(peer, &nonce, response)
+                .map_err(|refusal| EngineError(refusal.code().into()))?;
+            if let Some(enrolled) = &enroll {
+                code_gate::enroll_owner_key(db, enrolled, now)
+                    .map_err(|problem| EngineError(problem.code))?;
+            }
+            code_gate::set_advanced(db, true, Some(proof), now)
                 .map_err(|problem| EngineError(problem.code))?;
         }
     }

@@ -1,27 +1,47 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 
-/// The longest the engine waits for the owner to answer the system's prompt.
+/// The longest a challenge waits for the owner to answer the prompt in the client.
 pub const PROOF_WAIT: Duration = Duration::from_secs(120);
 
-/// How much longer than the system's own wait the caller waits, so a prompt that the
-/// system closed at its wait has freed the one proof slot before the caller answers.
-const PROOF_GRACE: Duration = Duration::from_secs(5);
-
-/// What the system's prompt says the proof is for, after the app's name.
+/// What the prompt says the proof is for, after the app's name.
 pub const REASON: &str = "turn on Advanced features, which let added plugins run code";
 
-/// Whose session the system asks in: the engine's own, or, where the system decides by
-/// the asking process's login session, the owner client connected to the engine.
+/// The length of the engine's single-use challenge.
+pub const NONCE_BYTES: usize = 32;
+
+/// The version and purpose every signed answer starts with, so a signature made for
+/// anything else never passes here.
+const PURPOSE: &[u8] = b"crazyagent-advanced-v1";
+
+/// The client process asking: its user, its pid and the pid's start, which differs for a
+/// later process that reuses the pid. The start is the process start time on Linux and
+/// Windows, and the audit token's pid version on macOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Subject {
-    Engine,
-    Client { pid: u32 },
+pub struct Peer {
+    uid: u32,
+    pid: u32,
+    start: u64,
 }
 
-/// That the device owner answered the system's own owner check just now. Only [`prove`]
-/// builds one, so a request that carries it has passed the check.
+impl Peer {
+    /// A peer read from the operating system. Inputs: the uid, pid and start. Output: the
+    /// peer.
+    pub fn new(uid: u32, pid: u32, start: u64) -> Self {
+        Self { uid, pid, start }
+    }
+}
+
+/// The engine's single-use challenge: the nonce the answer must carry and when it lapses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Challenge {
+    pub nonce: [u8; NONCE_BYTES],
+    pub expires: Instant,
+}
+
+/// That the device owner answered the system's own owner check for this engine's challenge
+/// just now. Only [`verify`] builds one, so a request that carries it has passed.
 ///
 /// ```compile_fail
 /// let _ = kernel_security::owner_proof::Proof::for_rows();
@@ -40,13 +60,15 @@ impl Proof {
 }
 
 /// Why no proof came: the owner said no or failed the check, nobody answered in time,
-/// this computer cannot ask, or another proof is still being asked for.
+/// this computer cannot ask, another proof is still out, or the client is not the signed
+/// release app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Refused,
     Timeout,
     Unavailable,
     Busy,
+    UnsignedClient,
 }
 
 impl Refusal {
@@ -57,12 +79,24 @@ impl Refusal {
             Self::Timeout => "plugin_owner_proof_timeout",
             Self::Unavailable => "plugin_owner_proof_unavailable",
             Self::Busy => "plugin_owner_proof_busy",
+            Self::UnsignedClient => "plugin_owner_proof_unsigned_client",
         }
     }
 }
 
-/// What the system's prompt answered.
+/// What a client sends back after its own prompt: a signature by the enrolled key on
+/// macOS, the packed credentials the owner typed on Windows, or, on Linux, nothing, since
+/// polkit asks the owner itself.
+pub enum Response<'a> {
+    Signature { key: &'a [u8], signature: &'a [u8] },
+    Credentials(&'a mut [u8]),
+    Polkit,
+}
+
+/// What the system's check answered. Only polkit on Linux can time out, and macOS never
+/// reports its check unavailable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Answer {
     Yes,
     No,
@@ -70,73 +104,191 @@ enum Answer {
     Timeout,
 }
 
-/// Whether a proof is being asked for in this engine.
-static PENDING: AtomicBool = AtomicBool::new(false);
+/// The one proof slot: free, a challenge out, or an answer being checked.
+#[derive(Debug)]
+enum Slot {
+    Idle,
+    Out {
+        peer: Peer,
+        nonce: [u8; NONCE_BYTES],
+        expires: Instant,
+    },
+    Checking,
+}
 
-/// Holds the one proof in flight until the system's prompt itself returns, which may be
-/// after the engine stopped waiting.
-struct Flight(&'static AtomicBool);
+/// The engine's proof slot. One challenge at a time; an answer takes its nonce once.
+#[derive(Debug)]
+struct Flights(Mutex<Slot>);
 
-impl Drop for Flight {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+impl Default for Flights {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Asks the device owner to pass the system's own owner check: Touch ID or the account
-/// password on macOS, polkit for the owner client's session on Linux, the account password
-/// through the credential prompt on Windows. One proof at a time; it never falls back.
-/// Input: whose session to ask in. Output: the proof, or why there is none.
-pub fn prove(subject: Subject) -> Result<Proof, Refusal> {
-    prove_within(&PENDING, caller_wait(PROOF_WAIT), move || os::ask(subject))
-}
-
-/// How long the caller waits for a system prompt bounded by `os_wait`: past it by the
-/// grace, so the bounded prompt has returned first. Input: the system's wait. Output: the
-/// caller's.
-fn caller_wait(os_wait: Duration) -> Duration {
-    os_wait.saturating_add(PROOF_GRACE)
-}
-
-/// Runs one ask on its own thread and waits at most `wait` for it. A second call while an
-/// ask is still out is refused as busy. An answer after the wait is dropped with the
-/// thread, so no proof is made once this returned. Inputs: the in-flight flag, the wait and
-/// the ask. Output: as [`prove`].
-fn prove_within(
-    pending: &'static AtomicBool,
-    wait: Duration,
-    ask: impl FnOnce() -> Answer + Send + 'static,
-) -> Result<Proof, Refusal> {
-    if pending
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(Refusal::Busy);
+impl Flights {
+    const fn new() -> Self {
+        Self(Mutex::new(Slot::Idle))
     }
-    let flight = Flight(pending);
-    let (send, receive) = mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("owner-proof".into())
-        .spawn(move || {
-            let answer = ask();
-            drop(flight);
-            let _ = send.send(answer);
-        })
-        .map_err(|_| Refusal::Unavailable)?;
-    match receive.recv_timeout(wait) {
-        Ok(Answer::Yes) => Ok(Proof(())),
-        Ok(Answer::No) => Err(Refusal::Refused),
-        Ok(Answer::Timeout) => Err(Refusal::Timeout),
-        Ok(Answer::Unavailable) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(Refusal::Unavailable)
+
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hands out a challenge unless one is still out or being checked; an expired one is
+    /// replaced. Inputs: the peer, the nonce and now. Output: the challenge, or busy.
+    fn open(
+        &self,
+        peer: Peer,
+        nonce: [u8; NONCE_BYTES],
+        now: Instant,
+    ) -> Result<Challenge, Refusal> {
+        let mut slot = self.slot();
+        let free = match &*slot {
+            Slot::Idle => true,
+            Slot::Out { expires, .. } => now >= *expires,
+            Slot::Checking => false,
+        };
+        if !free {
+            return Err(Refusal::Busy);
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(Refusal::Timeout),
+        let expires = now + PROOF_WAIT;
+        *slot = Slot::Out {
+            peer,
+            nonce,
+            expires,
+        };
+        Ok(Challenge { nonce, expires })
     }
+
+    /// Whether the slot holds this peer's challenge with this nonce, compared in constant
+    /// time. Inputs: the slot, the peer and the nonce. Output: the answer.
+    fn holds(slot: &Slot, peer: Peer, nonce: &[u8; NONCE_BYTES]) -> bool {
+        match slot {
+            Slot::Out {
+                peer: asked,
+                nonce: out,
+                ..
+            } => *asked == peer && bool::from(out.ct_eq(nonce)),
+            Slot::Idle | Slot::Checking => false,
+        }
+    }
+
+    /// Takes the challenge for an answer: only the peer it was given to, with its nonce,
+    /// once. A live one moves the slot to checking; an expired one frees it. A wrong peer
+    /// or nonce leaves the slot as it was. Inputs: the peer, the nonce and now. Output: Ok,
+    /// refused, or timeout for an expired challenge.
+    fn close(&self, peer: Peer, nonce: &[u8; NONCE_BYTES], now: Instant) -> Result<(), Refusal> {
+        let mut slot = self.slot();
+        if !Self::holds(&slot, peer, nonce) {
+            return Err(Refusal::Refused);
+        }
+        let Slot::Out { expires, .. } = *slot else {
+            unreachable!("a held challenge is out");
+        };
+        if now >= expires {
+            *slot = Slot::Idle;
+            return Err(Refusal::Timeout);
+        }
+        *slot = Slot::Checking;
+        Ok(())
+    }
+
+    /// Withdraws the peer's challenge when the owner cancelled the prompt. Inputs: the peer
+    /// and the nonce. Output: Ok, or refused when the slot holds no such challenge.
+    fn cancel(&self, peer: Peer, nonce: &[u8; NONCE_BYTES]) -> Result<(), Refusal> {
+        let mut slot = self.slot();
+        if !Self::holds(&slot, peer, nonce) {
+            return Err(Refusal::Refused);
+        }
+        *slot = Slot::Idle;
+        Ok(())
+    }
+
+    /// Frees the slot once an answer's check returned.
+    fn checked(&self) {
+        let mut slot = self.slot();
+        assert!(
+            matches!(*slot, Slot::Checking),
+            "only a check in flight ends"
+        );
+        *slot = Slot::Idle;
+    }
+}
+
+/// The engine's one proof slot.
+static FLIGHTS: Flights = Flights::new();
+
+/// Frees the slot when the check it guards returns, whatever it answered.
+struct Checking(&'static Flights);
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.0.checked();
+    }
+}
+
+/// The bytes a client's enrolled key signs: the version and purpose, the nonce, and the
+/// owner's uid as 4 big-endian bytes. Inputs: the nonce and the uid. Output: the message.
+pub fn signed_message(nonce: &[u8; NONCE_BYTES], uid: u32) -> Vec<u8> {
+    let mut message = Vec::with_capacity(PURPOSE.len() + NONCE_BYTES + 4);
+    message.extend_from_slice(PURPOSE);
+    message.extend_from_slice(nonce);
+    message.extend_from_slice(&uid.to_be_bytes());
+    assert_eq!(message.len(), PURPOSE.len() + NONCE_BYTES + 4);
+    message
+}
+
+/// Gives a client the engine's challenge for turning Advanced on: a fresh random nonce
+/// bound to that client, valid for [`PROOF_WAIT`]. Input: the client. Output: the
+/// challenge, busy while another is out, or unavailable without randomness.
+pub fn challenge(peer: Peer) -> Result<Challenge, Refusal> {
+    let mut nonce = [0u8; NONCE_BYTES];
+    getrandom::fill(&mut nonce).map_err(|_| Refusal::Unavailable)?;
+    FLIGHTS.open(peer, nonce, Instant::now())
+}
+
+/// Withdraws a client's challenge after the owner cancelled the prompt, freeing the slot.
+/// Inputs: the client and the nonce. Output: Ok, or refused for no such challenge.
+pub fn cancel(peer: Peer, nonce: &[u8; NONCE_BYTES]) -> Result<(), Refusal> {
+    FLIGHTS.cancel(peer, nonce)
+}
+
+/// Checks a client's answer to its own challenge and makes the proof only when the system
+/// says the owner passed: the enrolled key's signature on macOS, a logon with the typed
+/// password on Windows, polkit for the client's session on Linux. The nonce is spent first,
+/// so an answer counts once. Inputs: the client, the nonce and the response. Output: the
+/// proof, or why there is none.
+pub fn verify(
+    peer: Peer,
+    nonce: &[u8; NONCE_BYTES],
+    response: Response<'_>,
+) -> Result<Proof, Refusal> {
+    if let Err(refusal) = FLIGHTS.close(peer, nonce, Instant::now()) {
+        os::discard(response);
+        return Err(refusal);
+    }
+    let _checking = Checking(&FLIGHTS);
+    match os::check(peer, nonce, response) {
+        Answer::Yes => Ok(Proof(())),
+        Answer::No => Err(Refusal::Refused),
+        Answer::Timeout => Err(Refusal::Timeout),
+        Answer::Unavailable => Err(Refusal::Unavailable),
+    }
+}
+
+/// A Linux process's start time in clock ticks, which the proof slot binds a client to.
+/// Input: the pid. Output: the start, none when the process is gone.
+#[cfg(target_os = "linux")]
+pub fn process_start(pid: u32) -> Option<u64> {
+    os::process(pid).map(|(start, _)| start)
 }
 
 #[cfg(target_os = "linux")]
 mod os {
-    use super::{Answer, PROOF_WAIT, Subject};
+    use super::{Answer, NONCE_BYTES, PROOF_WAIT, Peer, Response};
     use std::os::unix::fs::MetadataExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -147,27 +299,39 @@ mod os {
     const ACTION: &str = "dev.crazyagent.advanced";
     const POLL: Duration = Duration::from_millis(100);
 
-    /// Asks polkit whether the owner client's session may take the Advanced action,
-    /// letting polkit's agent prompt in that session. The engine is a user service with
-    /// no session, so only a client of the same user can be the subject. Input: the
-    /// subject. Output: the answer.
-    pub(super) fn ask(subject: Subject) -> Answer {
-        ask_with(subject, std::path::Path::new(POLICY))
+    /// Asks polkit for a polkit answer; any other response is not one Linux takes. Inputs:
+    /// the client, the nonce and the response. Output: the answer.
+    pub(super) fn check(peer: Peer, _: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
+        match response {
+            Response::Polkit => ask_with(peer, std::path::Path::new(POLICY)),
+            other => {
+                discard(other);
+                Answer::No
+            }
+        }
     }
 
-    /// As [`ask`], with the action's policy file at `policy`: without that file installed
-    /// by the system package, polkit has no such action and the answer is unavailable.
-    /// Inputs: the subject and the policy path. Output: the answer.
-    pub(super) fn ask_with(subject: Subject, policy: &std::path::Path) -> Answer {
-        let Subject::Client { pid } = subject else {
-            return Answer::Unavailable;
-        };
+    /// Zeroes any credential bytes a refused response carried. Input: the response.
+    pub(super) fn discard(response: Response<'_>) {
+        if let Response::Credentials(bytes) = response {
+            zeroize::Zeroize::zeroize(bytes);
+        }
+    }
+
+    /// Asks polkit whether the client's session may take the Advanced action, letting
+    /// polkit's agent prompt in that session, with the action's policy file at `policy`.
+    /// The client must still be the same process, of the engine's own user. Inputs: the
+    /// client and the policy path. Output: the answer.
+    pub(super) fn ask_with(peer: Peer, policy: &std::path::Path) -> Answer {
         if !policy.is_file() {
             return Answer::Unavailable;
         }
-        let Some((start, uid)) = process(pid) else {
+        let Some((start, uid)) = process(peer.pid) else {
             return Answer::No;
         };
+        if start != peer.start || uid != peer.uid {
+            return Answer::No;
+        }
         let Ok(own) = std::fs::metadata("/proc/self").map(|metadata| metadata.uid()) else {
             return Answer::Unavailable;
         };
@@ -177,7 +341,7 @@ mod os {
         let spawned = Command::new(PKCHECK)
             .env_clear()
             .args(["--action-id", ACTION, "--process"])
-            .arg(format!("{pid},{start},{uid}"))
+            .arg(format!("{},{start},{uid}", peer.pid))
             .arg("--allow-user-interaction")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -223,130 +387,84 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{Answer, PROOF_WAIT, REASON, Subject};
-    use crazyagent_macos_fs::OwnerCheck;
+    use super::{Answer, NONCE_BYTES, Peer, Response, signed_message};
 
-    /// Shows the system's device owner prompt, Touch ID or the account password. Input:
-    /// the subject, unused here. Output: the answer.
-    pub(super) fn ask(_: Subject) -> Answer {
-        match crazyagent_macos_fs::owner_check(REASON, PROOF_WAIT) {
-            OwnerCheck::Passed => Answer::Yes,
-            OwnerCheck::Failed => Answer::No,
-            OwnerCheck::TimedOut => Answer::Timeout,
-            OwnerCheck::Unavailable => Answer::Unavailable,
+    /// Checks the signature over this challenge for this user by the enrolled key; any
+    /// other response is not one macOS takes. Inputs: the client, the nonce and the
+    /// response. Output: the answer.
+    pub(super) fn check(peer: Peer, nonce: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
+        match response {
+            Response::Signature { key, signature } => {
+                let message = signed_message(nonce, peer.uid);
+                if crazyagent_macos_fs::owner_key::verify(key, &message, signature) {
+                    Answer::Yes
+                } else {
+                    Answer::No
+                }
+            }
+            other => {
+                discard(other);
+                Answer::No
+            }
+        }
+    }
+
+    /// Zeroes any credential bytes a refused response carried. Input: the response.
+    pub(super) fn discard(response: Response<'_>) {
+        if let Response::Credentials(bytes) = response {
+            zeroize::Zeroize::zeroize(bytes);
         }
     }
 }
 
 #[cfg(target_os = "windows")]
 mod os {
-    use super::{Answer, REASON, Subject};
+    use super::{Answer, NONCE_BYTES, Peer, Response};
     use crazyagent_win_sandbox::OwnerCheck;
 
-    /// Shows the credential prompt and checks the typed password is the engine user's.
-    /// Input: the subject, unused here. Output: the answer.
-    pub(super) fn ask(_: Subject) -> Answer {
-        match crazyagent_win_sandbox::owner_check(REASON) {
-            OwnerCheck::Passed => Answer::Yes,
-            OwnerCheck::Failed => Answer::No,
-            OwnerCheck::Unavailable => Answer::Unavailable,
+    /// Logs the typed account on and passes only for the engine's own user; any other
+    /// response is not one Windows takes. Inputs: the client, the nonce and the response.
+    /// Output: the answer.
+    pub(super) fn check(_: Peer, _: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
+        match response {
+            Response::Credentials(packed) => match crazyagent_win_sandbox::check_packed(packed) {
+                OwnerCheck::Passed => Answer::Yes,
+                OwnerCheck::Failed => Answer::No,
+                OwnerCheck::Unavailable => Answer::Unavailable,
+            },
+            Response::Signature { .. } | Response::Polkit => Answer::No,
+        }
+    }
+
+    /// Zeroes any credential bytes a refused response carried. Input: the response.
+    pub(super) fn discard(response: Response<'_>) {
+        if let Response::Credentials(bytes) = response {
+            zeroize::Zeroize::zeroize(bytes);
         }
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod os {
-    use super::{Answer, Subject};
+    use super::{Answer, NONCE_BYTES, Peer, Response};
 
-    /// No owner check on this system. Input: the subject. Output: unavailable.
-    pub(super) fn ask(_: Subject) -> Answer {
+    /// No owner check on this system. Output: unavailable.
+    pub(super) fn check(_: Peer, _: &[u8; NONCE_BYTES], response: Response<'_>) -> Answer {
+        discard(response);
         Answer::Unavailable
+    }
+
+    /// Zeroes any credential bytes a refused response carried. Input: the response.
+    pub(super) fn discard(response: Response<'_>) {
+        if let Response::Credentials(bytes) = response {
+            zeroize::Zeroize::zeroize(bytes);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::Barrier;
-    use std::time::Instant;
-
-    #[test]
-    fn a_yes_proves_and_a_no_refuses() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
-        assert_eq!(
-            prove_within(&FLAG, PROOF_WAIT, || Answer::No).unwrap_err(),
-            Refusal::Refused
-        );
-        assert_eq!(
-            prove_within(&FLAG, PROOF_WAIT, || Answer::Unavailable).unwrap_err(),
-            Refusal::Unavailable
-        );
-        assert!(!FLAG.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn second_proof_while_pending_is_busy() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let gate = Arc::new(Barrier::new(2));
-        let held = Arc::clone(&gate);
-        let first = std::thread::spawn(move || {
-            prove_within(&FLAG, PROOF_WAIT, move || {
-                held.wait();
-                Answer::Yes
-            })
-        });
-        while !FLAG.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        assert_eq!(
-            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).unwrap_err(),
-            Refusal::Busy
-        );
-        gate.wait();
-        assert!(first.join().unwrap().is_ok());
-        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
-    }
-
-    #[test]
-    fn a_timed_out_prompt_frees_the_slot_before_the_caller_answers() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let os_wait = Duration::from_millis(30);
-        let first = prove_within(&FLAG, caller_wait(os_wait), move || {
-            std::thread::sleep(os_wait + Duration::from_millis(5));
-            Answer::Timeout
-        });
-        assert_eq!(first.unwrap_err(), Refusal::Timeout);
-        assert!(
-            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok(),
-            "a prompt the system closed at its wait is not busy"
-        );
-    }
-
-    #[test]
-    fn late_answer_after_timeout_is_dropped() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let (answered, seen) = mpsc::channel();
-        let late = prove_within(&FLAG, Duration::from_millis(20), move || {
-            std::thread::sleep(Duration::from_millis(300));
-            let _ = answered.send(());
-            Answer::Yes
-        });
-        assert_eq!(late.unwrap_err(), Refusal::Timeout);
-        assert_eq!(
-            prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).unwrap_err(),
-            Refusal::Busy,
-            "the prompt still out keeps the flight"
-        );
-        seen.recv().unwrap();
-        let started = Instant::now();
-        while FLAG.load(Ordering::Acquire) {
-            assert!(started.elapsed() < PROOF_WAIT);
-            std::thread::yield_now();
-        }
-        assert!(prove_within(&FLAG, PROOF_WAIT, || Answer::Yes).is_ok());
-    }
 
     #[test]
     fn every_refusal_has_its_code() {
@@ -528,19 +646,20 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn own_peer() -> Peer {
+        let (start, uid) = os::process(std::process::id()).expect("this process reads");
+        Peer::new(uid, std::process::id(), start)
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_without_the_policy_file_is_refused() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
         let missing = std::env::temp_dir().join(format!(
             "owner-proof-no-policy-{}.policy",
             std::process::id()
         ));
         assert!(!missing.exists());
-        let pid = std::process::id();
-        let refused = prove_within(&FLAG, PROOF_WAIT, move || {
-            os::ask_with(Subject::Client { pid }, &missing)
-        });
-        assert_eq!(refused.unwrap_err(), Refusal::Unavailable);
+        assert_eq!(os::ask_with(own_peer(), &missing), Answer::Unavailable);
         assert_eq!(
             Refusal::Unavailable.code(),
             "plugin_owner_proof_unavailable"
@@ -549,13 +668,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_cannot_prove_for_the_engine() {
-        assert_eq!(os::ask(Subject::Engine), Answer::Unavailable);
-        let (start, uid) = os::process(std::process::id()).expect("this process reads");
-        assert!(start > 0);
-        assert_eq!(
-            uid,
-            std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
-        );
+    fn linux_refuses_a_peer_whose_process_start_changed() {
+        let peer = own_peer();
+        let reused = Peer::new(peer.uid, peer.pid, peer.start + 1);
+        let policy =
+            std::env::temp_dir().join(format!("owner-proof-policy-{}.policy", std::process::id()));
+        std::fs::write(&policy, b"").unwrap();
+        let answer = os::ask_with(reused, &policy);
+        std::fs::remove_file(&policy).unwrap();
+        assert_eq!(answer, Answer::No);
     }
 }

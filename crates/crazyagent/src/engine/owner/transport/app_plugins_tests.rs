@@ -314,9 +314,9 @@ fn bad_advanced_requests_are_refused_before_anything_runs() {
 async fn a_dev_build_peer_is_refused_the_challenge() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("owner.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let client = tokio::net::UnixStream::connect(&path).await.unwrap();
-    let (accepted, _) = listener.accept().await.unwrap();
+    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
+    let client = crate::ipc::owner_connect(&path).await.unwrap();
+    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
     assert_eq!(
         code(super::signed_peer(&accepted)),
         "plugin_owner_proof_unsigned_client"
@@ -333,9 +333,9 @@ async fn a_linux_peer_is_its_uid_pid_and_process_start() {
     use std::os::unix::fs::MetadataExt;
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("owner.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let client = tokio::net::UnixStream::connect(&path).await.unwrap();
-    let (accepted, _) = listener.accept().await.unwrap();
+    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
+    let client = crate::ipc::owner_connect(&path).await.unwrap();
+    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
     let (_, after) = stat.rsplit_once(')').unwrap();
     let start: u64 = after.split_whitespace().nth(19).unwrap().parse().unwrap();

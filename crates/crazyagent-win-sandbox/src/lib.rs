@@ -23,7 +23,7 @@ pub mod snapshot;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::owner_check::{OwnerCheck, owner_check};
+pub use win::owner_check::{OwnerCheck, PACKED_BYTES_MAX, check_packed, prompt_packed};
 #[cfg(windows)]
 pub use win::runs_under;
 

@@ -403,6 +403,8 @@ jobs:
           BUN_PATH: ${{ steps.bun-x64.outputs.bun-path || steps.bun-arm64.outputs.bun-path || steps.bun.outputs.bun-path || steps.bun-windows.outputs.bun-path }}
         run: '"$BUN_PATH" install --frozen-lockfile --ignore-scripts'
       - name: Build command line binaries
+        env:
+          CRAZYAGENT_RELEASE_TEAM_ID: ${{ matrix.os == 'macos' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           cargo build --release --locked --target "$TARGET" -p crazyagent --bins

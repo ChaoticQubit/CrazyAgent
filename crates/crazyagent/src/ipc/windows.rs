@@ -322,6 +322,15 @@ pub(super) fn verify_client(stream: &PipeStream) -> io::Result<()> {
         .map_err(|_| io::Error::other("peer_owner_mismatch"))
 }
 
+/// The client process of a served stream, pinned by its ID and creation time. Input: the
+/// stream. Output: the pin, or the Windows error.
+pub(super) fn client_pin(stream: &PipeStream) -> io::Result<pipe::Pin> {
+    let End::Served { server, .. } = &stream.end else {
+        return Err(io::Error::other("a client end has no client to pin"));
+    };
+    pipe::client_pin(server.as_handle())
+}
+
 /// The client side's check, right after connect and before any byte is written (DESIGN-0256
 /// D10): the server is the engine start the pipes file pinned, runs as this user and serves
 /// a pipe no lower integrity process labelled. Input: the stream. Output: Ok,

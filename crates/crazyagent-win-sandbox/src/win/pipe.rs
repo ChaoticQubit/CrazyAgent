@@ -25,8 +25,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
 };
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 use windows_sys::Win32::System::Threading::{
@@ -187,6 +188,27 @@ pub fn server(pipe: BorrowedHandle<'_>) -> io::Result<Served> {
         peer: peer_of(&token)?,
         label: label_of(pipe)?,
     })
+}
+
+/// Pins the client process of a served engine pipe by its ID and creation time, so a later
+/// process that reuses the ID is a different peer. Safety contract of its unsafe calls: the
+/// pipe is borrowed for the calls, the out pointer is a local, and the opened process is
+/// owned at once so it is closed exactly once. Input: the served end. Output: the pin, or
+/// the Windows error.
+#[allow(unsafe_code)]
+pub fn client_pin(pipe: BorrowedHandle<'_>) -> io::Result<Pin> {
+    let mut pid = 0_u32;
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let pin = pin_of(process.as_handle())?;
+    assert_eq!(pin.pid, pid, "the opened process is the one the pipe named");
+    Ok(pin)
 }
 
 /// Pins a process by its ID and creation time (DESIGN-0256 D10 step 1), the engine its own

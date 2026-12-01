@@ -139,6 +139,13 @@ pub(crate) fn verify_client(stream: &Stream) -> io::Result<()> {
     }
 }
 
+/// The client process of an accepted Windows stream: its process ID and creation time.
+/// Input: the stream. Output: both, or the Windows error.
+#[cfg(windows)]
+pub(crate) fn client_process(stream: &Stream) -> io::Result<(u32, u64)> {
+    windows::client_pin(stream).map(|pin| (pin.pid, pin.created))
+}
+
 /// The client side's check, right after connect and before any byte is written: the server
 /// runs as this user (on Windows it is also the engine start the pipes file pins). Input:
 /// the stream. Output: Ok, `peer_owner_mismatch`, or the error reading the peer.

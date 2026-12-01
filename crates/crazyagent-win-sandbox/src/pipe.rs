@@ -1,6 +1,6 @@
 #[cfg(windows)]
 pub use crate::win::pipe::{
-    INSTANCES_MAX, client, create, instance, own_integrity, own_pin, pin_of, server,
+    INSTANCES_MAX, client, client_pin, create, instance, own_integrity, own_pin, pin_of, server,
 };
 
 const MEDIUM_LEVEL: u32 = 0x2000;
