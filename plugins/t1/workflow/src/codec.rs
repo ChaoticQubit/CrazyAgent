@@ -95,18 +95,24 @@ pub fn decode_graph(bytes: &[u8]) -> Result<Graph, &'static str> {
 /// Input: the state. Output: the bytes, exactly [`state_len`] long.
 pub fn encode_state(state: &State) -> Vec<u8> {
     let mut out = Vec::with_capacity(state_len(state));
-    put_len(&mut out, state.values.len());
+    put_state(&mut out, state);
+    assert_eq!(out.len(), state_len(state));
+    out
+}
+
+/// Appends a state's encoding, [`state_len`] bytes. Inputs: the output and the state.
+/// Output: none.
+pub(crate) fn put_state(out: &mut Vec<u8>, state: &State) {
+    put_len(out, state.values.len());
     for slot in &state.values {
         match slot {
             None => out.push(0),
             Some(value) => {
                 out.push(1);
-                put_value(&mut out, value);
+                put_value(out, value);
             }
         }
     }
-    assert_eq!(out.len(), state_len(state));
-    out
 }
 
 /// Decodes a state of a graph: one slot per field, each value of its field's kind.
@@ -296,13 +302,13 @@ fn tag_kind(tag: u8) -> Result<Kind, &'static str> {
 
 /// Writes a length as u32 little-endian. Inputs: the output and the length, which a
 /// bounded value always keeps within u32. Output: none.
-fn put_len(out: &mut Vec<u8>, length: usize) {
+pub(crate) fn put_len(out: &mut Vec<u8>, length: usize) {
     let length = u32::try_from(length).expect("a bounded length fits u32");
     out.extend_from_slice(&length.to_le_bytes());
 }
 
 /// Writes a text with its length. Inputs: the output and the text. Output: none.
-fn put_text(out: &mut Vec<u8>, text: &str) {
+pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
     put_len(out, text.len());
     out.extend_from_slice(text.as_bytes());
 }
@@ -405,14 +411,24 @@ fn put_when(out: &mut Vec<u8>, when: &When) {
 }
 
 /// A bounded reader over encoded bytes: every read checks what remains first.
-struct Reader<'b> {
+pub(crate) struct Reader<'b> {
     bytes: &'b [u8],
     at: usize,
 }
 
 impl<'b> Reader<'b> {
+    /// A reader at the start of the bytes. Input: the bytes. Output: the reader.
+    pub(crate) fn new(bytes: &'b [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    /// The bytes not yet read, ending the reader. Output: them.
+    pub(crate) fn rest(self) -> &'b [u8] {
+        &self.bytes[self.at..]
+    }
+
     /// Takes the next bytes. Input: how many. Output: them, or `workflow_codec_cut`.
-    fn take(&mut self, count: usize) -> Result<&'b [u8], &'static str> {
+    pub(crate) fn take(&mut self, count: usize) -> Result<&'b [u8], &'static str> {
         let end = self.at.checked_add(count).ok_or("workflow_codec_cut")?;
         let taken = self.bytes.get(self.at..end).ok_or("workflow_codec_cut")?;
         self.at = end;
@@ -420,19 +436,19 @@ impl<'b> Reader<'b> {
     }
 
     /// Takes a fixed number of bytes. Output: the array, or `workflow_codec_cut`.
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
         let taken = self.take(N)?;
         Ok(<[u8; N]>::try_from(taken).expect("take returns exactly N bytes"))
     }
 
     /// Takes one byte. Output: it, or `workflow_codec_cut`.
-    fn u8(&mut self) -> Result<u8, &'static str> {
+    pub(crate) fn u8(&mut self) -> Result<u8, &'static str> {
         Ok(self.array::<1>()?[0])
     }
 
     /// Takes a u32 length and refuses it past a bound. Input: the bound. Output: the
     /// length, or `workflow_codec_bounds` or `workflow_codec_cut`.
-    fn length(&mut self, max: usize) -> Result<usize, &'static str> {
+    pub(crate) fn length(&mut self, max: usize) -> Result<usize, &'static str> {
         let length = u32::from_le_bytes(self.array()?);
         let length = usize::try_from(length).map_err(|_| "workflow_codec_bounds")?;
         if length > max {
@@ -453,7 +469,7 @@ impl<'b> Reader<'b> {
 
     /// Takes a UTF-8 text with its length. Input: the bound on its bytes. Output: the text,
     /// or `workflow_codec_text` or a length refusal.
-    fn text(&mut self, max: usize) -> Result<String, &'static str> {
+    pub(crate) fn text(&mut self, max: usize) -> Result<String, &'static str> {
         let length = self.length(max)?;
         let taken = self.take(length)?;
         let text = core::str::from_utf8(taken).map_err(|_| "workflow_codec_text")?;
