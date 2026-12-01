@@ -2,7 +2,7 @@
 
 mod check;
 
-pub use check::{check, decode_reply};
+pub use check::{check, decode_reply, is_refused_control};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,8 @@ pub const ACTION_NAME_BYTES_MAX: usize = 63;
 pub const IDENTITY_BYTES_MAX: usize = 128;
 /// The most bytes one encoded reply may hold before it is decoded.
 pub const REPLY_BYTES_MAX: usize = 4_194_304;
+/// The widest a node may ask to be, in terminal cells.
+pub const WIDTH_CELLS_MAX: u16 = 1_024;
 
 const _: () = assert!(NODES_MAX <= u16::MAX as usize);
 const _: () = assert!(DEPTH_MAX <= NODES_MAX);
@@ -61,6 +63,42 @@ pub struct RenderReply {
     pub kinds: Vec<String>,
 }
 
+/// A page that passed [`check`]. Only [`check`] and [`decode_reply`] build one: the field is
+/// private and it has no `Deserialize`, so a client's drawing code that takes it can never
+/// see an unchecked page.
+///
+/// ```compile_fail
+/// let _ = ui::CheckedPage(ui::Page { nodes: Vec::new(), root: 0 });
+/// ```
+///
+/// ```compile_fail
+/// let _: ui::CheckedPage = serde_json::from_str("{}").unwrap();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPage(Page);
+
+impl CheckedPage {
+    /// Wraps a page that [`check`] passed. Input: the page. Output: the checked page.
+    pub(crate) fn passed(page: Page) -> Self {
+        assert!(!page.nodes.is_empty());
+        assert!(usize::from(page.root) < page.nodes.len());
+        Self(page)
+    }
+
+    /// The checked page. Output: the page, read only.
+    #[must_use]
+    pub fn page(&self) -> &Page {
+        &self.0
+    }
+}
+
+/// A reply that passed [`decode_reply`]: the checked page and its checked event kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedReply {
+    pub page: CheckedPage,
+    pub kinds: Vec<String>,
+}
+
 /// A page: a flat table of nodes, children named by index so a tree crosses any boundary as
 /// plain data, and the index of the root node. Clients draw only a page that passes [`check`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,13 +108,15 @@ pub struct Page {
     pub root: u16,
 }
 
-/// One node: its component and the indexes of its children, in drawing order.
+/// One node: its component, the indexes of its children in drawing order, and an optional
+/// TUI-only width hint in terminal cells (a box or column width; the desktop ignores it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub component: Component,
     #[serde(default)]
     pub children: Vec<u16>,
+    pub width: Option<u16>,
 }
 
 /// What an owner key or click asks the plugin's `act` to do: an id unique in the page, and the
@@ -128,7 +168,8 @@ pub enum Feature {
 
 /// The components a page is built from. Containers are stack, list, list row, card, dialog,
 /// drawer and tabs; every other component is a leaf. `OwnerConfirmation` is reserved for the
-/// clients' own drawing and is refused in any page.
+/// clients' own drawing and is refused in any page. A key list's `key_width` is a TUI-only
+/// hint for its key column in cells; None means the longest key plus two.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -160,6 +201,7 @@ pub enum Component {
     KeyList {
         title: String,
         rows: Vec<KeyHint>,
+        key_width: Option<u8>,
     },
     Field {
         id: String,

@@ -411,6 +411,104 @@
         "kinds": []
       }
     },
+    {
+      "name": "TUI widths at their limits",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1024 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 255 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "TUI widths at their lowest",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 1 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width of zero",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 0 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width over the cell limit",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1025 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a key width of zero",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1] },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 0 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a key width over u8",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1] },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 256 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width over u16",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 65536 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
     {"name": "a text with a line feed", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "two\nlines", "tone": "normal"}}]}, "kinds": []}},
     {"name": "a text with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\tb", "tone": "normal"}}]}, "kinds": []}},
     {"name": "a text with a carriage return", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "spoof\rreal", "tone": "normal"}}]}, "kinds": []}},

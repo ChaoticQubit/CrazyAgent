@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Action, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint, NODES_MAX, Node, Page,
-    REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal,
+    Action, CheckedPage, CheckedReply, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX,
+    KeyHint, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal,
+    WIDTH_CELLS_MAX,
 };
 
 /// Builds a refusal. Inputs: the code and the node it was found at, if any. Output: the
@@ -17,24 +18,34 @@ pub(crate) fn refuse(code: &'static str, node: Option<u16>) -> UiRefusal {
 /// reply, or `ui_reply_too_large`, `ui_malformed` (bad JSON, an unknown or missing field, an
 /// unknown component, a value out of its type), a page refusal from [`check`], or a kinds
 /// refusal (`ui_too_many_items`, `ui_bad_kind`).
-pub fn decode_reply(bytes: &[u8]) -> Result<RenderReply, UiRefusal> {
+pub fn decode_reply(bytes: &[u8]) -> Result<CheckedReply, UiRefusal> {
     if bytes.len() > REPLY_BYTES_MAX {
         return Err(refuse("ui_reply_too_large", None));
     }
     let reply: RenderReply =
         serde_json::from_slice(bytes).map_err(|_| refuse("ui_malformed", None))?;
-    check(&reply.page)?;
+    let page = check(reply.page)?;
     check_kinds(&reply.kinds)?;
-    assert!(reply.page.nodes.len() <= NODES_MAX);
+    assert!(page.page().nodes.len() <= NODES_MAX);
     assert!(reply.kinds.len() <= ITEMS_MAX);
-    Ok(reply)
+    Ok(CheckedReply {
+        page,
+        kinds: reply.kinds,
+    })
 }
 
 /// Checks a page once, in O(nodes): its size and root, each node's own fields, that the child
 /// indexes form one tree under the root no deeper than [`DEPTH_MAX`], that list rows sit in
 /// lists, and that input and action ids are unique and every action input names an input.
-/// Input: the page. Output: nothing, or the first refusal found in that order.
-pub fn check(page: &Page) -> Result<(), UiRefusal> {
+/// Input: the page. Output: the checked page, or the first refusal found in that order.
+pub fn check(page: Page) -> Result<CheckedPage, UiRefusal> {
+    check_page(&page)?;
+    Ok(CheckedPage::passed(page))
+}
+
+/// The checks of [`check`] on a borrowed page. Input: the page. Output: nothing, or the first
+/// refusal.
+fn check_page(page: &Page) -> Result<(), UiRefusal> {
     let count = page.nodes.len();
     if count == 0 {
         return Err(refuse("ui_page_empty", None));
@@ -48,6 +59,7 @@ pub fn check(page: &Page) -> Result<(), UiRefusal> {
     for (index, node) in page.nodes.iter().enumerate() {
         let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
         check_component(&node.component, at)?;
+        check_width(node.width, at)?;
         check_children(page, node, at)?;
     }
     check_tree(page)?;
@@ -83,7 +95,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         Component::ListRow { action } | Component::Card { action } => action
             .as_ref()
             .map_or(Ok(()), |action| check_action(action, at)),
-        Component::KeyList { title, rows } => check_key_list(title, rows, at),
+        Component::KeyList {
+            title,
+            rows,
+            key_width,
+        } => check_key_list(title, rows, *key_width, at),
         Component::Field {
             id, label, value, ..
         } => {
@@ -123,11 +139,19 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     }
 }
 
-/// Checks a key list. Inputs: its title, rows and node index. Output: nothing, or a text or
-/// item refusal.
-fn check_key_list(title: &str, rows: &[KeyHint], at: u16) -> Result<(), UiRefusal> {
+/// Checks a key list. Inputs: its title, rows, key column width and node index. Output:
+/// nothing, or a text, item or `ui_bad_width` refusal.
+fn check_key_list(
+    title: &str,
+    rows: &[KeyHint],
+    key_width: Option<u8>,
+    at: u16,
+) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     check_text(title, at)?;
+    if key_width == Some(0) {
+        return Err(refuse("ui_bad_width", Some(at)));
+    }
     if rows.len() > ITEMS_MAX {
         return Err(refuse("ui_too_many_items", Some(at)));
     }
@@ -181,6 +205,17 @@ fn check_action(action: &Action, at: u16) -> Result<(), UiRefusal> {
         .try_for_each(|input| check_id(input, at))
 }
 
+/// Checks a node's TUI-only width hint. Inputs: the width, if any, and the node index.
+/// Output: nothing, or `ui_bad_width` for 0 or more than [`WIDTH_CELLS_MAX`] cells.
+fn check_width(width: Option<u16>, at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    if width.is_some_and(|cells| cells == 0 || cells > WIDTH_CELLS_MAX) {
+        return Err(refuse("ui_bad_width", Some(at)));
+    }
+    assert!(width.is_none_or(|cells| (1..=WIDTH_CELLS_MAX).contains(&cells)));
+    Ok(())
+}
+
 /// Checks one text value, which the TUI writes into terminal cells. Inputs: the text and its
 /// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes, or
 /// `ui_text_control` for any control character other than a line feed.
@@ -197,7 +232,7 @@ fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
 
 /// Whether a character is a control a terminal could act on: C0 other than a line feed, DEL
 /// or C1. Input: the character. Output: the answer.
-pub(crate) fn is_refused_control(char: char) -> bool {
+pub fn is_refused_control(char: char) -> bool {
     let c0 = char < ' ' && char != '\n';
     c0 || ('\u{7f}'..='\u{9f}').contains(&char)
 }
