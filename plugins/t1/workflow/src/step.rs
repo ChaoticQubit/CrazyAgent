@@ -1,6 +1,6 @@
-use crate::END;
 use crate::graph::{Graph, When, is_fan_out_child};
 use crate::state::{State, Value};
+use crate::{END, START};
 
 /// Where a run goes after a block finishes: the next block, the end, its step cap, or
 /// nowhere because no edge's condition holds.
@@ -18,23 +18,26 @@ pub struct Run {
     pub step: u32,
 }
 
-/// Counts one step and picks where the run goes after `done` finished: the first edge out
-/// of `done`, in file order, whose condition holds. Inputs: the validated graph, the run,
-/// its state and the finished block, never a fan-out child. Output: the next block, End,
+/// Picks where a run goes: from [`START`] the first start edge whose condition holds,
+/// counting no step; after a finished block one more step, then the first edge out of it,
+/// in file order, whose condition holds. Inputs: the validated graph, the run, its state
+/// and START or the finished block, never a fan-out child. Output: the next block, End,
 /// StepLimit once the count passes the graph's cap, or NoEdge.
 pub fn step(graph: &Graph, run: &mut Run, state: &State, done: u8) -> Next {
     assert!(
-        usize::from(done) < graph.blocks.len(),
-        "the finished block is in the graph"
+        done == START || usize::from(done) < graph.blocks.len(),
+        "the run enters at START or a block of the graph finished"
     );
     assert!(
         !is_fan_out_child(graph, done),
         "the runtime steps a fan-out child's parent, never the child"
     );
     assert_eq!(state.values.len(), graph.fields.len());
-    run.step = run.step.saturating_add(1);
-    if run.step > u32::from(graph.steps) {
-        return Next::StepLimit;
+    if done != START {
+        run.step = run.step.saturating_add(1);
+        if run.step > u32::from(graph.steps) {
+            return Next::StepLimit;
+        }
     }
     let taken = graph
         .edges

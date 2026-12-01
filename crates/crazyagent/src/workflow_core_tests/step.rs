@@ -98,3 +98,24 @@ fn stepping_a_fan_out_child_is_a_broken_invariant() {
     let mut r = Run { step: 0 };
     let _ = step(&g, &mut r, &s, LEAD);
 }
+
+#[test]
+fn a_run_enters_at_the_first_start_edge_whose_when_holds_without_a_step() {
+    let mut g = fix_shape_graph();
+    g.edges
+        .insert(0, edge(START, PLAN, When::IsTrue(NEEDS_PROBE)));
+    let mut s = empty(&g);
+    let mut r = Run { step: 0 };
+    assert_eq!(step(&g, &mut r, &s, START), Next::Block(DIAGNOSE));
+    assert_eq!(r.step, 0);
+    merge(
+        &g,
+        &mut s,
+        &Delta {
+            sets: vec![(NEEDS_PROBE, Value::Bool(true))],
+        },
+    )
+    .unwrap();
+    assert_eq!(step(&g, &mut r, &s, START), Next::Block(PLAN));
+    assert_eq!(r.step, 0);
+}
