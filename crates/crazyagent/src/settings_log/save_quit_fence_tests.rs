@@ -1,11 +1,24 @@
 use super::{STATE, code, moved, tables};
 use crate::engine::owner::HostStamp;
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
-use crate::settings_log::{initialize, save_quit_at};
+use crate::sdk_emit::{Append, TxLog};
+use crate::settings_log::{initialize, save_quit_in};
 use crate::state_log::fence::{host_started, host_stopped, seed};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
+
+/// The quit save as the request path runs it: through the request's shared log at the
+/// revision after `revision`. Inputs: the transaction, the revision and the settings.
+/// Output: the save's outcome or refusal.
+fn save_quit_at(
+    tx: &rusqlite::Transaction<'_>,
+    revision: u64,
+    settings: &QuitSettings,
+) -> Result<crate::protocol::Outcome, crate::engine::EngineError> {
+    let log = TxLog::new(tx, Append::Request { next: revision + 1 });
+    save_quit_in(&log, settings)
+}
 
 /// The quit choice every row saves. Output: the settings.
 fn settings() -> QuitSettings {

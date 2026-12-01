@@ -109,6 +109,9 @@ pub mod scheduling;
 /// The `editor.spawn` provider: a plugin names one project the engine knows, and gets back
 /// only the pid of the editor server the engine's spawner started for it.
 mod sdk_editor;
+/// The engine's emit sink: a plugin's checked events counted against its budget and
+/// appended under the plugins aggregate in the caller's transaction.
+mod sdk_emit;
 /// The `fs.watch_home` provider: the saved projects home's folders read through the
 /// projects plugin from the engine's one home watch.
 mod sdk_fs;

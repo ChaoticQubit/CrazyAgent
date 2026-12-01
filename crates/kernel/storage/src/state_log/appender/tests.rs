@@ -1,5 +1,5 @@
 use super::*;
-use crate::state_log::BODY_BYTES_MAX;
+use crate::state_log::{BODY_BYTES_MAX, KIND_BYTES_MAX, PLUGIN_ID_KIND_BYTES_MAX};
 use rusqlite::Connection;
 use std::cell::Cell;
 
@@ -213,6 +213,58 @@ fn an_append_after_the_state_revision_moved_is_refused_as_stale() {
     assert_eq!(written(&tx), before);
 }
 
+/// The stored kinds of every log row, in seq order. Input: the open transaction. Output:
+/// the kinds.
+fn kinds(tx: &Transaction<'_>) -> Vec<String> {
+    tx.prepare("SELECT kind FROM state_log ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A plugin draft of `kind` on `ide`, for the plugin append rows. Input: the kind. Output:
+/// the draft.
+fn plugin_draft(kind: &str) -> Draft<'_> {
+    Draft {
+        aggregate: AggregateName::new("ide"),
+        kind,
+        schema: 1,
+        at_ms: 1,
+        body: b"{}",
+    }
+}
+
+/// The plugin append stores `plugin.<id>.<Kind>`, with the id the caller hands in, at the
+/// appender's revision and next seq, beside a general append in the same transaction.
+#[test]
+fn the_stored_kind_is_plugin_dot_provider_id_dot_kind_from_the_binding() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    assert_eq!(
+        log.append_plugin("note-p", &plugin_draft("NoteWritten"))
+            .unwrap(),
+        2
+    );
+    assert_eq!(log.append(&plugin_draft("Tick")).unwrap(), 3);
+    assert_eq!(
+        log.append_plugin("ctx9", &plugin_draft("Bundled2"))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        kinds(&tx),
+        [
+            "Kept",
+            "plugin.note-p.NoteWritten",
+            "Tick",
+            "plugin.ctx9.Bundled2"
+        ]
+    );
+}
+
 /// One log row in full: seq with its SQLite type, revision, aggregate, kind, schema, at_ms
 /// and body.
 type Row = (i64, String, i64, String, String, i64, i64, Vec<u8>);
@@ -285,6 +337,71 @@ fn an_append_writes_the_next_seq_after_the_last_and_every_column_as_drafted() {
             ),
         ]
     );
+}
+
+/// The general append keeps refusing any kind outside 1 to 64 letters and digits, so no
+/// engine writer can store a plugin-shaped kind and pose as a plugin.
+#[test]
+fn the_general_append_still_refuses_a_dotted_kind() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    let before = written(&tx);
+    for kind in ["plugin.note-p.NoteWritten", "a.b", "a-b"] {
+        assert_eq!(
+            log.append(&plugin_draft(kind)).err(),
+            Some(StorageError("state_log_kind".into()))
+        );
+    }
+    assert_eq!(written(&tx), before);
+}
+
+/// The plugin append refuses, before any write, an id outside the plugin id shape, a Kind
+/// outside 1 to 64 letters and digits, a stored kind over 64 bytes, and the body bounds the
+/// general append keeps; an id and Kind of 56 bytes together fit exactly.
+#[test]
+fn the_plugin_append_refuses_a_kind_over_64_or_a_bad_id_or_kind_charset() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    let before = written(&tx);
+    let kind_error = Some(StorageError("state_log_plugin_kind".into()));
+    let id_fits = "p".repeat(28);
+    let kind_fits = "K".repeat(PLUGIN_ID_KIND_BYTES_MAX - 28);
+    let kind_over = "K".repeat(PLUGIN_ID_KIND_BYTES_MAX - 27);
+    for (plugin, kind) in [
+        ("", "Kind"),
+        ("Note", "Kind"),
+        ("-note", "Kind"),
+        ("note_p", "Kind"),
+        ("note.p", "Kind"),
+        ("note", ""),
+        ("note", "Kind.Two"),
+        ("note", "Kind-Two"),
+        (id_fits.as_str(), kind_over.as_str()),
+    ] {
+        assert_eq!(
+            log.append_plugin(plugin, &plugin_draft(kind)).err(),
+            kind_error,
+            "{plugin} {kind}"
+        );
+    }
+    let big = vec![b'x'; BODY_BYTES_MAX + 1];
+    let oversized = Draft {
+        body: &big,
+        ..plugin_draft("Kind")
+    };
+    assert_eq!(
+        log.append_plugin("note", &oversized).err(),
+        Some(StorageError("state_log_body_bounds".into()))
+    );
+    assert_eq!(written(&tx), before);
+    assert_eq!(
+        log.append_plugin(&id_fits, &plugin_draft(&kind_fits))
+            .unwrap(),
+        2
+    );
+    assert_eq!(kinds(&tx)[1].len(), KIND_BYTES_MAX);
 }
 
 #[test]
