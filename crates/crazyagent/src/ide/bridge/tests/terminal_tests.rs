@@ -242,7 +242,7 @@ async fn a_second_terminal_call_does_not_wait_on_a_held_ide_pane_end() {
     let folder = case.root.path().join("c3");
     std::fs::create_dir(&folder).unwrap();
     grants
-        .claim_unarmed_terminal_for_tests(&alpha, host.as_ref(), &held, &folder)
+        .claim_unarmed_terminal_for_tests(&alpha, &host, &held, &folder)
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (ended, second) = std::thread::scope(|scope| {
@@ -253,7 +253,7 @@ async fn a_second_terminal_call_does_not_wait_on_a_held_ide_pane_end() {
         });
         std::thread::sleep(Duration::from_millis(500));
         let started = Instant::now();
-        let claimed = grants.claim_terminal_for_tests(&alpha, host.as_ref(), &other);
+        let claimed = grants.claim_terminal_for_tests(&alpha, &host, &other);
         let second = started.elapsed();
         if claimed.is_ok() {
             grants.release_terminal_for_tests(host.as_ref(), &other);

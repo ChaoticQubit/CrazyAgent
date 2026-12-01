@@ -94,7 +94,7 @@ async fn held_project(
     let place = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
     runtime
         .ide_grants()
-        .claim_unarmed_terminal_for_tests(&project, host.as_ref(), pane, place.path())
+        .claim_unarmed_terminal_for_tests(&project, &host, pane, place.path())
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     (project, folder, host, place)

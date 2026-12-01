@@ -470,10 +470,10 @@ impl super::Grants {
     pub(crate) fn claim_terminal_for_tests(
         &self,
         _project: &ProjectId,
-        host: &dyn Host,
+        host: &Arc<dyn Host>,
         name: &AgentId,
     ) -> Result<(), EngineError> {
-        claim(&self.terminals, host, name)
+        claim(&self.terminals, host.as_ref(), name)
     }
 
     /// Forgets a terminal pane and ends it as a closed terminal does. Inputs: the pane's host
@@ -494,7 +494,7 @@ impl super::Grants {
     pub(crate) fn claim_unarmed_terminal_for_tests(
         &self,
         project: &ProjectId,
-        host: &dyn Host,
+        host: &Arc<dyn Host>,
         name: &AgentId,
         folder: &Path,
     ) -> Result<(), EngineError> {
