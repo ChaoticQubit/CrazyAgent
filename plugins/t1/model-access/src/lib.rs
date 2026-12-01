@@ -5,4 +5,6 @@ extern crate alloc;
 
 pub mod number;
 pub mod order;
+pub mod pools;
 pub mod request;
+pub mod retry;

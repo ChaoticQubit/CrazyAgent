@@ -121,10 +121,12 @@ impl Grants {
 
     /// Checks the served stems and maps each to its provider. A stem is served by one known
     /// plugin, holds at least one capability, none of tier kernel, and none below the
-    /// provider's tier; a plugin serves at most [`SERVED_STEMS_MAX`] stems. Inputs: the
-    /// plugins, the (stem, plugin) pairs and the capabilities. Output: the map, or
-    /// `grants_too_many`, `grants_provider_unknown`, `grants_served_twice`,
-    /// `grants_serves_unknown`, `grants_serves_kernel` or `grants_provider_tier`.
+    /// provider's tier, and no emitted Kind that with the provider's id passes the 56 bytes
+    /// a stored `plugin.<id>.<Kind>` leaves; a plugin serves at most [`SERVED_STEMS_MAX`]
+    /// stems. Inputs: the plugins, the (stem, plugin) pairs and the capabilities. Output:
+    /// the map, or `grants_too_many`, `grants_provider_unknown`, `grants_served_twice`,
+    /// `grants_serves_unknown`, `grants_serves_kernel`, `grants_provider_tier` or
+    /// `grants_emit_kind_too_long`.
     fn serve_stems(
         by_plugin: &BTreeMap<&'static str, (Tier, BTreeSet<&'static str>)>,
         served: &[(&'static str, &'static str)],
@@ -156,6 +158,12 @@ impl Grants {
                 }
                 if *tier > capability_tier {
                     return Err("grants_provider_tier");
+                }
+                if capability.emits.iter().any(|kind| {
+                    plugin.len() + kind.len()
+                        > kernel_plugin_host::manifest::PLUGIN_ID_KIND_BYTES_MAX
+                }) {
+                    return Err("grants_emit_kind_too_long");
                 }
             }
             let count = per_plugin.entry(*plugin).or_insert(0);
