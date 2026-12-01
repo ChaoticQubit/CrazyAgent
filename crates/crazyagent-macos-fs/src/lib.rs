@@ -1429,8 +1429,8 @@ int main(void) {
 mod volume_tests;
 
 #[cfg(all(test, target_os = "macos"))]
-#[path = "owner_key_tests.rs"]
-mod owner_key_tests;
+#[path = "od_password_tests.rs"]
+mod od_password_tests;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "peer_code_tests.rs"]

@@ -145,8 +145,6 @@ fn the_protocol_refusals_are_listed_for_the_clients() {
 }
 
 const NONCE_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const SIG_HEX: &str = "3046022100c8a92c16e5d5183bdb30fbeb5773091f41cc592d72ea258cd40efe4c77fde4a2022100958df78b4cb6af3cb55a0db5bc54095d83e8136849857b331245908f0f851f8b";
-const KEY_HEX: &str = "047227695ed107ff4c100fed67b7b91014afdb23f126dcf3c8e4a67a59997bbdf7b47cfb47a485d491b34f8ed040bc6bfd99374d8975b1a801cf2532dbbfab9871";
 
 /// Reads one App plugins body with the secret frame announced or not. Inputs: the action
 /// JSON and the announcement. Output: the parsed action and announcement, or the code.
@@ -179,24 +177,6 @@ fn the_advanced_actions_read_from_their_json_shapes() {
     };
     let cases = [
         (
-            on(&format!(
-                r#"{{"kind":"signature","sig":"{SIG_HEX}","public_key":"{KEY_HEX}"}}"#
-            )),
-            false,
-            AdvancedAnswer::Signature {
-                sig: SIG_HEX.into(),
-                public_key: Some(KEY_HEX.into()),
-            },
-        ),
-        (
-            on(&format!(r#"{{"kind":"signature","sig":"{SIG_HEX}"}}"#)),
-            false,
-            AdvancedAnswer::Signature {
-                sig: SIG_HEX.into(),
-                public_key: None,
-            },
-        ),
-        (
             on(r#"{"kind":"credentials"}"#),
             true,
             AdvancedAnswer::Credentials {},
@@ -225,12 +205,11 @@ fn the_advanced_actions_read_from_their_json_shapes() {
 }
 
 /// Turning on without a nonce or an answer, a nonce that is not 32 bytes of lowercase hex,
-/// turning off with an answer, a signature or key of the wrong shape, and a secret frame
-/// announced by anything but a credentials answer are refused before anything runs.
+/// turning off with an answer, a signature answer, which no system takes, and a secret
+/// frame announced by anything but a credentials answer are refused before anything runs.
 #[test]
 fn bad_advanced_requests_are_refused_before_anything_runs() {
     let polkit = r#"{"kind":"polkit"}"#;
-    let long_sig = "ab".repeat(129);
     let cases = [
         (r#"{"kind":"set_advanced","on":true}"#.to_string(), false),
         (
@@ -263,20 +242,7 @@ fn bad_advanced_requests_are_refused_before_anything_runs() {
         ),
         (
             format!(
-                r#"{{"kind":"set_advanced","on":true,"nonce":"{NONCE_HEX}","answer":{{"kind":"signature","sig":""}}}}"#
-            ),
-            false,
-        ),
-        (
-            format!(
-                r#"{{"kind":"set_advanced","on":true,"nonce":"{NONCE_HEX}","answer":{{"kind":"signature","sig":"{long_sig}"}}}}"#
-            ),
-            false,
-        ),
-        (
-            format!(
-                r#"{{"kind":"set_advanced","on":true,"nonce":"{NONCE_HEX}","answer":{{"kind":"signature","sig":"{SIG_HEX}","public_key":"{}"}}}}"#,
-                &KEY_HEX[..128]
+                r#"{{"kind":"set_advanced","on":true,"nonce":"{NONCE_HEX}","answer":{{"kind":"signature","sig":"3045"}}}}"#
             ),
             false,
         ),
@@ -323,6 +289,135 @@ async fn a_dev_build_peer_is_refused_the_challenge() {
     );
     assert!(APP_PLUGINS_CODES.contains(&"plugin_owner_proof_unsigned_client"));
     drop(client);
+}
+
+/// A check that outlasts its wait is refused as a timeout at once, without waiting for
+/// the check to return; a check that panics is an unknown outcome.
+#[tokio::test]
+async fn a_slow_verify_times_out_and_refuses() {
+    use kernel_security::owner_proof::Refusal;
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let slow = super::bounded(Duration::from_millis(50), || {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok::<(), Refusal>(())
+    })
+    .await;
+    assert_eq!(code(slow), "plugin_owner_proof_timeout");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let refused = super::bounded(Duration::from_secs(5), || Err::<(), _>(Refusal::Refused)).await;
+    assert_eq!(code(refused), "plugin_owner_proof_refused");
+    let panicked = super::bounded(Duration::from_secs(5), || -> Result<(), Refusal> {
+        panic!("a check panicked")
+    })
+    .await;
+    assert_eq!(code(panicked), "app_plugin_outcome_unknown");
+}
+
+const CANARY: &str = "pw-canary-7f3a9c2e51-row";
+const CANARY_CHILD: &str = "CRAZYAGENT_PW_CANARY_CHILD";
+
+/// A verifier that refuses the canary password. Inputs: as the owner check. Output:
+/// refused.
+fn wrong_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    _: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    Err(kernel_security::owner_proof::Refusal::Refused)
+}
+
+/// A verifier that accepts the canary password. Inputs: as the owner check. Output: a
+/// proof.
+fn right_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    _: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    Ok(kernel_security::owner_proof::Proof::for_rows())
+}
+
+/// A verifier that panics while the canary password is in its hands. Inputs: as the owner
+/// check. Output: none, it panics.
+fn panicking_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    response: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    let _held = response;
+    panic!("the owner check panicked")
+}
+
+/// The child half of the canary row: answers with the canary password through a wrong, a
+/// right and a panicking check, and prints every outcome, so the parent can search all
+/// the child wrote. Runs only when the parent starts it.
+#[cfg(unix)]
+#[tokio::test]
+async fn canary_child_answers_with_the_canary_password() {
+    if std::env::var_os(CANARY_CHILD).is_none() {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("owner.sock");
+    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
+    let client = crate::ipc::owner_connect(&path).await.unwrap();
+    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
+    let verifiers: [(&str, super::Verifier); 3] = [
+        ("wrong", wrong_verifier),
+        ("right", right_verifier),
+        ("panicking", panicking_verifier),
+    ];
+    for (label, verifier) in verifiers {
+        let frame =
+            crate::engine::owner::account_profile::AccountSecret::new(CANARY.as_bytes().to_vec())
+                .unwrap();
+        let outcome = super::advanced_answer(
+            &accepted,
+            NONCE_HEX,
+            &AdvancedAnswer::Credentials {},
+            Some(frame),
+            verifier,
+        )
+        .await;
+        println!("{label} outcome {outcome:?}");
+        if let Err(error) = &outcome {
+            println!("{label} error {} {error:?}", error.0);
+        }
+    }
+    println!("canary child done");
+    drop(client);
+}
+
+/// The password never reaches a log line, an error text or a panic message: a child runs
+/// a wrong, a right and a panicking check with a canary password, and nothing it wrote
+/// to its output or errors holds the canary. The Advanced command and its event carry
+/// only the proof, which holds no bytes.
+#[cfg(unix)]
+#[test]
+fn a_password_never_reaches_a_log_an_error_or_an_event() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "engine::owner::transport::app_plugins::tests::canary_child_answers_with_the_canary_password",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CANARY_CHILD, "1")
+        .output()
+        .unwrap();
+    let written = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&written);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("canary child done"), "{text}");
+    assert!(text.contains("wrong outcome Err"), "{text}");
+    assert!(text.contains("right outcome Ok"), "{text}");
+    assert!(text.contains("panicking outcome Err"), "{text}");
+    assert!(
+        !written
+            .windows(CANARY.len())
+            .any(|window| window == CANARY.as_bytes()),
+        "the canary reached the child's output"
+    );
 }
 
 /// On Linux the challenge binds to the client's uid, pid and process start, so a reused

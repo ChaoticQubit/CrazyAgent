@@ -54,15 +54,8 @@ fn every() -> Vec<Event> {
             on: true,
             set_ms: 11,
         },
-        Event::OwnerKeyEnrolled {
-            public_key: OWNER_KEY.into(),
-            enrolled_ms: 12,
-        },
     ]
 }
-
-/// A P-256 public key in X9.63 form, as the desktop app's presence-gated key exports it.
-const OWNER_KEY: &str = "047227695ed107ff4c100fed67b7b91014afdb23f126dcf3c8e4a67a59997bbdf7b47cfb47a485d491b34f8ed040bc6bfd99374d8975b1a801cf2532dbbfab9871";
 
 /// The refusal code of a result. Input: the result. Output: the code, none for Ok.
 fn code<T>(result: Result<T, crate::Refused>) -> Option<&'static str> {
@@ -390,37 +383,6 @@ fn advanced_set_writes_its_switch_row_and_names_no_plugin() {
     let past = Event::AdvancedSet {
         on: false,
         set_ms: u64::MAX,
-    };
-    assert_eq!(code(past.body()), Some(REFUSED));
-}
-
-/// An owner key enrollment is its own kind, names no plugin, and refuses a key that is
-/// not 65 bytes of X9.63 hex or a time past i64.
-#[test]
-fn an_owner_key_enrollment_is_its_own_kind_and_refuses_a_bad_key() {
-    let enrolled = Event::OwnerKeyEnrolled {
-        public_key: OWNER_KEY.into(),
-        enrolled_ms: 12,
-    };
-    assert_eq!(enrolled.kind(), "AppPluginOwnerKeyEnrolled");
-    assert_eq!(enrolled.plugin(), None);
-    assert!(enrolled.body().is_ok());
-    for bad in [
-        String::new(),
-        OWNER_KEY[..128].to_owned(),
-        format!("05{}", &OWNER_KEY[2..]),
-        OWNER_KEY.to_uppercase(),
-        format!("{}zz", &OWNER_KEY[..128]),
-    ] {
-        let event = Event::OwnerKeyEnrolled {
-            public_key: bad.clone(),
-            enrolled_ms: 12,
-        };
-        assert_eq!(code(event.body()), Some(REFUSED), "{bad}");
-    }
-    let past = Event::OwnerKeyEnrolled {
-        public_key: OWNER_KEY.into(),
-        enrolled_ms: u64::MAX,
     };
     assert_eq!(code(past.body()), Some(REFUSED));
 }

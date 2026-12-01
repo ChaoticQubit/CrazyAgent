@@ -474,6 +474,7 @@ mod tests {
             Refusal::Unavailable,
             Refusal::Busy,
             Refusal::UnsignedClient,
+            Refusal::Backoff,
         ]
         .map(Refusal::code)
         .to_vec();
@@ -484,7 +485,8 @@ mod tests {
                 "plugin_owner_proof_timeout",
                 "plugin_owner_proof_unavailable",
                 "plugin_owner_proof_busy",
-                "plugin_owner_proof_unsigned_client"
+                "plugin_owner_proof_unsigned_client",
+                "plugin_owner_proof_backoff"
             ]
         );
     }
@@ -636,13 +638,132 @@ mod tests {
         assert_eq!(flights.close(owner(), &NONCE, now), Ok(()));
     }
 
+    /// Answers one challenge with a password whose check gave `answer`. Inputs: the slot,
+    /// the answer and when the check returned.
+    fn answered(flights: &Flights, answer: Option<Answer>, password: bool, now: Instant) {
+        flights.open(owner(), NONCE, now).unwrap();
+        flights.close(owner(), &NONCE, now).unwrap();
+        flights.checked(answer, password, now);
+    }
+
     #[test]
-    fn the_signed_message_is_versioned_and_bound_to_the_user() {
-        let mut expected = b"crazyagent-advanced-v1".to_vec();
-        expected.extend_from_slice(&NONCE);
-        expected.extend_from_slice(&501_u32.to_be_bytes());
-        assert_eq!(signed_message(&NONCE, 501), expected);
-        assert_ne!(signed_message(&NONCE, 502), expected);
+    fn the_backoff_waits_from_the_third_wrong_password_doubling_to_a_cap() {
+        let cases = [
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, Some(30)),
+            (4, Some(60)),
+            (5, Some(120)),
+            (7, Some(480)),
+            (8, Some(900)),
+            (40, Some(900)),
+            (u32::MAX, Some(900)),
+        ];
+        for (failures, secs) in cases {
+            assert_eq!(
+                backoff_after(failures),
+                secs.map(Duration::from_secs),
+                "{failures}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_wrong_passwords_do_not_wait() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::No), true, now);
+        assert!(flights.open(owner(), NONCE, now).is_ok());
+    }
+
+    #[test]
+    fn a_wait_refuses_a_new_challenge_with_backoff() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        for _ in 0..3 {
+            answered(&flights, Some(Answer::No), true, now);
+        }
+        assert_eq!(
+            flights.open(owner(), NONCE, now).unwrap_err(),
+            Refusal::Backoff
+        );
+        assert_eq!(
+            flights
+                .open(owner(), NONCE, now + Duration::from_secs(29))
+                .unwrap_err(),
+            Refusal::Backoff
+        );
+        assert!(
+            flights
+                .open(owner(), NONCE, now + Duration::from_secs(30))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn each_further_wrong_password_doubles_the_wait() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        for _ in 0..3 {
+            answered(&flights, Some(Answer::No), true, now);
+        }
+        let after = now + Duration::from_secs(30);
+        answered(&flights, Some(Answer::No), true, after);
+        assert_eq!(
+            flights
+                .open(owner(), NONCE, after + Duration::from_secs(59))
+                .unwrap_err(),
+            Refusal::Backoff
+        );
+        assert!(
+            flights
+                .open(owner(), NONCE, after + Duration::from_secs(60))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn success_resets_the_count() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::Yes), true, now);
+        answered(&flights, Some(Answer::No), true, now);
+        answered(&flights, Some(Answer::No), true, now);
+        assert!(flights.open(owner(), NONCE, now).is_ok());
+    }
+
+    #[test]
+    fn a_timeout_does_not_count_toward_backoff() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        for answer in [
+            Some(Answer::Timeout),
+            Some(Answer::Unavailable),
+            None,
+            Some(Answer::Timeout),
+            Some(Answer::Unavailable),
+            None,
+        ] {
+            answered(&flights, answer, true, now);
+        }
+        assert!(
+            flights.open(owner(), NONCE, now).is_ok(),
+            "only a wrong password counts; a timeout, an unavailable check or a panic does not"
+        );
+    }
+
+    #[test]
+    fn a_polkit_refusal_does_not_count_toward_backoff() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        for _ in 0..5 {
+            answered(&flights, Some(Answer::No), false, now);
+        }
+        assert!(flights.open(owner(), NONCE, now).is_ok());
     }
 
     #[cfg(target_os = "linux")]
