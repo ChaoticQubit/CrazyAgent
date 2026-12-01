@@ -726,3 +726,86 @@ fn an_events_permission_for_a_stem_without_emits_is_refused() {
         assert_eq!(code, "capgen_events_unknown_stem", "{wanted}");
     }
 }
+
+/// A `.cap` source of stem `note`: one t1 capability that emits `NoteWritten`.
+/// Output: the source.
+fn note_source() -> String {
+    "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  emits: NoteWritten { text: text }\n".to_owned()
+}
+
+/// A plugin.toml text of a t3 plugin holding permissions and subscribing. Inputs: the
+/// id, the permissions list text and the subscriptions list text. Output: the text.
+fn subscriber(plugin: &str, permissions: &str, subscribes: &str) -> String {
+    format!(
+        "{}subscribes = {subscribes}\n",
+        manifest(plugin, "t3", permissions)
+    )
+}
+
+#[test]
+fn a_subscription_is_written_into_its_subscribers_grant() {
+    let note = note_source();
+    let files = served(
+        "subscribes",
+        &[("note", &note)],
+        &[
+            ("t1", "note-p", &serving("note-p", "t1", "[\"note\"]")),
+            (
+                "t3",
+                "sub-p",
+                &subscriber("sub-p", "[\"note.events\"]", "[\"note.NoteWritten\"]"),
+            ),
+        ],
+    )
+    .expect("the tables generate");
+    let flat: String = files[0].1.split_whitespace().collect();
+    assert!(
+        flat.contains(
+            "plugin:\"sub-p\",tier:Tier::T3,permissions:&[\"note.events\"],essential:false,capabilities:&[],subscribes:&[\"note.NoteWritten\"],"
+        ),
+        "{flat}"
+    );
+    assert!(
+        flat.contains(
+            "plugin:\"note-p\",tier:Tier::T1,permissions:&[],essential:false,capabilities:&[\"note\"],subscribes:&[],"
+        ),
+        "{flat}"
+    );
+}
+
+#[test]
+fn a_subscription_outside_the_grants_is_refused_by_capgen() {
+    let note = note_source();
+    let provider = serving("note-p", "t1", "[\"note\"]");
+    let cases = [
+        (
+            "[\"note.call\"]",
+            "[\"note.NoteWritten\"]",
+            "subscribes_stem_not_granted",
+        ),
+        (
+            "[]",
+            "[\"note.NoteWritten\"]",
+            "subscribes_stem_not_granted",
+        ),
+        (
+            "[\"note.events\"]",
+            "[\"note.NoteCleared\"]",
+            "subscribes_kind_not_emitted",
+        ),
+    ];
+    for (at, (permissions, subscribes, code)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            served_code(
+                &format!("subscribes-refused-{at}"),
+                &[("note", &note)],
+                &[
+                    ("t1", "note-p", &provider),
+                    ("t3", "sub-p", &subscriber("sub-p", permissions, subscribes)),
+                ],
+            ),
+            code,
+            "{permissions} {subscribes}"
+        );
+    }
+}

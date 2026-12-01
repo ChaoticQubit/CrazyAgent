@@ -365,3 +365,42 @@ fn capgen_writes_a_typed_emit_batch_per_emitting_stem() {
     }
     assert_eq!(flat.matches("self.caller.emit_batch(").count(), 1);
 }
+
+#[test]
+fn the_generated_subscriber_has_one_method_per_emitted_kind() {
+    let loaded = load(&sdk("capgen/fixture_served")).expect("the fixture loads");
+    let borrowed: Vec<(&str, File)> = loaded
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    let sdk_files = crate::rust(&borrowed).expect("the fixture generates");
+    let flat = |path: &str| -> String {
+        sdk_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, text)| text.split_whitespace().collect())
+            .unwrap_or_else(|| panic!("no {path}"))
+    };
+    let note = flat("note.rs");
+    for part in [
+        "pubtraitSubscriber{",
+        "fnon_note_written(&self,host:&dynHost,seq:u64,event:&NoteWritten",
+        "fnon_note_cleared(&self,host:&dynHost,seq:u64,event:&NoteCleared",
+        "fnon_pruned(&self,host:&dynHost,seq:u64,kind:&str",
+        "pubfndeliver(subscriber:&dynSubscriber,host:&dynHost,seq:u64,kind:&str,body:Option<&[u8]>",
+    ] {
+        assert!(note.contains(part), "{part}\n{note}");
+    }
+    assert_eq!(note.matches("fnon_").count(), 3, "{note}");
+    for quiet in ["clock.rs", "echo.rs", "tick.rs"] {
+        assert!(!flat(quiet).contains("Subscriber"), "{quiet}");
+    }
+    let caps = load(&sdk("caps")).expect("the caps load");
+    let borrowed: Vec<(&str, File)> = caps
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    for (path, text) in crate::rust(&borrowed).expect("the caps generate") {
+        assert!(!text.contains("Subscriber"), "{path}");
+    }
+}

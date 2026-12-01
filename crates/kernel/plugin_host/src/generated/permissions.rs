@@ -151,6 +151,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 3] = [
         permissions: &["settings.write"],
         essential: true,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "model-access",
@@ -158,6 +159,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 3] = [
         permissions: &[],
         essential: true,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "projects",
@@ -165,5 +167,6 @@ pub const BUNDLED_GRANTS: [BundledGrant; 3] = [
         permissions: &["fs.watch", "project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     },
 ];

@@ -459,6 +459,19 @@ pub(crate) fn prune_tick(
     Ok(ticked)
 }
 
+/// The dispatcher's subscriptions from the bundled grants: per grant that subscribes, one
+/// subscription per stem in the order its manifest first names the stem, the bare kinds in
+/// manifest order, handed to that plugin's handler. Inputs: the grants and per plugin id
+/// its handler. Output: the subscriptions, or `deliver_subscription_without_handler` or
+/// `deliver_handler_without_subscription`.
+pub(crate) fn subscriptions<'h>(
+    grants: &'static [kernel_plugin_host::permission::BundledGrant],
+    handlers: &[(&'static str, &'h dyn Deliver)],
+) -> Result<Vec<Subscription<'h>>, &'static str> {
+    let _ = (grants, handlers);
+    Ok(Vec::new())
+}
+
 /// The bundled subscriptions: none until a bundled plugin's manifest subscribes.
 pub(crate) const BUNDLED: &[Subscription<'static>] = &[];
 

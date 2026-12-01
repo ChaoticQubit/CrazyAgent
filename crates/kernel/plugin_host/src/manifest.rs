@@ -46,6 +46,12 @@ pub const EMBEDDING_KEYS: [&str; 4] = ["title", "release", "description", "http"
 const CAPABILITIES_KEY: &str = "capabilities";
 /// The most capability stems one plugin may serve.
 pub const CAPABILITIES_MAX: usize = 16;
+/// The optional key listing the plugin events a plugin subscribes to, each
+/// `<stem>.<Kind>`; only a bundled plugin that is neither an embedding nor a code plugin
+/// may hold it.
+const SUBSCRIBES_KEY: &str = "subscribes";
+/// The most plugin events one plugin may subscribe to, the event page read's kind cap.
+pub const SUBSCRIBES_MAX: usize = 64;
 /// The optional key marking a code plugin the app relies on, so its switch stays locked
 /// on; an embedding plugin, the only kind a user adds, never holds it.
 const ESSENTIAL_KEY: &str = "essential";
@@ -81,6 +87,7 @@ pub struct Manifest {
     pub net: Option<Net>,
     pub essential: bool,
     pub capabilities: Vec<String>,
+    pub subscribes: Vec<String>,
     pub code: Option<Code>,
 }
 
@@ -359,6 +366,10 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         net,
         essential,
         capabilities,
+        subscribes: table
+            .get(SUBSCRIBES_KEY)
+            .map(|_| Vec::new())
+            .unwrap_or_default(),
         code,
     })
 }

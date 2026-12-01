@@ -15,13 +15,15 @@ const BUNDLED_PLUGINS_MAX: usize = 1_024;
 const TIER_FOLDERS: [&str; 3] = ["t1", "t2", "t3"];
 
 /// One bundled plugin as its `plugin.toml` grants it: id, tier, permissions, whether it is
-/// essential, the capability stems it serves and the file it was read from.
+/// essential, the capability stems it serves, the plugin events it subscribes to and the
+/// file it was read from.
 struct Grant {
     plugin: String,
     tier: permission::Tier,
     permissions: Vec<String>,
     essential: bool,
     capabilities: Vec<String>,
+    subscribes: Vec<String>,
     file: String,
 }
 
@@ -108,13 +110,19 @@ pub(crate) fn files(
             .iter()
             .map(|stem| format!("{stem:?}"))
             .collect();
+        let subscribes: Vec<String> = grant
+            .subscribes
+            .iter()
+            .map(|event| format!("{event:?}"))
+            .collect();
         text.push_str(&format!(
-            "BundledGrant {{ plugin: {:?}, tier: Tier::{:?}, permissions: &[{}], essential: {}, capabilities: &[{}] }},\n",
+            "BundledGrant {{ plugin: {:?}, tier: Tier::{:?}, permissions: &[{}], essential: {}, capabilities: &[{}], subscribes: &[{}] }},\n",
             grant.plugin,
             grant.tier,
             held.join(", "),
             grant.essential,
-            stems.join(", ")
+            stems.join(", "),
+            subscribes.join(", ")
         ));
     }
     text.push_str("];\n");
@@ -371,6 +379,7 @@ fn bundled(plugins: &Path) -> Result<Vec<Grant>, CapgenError> {
                 permissions: read.permissions,
                 essential: read.essential,
                 capabilities: read.capabilities,
+                subscribes: read.subscribes,
                 file: file.display().to_string(),
             });
         }

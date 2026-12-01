@@ -32,6 +32,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: FLOW,
@@ -39,6 +40,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: ALL,
         essential: false,
         capabilities: &["flow"],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: OTHER,
@@ -46,6 +48,7 @@ const TABLE: [BundledGrant; 3] = [
         permissions: ALL,
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
 ];
 
