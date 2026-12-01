@@ -113,8 +113,10 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         Self { log, at_ms }
     }
 
-    /// Counts and appends the events inside the open savepoint. Inputs: the plugin id and
-    /// the events. Output: Ok, or the refusal.
+    /// Counts and appends the events inside the open savepoint. A store or log failure
+    /// reaches the plugin only as `capability_emit_log`, never as the store's own text.
+    /// Inputs: the plugin id and the events. Output: Ok, `capability_emit_budget` or
+    /// `capability_emit_log`.
     fn append(
         &self,
         provider: &'static str,
@@ -123,7 +125,7 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         let count = u64::try_from(events.len()).expect("a batch length fits u64");
         let counted =
             kernel_storage::plugin_emits::admit(self.log.tx(), provider, self.at_ms, count)
-                .map_err(|error| failed(&error.0))?;
+                .map_err(|_| failed("capability_emit_log"))?;
         if !counted {
             return Err(failed("capability_emit_budget"));
         }
@@ -143,7 +145,7 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
                 }
                 Ok(())
             })
-            .map_err(|error| failed(&error.0))
+            .map_err(|_| failed("capability_emit_log"))
     }
 }
 
