@@ -30,6 +30,7 @@ export {
 export const CAPABILITIES: readonly Capability[] = [
   editor.SPAWN,
   fs.WATCH_HOME,
+  fs.MOVE_PROJECT,
   net.REQUEST,
   process.INSTALL,
   project_rows.PAGE,

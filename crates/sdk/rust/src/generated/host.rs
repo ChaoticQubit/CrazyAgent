@@ -17,6 +17,13 @@ pub trait Host {
         limit: u16,
     ) -> Result<fs::HomeFolders, Refusal>;
 
+    /// Calls fs.move_project (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<fs::Moved, Refusal>;
+
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 
