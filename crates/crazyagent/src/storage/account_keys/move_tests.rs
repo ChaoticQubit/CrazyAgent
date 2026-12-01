@@ -1,5 +1,5 @@
 use super::memory_store::MemoryStore;
-use super::{ACCOUNT_KEY_BYTES_MAX, AccountKeys, Moved};
+use super::{ACCOUNT_KEY_BYTES_MAX, AccountKeys, Moved, same_key};
 use crate::protocol::CredentialRef;
 use crate::storage::accounts::{ACCOUNT_KEYS, fail_next_sync, replace_key_in};
 use kernel_security::error::StoreError;
@@ -331,4 +331,15 @@ fn the_engine_open_moves_unnoted_key_files_and_leaves_noted_ones_nowhere() {
             .is_none(),
         "the noted key is in neither place"
     );
+}
+
+#[test]
+fn a_key_compare_is_equal_only_for_the_same_bytes() {
+    let key = |text: &str| SecretString::new(text.as_bytes().to_vec()).unwrap();
+    assert!(same_key(&key(MARKER), &key(MARKER)));
+    let mut other = MARKER.as_bytes().to_vec();
+    let last = other.len() - 1;
+    other[last] ^= 1;
+    assert!(!same_key(&key(MARKER), &SecretString::new(other).unwrap()));
+    assert!(!same_key(&key(MARKER), &key(&MARKER[..MARKER.len() - 1])));
 }

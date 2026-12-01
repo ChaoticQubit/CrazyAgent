@@ -73,6 +73,7 @@ pub(crate) fn sweep_at_start(
     #[cfg(not(unix))]
     super::plugins::sweep_check_containers(connection, root)?;
     crate::app_plugins::sweep_at_start(connection, root);
+    super::account_keys::move_files_at_start(root);
     sweep(connection, root, catalog).map(|_| ())
 }
 
