@@ -1,5 +1,5 @@
 use super::{
-    editor, net, process, project_rows, projects, sandbox, secrets, service, settings, update,
+    editor, fs, net, process, project_rows, projects, sandbox, secrets, service, settings, update,
 };
 use crate::Refusal;
 
@@ -9,6 +9,13 @@ use crate::Refusal;
 pub trait Host {
     /// Calls editor.spawn (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: editor::EditorLaunch) -> Result<u32, Refusal>;
+
+    /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_watch_home(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<fs::HomeFolders, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

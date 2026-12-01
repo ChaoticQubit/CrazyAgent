@@ -94,6 +94,7 @@ fn list(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
+        fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: rows,

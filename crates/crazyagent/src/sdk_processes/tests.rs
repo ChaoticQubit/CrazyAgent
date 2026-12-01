@@ -50,6 +50,7 @@ fn agent_quit_calling_each_update_and_service_capability_is_refused_once_each() 
     let gateway = Gateway::new(crate::sdk_slice::bundled_grants(), &refusals, &AllOn);
     let providers = Providers {
         editor: &Absent,
+        fs: &Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,
@@ -105,6 +106,7 @@ fn a_test_grant_reaches_the_update_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &Absent,
+        fs: &Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,

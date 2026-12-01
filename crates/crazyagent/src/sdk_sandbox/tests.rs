@@ -108,6 +108,7 @@ fn as_plugin<T>(
     };
     let providers = Providers {
         editor: &Absent,
+        fs: &Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,

@@ -180,6 +180,7 @@ fn the_quit_gateway_never_opens_the_store() {
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
         editor: &Absent,
+        fs: &Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,
