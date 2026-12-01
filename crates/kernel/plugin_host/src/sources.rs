@@ -8,9 +8,9 @@ use crate::embedding::valid_name;
 use crate::manifest::{self, MANIFEST_BYTES_MAX, Manifest};
 use crate::problem::Problem;
 use crate::registry::folder::os::{self, Dir, Kind};
-use crate::registry::folder::remove_tree;
+use crate::registry::folder::remove_tree_within;
 use crate::registry::{MANIFEST_FILE, TREE_DEPTH_MAX, code_key};
-use crate::store_log::{Event, record};
+use crate::store_log::{Event, in_capture, record};
 
 /// The private folder of the engine root that holds every approved code plugin's copy.
 pub const CODE_FOLDER: &str = "plugin-code";
@@ -22,6 +22,14 @@ pub const CODE_BYTES_MAX: u64 = 64 * 1024 * 1024;
 const STAGING: &str = ".staging-";
 /// The name prefix of a copy being replaced, never loaded.
 const RETIRED: &str = ".retired-";
+/// The most entries one level of a copy holds: every listed file and the `plugin.toml`.
+const COPY_ENTRIES_MAX: usize = manifest::FILES_MAX + 1;
+
+/// Deletes one copy folder of the store, held to a copy's entry bound. Inputs: the store
+/// folder and the name. Output: Ok, or `plugin_code_store_unavailable`.
+fn remove_copy(store: &Dir, name: &str) -> Result<(), Problem> {
+    remove_tree_within(store, name, COPY_ENTRIES_MAX).map_err(|_| unavailable())
+}
 
 /// The byte bounds a copy is held to: one file and the whole copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,13 +172,21 @@ fn open_store(root: &Path, create: bool) -> Result<Option<Dir>, Problem> {
     os::open_private(root, CODE_FOLDER, create).map_err(|_| unavailable())
 }
 
-/// Deletes a plugin's staged or retired copy left by a run that stopped part way. Inputs:
-/// the store folder and the plugin. Output: Ok, or `plugin_code_store_unavailable`.
+/// Settles a plugin's copies left by a run that stopped part way: a retired copy with no
+/// copy in place goes back under the plugin's name, since it is the approved one, and any
+/// other staged or retired copy is deleted. Inputs: the store folder and the plugin.
+/// Output: Ok, or `plugin_code_store_unavailable`.
 fn sweep(store: &Dir, plugin: &str) -> Result<(), Problem> {
-    for name in [format!("{STAGING}{plugin}"), format!("{RETIRED}{plugin}")] {
-        match os::kind(store, OsStr::new(&name)).map_err(|()| unavailable())? {
+    let retired = format!("{RETIRED}{plugin}");
+    let kind = |name: &str| os::kind(store, OsStr::new(name)).map_err(|()| unavailable());
+    if kind(plugin)?.is_none() && kind(&retired)? == Some(Kind::Folder) {
+        os::rename(store, OsStr::new(&retired), OsStr::new(plugin)).map_err(|()| unavailable())?;
+        os::sync(store).map_err(|()| unavailable())?;
+    }
+    for name in [format!("{STAGING}{plugin}"), retired] {
+        match kind(&name)? {
             None => {}
-            Some(Kind::Folder) => remove_tree(store, &name).map_err(|_| unavailable())?,
+            Some(Kind::Folder) => remove_copy(store, &name)?,
             Some(Kind::Other) => {
                 os::unlink(store, OsStr::new(&name)).map_err(|()| unavailable())?;
             }
@@ -202,6 +218,7 @@ pub(crate) fn approve_within(
     approved_ms: u64,
     bounds: Bounds,
 ) -> Result<Approved, Problem> {
+    in_capture(db).map_err(|_| unavailable())?;
     let folder = os::open_picked(source).map_err(|()| unsafe_file())?;
     let manifest_bytes = read_file(&folder, MANIFEST_FILE, false, MANIFEST_BYTES_MAX as u64)?;
     let manifest = code_manifest(&manifest_bytes)?;
@@ -242,26 +259,28 @@ pub(crate) fn approve_within(
     let sha256 = match copied {
         Ok(sha256) => sha256,
         Err(refused) => {
-            let _ = remove_tree(&store, &staging);
+            let _ = remove_copy(&store, &staging);
             return Err(refused);
         }
     };
-    record(
-        db,
-        Event::CodeApproved {
-            plugin: plugin.clone(),
-            sha256: sha256.clone(),
-            approved_ms,
-        },
-    )
-    .map_err(|_| unavailable())?;
+    let approval = Event::CodeApproved {
+        plugin: plugin.clone(),
+        sha256: sha256.clone(),
+        approved_ms,
+    };
+    if record(db, approval).is_err() {
+        let _ = remove_copy(&store, &staging);
+        return Err(unavailable());
+    }
     swap(&store, &plugin, &staging)?;
     Ok(Approved { plugin, sha256 })
 }
 
 /// Puts a staged copy in place of the plugin's copy: the old copy moves to its retired
 /// name first and back when the staged one cannot take its place, then the retired one is
-/// deleted, or left for the next sweep. Inputs: the store folder, the plugin and the staged
+/// deleted, or left for the next sweep. The retired copy goes before the engine commits, so
+/// a rollback leaves the new copy under the old approval, which a load refuses as changed
+/// until the plugin is approved again. Inputs: the store folder, the plugin and the staged
 /// name. Output: Ok, or `plugin_code_store_unavailable`.
 fn swap(store: &Dir, plugin: &str, staging: &str) -> Result<(), Problem> {
     let retired = format!("{RETIRED}{plugin}");
@@ -278,7 +297,7 @@ fn swap(store: &Dir, plugin: &str, staging: &str) -> Result<(), Problem> {
         return Err(unavailable());
     }
     if had {
-        let _ = remove_tree(store, &retired);
+        let _ = remove_copy(store, &retired);
     }
     os::sync(store).map_err(|()| unavailable())
 }

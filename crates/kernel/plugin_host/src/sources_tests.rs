@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use crate::manifest::FILES_MAX;
 use crate::problem::Problem;
 use crate::sources::{
     self, Bounds, CODE_BYTES_MAX, CODE_FILE_BYTES_MAX, CODE_FOLDER, approve_within, bundle_sha,
@@ -37,15 +38,24 @@ fn setup(name: &str) -> (PathBuf, PathBuf, Connection) {
     (root, source, db)
 }
 
-/// Approves a source inside a capture, as the engine does. Inputs: the store, the root and
-/// the source. Output: the approval and the logged events.
+/// Runs store work inside a capture opened in a transaction, as the engine does, and
+/// commits. Inputs: the store and the work. Output: the work's result and the logged
+/// events.
+fn captured<T>(db: &Connection, work: impl FnOnce() -> T) -> (T, Vec<Event>) {
+    db.execute_batch("BEGIN").expect("a transaction opens");
+    let (result, captured) = capture(db, work);
+    db.execute_batch("COMMIT").expect("the transaction commits");
+    (result, captured.events)
+}
+
+/// Approves a source as the engine does. Inputs: the store, the root and the source.
+/// Output: the approval and the logged events.
 fn approve(
     db: &Connection,
     root: &Path,
     source: &Path,
 ) -> (Result<sources::Approved, Problem>, Vec<Event>) {
-    let (result, captured) = capture(db, || sources::approve(db, root, source, 5));
-    (result, captured.events)
+    captured(db, || sources::approve(db, root, source, 5))
 }
 
 /// The refusal code of a result. Input: the result. Output: the code, none for Ok.
@@ -195,7 +205,7 @@ fn approve_refuses_file_over_bound_and_total_over_bound() {
     let (root, source, db) = setup("bounds");
     let manifest_len = MANIFEST.len() as u64;
     let within = |file: u64, total: u64| {
-        capture(&db, || {
+        captured(&db, || {
             approve_within(&db, &root, &source, 5, Bounds { file, total })
         })
         .0
@@ -327,4 +337,62 @@ fn reapprove_replaces_copy_atomically() {
     let loaded = sources::load(&db, &root, "counter").unwrap();
     assert_eq!(loaded.module, b"\0asm-two");
     assert_eq!(loaded.sha256, second.sha256);
+}
+
+#[test]
+fn approve_outside_a_capture_is_refused_and_stages_nothing() {
+    let (root, source, db) = setup("no-capture");
+    assert_eq!(
+        code(sources::approve(&db, &root, &source, 5)),
+        Some("plugin_code_store_unavailable".into())
+    );
+    assert_eq!(
+        code(capture(&db, || sources::approve(&db, &root, &source, 5)).0),
+        Some("plugin_code_store_unavailable".into()),
+        "a capture outside a transaction holds no file work"
+    );
+    assert!(store_names(&root).is_empty());
+}
+
+#[test]
+fn a_retired_copy_with_none_in_place_is_put_back() {
+    let (root, source, db) = setup("crash-between");
+    let first = approve(&db, &root, &source).0.unwrap();
+    let store = root.join(CODE_FOLDER);
+    std::fs::rename(store.join("counter"), store.join(".retired-counter")).unwrap();
+    std::fs::create_dir_all(store.join(".staging-counter")).unwrap();
+    std::fs::write(store.join(".staging-counter/m.wasm"), b"\0asm-half").unwrap();
+    let loaded = sources::load(&db, &root, "counter").expect("the approved copy is back");
+    assert_eq!(loaded.module, b"\0asm-one");
+    assert_eq!(loaded.sha256, first.sha256);
+    assert_eq!(store_names(&root), vec!["counter".to_owned()]);
+}
+
+#[test]
+fn reapprove_of_a_plugin_listing_every_file_it_may() {
+    let (root, source, db) = setup("flat-max");
+    let files: Vec<String> = (0..FILES_MAX).map(|at| format!("f{at}.wasm")).collect();
+    for file in &files {
+        std::fs::write(source.join(file), file.as_bytes()).unwrap();
+    }
+    let listed: Vec<String> = files.iter().map(|file| format!("\"{file}\"")).collect();
+    let manifest = MANIFEST
+        .replace("module = \"m.wasm\"", "module = \"f0.wasm\"")
+        .replace(
+            "files = [\"m.wasm\", \"lib/data.bin\"]",
+            &format!("files = [{}]", listed.join(", ")),
+        );
+    std::fs::write(source.join("plugin.toml"), manifest).unwrap();
+    approve(&db, &root, &source)
+        .0
+        .expect("the first approval copies");
+    std::fs::write(source.join("f1.wasm"), b"changed").unwrap();
+    let second = approve(&db, &root, &source)
+        .0
+        .expect("the copy is replaced");
+    assert_eq!(store_names(&root), vec!["counter".to_owned()]);
+    assert_eq!(
+        sources::load(&db, &root, "counter").unwrap().sha256,
+        second.sha256
+    );
 }

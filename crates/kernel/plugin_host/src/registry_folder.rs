@@ -98,7 +98,12 @@ fn restore_owed(directory: &Dir, owed: &str, name: &str) -> Result<(), Refused> 
         let nameless = format!("{RETIRED}{id}");
         assert!(retired_name(&nameless).is_none());
         os::rename(directory, name.as_ref(), nameless.as_ref()).map_err(|()| unavailable())?;
-        let _ = remove_level(directory, nameless.as_ref(), TREE_DEPTH_MAX);
+        let _ = remove_level(
+            directory,
+            nameless.as_ref(),
+            TREE_DEPTH_MAX,
+            TREE_ENTRIES_MAX,
+        );
     }
     os::rename(directory, owed.as_ref(), name.as_ref()).map_err(|()| unavailable())
 }
@@ -281,28 +286,46 @@ pub(super) fn read(root: &Path, name: &str) -> Result<Option<Result<Vec<u8>, Pro
 /// and the entry name. Output: Ok once it is gone, or `app_plugin_folder_unavailable`
 /// past `TREE_DEPTH_MAX` levels or `TREE_ENTRIES_MAX` entries in one folder.
 pub(crate) fn remove_tree(directory: &Dir, name: &str) -> Result<(), Refused> {
-    remove_level(directory, name.as_ref(), TREE_DEPTH_MAX)
+    remove_level(directory, name.as_ref(), TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
+}
+
+/// [`remove_tree`] for a folder whose levels may each hold up to `entries` entries, at
+/// least `TREE_ENTRIES_MAX`. Inputs: the folder holding it, its name and the entry bound.
+/// Output: as [`remove_tree`].
+pub(crate) fn remove_tree_within(
+    directory: &Dir,
+    name: &str,
+    entries: usize,
+) -> Result<(), Refused> {
+    remove_level(directory, name.as_ref(), TREE_DEPTH_MAX, entries)
 }
 
 /// Deletes one folder level by level, each folder's own handle closed before the folder
-/// itself is deleted. Inputs: the folder holding it, its name and the levels left below
-/// it. Output: Ok once it is gone, or `app_plugin_folder_unavailable`.
-fn remove_level(directory: &Dir, name: &OsStr, depth: usize) -> Result<(), Refused> {
+/// itself is deleted. Inputs: the folder holding it, its name, the levels left below it
+/// and the most entries one level may hold. Output: Ok once it is gone, or
+/// `app_plugin_folder_unavailable`.
+fn remove_level(
+    directory: &Dir,
+    name: &OsStr,
+    depth: usize,
+    entries: usize,
+) -> Result<(), Refused> {
     assert!(depth <= TREE_DEPTH_MAX);
+    assert!(entries >= TREE_ENTRIES_MAX);
     let folder = os::open_folder(directory, name, false).map_err(|()| unavailable())?;
     let mut inside: Vec<OsString> = Vec::new();
     os::each(&folder, |file| {
         inside.push(file.to_os_string());
-        inside.len() <= TREE_ENTRIES_MAX
+        inside.len() <= entries
     })
     .map_err(|()| unavailable())?;
-    if inside.len() > TREE_ENTRIES_MAX {
+    if inside.len() > entries {
         return Err(unavailable());
     }
     for file in &inside {
         match os::kind(&folder, file).map_err(|()| unavailable())? {
             Some(Kind::Folder) if depth == 0 => return Err(unavailable()),
-            Some(Kind::Folder) => remove_level(&folder, file, depth - 1)?,
+            Some(Kind::Folder) => remove_level(&folder, file, depth - 1, entries)?,
             Some(Kind::Other) => {
                 os::unlink(&folder, file).map_err(|()| unavailable())?;
             }
@@ -438,7 +461,7 @@ fn sweep(directory: &Dir, file: &OsStr, shared: bool) -> Result<(), Refused> {
                 }
                 return os::rename(directory, file, name.as_ref()).map_err(|()| unavailable());
             }
-            remove_level(directory, file, TREE_DEPTH_MAX)
+            remove_level(directory, file, TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
         }
         Some(Kind::Other) => os::unlink(directory, file)
             .map(|_| ())
@@ -544,9 +567,9 @@ fn settle_replaced(
         for &file in &folders {
             let aside = nameless(file);
             let gone = if os::rename(directory, file.as_ref(), aside.as_ref()).is_ok() {
-                remove_level(directory, aside.as_ref(), TREE_DEPTH_MAX)
+                remove_level(directory, aside.as_ref(), TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
             } else {
-                remove_level(directory, file.as_ref(), TREE_DEPTH_MAX)
+                remove_level(directory, file.as_ref(), TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
             };
             if let Err(refusal) = gone {
                 first.get_or_insert(refusal);
@@ -562,7 +585,7 @@ fn settle_replaced(
     }
     let aside = nameless(only);
     os::rename(directory, name.as_ref(), aside.as_ref()).map_err(|()| unavailable())?;
-    let _ = remove_level(directory, aside.as_ref(), TREE_DEPTH_MAX);
+    let _ = remove_level(directory, aside.as_ref(), TREE_DEPTH_MAX, TREE_ENTRIES_MAX);
     os::rename(directory, only.as_ref(), name.as_ref()).map_err(|()| unavailable())
 }
 
@@ -631,7 +654,12 @@ fn restore_stripped(directory: &Dir, stripped: &[(OsString, String)]) {
 /// each folder's retired and nameless names. Output: none.
 fn delete_stripped(directory: &Dir, stripped: &[(OsString, String)]) {
     for (_, nameless) in stripped {
-        let _ = remove_level(directory, nameless.as_ref(), TREE_DEPTH_MAX);
+        let _ = remove_level(
+            directory,
+            nameless.as_ref(),
+            TREE_DEPTH_MAX,
+            TREE_ENTRIES_MAX,
+        );
     }
 }
 
@@ -691,10 +719,15 @@ fn settle_removal(
                 let nameless = format!("{RETIRED}{id}");
                 assert!(retired_name(&nameless).is_none());
                 if os::rename(directory, file, nameless.as_ref()).is_ok() {
-                    return remove_level(directory, nameless.as_ref(), TREE_DEPTH_MAX);
+                    return remove_level(
+                        directory,
+                        nameless.as_ref(),
+                        TREE_DEPTH_MAX,
+                        TREE_ENTRIES_MAX,
+                    );
                 }
             }
-            remove_level(directory, file, TREE_DEPTH_MAX)
+            remove_level(directory, file, TREE_DEPTH_MAX, TREE_ENTRIES_MAX)
         }
         Some(Kind::Other) => os::unlink(directory, file)
             .map(|_| ())
