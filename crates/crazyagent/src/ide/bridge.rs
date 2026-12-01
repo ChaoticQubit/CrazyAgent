@@ -579,6 +579,8 @@ impl Grants {
                 .count(),
             1
         );
+        #[cfg(unix)]
+        terminal::reopen(&self.terminals, project);
         Ok(file)
     }
 
@@ -714,8 +716,9 @@ impl Grants {
 
     /// Revokes a project's capability: its token stops working, its subscriptions and
     /// terminals end, its file is removed while it is still the file the engine wrote, and
-    /// then its Sandboxed terminal panes are killed before this returns. Revoking a project
-    /// without one is Ok. Input: the project. Output: Ok, or the cleanup failure.
+    /// then its Sandboxed terminal panes are ended before this returns, and it starts none
+    /// until its next grant. Revoking a project without one is Ok. Input: the project.
+    /// Output: Ok, or the cleanup failure, `ide_terminal_not_ended` for a pane left.
     pub(crate) fn revoke(&self, project: &ProjectId) -> Result<(), EngineError> {
         let grant = {
             let mut live = self.live.lock().map_err(|_| failure("ide_unavailable"))?;
@@ -726,7 +729,7 @@ impl Grants {
             remove_capability(&grant.file, grant.identity)
         });
         #[cfg(unix)]
-        terminal::end_project(&self.terminals, project);
+        let removed = removed.and(terminal::end_project(&self.terminals, project));
         removed
     }
 
