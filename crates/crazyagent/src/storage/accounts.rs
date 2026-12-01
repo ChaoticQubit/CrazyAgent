@@ -461,12 +461,13 @@ const KEY_SWEEP_MAX: usize = 10_000;
 /// root's owner-only key folders that `kept` does not keep: one `copied` says a row of the
 /// restore's dated copy names moves into the same-named new 0700 folder of that copy, so the
 /// copy holds the keys its data names (DEC-192), and one no row names, left by a removal, is
-/// deleted as every key removal does ([`remove_key_in`]). The staged copies are deleted. It
-/// reads at most [`KEY_SWEEP_MAX`] entries and leaves a name that is no plain reference alone.
-/// A key whose move or removal fails stays where it is and does not stop the others; a failed
-/// test stops the sweep before any key changes. Inputs: the engine root, a folder from
-/// [`KEY_FOLDERS`], the dated copy's folder and the two tests by key name. Output: how many
-/// keys were settled, or the folder's refusal, a test's failure or the first failed change.
+/// deleted through `remove`, as that folder's key removal deletes it. The staged copies are
+/// deleted. It reads at most [`KEY_SWEEP_MAX`] entries and leaves a name that is no plain
+/// reference alone. A key whose move or removal fails stays where it is and does not stop the
+/// others; a failed test stops the sweep before any key changes. Inputs: the engine root, a
+/// folder from [`KEY_FOLDERS`], the dated copy's folder, the two tests and the removal by key
+/// name. Output: how many keys were settled, or the folder's refusal, a test's failure or the
+/// first failed change.
 #[cfg(unix)]
 pub(crate) fn settle_unkept_in(
     root: &Path,
@@ -474,6 +475,7 @@ pub(crate) fn settle_unkept_in(
     copy: &Path,
     kept: impl Fn(&str) -> Result<bool, EngineError>,
     copied: impl Fn(&str) -> Result<bool, EngineError>,
+    remove: impl Fn(&str) -> Result<(), EngineError>,
 ) -> Result<usize, EngineError> {
     let mut failed = remove_staged_in(root, folder).err();
     let Some(directory) = open_key_folder(root, folder)? else {
@@ -523,7 +525,7 @@ pub(crate) fn settle_unkept_in(
                 rustix::fs::renameat(&directory, name.as_str(), into, name.as_str())
                     .map_err(|_| error("account_key_store_unavailable"))
             }
-            _ => remove_key_in(root, folder, name),
+            _ => remove(name),
         };
         match gone {
             Ok(()) => settled += 1,

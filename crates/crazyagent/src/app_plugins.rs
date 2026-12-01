@@ -446,7 +446,8 @@ fn sweep_unnamed_keys(db: &Connection, root: &Path) {
                 Err(cause) => Err(cause.clone()),
             }
         };
-        let _ = accounts::settle_unkept_in(root, PLUGIN_KEYS, root, kept, |_| Ok(false));
+        let remove = |name: &str| accounts::remove_key_in(root, PLUGIN_KEYS, name);
+        let _ = accounts::settle_unkept_in(root, PLUGIN_KEYS, root, kept, |_| Ok(false), remove);
     }
     #[cfg(windows)]
     let _ = accounts::remove_unkept_in(root, PLUGIN_KEYS, |name: &str| Ok(bound(name)));

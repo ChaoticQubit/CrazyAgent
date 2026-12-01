@@ -1103,3 +1103,21 @@ fn a_restore_writes_back_a_2_4_account_whose_body_the_2_5_decode_refuses()
     );
     Ok(())
 }
+
+#[test]
+fn a_restore_with_no_store_deletes_an_unnamed_key_file_and_keeps_its_item()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::storage::account_keys::memory_store;
+    use crate::storage::accounts::ACCOUNT_KEYS;
+    let (root, newest) = second_restore(false)?;
+    put_store_key(&root, "account-key-orphan")?;
+    let namespace = store_namespace(&root);
+
+    memory_store::set_opens(&namespace, false);
+    sweep_second_restore(&root, &newest);
+    memory_store::set_opens(&namespace, true);
+
+    assert!(!key_files(root.path(), ACCOUNT_KEYS)?.contains(&"account-key-orphan".to_owned()));
+    assert_eq!(store_items(&root, "account-key-orphan"), 1);
+    Ok(())
+}
