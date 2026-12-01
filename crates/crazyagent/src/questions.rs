@@ -1586,7 +1586,7 @@ fn tell_coord(
         None => COORD_DISMISSED.to_owned(),
     };
     assert!(!body.is_empty() && body.len() <= crate::coord::BODY_BYTES_MAX);
-    crate::coord::reply(tx, crate::coord::Party::Owner, message, body, now_ms())
+    crate::sdk_comms::reply_through(tx, crate::coord::Party::Owner, message, body, now_ms())
         .map_err(unavailable)?;
     Ok(true)
 }
@@ -1595,7 +1595,7 @@ fn tell_coord(
 /// alert settles. Inputs: the transaction and the message id. Output: nothing, or
 /// `questions_unavailable`.
 fn end_coord(tx: &Transaction<'_>, message: i64) -> Result<(), EngineError> {
-    crate::coord::withdraw(tx, message, now_ms()).map_err(unavailable)?;
+    crate::sdk_comms::withdraw_through(tx, message, now_ms()).map_err(unavailable)?;
     Ok(())
 }
 
