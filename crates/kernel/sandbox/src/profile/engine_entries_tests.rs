@@ -394,3 +394,37 @@ fn a_lease_in_a_worktrees_folder_others_may_read_stays_refused() {
         Some("project_in_engine_folder")
     );
 }
+
+/// A root swapped after it was named is refused by both guards with the root's own line: a
+/// link to a decoy at its old path for the engine guard, and a fresh real folder there,
+/// holding the same runtime folder name, for the around guard.
+#[test]
+fn both_guards_refuse_an_engine_root_swapped_after_it_was_named() {
+    let refused = "engine root must be named by the engine database file";
+    let network = || super::SandboxNetwork::Only(Vec::new());
+    let (scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let engine = crate::engine_root::EngineRoot::of_database(&root.join("engine.db")).unwrap();
+    let project = folder_of(
+        scratch.path().canonicalize().unwrap().join("project"),
+        0o700,
+    );
+    fs::rename(&root, root.with_file_name("moved")).unwrap();
+    let decoy = folder_of(root.with_file_name("decoy"), 0o700);
+    std::os::unix::fs::symlink(&decoy, &root).unwrap();
+    let linked = super::ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network())
+        .and_then(|sandbox| sandbox.guard_engine(&engine));
+    assert!(
+        matches!(&linked, Err(SandboxError::Invalid(line)) if line == refused),
+        "{linked:?}"
+    );
+    fs::remove_file(&root).unwrap();
+    let runtime = folder_of(root.join("o0123abcd"), 0o700);
+    fs::write(root.join("engine.db"), "").unwrap();
+    let around = super::ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network())
+        .and_then(|sandbox| sandbox.guard_engine_around(&engine, &runtime));
+    assert!(
+        matches!(&around, Err(SandboxError::Invalid(line)) if line == refused),
+        "{around:?}"
+    );
+}
