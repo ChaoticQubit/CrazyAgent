@@ -270,6 +270,30 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "code plugins are off. Turn on Advanced in Settings to run them.",
     ),
     (
+        "plugin_code_file_unsafe",
+        "a file of this code plugin is a link, not a plain file, or sits outside the plugin folder.",
+    ),
+    (
+        "plugin_code_file_missing",
+        "a file this code plugin lists is not in its folder.",
+    ),
+    (
+        "plugin_code_too_large",
+        "this code plugin is too large: one file may hold 16 MiB and the whole plugin 64 MiB.",
+    ),
+    (
+        "plugin_code_needs_approval",
+        "this code plugin has not been approved yet. Approve it to run it.",
+    ),
+    (
+        "plugin_code_changed",
+        "this code plugin's approved copy changed. Approve it again to run it.",
+    ),
+    (
+        "plugin_code_store_unavailable",
+        "the app could not reach its private copy of code plugins.",
+    ),
+    (
         "app_plugin_essential",
         "the app relies on this plugin, so it stays on.",
     ),

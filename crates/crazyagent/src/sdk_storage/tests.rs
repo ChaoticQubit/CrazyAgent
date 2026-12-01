@@ -105,6 +105,7 @@ fn call<T>(
     let refusals = crate::sdk_slice::EngineRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &crate::security_caps::Absent,
         events: provider,
         fs: &crate::security_caps::Absent,

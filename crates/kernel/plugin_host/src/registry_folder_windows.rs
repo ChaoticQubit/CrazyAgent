@@ -22,7 +22,7 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// A folder held open by its handle, which never shares delete, so it is neither renamed
 /// nor replaced while held, with the path its entries are opened under.
-pub(super) struct Dir {
+pub(crate) struct Dir {
     handle: File,
     path: PathBuf,
 }
@@ -30,7 +30,7 @@ pub(super) struct Dir {
 /// What one entry is, read without following a link: a folder, or anything else, a link,
 /// a junction or any other reparse point included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Folder,
     Other,
 }
@@ -39,7 +39,15 @@ pub(super) enum Kind {
 /// a link or a junction, or not private to this user. Inputs: the engine root and whether
 /// to create. Output: the held folder, none when missing, or the refusal.
 pub(super) fn open_plugins(root: &Path, create: bool) -> Result<Option<Dir>, Refused> {
-    let path = root.join(FOLDER);
+    open_private(root, FOLDER, create)
+}
+
+/// Opens one private folder of the engine root, creating it first when asked, and refuses
+/// one that is a link or a junction, or not private to this user. Inputs: the engine root,
+/// the folder name and whether to create. Output: the held folder, none when missing, or
+/// the refusal.
+pub(crate) fn open_private(root: &Path, name: &str, create: bool) -> Result<Option<Dir>, Refused> {
+    let path = root.join(name);
     let opened = if create {
         private::dir(&path)
     } else {
@@ -58,7 +66,7 @@ pub(super) fn open_plugins(root: &Path, create: bool) -> Result<Option<Dir>, Ref
 /// Hands each entry name of a held folder to `visit` until `visit` answers false. Inputs:
 /// the folder and the visitor. Output: Ok, or Err when the folder or an entry cannot be
 /// read.
-pub(super) fn each(directory: &Dir, mut visit: impl FnMut(&OsStr) -> bool) -> Result<(), ()> {
+pub(crate) fn each(directory: &Dir, mut visit: impl FnMut(&OsStr) -> bool) -> Result<(), ()> {
     for entry in std::fs::read_dir(&directory.path).map_err(|_| ())? {
         let entry = entry.map_err(|_| ())?;
         if !visit(&entry.file_name()) {
@@ -70,7 +78,7 @@ pub(super) fn each(directory: &Dir, mut visit: impl FnMut(&OsStr) -> bool) -> Re
 
 /// What one entry of a held folder is, read without following a link. Inputs: the folder
 /// and the name. Output: its kind, none when it is missing, or Err.
-pub(super) fn kind(directory: &Dir, name: &OsStr) -> Result<Option<Kind>, ()> {
+pub(crate) fn kind(directory: &Dir, name: &OsStr) -> Result<Option<Kind>, ()> {
     match std::fs::symlink_metadata(directory.path.join(name)) {
         Ok(metadata)
             if metadata.is_dir()
@@ -125,13 +133,13 @@ fn held(path: PathBuf, owned: bool) -> Result<Dir, ()> {
 /// Opens one folder in a held folder as itself, owned by a trusted owner on a local
 /// volume when asked. Inputs: the folder, the name and whether it must be owned. Output:
 /// the held folder, or Err.
-pub(super) fn open_folder(directory: &Dir, name: &OsStr, owned: bool) -> Result<Dir, ()> {
+pub(crate) fn open_folder(directory: &Dir, name: &OsStr, owned: bool) -> Result<Dir, ()> {
     held(directory.path.join(name), owned)
 }
 
 /// Opens a folder the owner picked as itself, refusing a link or a junction. Input: the
 /// path. Output: the held folder, or Err.
-pub(super) fn open_picked(source: &Path) -> Result<Dir, ()> {
+pub(crate) fn open_picked(source: &Path) -> Result<Dir, ()> {
     held(source.to_path_buf(), false)
 }
 
@@ -139,11 +147,18 @@ pub(super) fn open_picked(source: &Path) -> Result<Dir, ()> {
 /// trusted owner on a local volume when asked. Inputs: the folder and whether it must be
 /// owned. Output: the file, none when it is missing, or Err.
 pub(super) fn open_manifest(folder: &Dir, owned: bool) -> Result<Option<File>, ()> {
+    open_file(folder, OsStr::new(MANIFEST_FILE), owned)
+}
+
+/// Opens one file of a held folder for reading as itself, a plain file with a trusted
+/// owner on a local volume when asked. Inputs: the folder, the name and whether it must be
+/// owned. Output: the file, none when it is missing, or Err.
+pub(crate) fn open_file(folder: &Dir, name: &OsStr, owned: bool) -> Result<Option<File>, ()> {
     let file = match OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(folder.path.join(MANIFEST_FILE))
+        .open(folder.path.join(name))
     {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -161,7 +176,7 @@ pub(super) fn open_manifest(folder: &Dir, owned: bool) -> Result<Option<File>, (
 /// deleted again, unless it has another name, which may sit outside the plugins folder and
 /// shares the attribute: that entry is left as it is and Err returned, for the sweep to
 /// retry. Inputs: the held folder and the name. Output: whether it was there, or Err.
-pub(super) fn unlink(directory: &Dir, name: &OsStr) -> Result<bool, ()> {
+pub(crate) fn unlink(directory: &Dir, name: &OsStr) -> Result<bool, ()> {
     let entry = match opened(
         &directory.path.join(name),
         DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
@@ -187,7 +202,7 @@ pub(super) fn unlink(directory: &Dir, name: &OsStr) -> Result<bool, ()> {
 
 /// Deletes one empty folder through its own handle. Inputs: the held folder holding it
 /// and its name. Output: Ok, or Err, a missing folder included.
-pub(super) fn remove_dir(directory: &Dir, name: &OsStr) -> Result<(), ()> {
+pub(crate) fn remove_dir(directory: &Dir, name: &OsStr) -> Result<(), ()> {
     if unlink(directory, name)? {
         Ok(())
     } else {
@@ -198,7 +213,7 @@ pub(super) fn remove_dir(directory: &Dir, name: &OsStr) -> Result<(), ()> {
 /// Renames one entry inside a held folder through the entry's own handle, never over an
 /// existing name; an entry another program holds without sharing delete is refused.
 /// Inputs: the folder, the old and the new name. Output: Ok, or Err.
-pub(super) fn rename(directory: &Dir, from: &OsStr, to: &OsStr) -> Result<(), ()> {
+pub(crate) fn rename(directory: &Dir, from: &OsStr, to: &OsStr) -> Result<(), ()> {
     let entry =
         opened(&directory.path.join(from), DELETE | FILE_READ_ATTRIBUTES).map_err(|_| ())?;
     private::rename(&entry, &directory.handle, to, private::Mode::NoReplace).map_err(|_| ())
@@ -207,7 +222,7 @@ pub(super) fn rename(directory: &Dir, from: &OsStr, to: &OsStr) -> Result<(), ()
 /// Makes one new private folder in a held folder, holding nothing once it returns. Inputs:
 /// the folder and the name. Output: Ok, or Err when the name is taken or the folder
 /// cannot be made.
-pub(super) fn make_folder(directory: &Dir, name: &OsStr) -> Result<(), ()> {
+pub(crate) fn make_folder(directory: &Dir, name: &OsStr) -> Result<(), ()> {
     private::new_dir(&directory.path.join(name))
         .map(drop)
         .map_err(|_| ())
@@ -226,7 +241,27 @@ pub(super) fn write_manifest(directory: &Dir, name: &OsStr, bytes: &[u8]) -> Res
     private::sync_folder(&folder).map_err(|_| ())
 }
 
+/// How many names an opened file has, read from its own handle. Input: the file. Output:
+/// the link count, or Err when it cannot be read.
+pub(crate) fn links(file: &File) -> Result<u64, ()> {
+    private::facts(file)
+        .map(|facts| u64::from(facts.links))
+        .map_err(|_| ())
+}
+
+/// Creates a new private file in a held folder, writes the bytes and syncs the file and the
+/// folder. Inputs: the folder, the name and the bytes. Output: Ok, or Err when the name is
+/// taken or the file cannot be written.
+pub(crate) fn create_file(directory: &Dir, name: &OsStr, bytes: &[u8]) -> Result<(), ()> {
+    let mut file = private::file(&directory.path.join(name), true).map_err(|_| ())?;
+    std::io::Write::write_all(&mut file, bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| ())?;
+    drop(file);
+    private::sync_folder(&directory.path).map_err(|_| ())
+}
+
 /// Writes a held folder's entries to disk. Input: the folder. Output: Ok, or Err.
-pub(super) fn sync(directory: &Dir) -> Result<(), ()> {
+pub(crate) fn sync(directory: &Dir) -> Result<(), ()> {
     private::sync_folder(&directory.path).map_err(|_| ())
 }

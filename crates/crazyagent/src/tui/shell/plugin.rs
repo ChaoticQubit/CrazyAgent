@@ -1,31 +1,34 @@
 use std::time::Instant;
 
-use ::ui::{CheckedPage, Component, KeyHint};
+use ::ui::{Arrows, CheckedPage, Component, KeyHint};
 
+use super::super::glyphs::Glyphs;
 use super::super::js_host::{
     JsPlugin, Limits, Pump, Stop, loading_page, plugin_title, stopped_page,
 };
 use super::{Overlay, Shell};
 
+/// The keys help plugin's checked-in bundle, built from `plugins/t3/keys-help/src`.
+pub(in crate::tui) const KEYS_HELP_SOURCE: &str =
+    include_str!("../../../../../plugins/t3/keys-help/dist/plugin.js");
+/// The keys help plugin's title, which its loading and load error pages show.
+pub(in crate::tui) const KEYS_HELP_TITLE: &str = "Keys";
+
 /// A UI plugin's page in the shell's modal slot: the plugin's title, the plugin while it can
 /// still run, and the checked page drawn now (loading, the plugin's own, or a load error).
 pub(super) struct PluginView {
     pub(super) title: String,
+    pub(super) keys_help: bool,
     pub(super) plugin: Option<JsPlugin>,
     pub(super) page: CheckedPage,
 }
 
 impl Shell {
-    /// Opens a UI plugin in the modal slot and starts its first render with the top screen's
-    /// keys; a plugin that cannot open shows its load error. Inputs: the title, the bundled
-    /// module source and the time now. Output: none.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the first UI plugin and its opening key land together"
-        )
-    )]
+    /// Opens a UI plugin in the modal slot, starts its first render with the top screen's keys
+    /// at a clock read after the module loads, so loading never spends the render's time, and
+    /// pumps it once, so a render that settles at once draws in this frame; a plugin that
+    /// cannot open shows its load error. Inputs: the title, the bundled module source and the
+    /// time now. Output: none.
     pub(in crate::tui) fn open_plugin(&mut self, title: &str, source: &str, now: Instant) {
         let title = plugin_title(title);
         let keys: Vec<KeyHint> = self
@@ -37,24 +40,50 @@ impl Shell {
                 meaning: item.label,
             })
             .collect();
-        let opened = JsPlugin::open(title, source, Limits::standard()).and_then(|mut plugin| {
-            plugin.start_render(keys, now)?;
+        let arrows = arrows(self.ctx.glyphs);
+        let opened = JsPlugin::open(title, source, Limits::standard());
+        let started = Instant::now().max(now);
+        let opened = opened.and_then(|mut plugin| {
+            plugin.start_render(keys, arrows, started)?;
             Ok(plugin)
         });
         let view = match opened {
             Ok(plugin) => PluginView {
                 title: title.to_owned(),
+                keys_help: false,
                 plugin: Some(plugin),
                 page: loading_page(title),
             },
             Err(stop) => PluginView {
                 title: title.to_owned(),
+                keys_help: false,
                 plugin: None,
                 page: stopped_page(title, stop),
             },
         };
         self.overlay = Some(Overlay::Plugin(Box::new(view)));
         assert!(self.plugin_view().is_some());
+        self.pump_plugin(started);
+        assert!(self.plugin_view().is_some());
+        assert!(started >= now);
+    }
+
+    /// Opens the bundled keys help plugin, which `?` and Enter close as well as Esc. It reads
+    /// nothing from the engine, so it draws with the engine down. Input: the time now.
+    /// Output: none.
+    pub(in crate::tui) fn open_keys_help(&mut self, now: Instant) {
+        self.open_plugin(KEYS_HELP_TITLE, KEYS_HELP_SOURCE, now);
+        let Some(Overlay::Plugin(view)) = &mut self.overlay else {
+            unreachable!("open_plugin leaves a plugin view in the modal slot");
+        };
+        view.keys_help = true;
+        assert_eq!(view.title, KEYS_HELP_TITLE);
+    }
+
+    /// The page the open plugin view draws now, for rows. Output: the page.
+    #[cfg(test)]
+    pub(in crate::tui) fn plugin_page(&self) -> Option<&CheckedPage> {
+        self.plugin_view().map(|view| &view.page)
     }
 
     /// The open plugin view, if the modal slot holds one. Output: the view.
@@ -102,4 +131,18 @@ impl Shell {
         assert!(matches!(root.component, Component::Dialog { .. }));
         true
     }
+}
+
+/// The TUI's arrow glyphs as a plugin's render input carries them: the glyph set the
+/// terminal draws, Unicode or ASCII. Input: the glyph set. Output: the arrows.
+fn arrows(glyphs: &Glyphs) -> Arrows {
+    let arrows = Arrows {
+        left: glyphs.left.to_owned(),
+        right: glyphs.right.to_owned(),
+        up: glyphs.up.to_owned(),
+        down: glyphs.down.to_owned(),
+    };
+    assert!(!arrows.left.is_empty() && !arrows.right.is_empty());
+    assert!(!arrows.up.is_empty() && !arrows.down.is_empty());
+    arrows
 }
