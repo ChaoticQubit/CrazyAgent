@@ -444,6 +444,7 @@ fn a_launch_given_an_agent_text_is_context_texts_invalid() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = sdk_host::Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
     assert_eq!(

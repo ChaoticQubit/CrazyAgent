@@ -1,7 +1,7 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 33] = [
+pub const WORDS: [(&str, &str); 41] = [
     (
         "context.bundle",
         "Read the instructions an agent of your project is given",
@@ -88,6 +88,23 @@ pub const WORDS: [(&str, &str); 33] = [
     (
         "update.set_channel",
         "Change which update channel the app follows",
+    ),
+    (
+        "workflow.block_done",
+        "Report that a step of a workflow run finished",
+    ),
+    ("workflow.cancel", "Stop a workflow run"),
+    ("workflow.events", "Follow your workflows as they run"),
+    (
+        "workflow.resume",
+        "Send workflow updates that were held back",
+    ),
+    ("workflow.runs", "List your workflow runs"),
+    ("workflow.start", "Start a workflow on one of your projects"),
+    ("workflow.status", "See where a workflow run stands"),
+    (
+        "workflow_graphs.load",
+        "Read the workflows the app ships with",
     ),
 ];
 

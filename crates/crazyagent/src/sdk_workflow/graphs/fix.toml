@@ -1,0 +1,81 @@
+workflow = "fix"
+steps = 200
+
+[state]
+goal = { kind = "text" }
+finding = { kind = "text" }
+needs_paid_probe = { kind = "bool" }
+probe_ok = { kind = "bool" }
+parts = { kind = "list" }
+changes = { kind = "list", merge = "append" }
+passed = { kind = "bool" }
+attempts = { kind = "u64", merge = "sum" }
+approved = { kind = "bool" }
+owner_note = { kind = "text" }
+
+[blocks]
+diagnose = { agent = { role = "master" } }
+probe = { ask_owner = { question = "Allow a small paid probe?", options = ["Yes", "No"], into = "probe_ok" } }
+plan = { agent = { role = "master" } }
+implement = { fan_out = { over = "parts", block = "lead" } }
+lead = { agent = { role = "lead" } }
+review = { agent = { role = "master" } }
+check = { check = { profile = "project.default" } }
+approve = { ask_owner = { question = "Land these changes?", options = ["Land", "Hold"], into = "approved", comment_into = "owner_note" } }
+land = { landing = { strategy = "project.default" } }
+
+[[edges]]
+from = "start"
+to = "diagnose"
+
+[[edges]]
+from = "diagnose"
+to = "probe"
+when = { is_true = "needs_paid_probe" }
+
+[[edges]]
+from = "diagnose"
+to = "plan"
+
+[[edges]]
+from = "probe"
+to = "plan"
+
+[[edges]]
+from = "plan"
+to = "implement"
+
+[[edges]]
+from = "implement"
+to = "review"
+
+[[edges]]
+from = "review"
+to = "check"
+
+[[edges]]
+from = "check"
+to = "approve"
+when = { is_true = "passed" }
+
+[[edges]]
+from = "check"
+to = "implement"
+when = { lt = ["attempts", 3] }
+
+[[edges]]
+from = "check"
+to = "end"
+
+[[edges]]
+from = "approve"
+to = "land"
+when = { is_true = "approved" }
+
+[[edges]]
+from = "approve"
+to = "end"
+
+[[edges]]
+from = "land"
+to = "end"

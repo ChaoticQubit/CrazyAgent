@@ -197,6 +197,7 @@ fn served_page(gateway: &Gateway<'_>, tx: &Transaction<'_>, after: Option<String
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let served = crate::generated_served::served::served();
     let host = Bound::serving(gateway.bind(READER), &providers, &served);
