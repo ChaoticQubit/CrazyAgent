@@ -54,6 +54,7 @@ mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod agents;
 pub(crate) mod app_plugins;
+mod plugin_session;
 pub(crate) mod changes;
 pub(crate) mod cleanup;
 mod deferral;

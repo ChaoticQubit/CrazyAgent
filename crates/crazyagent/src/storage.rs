@@ -4263,6 +4263,8 @@ mod open_tests;
 mod project_removed_tests;
 
 #[cfg(all(test, unix))]
+mod plugin_session_tests;
+#[cfg(all(test, unix))]
 mod refused_event_tests;
 
 #[cfg(all(test, unix))]
