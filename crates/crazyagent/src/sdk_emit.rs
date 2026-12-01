@@ -240,7 +240,8 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         if admitted == Admitted::FirstOfMinute {
             let tx = self.log.tx();
             let days = plugin_emits::keep_days(tx).map_err(|_| failed("capability_emit_log"))?;
-            plugin_emits::prune(tx, self.at_ms, days, None, plugin_emits::EMIT_PASS)
+            let floor = (self.floor)(tx).map_err(|_| failed("capability_emit_log"))?;
+            plugin_emits::prune(tx, self.at_ms, days, floor, plugin_emits::EMIT_PASS)
                 .map_err(|_| failed("capability_emit_log"))?;
         }
         Ok(())

@@ -710,3 +710,22 @@ fn a_clear_at_an_old_watermark_leaves_the_mark_owed() {
     db.execute(OWED_CLEAR_SQL, [swept(&db)]).unwrap();
     assert_eq!(owed(&db), Some(0));
 }
+
+#[test]
+fn pending_says_work_only_for_an_old_row_under_the_floor_and_writes_nothing() {
+    let mut db = store();
+    assert_eq!(pending(&db, day(40), 30, None), Ok(false));
+    logged(&mut db, &[Row::Plugin(day(1)), Row::Plugin(day(39))]);
+    let before = db.total_changes();
+    assert_eq!(pending(&db, day(40), 30, None), Ok(true));
+    assert_eq!(pending(&db, day(40), 30, Some(1)), Ok(true));
+    assert_eq!(pending(&db, day(40), 30, Some(0)), Ok(false));
+    assert_eq!(pending(&db, day(20), 30, None), Ok(false));
+    assert_eq!(db.total_changes(), before);
+    assert_eq!(pass(&mut db, day(40), 30, None), 1);
+    assert_eq!(pending(&db, day(40), 30, None), Ok(false));
+    assert_eq!(
+        pending(&db, day(40), 0, None),
+        Err(StorageError("plugin_events_keep_bounds".into()))
+    );
+}

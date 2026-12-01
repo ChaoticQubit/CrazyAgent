@@ -805,6 +805,7 @@ struct Authority {
     usable: std::sync::atomic::AtomicBool,
     deferred: std::sync::atomic::AtomicUsize,
     watches: watch::Watches,
+    deliver: Mutex<Option<crate::sdk_deliver::Thread>>,
     running: projects_home::RunningSet,
     controls: std::sync::atomic::AtomicU64,
     master_dispatch: tokio::sync::Mutex<master_dispatch::MasterDispatch>,
@@ -1693,6 +1694,7 @@ impl OwnerServer {
                 usable: std::sync::atomic::AtomicBool::new(true),
                 deferred: std::sync::atomic::AtomicUsize::new(0),
                 watches: watch::Watches::new(),
+                deliver: Mutex::new(None),
                 running: Mutex::new(std::collections::HashSet::new()),
                 controls: std::sync::atomic::AtomicU64::new(0),
                 master_dispatch: tokio::sync::Mutex::new(master_dispatch::MasterDispatch::new()),
@@ -1760,6 +1762,20 @@ impl OwnerServer {
                     "worktree_lock_sweep_failed cause={}",
                     crate::protocol::plain_code(&problem.0)
                 );
+            }
+        }
+        if let Ok(root) = changes::engine_root(&authority) {
+            match crate::sdk_deliver::Thread::start(&root) {
+                Ok(thread) => {
+                    *authority
+                        .deliver
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(thread);
+                }
+                Err(problem) => eprintln!(
+                    "plugin_deliver_start_failed cause={}",
+                    crate::protocol::plain_code(&problem.0)
+                ),
             }
         }
         let server = Self {
@@ -2034,6 +2050,16 @@ impl OwnerServer {
             .authority
             .drain_native_auth_dispatch(&self.engine)
             .await;
+        let deliver = self
+            .authority
+            .deliver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        log_panic(
+            &tokio::task::spawn_blocking(move || drop(deliver)).await,
+            "plugin_deliver_stop_panicked",
+        );
         let stopped = async {
             invalidated?;
             drained?;
