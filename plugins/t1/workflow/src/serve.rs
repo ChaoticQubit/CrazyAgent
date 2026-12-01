@@ -383,13 +383,18 @@ pub fn resume(host: &dyn sdk::Host) -> Result<u32, Refusal> {
     Err(failed("workflow_resume_pages"))
 }
 
-/// Sends what one run owes. Inputs: the host and the run. Output: false when the run
-/// still owes events after the call, true otherwise, or a refusal other than the budget's.
+/// Sends what one run owes: a delayed end first, from the header alone whatever its graph
+/// or pause; announces only for an unpaused run whose graph is unchanged. Inputs: the host
+/// and the run. Output: false when the run still owes events after the call, true
+/// otherwise, or a refusal other than the budget's.
 fn resume_one(host: &dyn sdk::Host, run: u64) -> Result<bool, Refusal> {
     let Some(bytes) = storage::get(host, run_key(run))? else {
         return Ok(true);
     };
     let identity = head_identity(&bytes).map_err(failed)?;
+    if let Some(Pending::End(reason)) = identity.pending {
+        return end_owed(host, run, reason, identity.gaps);
+    }
     if identity.paused.is_some() {
         return Ok(true);
     }
@@ -400,28 +405,38 @@ fn resume_one(host: &dyn sdk::Host, run: u64) -> Result<bool, Refusal> {
         return Ok(true);
     }
     let mut head = decode_head(&loaded.graph, &bytes).map_err(failed)?;
-    let Some(pending) = head.pending else {
+    assert_eq!(head.pending, identity.pending);
+    if head.pending != Some(Pending::Announce) {
         return Ok(true);
-    };
-    let events = match pending {
-        Pending::Announce => transit::announces(&loaded.graph, &head).map_err(failed)?,
-        Pending::End(reason) => alloc::vec![Event::RunEnded {
-            reason: reason.code()
-        }],
-    };
+    }
+    let events = transit::announces(&loaded.graph, &head).map_err(failed)?;
     let batch = emitted(&loaded.graph, run, &head.project, head.gaps, events);
     match workflow::emit_batch(host, &batch) {
         Ok(()) => {}
         Err(refusal) if budget_refused(&refusal) => return Ok(false),
         Err(refusal) => return Err(refusal),
     }
-    match pending {
-        Pending::Announce => {
-            head.pending = None;
-            storage::put(host, run_key(run), encode_head(&head).map_err(rejected)?)?;
-        }
-        Pending::End(_) => end(host, run)?,
+    head.pending = None;
+    storage::put(host, run_key(run), encode_head(&head).map_err(rejected)?)?;
+    Ok(true)
+}
+
+/// Sends the end a run owes from its header alone, whatever its graph or pause, then
+/// removes its head and frees its slot. Inputs: the host, the run, the end reason and its
+/// gaps. Output: false when the emit budget refused the end and the run still owes it,
+/// true once it ended, or another refusal.
+fn end_owed(host: &dyn sdk::Host, run: u64, reason: EndReason, gaps: u32) -> Result<bool, Refusal> {
+    let ended = Emitted::WorkflowRunEnded(WorkflowRunEnded {
+        run,
+        reason: reason.code().into(),
+        gaps,
+    });
+    match workflow::emit_batch(host, &[ended]) {
+        Ok(()) => {}
+        Err(refusal) if budget_refused(&refusal) => return Ok(false),
+        Err(refusal) => return Err(refusal),
     }
+    end(host, run)?;
     Ok(true)
 }
 

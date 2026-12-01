@@ -193,8 +193,8 @@ pub fn decode_head(graph: &Graph, bytes: &[u8]) -> Result<Head, &'static str> {
 }
 
 /// What a head says about itself without its graph: its project, the workflow it follows,
-/// the hash of the graph it was started on, its step count, its dropped checkpoints and
-/// why it is paused.
+/// the hash of the graph it was started on, its step count, its dropped checkpoints, why
+/// it is paused and what it still owes the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub project: String,
@@ -203,6 +203,7 @@ pub struct Identity {
     pub step: u32,
     pub gaps: u32,
     pub paused: Option<String>,
+    pub pending: Option<Pending>,
 }
 
 /// Reads a head's identity from its header alone, without its graph. Input: the head's
@@ -219,6 +220,7 @@ pub fn head_identity(bytes: &[u8]) -> Result<Identity, &'static str> {
         step: header.step,
         gaps: header.gaps,
         paused: header.paused,
+        pending: header.pending,
     })
 }
 
