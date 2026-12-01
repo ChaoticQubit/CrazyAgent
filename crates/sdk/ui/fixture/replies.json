@@ -520,6 +520,11 @@
     {"name": "a key hint with a C1 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "\u0085", "meaning": "Next"}]}}]}, "kinds": []}},
     {"name": "a choice label with an escape", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "select", "id": "pick", "label": "Pick", "choices": [{"value": "a", "label": "\u001bc"}], "selected": 0}}]}, "kinds": []}},
     {"name": "a field value with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "field", "id": "f", "label": "Name", "value": "a\tb", "multiline": true}}]}, "kinds": []}},
-    {"name": "a text with a no-break space just past C1", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u00a0caf\u00e9", "tone": "normal"}}]}, "kinds": []}}
+    {"name": "a text with a no-break space just past C1", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u00a0caf\u00e9", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a heading with a right-to-left override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "heading", "text": "\u202egnp.exe"}}]}, "kinds": []}},
+    {"name": "a key meaning with a left-to-right isolate", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "Enter", "meaning": "Open \u2066x\u2069"}]}}]}, "kinds": []}},
+    {"name": "a text with a right-to-left mark", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u200fb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with Arabic and Hebrew letters but no direction control", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a zero-width joiner just before the marks", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u200db", "tone": "normal"}}]}, "kinds": []}}
   ]
 }
