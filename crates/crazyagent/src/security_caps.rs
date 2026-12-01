@@ -1,7 +1,7 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, fs, project_rows, sandbox, service, update};
+use sdk::generated::{editor, events, fs, project_rows, sandbox, service, storage, update};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -259,3 +259,27 @@ impl update::Provide for Absent {
 
 #[cfg(test)]
 mod tests;
+
+impl storage::Provide for Absent {
+    fn get(&self, _: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
+        Err(absent())
+    }
+
+    fn put(&self, _: &'static str, _: String, _: Vec<u8>) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn remove(&self, _: &'static str, _: String) -> Result<bool, Refusal> {
+        Err(absent())
+    }
+
+    fn keys(&self, _: &'static str, _: Option<String>) -> Result<storage::KeyPage, Refusal> {
+        Err(absent())
+    }
+}
+
+impl events::Provide for Absent {
+    fn read(&self, _: &'static str, _: u64, _: Vec<String>) -> Result<events::EventPage, Refusal> {
+        Err(absent())
+    }
+}

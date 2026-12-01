@@ -107,6 +107,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
     let providers = Providers {
         editor: &editor,
+        events: &crate::security_caps::Absent,
         fs: &provider,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -115,6 +116,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
