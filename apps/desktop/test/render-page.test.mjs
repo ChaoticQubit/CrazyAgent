@@ -76,6 +76,7 @@ test("every component draws with the desktop's own components", () => {
     { kind: "field", id: "name", label: "Name", value: "Mira", multiline: false },
     { kind: "switch", id: "sync", label: "Sync", on: true },
     { kind: "select", id: "pool", label: "Pool", choices, selected: 1 },
+    { kind: "segmented", id: "mode", label: "Mode", choices, selected: 0 },
     { kind: "button", label: "Save", action },
   ];
   const nodes = [
@@ -95,4 +96,60 @@ test("every component draws with the desktop's own components", () => {
     assert.ok(drawn.includes(piece), `${piece} in ${drawn}`);
   }
   assert.ok(drawn.startsWith("<div class=\"ui-stack ui-column ui-gap-2\">"), drawn.slice(0, 80));
+});
+
+/** Draws a checked page as static markup. Input: the page. Output: the markup. */
+function markup(page) {
+  return renderToStaticMarkup(createElement(render.PageView, { page: checked(page), host: HOST }));
+}
+
+test("inputs in an unselected tab stay drawn, hidden, so their values go with an action", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [
+      {
+        component: { kind: "tabs", id: "view", labels: ["One", "One"], selected: 0 },
+        children: [1, 2],
+      },
+      { component: { kind: "text", text: "first", tone: "normal" } },
+      { component: { kind: "field", id: "note", label: "Note", value: "kept", multiline: false } },
+    ],
+  });
+  assert.ok(drawn.includes("value=\"kept\""), drawn);
+  assert.equal(drawn.match(/role="tabpanel"/gu)?.length, 2);
+  assert.equal(drawn.match(/role="tabpanel" hidden=""/gu)?.length, 1);
+});
+
+test("lists, rows and cards draw, pressable only with an action", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [
+      { component: { kind: "stack", direction: "row", gap: 9 }, children: [1, 4] },
+      { component: { kind: "list", selectable: true }, children: [2] },
+      { component: { kind: "list_row", action: { id: "open:tidepool" } }, children: [3] },
+      { component: { kind: "heading", text: "Tidepool" } },
+      { component: { kind: "card" }, children: [5] },
+      { component: { kind: "text", text: "Plain card", tone: "danger" } },
+    ],
+  });
+  assert.ok(drawn.startsWith("<div class=\"ui-stack ui-row ui-gap-6\">"), drawn.slice(0, 80));
+  const row = "<button type=\"button\" class=\"ui-list-row ui-pressable\">";
+  assert.ok(drawn.includes(`<ul class="ui-list"><li>${row}`), drawn);
+  const card = "<div class=\"ui-card\"><p class=\"ui-text tone-danger\">Plain card</p></div>";
+  assert.ok(drawn.includes(card), drawn);
+});
+
+test("a plugin input id never becomes a bare DOM id", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [{
+      component: { kind: "field", id: "tab-overview", label: "Name", value: "", multiline: false },
+    }],
+  });
+  assert.ok(!drawn.includes("id=\"tab-overview\""), drawn);
+  assert.match(drawn, /id="[^"]+-tab-overview"/u);
+});
+
+test("drawing a page whose root is out of range breaks a render invariant", () => {
+  assert.throws(() => render.drawPage({ root: 3, nodes: [] }, []), /render invariant/u);
 });
