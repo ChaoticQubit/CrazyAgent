@@ -59,12 +59,12 @@ impl Emits for Kept {
     fn emitted(
         &self,
         provider: &'static str,
-        kind: &'static str,
-        body: &[u8],
+        events: &[(&'static str, &[u8])],
     ) -> Result<(), Refusal> {
-        self.emitted
-            .borrow_mut()
-            .push((provider, kind, body.to_vec()));
+        let mut kept = self.emitted.borrow_mut();
+        for (kind, body) in events {
+            kept.push((provider, kind, body.to_vec()));
+        }
         Ok(())
     }
 }
