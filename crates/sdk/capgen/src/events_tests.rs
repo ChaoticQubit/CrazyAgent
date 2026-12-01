@@ -192,6 +192,13 @@ fn a_kind_emitted_twice_with_other_fields_is_refused() {
     assert_eq!(x.matches("export function decodeE(").count(), 1, "{x}");
     assert_eq!(x.matches("    case \"E\":").count(), 1, "{x}");
     let rust_files = rust(&files).expect("rust generates");
+    let module = text(&rust_files, "x.rs");
+    assert_eq!(module.matches("pub struct E {").count(), 1, "{module}");
+    assert_eq!(module.matches("pub fn emit_e(").count(), 1, "{module}");
+    assert_eq!(
+        text(&rust_files, "host.rs").matches("fn x_emit_e(").count(),
+        1
+    );
     let envelope = text(&rust_files, "envelope/x.rs");
     assert_eq!(
         envelope.matches("pub struct EStored").count(),
@@ -233,4 +240,33 @@ fn a_kind_emitted_by_two_stems_is_refused() {
     kinds.sort_unstable();
     kinds.dedup();
     assert_eq!(kinds.len(), count, "{kinds:?}");
+}
+
+#[test]
+fn a_reserved_event_kind_or_field_name_is_refused_by_rust() {
+    for tier in ["t1", "kernel"] {
+        let source =
+            format!("capability x.go() -> unit tier: {tier} needs: x.y emits: Other {{ b: u16 }}");
+        for kind in ["Host", "Option", "type"] {
+            let mut files = parsed(&[("x", &source)]);
+            files[0].1.capabilities[0].emits[0].kind = kind.to_owned();
+            let refusal = rust(&files).expect_err("rust refuses a reserved kind");
+            assert_eq!(
+                refusal.code, "capgen_reserved_name",
+                "{tier} {kind}: {refusal:?}"
+            );
+            assert_eq!(refusal.file, "x.cap", "{tier} {kind}");
+            assert_eq!(refusal.detail, kind, "{tier} {kind}");
+        }
+        for field in ["type", "Self", "Refusal"] {
+            let mut files = parsed(&[("x", &source)]);
+            files[0].1.capabilities[0].emits[0].fields[0].name = field.to_owned();
+            let refusal = rust(&files).expect_err("rust refuses a reserved field");
+            assert_eq!(
+                refusal.code, "capgen_reserved_name",
+                "{tier} {field}: {refusal:?}"
+            );
+            assert_eq!(refusal.detail, field, "{tier} {field}");
+        }
+    }
 }

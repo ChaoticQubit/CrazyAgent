@@ -96,9 +96,10 @@ async fn project_list(
     Ok((ids, more, reads))
 }
 
-/// Seeds projects `p000` up to the count on a fresh engine and reads the desktop list.
-/// Input: how many projects. Output: the kept ids, whether more follow and the page reads.
-async fn listed(count: usize) -> (Vec<String>, bool, usize) {
+/// Makes a private engine folder in /tmp and reads its config, all blocking file calls, so
+/// it runs off the async runtime thread. Input: none. Output: the folder guard and the
+/// config.
+fn fresh_root() -> (tempfile::TempDir, crazyagent::config::EffectiveConfig) {
     let root = tempfile::Builder::new()
         .prefix("ca-list-")
         .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -106,6 +107,13 @@ async fn listed(count: usize) -> (Vec<String>, bool, usize) {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let config =
         crazyagent::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
+    (root, config)
+}
+
+/// Seeds projects `p000` up to the count on a fresh engine and reads the desktop list.
+/// Input: how many projects. Output: the kept ids, whether more follow and the page reads.
+async fn listed(count: usize) -> (Vec<String>, bool, usize) {
+    let (root, config) = tokio::task::spawn_blocking(fresh_root).await.unwrap();
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     let mut service = EngineService::start(root.path(), "e.sock", &config, &stopped)
         .await
@@ -124,6 +132,9 @@ async fn listed(count: usize) -> (Vec<String>, bool, usize) {
     }
     .await;
     service.shutdown().await.unwrap();
+    tokio::task::spawn_blocking(move || drop(root))
+        .await
+        .unwrap();
     observed.unwrap()
 }
 

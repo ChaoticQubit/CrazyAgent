@@ -37,6 +37,7 @@ fn held_steps(socket: &Path) {
     let read = crazyagent_macos_fs::held_entry(held.as_fd()).unwrap();
     assert!(read.folder() && !read.link());
     let device = read.device;
+    let fs_type = read.fs_type;
     time(
         &row("service.changeable.held.open_close", FILES),
         SAMPLES,
@@ -64,7 +65,10 @@ fn held_steps(socket: &Path) {
         &row("service.changeable.held.volume", FILES),
         SAMPLES,
         || {
-            black_box(crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device).unwrap());
+            black_box(
+                crazyagent_macos_fs::held_volume_keeps_lists(held.as_fd(), device, fs_type)
+                    .unwrap(),
+            );
         },
     );
     time(&row("service.changeable.lstat", FILES), SAMPLES, || {

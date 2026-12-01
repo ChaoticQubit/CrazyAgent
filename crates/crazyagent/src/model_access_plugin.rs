@@ -5,3 +5,5 @@ mod order_reference_tests;
 pub(crate) mod pools;
 #[cfg(test)]
 mod pools_reference_tests;
+#[cfg(test)]
+mod request_tests;
