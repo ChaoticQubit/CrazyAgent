@@ -245,12 +245,8 @@ impl<'a, 'c> Appender<'a, 'c> {
         }
         let (previous, revision): (i64, i64) = self
             .tx
-            .prepare_cached(
-                "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log",
-            )
-            .and_then(|mut statement| {
-                statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
-            })
+            .prepare_cached(LAST)
+            .and_then(|mut statement| statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(error)?;
         if u64::try_from(revision).ok() != Some(self.revision) {
             return Err(error("state_log_revision_stale"));
@@ -276,6 +272,11 @@ impl<'a, 'c> Appender<'a, 'c> {
         Ok(seq as u64)
     }
 }
+
+/// The read before an append: the last `seq` (0 for an empty log) through the key, and the
+/// `state` revision. Output: one row of those two values.
+const LAST: &str =
+    "SELECT COALESCE(MAX(seq), 0), (SELECT revision FROM state WHERE id=1) FROM state_log";
 
 /// Reads the revision of the last logged event, creating the log table first only when the
 /// store has none, so a store that has one runs a single statement. Input: the connection.
