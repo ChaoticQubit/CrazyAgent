@@ -487,7 +487,7 @@ fn a_record_whose_kind_maps_to_another_stem_is_skipped_never_delivered() {
     let subs = [Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["MemoSaved"],
+        kinds: vec!["MemoSaved"],
         handler: &book,
     }];
     let granted = two_stems(&["MemoSaved"]);
