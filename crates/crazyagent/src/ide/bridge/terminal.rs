@@ -2,6 +2,7 @@ use super::{IdeReply, hex, refusal};
 use crate::engine::EngineError;
 use crate::engine::owner::{OwnerRuntimeHandle, failure};
 use crate::harnesses::interactive::InteractiveCommand;
+use crate::harnesses::terminal_session::end_left_pane;
 use crate::ipc::{OwnedWriteHalf, Stream};
 use crate::protocol::{ProjectId, encode_frame};
 use crate::terminal::{TerminalFrame, TerminalRequest};
@@ -15,7 +16,7 @@ use kernel_sandbox::ide_shell::{self, Launch, TERMINAL_VARIABLES};
 use kernel_sandbox::policy::AgentAccess;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -28,6 +29,7 @@ const NAME_BYTES: usize = 8;
 const GRANT_CHECK: Duration = Duration::from_secs(5);
 const WRITE_TIME: Duration = Duration::from_secs(10);
 const REQUESTS_QUEUED: usize = 16;
+const OWNER: &str = "ide_terminal";
 
 const _: () = assert!(TERMINALS_MAX + super::SUBSCRIBERS_MAX < super::CONNECTIONS_MAX);
 
@@ -37,7 +39,17 @@ const _: () = assert!(TERMINALS_MAX + super::SUBSCRIBERS_MAX < super::CONNECTION
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
-    live: Vec<AgentId>,
+    live: Vec<Pane>,
+}
+
+/// One Sandboxed IDE terminal: its project, its pane's name, the host that runs it and
+/// whether its end is under way, which keeps it counted, and ended by that end alone, until
+/// the end returns.
+struct Pane {
+    project: ProjectId,
+    name: AgentId,
+    host: Arc<dyn Host>,
+    ending: bool,
 }
 
 /// Serves one Sandboxed IDE terminal: starts the owner's shell under the project's agent
@@ -80,7 +92,7 @@ pub(super) async fn serve(
         }
         Err(_) => "terminal_viewer_gone",
     };
-    let ended = tokio::task::spawn_blocking(move || release(&registry, host.as_ref(), &name)).await;
+    let ended = tokio::task::spawn_blocking(move || release(&registry, &name)).await;
     assert!(ended.is_ok());
     let closed = TerminalFrame::Closed {
         reason: reason.into(),
@@ -110,10 +122,10 @@ async fn open(
     let (started_host, started_registry) = (host.clone(), registry.clone());
     let started = tokio::task::spawn_blocking(move || {
         let command = prepare(&root, &project, level, settings.as_ref())?;
-        claim(&started_registry, started_host.as_ref(), &name)?;
+        claim(&started_registry, &project, &started_host, &name)?;
         let viewer = start(started_host.as_ref(), &name, &command, size);
         if viewer.is_err() {
-            release(&started_registry, started_host.as_ref(), &name);
+            release(&started_registry, &name);
         }
         viewer
     })
@@ -132,45 +144,132 @@ fn pane_name() -> Result<AgentId, EngineError> {
     Ok(name)
 }
 
-/// Records a new terminal, at most `TERMINALS_MAX` at once; the first claim of an owner
-/// server first ends every `ide-` pane an earlier engine left. Inputs: the registry, the
+/// Records a new terminal of a project, at most `TERMINALS_MAX` at once; the first claim of
+/// an owner server first ends, through each one's keeper, every `ide-` pane an earlier engine
+/// left. No pane is ended while the registry is held. Inputs: the registry, the project, the
 /// host and the new pane's name. Output: Ok, or `ide_terminals_busy` or the host's code.
-fn claim(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) -> Result<(), EngineError> {
+fn claim(
+    registry: &Mutex<Terminals>,
+    project: &ProjectId,
+    host: &Arc<dyn Host>,
+    name: &AgentId,
+) -> Result<(), EngineError> {
+    let left: Vec<AgentId> = {
+        let mut terminals = registry
+            .lock()
+            .map_err(|_| failure("ide_terminal_unavailable"))?;
+        let left = match terminals.swept {
+            true => Vec::new(),
+            false => host
+                .alive()?
+                .into_iter()
+                .filter(|agent| agent.as_str().starts_with(PREFIX))
+                .filter(|agent| !terminals.live.iter().any(|pane| &pane.name == agent))
+                .collect(),
+        };
+        terminals.swept = true;
+        left
+    };
+    for agent in &left {
+        ended(end_left_pane(host.as_ref(), agent, OWNER))?;
+    }
     let mut terminals = registry
         .lock()
         .map_err(|_| failure("ide_terminal_unavailable"))?;
-    if !terminals.swept {
-        for agent in host.alive()? {
-            if agent.as_str().starts_with(PREFIX) && !terminals.live.contains(&agent) {
-                ended(host.kill(&agent))?;
-            }
-        }
-        terminals.swept = true;
-    }
     if terminals.live.len() >= TERMINALS_MAX {
         return Err(failure("ide_terminals_busy"));
     }
-    assert!(!terminals.live.contains(name));
-    terminals.live.push(name.clone());
+    assert!(!terminals.live.iter().any(|pane| &pane.name == name));
+    terminals.live.push(Pane {
+        project: project.clone(),
+        name: name.clone(),
+        host: host.clone(),
+        ending: false,
+    });
     assert!(terminals.live.len() <= TERMINALS_MAX);
     Ok(())
 }
 
-/// Forgets a terminal and ends its pane; a pane already gone is fine. Inputs: the
-/// registry, the host and the pane's name.
-fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
-    if let Ok(mut terminals) = registry.lock() {
-        terminals.live.retain(|live| live != name);
+/// Ends a terminal's pane through its keeper, then forgets it; a pane already gone is fine,
+/// and a pane whose end another caller already runs is left to that end. The registry is
+/// not held while the pane ends, which can take the keeper's wait. Inputs: the registry and
+/// the pane's name.
+fn release(registry: &Mutex<Terminals>, name: &AgentId) {
+    let host = {
+        let mut terminals = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let pane = terminals
+            .live
+            .iter_mut()
+            .find(|pane| &pane.name == name && !pane.ending);
+        pane.map(|pane| {
+            pane.ending = true;
+            pane.host.clone()
+        })
+    };
+    if let Some(host) = host {
+        let _ = end_left_pane(host.as_ref(), name, OWNER);
+        forget(registry, std::slice::from_ref(name));
     }
-    let _ = ended(host.kill(name));
+}
+
+/// Drops ended panes from the registry. Inputs: the registry and the panes' names.
+fn forget(registry: &Mutex<Terminals>, names: &[AgentId]) {
+    let mut terminals = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    terminals.live.retain(|pane| !names.contains(&pane.name));
+    assert!(
+        terminals
+            .live
+            .iter()
+            .all(|pane| !names.contains(&pane.name))
+    );
 }
 
 /// Treats a pane that is already gone as ended. Input: the host's answer. Output: Ok, or
 /// the host's other code.
-fn ended(killed: Result<(), HostError>) -> Result<(), EngineError> {
-    match killed {
+fn ended<T>(answer: Result<T, HostError>) -> Result<(), EngineError> {
+    match answer {
         Err(problem) if problem.0 != "terminal_agent_unknown" => Err(problem.into()),
         _ => Ok(()),
+    }
+}
+
+impl super::Grants {
+    /// Ends every Sandboxed IDE terminal of a project through its keeper, as a Delete or a
+    /// Move needs, each pane on a blocking thread of its own and all at once, so the wait is
+    /// the slowest pane's end, about the keeper's wait plus its process group's end, not their
+    /// sum. The registry is not held while a pane ends. Input: the project. Output: true only
+    /// when every pane's end was confirmed and no other end of one of them was under way.
+    pub(crate) async fn end_terminals(&self, project: &ProjectId) -> bool {
+        let (taken, busy) = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut taken = Vec::new();
+            let mut busy = false;
+            for pane in terminals.live.iter_mut().filter(|p| &p.project == project) {
+                busy |= pane.ending;
+                if !pane.ending {
+                    pane.ending = true;
+                    taken.push((pane.name.clone(), pane.host.clone()));
+                }
+            }
+            (taken, busy)
+        };
+        let ends: Vec<_> = taken
+            .iter()
+            .cloned()
+            .map(|(name, host)| {
+                tokio::task::spawn_blocking(move || end_left_pane(host.as_ref(), &name, OWNER))
+            })
+            .collect();
+        let mut confirmed = !busy;
+        for end in ends {
+            confirmed &= matches!(end.await, Ok(Ok(true)));
+        }
+        let names: Vec<AgentId> = taken.into_iter().map(|(name, _)| name).collect();
+        forget(&self.terminals, &names);
+        confirmed
     }
 }
 
@@ -269,8 +368,8 @@ pub(super) fn prepare(
 }
 
 /// Starts a pane command in a new pane, sized and attached; a pane that cannot be sized or
-/// attached is ended. Inputs: the host, the pane's name, the command and the size.
-/// Output: the viewer, or the host's code.
+/// attached is left for the caller's release to end. Inputs: the host, the pane's name, the
+/// command and the size. Output: the viewer, or the host's code.
 fn start(
     host: &dyn Host,
     name: &AgentId,
@@ -284,9 +383,6 @@ fn start(
     let attached = host
         .resize(name, cols, rows)
         .and_then(|()| host.attach(name));
-    if attached.is_err() {
-        let _ = ended(host.kill(name));
-    }
     Ok(attached?)
 }
 
@@ -469,17 +565,17 @@ impl super::Grants {
     /// host and its name. Output: Ok, or `ide_terminals_busy` or the host's code.
     pub(crate) fn claim_terminal_for_tests(
         &self,
-        _project: &ProjectId,
+        project: &ProjectId,
         host: &Arc<dyn Host>,
         name: &AgentId,
     ) -> Result<(), EngineError> {
-        claim(&self.terminals, host.as_ref(), name)
+        claim(&self.terminals, project, host, name)
     }
 
-    /// Forgets a terminal pane and ends it as a closed terminal does. Inputs: the pane's host
-    /// and its name.
-    pub(crate) fn release_terminal_for_tests(&self, host: &dyn Host, name: &AgentId) {
-        release(&self.terminals, host, name);
+    /// Ends a terminal pane and forgets it as a closed terminal does. Inputs: the pane's host,
+    /// which the registry already holds, and its name.
+    pub(crate) fn release_terminal_for_tests(&self, _host: &dyn Host, name: &AgentId) {
+        release(&self.terminals, name);
     }
 }
 

@@ -484,19 +484,28 @@ pub(super) async fn serve(
                         _moved_ide =
                             Some(authority.ide_servers.hold_for_delete(plan.project()).await);
                     }
-                    if let Some(landing) = work.landing() {
-                        tally.land_at(landing);
+                    #[cfg(unix)]
+                    let refused =
+                        ide_unconfirmed(&work, _ide_refused.as_ref().or(_moved_ide.as_ref()));
+                    #[cfg(not(unix))]
+                    let refused: Option<Step> = None;
+                    if let Some(step) = refused {
+                        (Ok(step), Instant::now() + engine.timeout, false)
+                    } else {
+                        if let Some(landing) = work.landing() {
+                            tally.land_at(landing);
+                        }
+                        let interrupted = work.interrupted();
+                        let tallied = Arc::clone(&tally);
+                        let step = tokio::task::spawn_blocking(move || work.run(&tallied))
+                            .await
+                            .map_err(|_| failure(interrupted))
+                            .map(|(step, left)| {
+                                after = left;
+                                step
+                            });
+                        (step, Instant::now() + engine.timeout, true)
                     }
-                    let interrupted = work.interrupted();
-                    let tallied = Arc::clone(&tally);
-                    let step = tokio::task::spawn_blocking(move || work.run(&tallied))
-                        .await
-                        .map_err(|_| failure(interrupted))
-                        .map(|(step, left)| {
-                            after = left;
-                            step
-                        });
-                    (step, Instant::now() + engine.timeout, true)
                 }
                 Ok(Err(code)) => (Ok(Step::Record(Err(code))), deadline, false),
                 Err(e) => (Err(e), deadline, false),
@@ -779,6 +788,22 @@ async fn plan(
         Ok(work) => Planned::Work(work),
         Err(e) => Planned::Step(Step::Record(Err(e.0))),
     })
+}
+
+/// The refusal for a Delete or a Move whose project's IDE terminals were not all confirmed
+/// ended by their keepers, so no folder is touched while one of them may still run. Inputs:
+/// the work and its IDE hold. Output: the refusal step, or None to go on.
+#[cfg(unix)]
+fn ide_unconfirmed(work: &Work, hold: Option<&crate::ide::server::DeleteHold<'_>>) -> Option<Step> {
+    match (work, hold.map(|hold| hold.confirmed)) {
+        (Work::Delete(..), Some(false)) => Some(Step::Deleted(Err(
+            "project_delete_ide_unconfirmed".to_owned(),
+        ))),
+        (Work::MoveProject(_), Some(false)) => {
+            Some(Step::Record(Err("project_move_ide_unconfirmed".to_owned())))
+        }
+        _ => None,
+    }
 }
 
 /// Removes a New Project's staging folder once the record job has answered

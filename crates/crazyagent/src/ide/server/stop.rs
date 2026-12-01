@@ -64,3 +64,12 @@ pub(super) fn group_present(group: Pid) -> bool {
         Err(rustix::io::Errno::SRCH)
     )
 }
+
+/// Ends one launch of a slot's server when it is still the running one. Inputs: the slot
+/// and the launch.
+pub(super) async fn stop_launch(slot: &Slot, launch: u64) {
+    let running = locked(&slot.state).take_if(|running| running.launch == launch);
+    if let Some(running) = running {
+        finish(slot, running).await;
+    }
+}

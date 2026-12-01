@@ -113,6 +113,8 @@ pub struct Servers {
 pub struct DeleteHold<'a> {
     servers: &'a Servers,
     project: ProjectId,
+    /// Whether every IDE terminal pane of the project was confirmed ended by its keeper.
+    pub confirmed: bool,
 }
 
 impl Drop for DeleteHold<'_> {
@@ -564,17 +566,22 @@ impl Servers {
         locked(&self.deleting).contains_key(project)
     }
 
-    /// Stops a project's server for Delete everything and refuses its opens while the returned
-    /// hold lives, so no server runs inside folders on their way to the Trash. The hold counts
-    /// before the stop waits for the start lock, so an open already starting is stopped here
-    /// and a later one is refused. Input: the project. Output: the hold.
+    /// Ends a project's IDE terminals and server for a Delete or a Move and refuses its opens
+    /// while the returned hold lives, so nothing of the IDE runs inside folders on their way
+    /// to the Trash or a new place. The hold counts before the stop waits for the start lock,
+    /// so an open already starting is stopped here and a later one is refused. The terminals
+    /// end before the stop revokes their capability, and again after it for one opened
+    /// meanwhile. Input: the project. Output: the hold, confirmed only when every terminal's
+    /// keeper confirmed its end.
     pub async fn hold_for_delete(&self, project: &ProjectId) -> DeleteHold<'_> {
         *locked(&self.deleting).entry(project.clone()).or_default() += 1;
-        let hold = DeleteHold {
+        let mut hold = DeleteHold {
             servers: self,
             project: project.clone(),
+            confirmed: self.grants.end_terminals(project).await,
         };
         self.stop(project).await;
+        hold.confirmed &= self.grants.end_terminals(project).await;
         hold
     }
 
@@ -825,13 +832,6 @@ fn due(slot: &Slot, launch: u64, idle: Duration, start: Duration) -> Option<bool
     let unready = !running.ready && running.started.elapsed() >= start;
     let refused = running.refused.load(Ordering::SeqCst);
     Some(exited || unready || refused || running.touched.elapsed() >= idle)
-}
-
-async fn stop_launch(slot: &Slot, launch: u64) {
-    let running = locked(&slot.state).take_if(|running| running.launch == launch);
-    if let Some(running) = running {
-        finish(slot, running).await;
-    }
 }
 
 /// Follows a running Full access launch's processes on a blocking thread, once per watch
@@ -1529,7 +1529,7 @@ pub(crate) fn listeners(port: u16) -> Result<Vec<(i32, String)>, EngineError> {
 
 mod editor;
 mod stop;
-use stop::{finish, group_present};
+use stop::{finish, group_present, stop_launch};
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests;
