@@ -114,12 +114,12 @@ impl<'a, 'c> TxLog<'a, 'c> {
     }
 
     /// Whether the transaction's appender is open. Output: the answer.
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.appender.borrow().is_some()
     }
 
     /// Drops the appender after a rollback undid its open. Output: none.
-    fn forget(&self) {
+    pub(crate) fn forget(&self) {
         *self.appender.borrow_mut() = None;
     }
 
