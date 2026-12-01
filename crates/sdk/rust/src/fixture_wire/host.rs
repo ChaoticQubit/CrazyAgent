@@ -17,6 +17,10 @@ pub trait Host {
     /// nothing, or the refusal.
     fn wire_emit_blob_stored(&self, body: &wire::BlobStored) -> Result<(), Refusal>;
 
+    /// Emits a batch of wire.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn wire_emit_batch(&self, events: &[wire::Emitted]) -> Result<(), Refusal>;
+
     /// Calls wire.peek (wire.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn wire_peek(&self, plain: wire::Plain) -> Result<core::option::Option<u64>, Refusal>;
 

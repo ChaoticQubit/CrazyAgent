@@ -2,6 +2,7 @@
 import type { Capability } from "../core.ts";
 import * as context_rows from "./context_rows.ts";
 import * as editor from "./editor.ts";
+import * as events from "./events.ts";
 import * as fs from "./fs.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
@@ -11,11 +12,13 @@ import * as sandbox from "./sandbox.ts";
 import * as secrets from "./secrets.ts";
 import * as service from "./service.ts";
 import * as settings from "./settings.ts";
+import * as storage from "./storage.ts";
 import * as update from "./update.ts";
 
 export {
   context_rows,
   editor,
+  events,
   fs,
   net,
   process,
@@ -25,6 +28,7 @@ export {
   secrets,
   service,
   settings,
+  storage,
   update,
 };
 
@@ -34,6 +38,7 @@ export const CAPABILITIES: readonly Capability[] = [
   context_rows.SETTINGS,
   context_rows.SAVE_SETTINGS,
   editor.SPAWN,
+  events.READ,
   fs.WATCH_HOME,
   net.REQUEST,
   process.INSTALL,
@@ -49,5 +54,9 @@ export const CAPABILITIES: readonly Capability[] = [
   service.INSTALL,
   service.UNINSTALL,
   settings.SAVE_QUIT,
+  storage.GET,
+  storage.PUT,
+  storage.REMOVE,
+  storage.KEYS,
   update.SET_CHANNEL,
 ];

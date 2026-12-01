@@ -28,6 +28,8 @@ crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-sdk = { path = "../sdk/rust" }
 crazyagent-sdk-host = { path = "../sdk/host" }
+crazyagent-ui = { path = "../sdk/ui" }
+rquickjs = { version = "=0.14.0", default-features = false }
 crazyagent-win-sandbox = { path = "../crazyagent-win-sandbox" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["raw_value"] }

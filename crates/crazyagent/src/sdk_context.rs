@@ -66,6 +66,7 @@ pub(crate) fn given_with(
     let providers = Providers {
         context_rows: provider,
         editor: &crate::security_caps::Absent,
+        events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
@@ -74,6 +75,7 @@ pub(crate) fn given_with(
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);

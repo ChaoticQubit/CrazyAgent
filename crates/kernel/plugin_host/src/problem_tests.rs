@@ -22,6 +22,7 @@ fn every_problem_code_has_one_plain_sentence() {
 #[test]
 fn every_code_the_kernel_readers_refuse_with_has_its_plain_sentence() {
     let sources = [
+        include_str!("code_gate.rs"),
         include_str!("manifest.rs"),
         include_str!("embedding.rs"),
         include_str!("registry.rs"),

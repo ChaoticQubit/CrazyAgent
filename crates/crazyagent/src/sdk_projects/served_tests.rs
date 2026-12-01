@@ -95,6 +95,7 @@ fn list(
     let providers = Providers {
         context_rows: &crate::security_caps::Absent,
         editor: &editor,
+        events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -103,6 +104,7 @@ fn list(
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let served = served();

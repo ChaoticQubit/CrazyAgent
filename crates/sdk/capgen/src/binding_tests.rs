@@ -325,3 +325,43 @@ fn capgen_writes_the_typed_emit_for_a_served_capability() {
     }
     assert_eq!(flat.matches("self.caller.emit(").count(), 2);
 }
+
+#[test]
+fn capgen_writes_a_typed_emit_batch_per_emitting_stem() {
+    let loaded = load(&sdk("capgen/fixture_served")).expect("the fixture loads");
+    let borrowed: Vec<(&str, File)> = loaded
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    let sdk_files = crate::rust(&borrowed).expect("the fixture generates");
+    let text = |path: &str| -> String {
+        sdk_files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, text)| text.split_whitespace().collect())
+            .unwrap_or_else(|| panic!("no {path}"))
+    };
+    let note = text("note.rs");
+    for part in [
+        "#[derive(Debug,Clone,PartialEq,Eq)]pubenumEmitted{NoteWritten(NoteWritten),NoteCleared(NoteCleared),}",
+        "pubfnemit_batch(host:&dynHost,events:&[Emitted])->Result<(),Refusal>{host.note_emit_batch(events)}",
+    ] {
+        assert!(note.contains(part), "{part}\n{note}");
+    }
+    assert!(!text("clock.rs").contains("Emitted"));
+    let host = text("host.rs");
+    assert!(
+        host.contains("fnnote_emit_batch(&self,events:&[note::Emitted])->Result<(),Refusal>;"),
+        "{host}"
+    );
+    assert_eq!(host.matches("_emit_batch(").count(), 1);
+    let flat: String = served_binding()[0].1.split_whitespace().collect();
+    for part in [
+        "sdk::fixture_served::note::Emitted::NoteWritten(body)=>{(\"NoteWritten\",sdk::event_body(body))}",
+        "sdk::fixture_served::note::Emitted::NoteCleared(body)=>{(\"NoteCleared\",sdk::event_body(body))}",
+        "self.caller.emit_batch(&batch)",
+    ] {
+        assert!(flat.contains(part), "{part}\n{flat}");
+    }
+    assert_eq!(flat.matches("self.caller.emit_batch(").count(), 1);
+}
