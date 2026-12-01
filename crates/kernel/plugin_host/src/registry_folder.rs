@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 #[path = "registry_folder_unix.rs"]
-mod os;
+pub(crate) mod os;
 
 #[cfg(windows)]
 #[path = "registry_folder_windows.rs"]
-mod os;
+pub(crate) mod os;
 
 use os::{Dir, Kind};
 
@@ -280,7 +280,7 @@ pub(super) fn read(root: &Path, name: &str) -> Result<Option<Result<Vec<u8>, Pro
 /// unlinked itself, so nothing outside the plugin is touched. Inputs: the plugins folder
 /// and the entry name. Output: Ok once it is gone, or `app_plugin_folder_unavailable`
 /// past `TREE_DEPTH_MAX` levels or `TREE_ENTRIES_MAX` entries in one folder.
-fn remove_tree(directory: &Dir, name: &str) -> Result<(), Refused> {
+pub(crate) fn remove_tree(directory: &Dir, name: &str) -> Result<(), Refused> {
     remove_level(directory, name.as_ref(), TREE_DEPTH_MAX)
 }
 

@@ -25,6 +25,8 @@ pub mod problem;
 #[cfg(feature = "store")]
 pub mod registry;
 #[cfg(feature = "store")]
+pub mod sources;
+#[cfg(feature = "store")]
 pub mod store;
 #[cfg(feature = "store")]
 pub mod store_log;
@@ -48,6 +50,8 @@ mod problem_tests;
 mod registry_folder_windows_tests;
 #[cfg(all(test, feature = "store", unix))]
 mod registry_tests;
+#[cfg(all(test, feature = "store"))]
+mod sources_tests;
 #[cfg(all(test, feature = "store"))]
 mod store_log_tests;
 #[cfg(all(test, feature = "store"))]

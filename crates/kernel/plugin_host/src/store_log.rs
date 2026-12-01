@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA: u16 = 1;
 
 /// Every plugin store event kind, in the order [`Event`] lists them.
-pub const KINDS: [&str; 6] = [
+pub const KINDS: [&str; 7] = [
     "AppPluginSwitched",
     "AppPluginCodeSwitched",
     "AppPluginTrusted",
     "AppPluginBound",
     "AppPluginUnbound",
     "AppPluginForgotten",
+    "AppPluginCodeApproved",
 ];
 
 /// The kinds a plugin's removal tombstones: everything logged about it except the removal
@@ -103,6 +104,11 @@ pub enum Event {
     Forgotten {
         plugin: String,
     },
+    CodeApproved {
+        plugin: String,
+        sha256: String,
+        approved_ms: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +149,14 @@ struct PluginBody {
     plugin: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodeApprovedBody {
+    plugin: String,
+    sha256: String,
+    approved_ms: u64,
+}
+
 /// Whether a sha256 is 64 lowercase hex digits. Input: the text. Output: the answer.
 fn valid_sha(sha256: &str) -> bool {
     sha256.len() == 64
@@ -178,6 +192,7 @@ impl Event {
             Self::Bound { .. } => 3,
             Self::Unbound { .. } => 4,
             Self::Forgotten { .. } => 5,
+            Self::CodeApproved { .. } => 6,
         };
         KINDS[at]
     }
@@ -190,7 +205,8 @@ impl Event {
             | Self::Trusted { plugin, .. }
             | Self::Bound { plugin, .. }
             | Self::Unbound { plugin, .. }
-            | Self::Forgotten { plugin } => plugin,
+            | Self::Forgotten { plugin }
+            | Self::CodeApproved { plugin, .. } => plugin,
         }
     }
 
@@ -229,6 +245,16 @@ impl Event {
             }
             Self::Unbound { secret, .. } => !is_code_plugin(plugin) && valid_secret(secret),
             Self::Forgotten { .. } => true,
+            Self::CodeApproved {
+                sha256,
+                approved_ms,
+                ..
+            } => {
+                !is_bundled(plugin)
+                    && !is_code_plugin(plugin)
+                    && valid_sha(sha256)
+                    && i64::try_from(*approved_ms).is_ok()
+            }
         }
     }
 
@@ -267,6 +293,15 @@ impl Event {
             }),
             Self::Unbound { secret, .. } => serde_json::to_vec(&UnbindBody { plugin, secret }),
             Self::Forgotten { .. } => serde_json::to_vec(&PluginBody { plugin }),
+            Self::CodeApproved {
+                sha256,
+                approved_ms,
+                ..
+            } => serde_json::to_vec(&CodeApprovedBody {
+                plugin,
+                sha256,
+                approved_ms,
+            }),
         }
         .map_err(|_| refused(REFUSED))?;
         assert!(
@@ -331,6 +366,18 @@ impl Event {
                 let PluginBody { plugin } = read(body)?;
                 Self::Forgotten { plugin }
             }
+            "AppPluginCodeApproved" => {
+                let CodeApprovedBody {
+                    plugin,
+                    sha256,
+                    approved_ms,
+                } = read(body)?;
+                Self::CodeApproved {
+                    plugin,
+                    sha256,
+                    approved_ms,
+                }
+            }
             _ => return Err(refused(REFUSED)),
         };
         if !event.valid() {
@@ -392,6 +439,21 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
         .iter()
         .try_for_each(|sql| db.execute(sql, [plugin]).map(drop))
         .map_err(sqlite),
+        Event::CodeApproved {
+            plugin,
+            sha256,
+            approved_ms,
+        } => {
+            let approved_ms = i64::try_from(*approved_ms).map_err(|_| refused(REFUSED))?;
+            db.execute(
+                "INSERT INTO app_plugin_trust (name, sha256, hosts, trusted_ms) VALUES (?1, ?2, '', ?3)
+                 ON CONFLICT(name) DO UPDATE SET sha256=excluded.sha256, hosts=excluded.hosts,
+                 trusted_ms=excluded.trusted_ms",
+                rusqlite::params![code_key(plugin), sha256, approved_ms],
+            )
+            .map(drop)
+            .map_err(sqlite)
+        }
     }
 }
 
