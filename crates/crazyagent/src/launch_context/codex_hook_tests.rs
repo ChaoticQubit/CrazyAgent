@@ -7,6 +7,7 @@ use super::*;
 /// 0.167.1 with a stand-in home, and Codex's matcher and timeout normalizing is kept.
 #[test]
 fn a_codex_launch_pins_only_its_own_hooks_and_never_bypasses_hook_trust() {
+    plugin_switches_loaded();
     let pinned = |event: &str, matcher: Option<&str>, timeout: Option<u32>| {
         codex_hook_hash(&codex_hook(event, matcher, "echo hi".to_owned(), timeout).unwrap())
     };
@@ -76,6 +77,7 @@ fn a_codex_launch_pins_only_its_own_hooks_and_never_bypasses_hook_trust() {
 /// when its `config.toml` pins keys.
 #[test]
 fn a_codex_launch_s_pinned_keys_come_from_its_own_key_list_never_from_its_config_text() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let engine = root.join("bin").join("crazyagent");

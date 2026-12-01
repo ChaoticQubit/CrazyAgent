@@ -584,6 +584,7 @@ fn team_context(
 /// then the owner's app text and the owner's text for this agent.
 #[test]
 fn a_team_context_gives_a_listed_harness_the_owners_app_and_agent_text_in_its_instruction_file() {
+    super::tests::plugin_switches_loaded();
     let (_folder, home) = private_home();
     let (_data, context) = team_context("OWNER-APP-5c1\n", "AGENT-TEXT-5c2", Vec::new());
 
@@ -604,6 +605,7 @@ fn a_team_context_gives_a_listed_harness_the_owners_app_and_agent_text_in_its_in
 /// started with its hooks dropped; with tools off no hook applies and it starts.
 #[test]
 fn a_tools_on_team_agent_of_a_listed_harness_is_refused_when_its_project_turned_hooks_on() {
+    super::tests::plugin_switches_loaded();
     let (_folder, home) = private_home();
     let hook = EffectiveHook {
         plugin: "guard".into(),
