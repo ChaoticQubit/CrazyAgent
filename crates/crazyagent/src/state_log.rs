@@ -222,12 +222,13 @@ pub fn redact_matching(
 const STATEMENTS_CACHED: usize = 64;
 
 /// Readies an engine connection for log writes: a statement cache of [`STATEMENTS_CACHED`]
-/// and the namespace and emit budget tables plugins write to. The engine open and every store built as the
+/// and the namespace, emit budget and subscriber cursor tables plugins write to. The engine open and every store built as the
 /// engine builds one run it. Input: the connection. Output: Ok, or the store's refusal.
 pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
     db.set_prepared_statement_cache_capacity(STATEMENTS_CACHED);
     kernel_storage::namespace::initialize(db)?;
-    Ok(kernel_storage::plugin_emits::initialize(db)?)
+    kernel_storage::plugin_emits::initialize(db)?;
+    Ok(kernel_storage::subscriptions::initialize(db)?)
 }
 
 /// The kernel hook for a writer's fence: [`fence::check`] on the appending transaction,

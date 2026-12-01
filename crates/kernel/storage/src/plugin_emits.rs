@@ -38,13 +38,44 @@ pub const KEEP_DAYS_MIN: u16 = 1;
 pub const KEEP_DAYS_MAX: u16 = 365;
 /// The length of one kept day.
 pub const DAY_MS: u64 = 86_400_000;
-/// The most log rows of any aggregate one pass walks: a primary-key range read of seq,
-/// time, aggregate and kind, never a body.
-pub const PRUNE_WALK_MAX: usize = 4096;
-/// The most plugin event bodies one pass tombstones.
-pub const PRUNE_TOMBSTONE_MAX: usize = 256;
+/// The bounds of one pass: the most log rows of any aggregate it walks, a primary-key
+/// range read of seq, time, aggregate and kind, never a body, and the most plugin event
+/// bodies it tombstones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PruneCaps {
+    pub walk: usize,
+    pub tombstones: usize,
+}
 
-const _: () = assert!(PRUNE_TOMBSTONE_MAX <= PRUNE_WALK_MAX);
+/// The pass an emit runs inside its caller's transaction, once a minute per emitting
+/// plugin.
+pub const EMIT_PASS: PruneCaps = PruneCaps {
+    walk: 4096,
+    tombstones: 256,
+};
+/// The pass the dispatcher runs in its own transaction, up to [`TICK_PASSES_MAX`] a tick.
+pub const TICK_PASS: PruneCaps = PruneCaps {
+    walk: 16_384,
+    tombstones: 4096,
+};
+/// The most passes one dispatcher tick runs while a cap stopped the pass before.
+pub const TICK_PASSES_MAX: usize = 8;
+
+const _: () = assert!(EMIT_PASS.tombstones >= 1 && EMIT_PASS.tombstones <= EMIT_PASS.walk);
+const _: () = assert!(TICK_PASS.tombstones >= 1 && TICK_PASS.tombstones <= TICK_PASS.walk);
+const _: () = assert!(EMIT_PASS.walk <= TICK_PASS.walk);
+const _: () = assert!(
+    (TICK_PASS.tombstones * TICK_PASSES_MAX * 60) as u64 > EMITS_PER_HOUR_MAX,
+    "one tick a minute drains a plugin at its hour budget"
+);
+
+/// What one pass did: the bodies it tombstoned, and whether a cap stopped it, so rows past
+/// the window may remain after its watermark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pruned {
+    pub tombstoned: u64,
+    pub capped: bool,
+}
 const _: () = assert!(KEEP_DAYS_MIN <= KEEP_DAYS_DEFAULT && KEEP_DAYS_DEFAULT <= KEEP_DAYS_MAX);
 const _: () = assert!((KEEP_DAYS_MAX as u64) * DAY_MS < i64::MAX as u64);
 
@@ -60,10 +91,12 @@ const SWEPT_READ_SQL: &str = "SELECT last_seq FROM plugin_events_swept WHERE sin
 const SWEPT_UPSERT_SQL: &str = "INSERT INTO plugin_events_swept(singleton, last_seq, owed) \
     VALUES (1, ?1, ?2) ON CONFLICT(singleton) DO UPDATE SET last_seq = excluded.last_seq, \
     owed = max(owed, excluded.owed)";
-/// Reads whether a checkpoint is owed.
-const OWED_READ_SQL: &str = "SELECT owed FROM plugin_events_swept WHERE singleton = 1";
-/// Sets or clears the owed checkpoint.
-const OWED_SET_SQL: &str = "UPDATE plugin_events_swept SET owed = ?1 WHERE singleton = 1";
+/// Reads whether a checkpoint is owed, and the watermark it was owed at.
+const OWED_READ_SQL: &str = "SELECT owed, last_seq FROM plugin_events_swept WHERE singleton = 1";
+/// Clears the owed checkpoint while the watermark is the one read before the checkpoint: a
+/// pass that tombstoned after that read moved the watermark, so its mark stays.
+const OWED_CLEAR_SQL: &str =
+    "UPDATE plugin_events_swept SET owed = 0 WHERE singleton = 1 AND last_seq = ?1";
 /// The log rows after the watermark, in seq order, at most one pass of them.
 const WALK_SQL: &str =
     "SELECT seq, at_ms, aggregate, kind FROM state_log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
@@ -129,19 +162,22 @@ pub fn keep_days(db: &Connection) -> Result<u16, StorageError> {
     Ok(days)
 }
 
-/// One pass over the log, in the caller's transaction: walks at most [`PRUNE_WALK_MAX`]
-/// rows after the watermark and passes at most [`PRUNE_TOMBSTONE_MAX`] plugin events, stops at the first row inside the window or past the
-/// subscribers' cursor minimum (none: every subscriber is past), tombstones the bodies of
-/// the plugin events it walked past under `secure_delete`, and moves the watermark there.
-/// A clock that went back only stops the walk sooner. Inputs: the transaction, the time,
-/// the keep days and the cursor minimum. Output: the tombstoned count, or the store's
-/// refusal.
+/// One pass over the log, in the caller's transaction: walks at most `caps.walk` rows
+/// after the watermark and passes at most `caps.tombstones` plugin events, stops at the
+/// first row inside the window or past the subscribers' cursor minimum (none: every
+/// subscriber is past), tombstones the bodies of the plugin events it walked past under
+/// `secure_delete`, and moves the watermark there. A clock that went back only stops the
+/// walk sooner. Inputs: the transaction, the time, the keep days, the cursor minimum and
+/// the caps. Output: the tombstoned count and whether a cap stopped the pass, or the
+/// store's refusal.
 pub fn prune(
     tx: &Transaction<'_>,
     now_ms: u64,
     days: u16,
     cursor: Option<u64>,
-) -> Result<u64, StorageError> {
+    caps: PruneCaps,
+) -> Result<Pruned, StorageError> {
+    assert!(caps.tombstones >= 1 && caps.tombstones <= caps.walk);
     check_keep_days(days)?;
     let cutoff = now_ms.saturating_sub(u64::from(days) * DAY_MS);
     let swept: i64 = tx
@@ -152,18 +188,21 @@ pub fn prune(
     let mut stop = swept;
     let mut plugin_rows = 0_usize;
     let mut walked = 0_usize;
+    let mut stopped = false;
+    let mut full = false;
     let mut statement = tx.prepare_cached(WALK_SQL).map_err(error)?;
     let mut rows = statement
-        .query(params![swept, PRUNE_WALK_MAX as i64])
+        .query(params![swept, caps.walk as i64])
         .map_err(error)?;
     while let Some(row) = rows.next().map_err(error)? {
         walked += 1;
-        assert!(walked <= PRUNE_WALK_MAX);
+        assert!(walked <= caps.walk);
         let seq: i64 = row.get(0).map_err(error)?;
         let at_ms: i64 = row.get(1).map_err(error)?;
         let past_cursor =
             cursor.is_some_and(|cursor| u64::try_from(seq).is_ok_and(|seq| seq > cursor));
         if u64::try_from(at_ms).map_or(true, |at_ms| at_ms >= cutoff) || past_cursor {
+            stopped = true;
             break;
         }
         let aggregate = row
@@ -175,7 +214,8 @@ pub fn prune(
             .and_then(|value| Ok(value.as_str()?))
             .map_err(error)?;
         if aggregate == "plugins" && kind.starts_with("plugin.") {
-            if plugin_rows == PRUNE_TOMBSTONE_MAX {
+            if plugin_rows == caps.tombstones {
+                full = true;
                 break;
             }
             plugin_rows += 1;
@@ -185,8 +225,12 @@ pub fn prune(
     }
     drop(rows);
     drop(statement);
+    let capped = full || (!stopped && walked == caps.walk);
     if stop == swept {
-        return Ok(0);
+        return Ok(Pruned {
+            tombstoned: 0,
+            capped,
+        });
     }
     let pruned = crate::state_log::replay::securely(tx, || {
         tx.prepare_cached(TOMBSTONE_SQL)
@@ -197,8 +241,11 @@ pub fn prune(
         .and_then(|mut statement| statement.execute(params![stop, i64::from(pruned > 0)]))
         .map_err(error)?;
     let pruned = u64::try_from(pruned).map_err(error)?;
-    assert!(pruned <= plugin_rows as u64 && plugin_rows <= PRUNE_TOMBSTONE_MAX);
-    Ok(pruned)
+    assert!(pruned <= plugin_rows as u64 && plugin_rows <= caps.tombstones);
+    Ok(Pruned {
+        tombstoned: pruned,
+        capped,
+    })
 }
 
 /// Counts `count` events of one plugin against its budget, all or none, in the caller's
@@ -252,31 +299,33 @@ pub fn admit(
     Ok(Admitted::Counted)
 }
 
-/// Runs the checkpoint a committed pass owes, outside any transaction: clears the owed
-/// mark, then moves every WAL frame into the file and empties the WAL, so no old page
-/// image of a tombstoned body stays in it. A busy checkpoint logs one line and puts the
-/// mark back, so the next request after the next pass tries again. Input: the connection,
-/// with no open transaction. Output: true when nothing is owed or the WAL was emptied,
-/// false when every try was busy, or the store's refusal.
+/// Runs the checkpoint a committed pass owes, outside any transaction: moves every WAL
+/// frame into the file and empties the WAL, so no old page image of a tombstoned body
+/// stays in it, and only then clears the owed mark, so a crash or a busy checkpoint leaves
+/// it owed. A busy checkpoint logs one line and writes nothing. Input: the connection, with
+/// no open transaction. Output: true when nothing is owed or the WAL was emptied, false
+/// when every try was busy, or the store's refusal.
 pub fn settle(db: &Connection) -> Result<bool, StorageError> {
     assert!(db.is_autocommit(), "a checkpoint runs after the commit");
-    let owed: Option<i64> = db
+    let owed: Option<(i64, i64)> = db
         .prepare_cached(OWED_READ_SQL)
-        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .and_then(|mut statement| {
+            statement
+                .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
         .map_err(error)?;
-    if owed.unwrap_or(0) == 0 {
+    let Some((1, watermark)) = owed else {
         return Ok(true);
-    }
-    let set = |owed: i64| {
-        db.prepare_cached(OWED_SET_SQL)
-            .and_then(|mut statement| statement.execute([owed]))
-            .map_err(error)
     };
-    set(0)?;
-    if crate::state_log::replay::checkpoint(db) {
-        return Ok(true);
+    if !crate::state_log::replay::checkpoint(db) {
+        eprintln!("plugin_events_checkpoint_busy");
+        return Ok(false);
     }
-    eprintln!("plugin_events_checkpoint_busy");
-    set(1)?;
-    Ok(false)
+    let cleared = db
+        .prepare_cached(OWED_CLEAR_SQL)
+        .and_then(|mut statement| statement.execute([watermark]))
+        .map_err(error)?;
+    assert!(cleared <= 1, "one watermark row");
+    Ok(true)
 }
