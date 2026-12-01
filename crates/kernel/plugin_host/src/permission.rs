@@ -46,6 +46,15 @@ pub struct Permission {
     pub emits: &'static [&'static str],
 }
 
+/// One `<stem>.events` permission: reading the plugin event kinds of a plugin-served stem
+/// that emits, at the highest tier among the stem's emitting capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventPermission {
+    pub name: &'static str,
+    pub stem: &'static str,
+    pub tier: Tier,
+}
+
 /// One bundled code plugin's grant from its `plugin.toml`: its id, its tier, the
 /// permissions it holds, whether it is essential, so its switch stays locked on, and the
 /// capability stems it serves.

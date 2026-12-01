@@ -19,6 +19,21 @@ pub struct Grants {
     served: BTreeMap<&'static str, &'static str>,
 }
 
+/// The end of a permission that reads another stem's plugin event kinds.
+pub const EVENTS_SUFFIX: &str = ".events";
+
+/// The tier a `<stem>.events` permission needs: the highest tier among the stem's
+/// capabilities that emit, so reading the events needs the trust that writing them does.
+/// Inputs: the stem and the permission table. Output: the tier, or `None` for a stem with
+/// no emitting capability.
+fn events_tier(stem: &str, permissions: &[Permission]) -> Option<permission::Tier> {
+    permissions
+        .iter()
+        .filter(|p| p.name.split_once('.').map(|(s, _)| s) == Some(stem) && !p.emits.is_empty())
+        .map(|p| p.tier)
+        .max()
+}
+
 /// The SDK tier of a plugin_host tier, variant for variant in the same order. Input: the
 /// tier. Output: its SDK tier.
 pub(crate) fn sdk_tier(tier: permission::Tier) -> Tier {
@@ -32,11 +47,12 @@ pub(crate) fn sdk_tier(tier: permission::Tier) -> Tier {
 
 impl Grants {
     /// Builds the table from generated grants, checked against the generated permission
-    /// table first: every granted permission is one some capability needs, and no
-    /// capability needing it sits above the plugin's tier. Inputs: the bundled grants and
-    /// the permission table. Each grant's capability stems become the stems it serves.
-    /// Output: the table, `grants_unknown_permission`, `grants_tier_too_high`, or a refusal
-    /// of the shared and served-stem checks.
+    /// table first: every granted permission is one some capability needs, or a
+    /// `<stem>.events` of a served stem that emits, and none sits above the plugin's tier.
+    /// Inputs: the bundled grants and the permission table. Each grant's capability stems
+    /// become the stems it serves. Output: the table, `grants_unknown_permission`,
+    /// `grants_events_unknown_stem`, `grants_tier_too_high`, or a refusal of the shared and
+    /// served-stem checks.
     pub fn from_table(
         grants: &[BundledGrant],
         permissions: &[Permission],
@@ -45,13 +61,25 @@ impl Grants {
             return Err("grants_too_many");
         }
         let mut entries = Vec::with_capacity(grants.len());
-        let mut served = Vec::new();
+        let served: Vec<(&'static str, &'static str)> = grants
+            .iter()
+            .flat_map(|grant| grant.capabilities.iter().map(|stem| (*stem, grant.plugin)))
+            .collect();
         for grant in grants {
-            served.extend(grant.capabilities.iter().map(|stem| (*stem, grant.plugin)));
             for held in grant.permissions {
                 let mut needing = permissions.iter().filter(|p| p.needs == *held).peekable();
                 if needing.peek().is_none() {
-                    return Err("grants_unknown_permission");
+                    let Some(stem) = held.strip_suffix(EVENTS_SUFFIX) else {
+                        return Err("grants_unknown_permission");
+                    };
+                    let served_stem = served.iter().any(|(served, _)| *served == stem);
+                    let tier = events_tier(stem, permissions)
+                        .filter(|_| served_stem)
+                        .ok_or("grants_events_unknown_stem")?;
+                    if tier > grant.tier {
+                        return Err("grants_tier_too_high");
+                    }
+                    continue;
                 }
                 if needing.any(|p| p.tier > grant.tier) {
                     return Err("grants_tier_too_high");
@@ -180,6 +208,27 @@ impl Grants {
     /// Output: its tier and permissions, or `None` for a plugin the table does not hold.
     pub(crate) fn of(&self, plugin: &str) -> Option<&(Tier, BTreeSet<&'static str>)> {
         self.by_plugin.get(plugin)
+    }
+
+    /// The stems whose plugin event kinds a plugin may read: the stems it serves and each
+    /// stem whose `<stem>.events` it holds, sorted. Input: the plugin id. Output: the stems,
+    /// none for a plugin the table does not hold.
+    pub fn event_stems(&self, plugin: &str) -> Vec<&'static str> {
+        let Some((_, held)) = self.by_plugin.get(plugin) else {
+            return Vec::new();
+        };
+        let mut stems: BTreeSet<&'static str> = self
+            .served
+            .iter()
+            .filter(|(_, provider)| **provider == plugin)
+            .map(|(stem, _)| *stem)
+            .collect();
+        stems.extend(
+            held.iter()
+                .filter_map(|held| held.strip_suffix(EVENTS_SUFFIX)),
+        );
+        assert!(stems.len() <= SERVED_STEMS_MAX + PERMISSIONS_MAX);
+        stems.into_iter().collect()
     }
 
     /// The plugin that serves a capability stem. Input: the stem. Output: its provider's

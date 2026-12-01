@@ -664,3 +664,47 @@ fn capgen_accepts_emits_on_a_served_stem_in_the_permissions_mode() {
     )
     .expect("a served stem may emit");
 }
+
+/// A stem `note` with a t3 capability that emits and a t1 one that does not. Output: the
+/// source.
+fn note_mixed() -> &'static str {
+    "capability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  emits: NoteWritten { text: text }\n\
+     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n"
+}
+
+#[test]
+fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_tier() {
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    let files = served(
+        "events-table",
+        &[("note", note_mixed()), ("quiet", quiet)],
+        &[
+            ("t1", "p", &serving("p", "t1", "[\"note\"]")),
+            ("t1", "q", &serving("q", "t1", "[\"quiet\"]")),
+        ],
+    )
+    .expect("the tables generate");
+    let text = &files[0].1;
+    assert!(text.contains("pub const EVENT_PERMISSIONS: [EventPermission; 1] = ["));
+    assert!(
+        text.contains("EventPermission { name: \"note.events\", stem: \"note\", tier: Tier::T3 },")
+    );
+    assert!(!text.contains("quiet.events"));
+}
+
+#[test]
+fn an_events_permission_for_a_stem_without_emits_is_refused() {
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    for wanted in ["[\"quiet.events\"]", "[\"ghost.events\"]"] {
+        let code = served_code(
+            &format!("events-{}", wanted.len()),
+            &[("note", note_mixed()), ("quiet", quiet)],
+            &[
+                ("t1", "p", &serving("p", "t1", "[\"note\"]")),
+                ("t1", "q", &serving("q", "t1", "[\"quiet\"]")),
+                ("t3", "r", &manifest("r", "t3", wanted)),
+            ],
+        );
+        assert_eq!(code, "capgen_events_unknown_stem", "{wanted}");
+    }
+}
