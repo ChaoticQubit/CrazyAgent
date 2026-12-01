@@ -121,7 +121,7 @@
   "crates/crazyagent/src/tui/screens/intake_tests.rs": 4011,
   "crates/crazyagent/src/tui/screens/new_project.rs": 2021,
   "crates/crazyagent/src/tui/screens/process.rs": 2261,
-  "crates/crazyagent/src/tui/screens/process/tests.rs": 2599,
+  "crates/crazyagent/src/tui/screens/process/tests.rs": 2449,
   "crates/crazyagent/src/tui/screens/project_master.rs": 1610,
   "crates/crazyagent/src/tui/screens/project_page_tests.rs": 8479,
   "crates/crazyagent/src/tui/screens/project_plugins/tests.rs": 2190,
