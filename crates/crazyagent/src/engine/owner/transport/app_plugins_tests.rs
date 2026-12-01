@@ -463,8 +463,12 @@ async fn a_packed_credentials_frame_reaches_the_check_byte_for_byte() {
     let (_folder, mut client, mut accepted) = owner_pair().await;
     let mut framed = (PACKED.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(&PACKED);
-    client.write_all(&framed).await.unwrap();
-    let frame = super::receive_answer(&mut accepted).await.unwrap();
+    let (written, frame) = tokio::join!(
+        client.write_all(&framed),
+        super::receive_answer(&mut accepted)
+    );
+    written.unwrap();
+    let frame = frame.unwrap();
     assert_eq!(*frame, PACKED);
     let proof = super::advanced_answer(
         &accepted,
@@ -477,16 +481,17 @@ async fn a_packed_credentials_frame_reaches_the_check_byte_for_byte() {
     assert!(proof.is_ok(), "{proof:?}");
 }
 
-/// A credentials frame longer than the answer bound is refused before any check, and the
-/// bound holds a whole Windows packed buffer and a whole macOS password.
+/// A credentials frame longer than the answer bound is refused on its length alone, before
+/// any of its bytes are read or checked.
 #[tokio::test]
 async fn an_oversized_credentials_frame_is_refused_before_any_check() {
     use tokio::io::AsyncWriteExt;
     let (_folder, mut client, mut accepted) = owner_pair().await;
     let size = super::ANSWER_BYTES_MAX + 1;
-    let mut framed = (size as u32).to_be_bytes().to_vec();
-    framed.resize(4 + size, 0x41);
-    client.write_all(&framed).await.unwrap();
+    client
+        .write_all(&(size as u32).to_be_bytes())
+        .await
+        .unwrap();
     assert_eq!(
         code(super::receive_answer(&mut accepted).await),
         "app_plugin_request_bounds"
@@ -512,19 +517,75 @@ fn counted_verifier(
 async fn an_empty_credentials_frame_is_refused_before_any_check() {
     use tokio::io::AsyncWriteExt;
     let (_folder, mut client, mut accepted) = owner_pair().await;
-    client.write_all(&0u32.to_be_bytes()).await.unwrap();
-    let refused = super::answer_proof(
-        &mut accepted,
-        NONCE_HEX,
-        &AdvancedAnswer::Credentials {},
-        counted_verifier,
-    )
-    .await;
+    let empty = 0u32.to_be_bytes();
+    let (written, refused) = tokio::join!(
+        client.write_all(&empty),
+        super::answer_proof(
+            &mut accepted,
+            NONCE_HEX,
+            &AdvancedAnswer::Credentials {},
+            counted_verifier,
+        )
+    );
+    written.unwrap();
     assert_eq!(code(refused), "app_plugin_request_invalid");
     assert_eq!(
         EMPTY_FRAME_CHECKS.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+}
+
+/// A peer that announces an oversized credentials frame, keeps writing and never reads
+/// cannot hold the engine: the request is refused within the frame wait and the reply wait,
+/// and once the engine lets the stream go the peer's writes fail.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_never_reads_an_oversized_answer_cannot_hold_the_engine() {
+    use super::super::usage_tests::{Usage, small_buffers};
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    let usage = Usage::start_waiting(1_000).await;
+    let runtime = usage.runtime();
+    let packet = usage.packet();
+    let admission = runtime.authority.authenticate(&packet).unwrap();
+    let (mut server, mut client) = small_buffers();
+    let body = serde_json::to_vec(&super::Envelope {
+        app_plugins: Action::SetAdvanced {
+            on: true,
+            nonce: Some(NONCE_HEX.into()),
+            answer: Some(AdvancedAnswer::Credentials {}),
+        },
+        secret_present: true,
+    })
+    .unwrap();
+    let writer = tokio::spawn(async move {
+        let size = (super::ANSWER_BYTES_MAX + 1) as u32;
+        client.write_all(&size.to_be_bytes()).await.unwrap();
+        let chunk = [0x41_u8; 1024];
+        while client.write_all(&chunk).await.is_ok() {}
+    });
+    let bound = Duration::from_secs(5) + runtime.engine.timeout + Duration::from_secs(2);
+    let served = tokio::time::timeout(
+        bound,
+        super::serve(
+            &mut server,
+            &runtime.engine,
+            &runtime.authority,
+            &packet,
+            &admission,
+            &body,
+        ),
+    )
+    .await;
+    assert!(served.is_ok(), "serve returns while the peer writes on");
+    drop(server);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .is_ok(),
+        "the peer's writes fail once the engine lets the stream go"
+    );
+    usage.stop().await;
 }
 
 /// On Linux the challenge binds to the client's uid, pid and process start, so a reused
