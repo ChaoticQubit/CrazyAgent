@@ -1419,3 +1419,11 @@ int main(void) {
 #[cfg(all(test, target_os = "macos"))]
 #[path = "volume_tests.rs"]
 mod volume_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "owner_key_tests.rs"]
+mod owner_key_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "peer_code_tests.rs"]
+mod peer_code_tests;

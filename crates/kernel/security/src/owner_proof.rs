@@ -355,6 +355,7 @@ mod tests {
             Refusal::Timeout,
             Refusal::Unavailable,
             Refusal::Busy,
+            Refusal::UnsignedClient,
         ]
         .map(Refusal::code)
         .to_vec();
@@ -364,9 +365,166 @@ mod tests {
                 "plugin_owner_proof_refused",
                 "plugin_owner_proof_timeout",
                 "plugin_owner_proof_unavailable",
-                "plugin_owner_proof_busy"
+                "plugin_owner_proof_busy",
+                "plugin_owner_proof_unsigned_client"
             ]
         );
+    }
+
+    const NONCE: [u8; 32] = [0x11; 32];
+
+    fn owner() -> Peer {
+        Peer::new(501, 4242, 7)
+    }
+
+    fn later(now: Instant) -> Instant {
+        now + PROOF_WAIT + Duration::from_millis(1)
+    }
+
+    #[test]
+    fn a_challenge_takes_the_slot_and_a_second_is_busy() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        let challenge = flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(challenge.nonce, NONCE);
+        assert_eq!(challenge.expires, now + PROOF_WAIT);
+        assert_eq!(
+            flights
+                .open(Peer::new(501, 4243, 9), [0x22; 32], now)
+                .unwrap_err(),
+            Refusal::Busy
+        );
+        assert_eq!(
+            flights.open(owner(), [0x22; 32], now).unwrap_err(),
+            Refusal::Busy
+        );
+    }
+
+    #[test]
+    fn an_answer_uses_its_nonce_once() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(flights.close(owner(), &NONCE, now), Ok(()));
+        assert_eq!(
+            flights.close(owner(), &NONCE, now),
+            Err(Refusal::Refused),
+            "a replayed answer finds no challenge"
+        );
+    }
+
+    #[test]
+    fn an_answer_after_expiry_is_timeout() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(
+            flights.close(owner(), &NONCE, later(now)),
+            Err(Refusal::Timeout)
+        );
+        assert!(
+            flights.open(owner(), [0x22; 32], later(now)).is_ok(),
+            "the expired challenge freed the slot"
+        );
+    }
+
+    #[test]
+    fn a_second_challenge_after_expiry_is_granted() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        let other = Peer::new(501, 4243, 9);
+        let granted = flights.open(other, [0x22; 32], later(now)).unwrap();
+        assert_eq!(granted.nonce, [0x22; 32]);
+        assert_eq!(
+            flights.close(owner(), &NONCE, later(now)),
+            Err(Refusal::Refused),
+            "the expired nonce is gone"
+        );
+    }
+
+    #[test]
+    fn an_answer_from_another_peer_is_refused() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(
+            flights.close(Peer::new(502, 4242, 7), &NONCE, now),
+            Err(Refusal::Refused)
+        );
+        assert_eq!(
+            flights.close(Peer::new(501, 4243, 7), &NONCE, now),
+            Err(Refusal::Refused)
+        );
+        assert_eq!(
+            flights.close(owner(), &NONCE, now),
+            Ok(()),
+            "a stranger's answer does not spend the owner's challenge"
+        );
+    }
+
+    #[test]
+    fn an_answer_from_a_reused_pid_is_refused() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(
+            flights.close(Peer::new(501, 4242, 8), &NONCE, now),
+            Err(Refusal::Refused),
+            "same uid and pid, another process start"
+        );
+        assert_eq!(flights.close(owner(), &NONCE, now), Ok(()));
+    }
+
+    #[test]
+    fn an_answer_with_another_nonce_is_refused() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(
+            flights.close(owner(), &[0x22; 32], now),
+            Err(Refusal::Refused)
+        );
+        assert_eq!(flights.close(owner(), &NONCE, now), Ok(()));
+    }
+
+    #[test]
+    fn a_cancelled_answer_frees_the_slot() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(flights.cancel(owner(), &NONCE), Ok(()));
+        assert_eq!(
+            flights.close(owner(), &NONCE, now),
+            Err(Refusal::Refused),
+            "a cancelled challenge cannot be answered"
+        );
+        assert!(
+            flights
+                .open(Peer::new(501, 4243, 9), [0x22; 32], now)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_cancel_from_another_peer_keeps_the_slot() {
+        let flights = Flights::default();
+        let now = Instant::now();
+        flights.open(owner(), NONCE, now).unwrap();
+        assert_eq!(
+            flights.cancel(Peer::new(502, 4242, 7), &NONCE),
+            Err(Refusal::Refused)
+        );
+        assert_eq!(flights.close(owner(), &NONCE, now), Ok(()));
+    }
+
+    #[test]
+    fn the_signed_message_is_versioned_and_bound_to_the_user() {
+        let mut expected = b"crazyagent-advanced-v1".to_vec();
+        expected.extend_from_slice(&NONCE);
+        expected.extend_from_slice(&501_u32.to_be_bytes());
+        assert_eq!(signed_message(&NONCE, 501), expected);
+        assert_ne!(signed_message(&NONCE, 502), expected);
     }
 
     #[cfg(target_os = "linux")]

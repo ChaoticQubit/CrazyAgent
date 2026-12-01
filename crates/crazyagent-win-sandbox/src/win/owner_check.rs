@@ -137,3 +137,27 @@ fn same_user(name: &[u16], domain: &[u16], secret: &[u16]) -> OwnerCheck {
         _ => OwnerCheck::Unavailable,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{OwnerCheck, PACKED_BYTES_MAX, check_packed};
+
+    #[test]
+    fn a_malformed_packed_buffer_is_refused_and_wiped() {
+        let mut packed = vec![0xAB_u8; 64];
+        assert_eq!(check_packed(&mut packed), OwnerCheck::Failed);
+        assert!(packed.iter().all(|byte| *byte == 0), "the buffer is wiped");
+    }
+
+    #[test]
+    fn an_empty_packed_buffer_is_refused() {
+        assert_eq!(check_packed(&mut []), OwnerCheck::Failed);
+    }
+
+    #[test]
+    fn an_oversized_packed_buffer_is_refused_and_wiped() {
+        let mut packed = vec![0xCD_u8; PACKED_BYTES_MAX + 1];
+        assert_eq!(check_packed(&mut packed), OwnerCheck::Failed);
+        assert!(packed.iter().all(|byte| *byte == 0), "the buffer is wiped");
+    }
+}
