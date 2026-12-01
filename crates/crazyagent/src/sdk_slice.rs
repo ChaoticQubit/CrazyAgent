@@ -188,6 +188,7 @@ pub(crate) fn save_quit_with(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
+        events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -196,6 +197,7 @@ pub(crate) fn save_quit_with(
         secrets: &crate::security_caps::Absent,
         settings: &provider,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);

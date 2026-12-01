@@ -142,6 +142,7 @@ pub(crate) fn found_with(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
+        events: &crate::security_caps::Absent,
         fs: provider,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -150,6 +151,7 @@ pub(crate) fn found_with(
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);

@@ -257,6 +257,7 @@ fn a_granted_call_reaches_the_provider_once() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -265,6 +266,7 @@ fn a_granted_call_reaches_the_provider_once() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -286,6 +288,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -294,6 +297,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     let refusal = Refusal::NotGranted {
@@ -321,6 +325,7 @@ fn an_unknown_plugin_is_refused() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -329,6 +334,7 @@ fn an_unknown_plugin_is_refused() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     let refusal = Refusal::NotGranted {
@@ -359,6 +365,7 @@ fn the_provider_rejection_comes_back_unchanged() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -367,6 +374,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -387,6 +395,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -395,6 +404,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -415,6 +425,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -423,6 +434,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         secrets: &secrets,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -448,6 +460,7 @@ fn each_secrets_call_needs_its_own_grant() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -456,6 +469,7 @@ fn each_secrets_call_needs_its_own_grant() {
         secrets: &secrets,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -481,6 +495,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -489,6 +504,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         secrets: &secrets,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     assert_eq!(
@@ -517,6 +533,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -525,6 +542,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         secrets: &secrets,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     let host = Bound::new(gateway.bind("keeper"), &providers);
@@ -640,6 +658,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
@@ -648,6 +667,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     for plugin in ["keeper", "low", "agent-quit", "unknown"] {
@@ -681,6 +701,7 @@ fn net_inputs_over_their_bounds_are_refused() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &UNUSED_EDITOR,
+        events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
@@ -689,6 +710,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         secrets: &UNUSED_SECRETS,
         settings: &provider,
         service: &UNUSED_SERVICE,
+        storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
     };
     let host = Bound::new(gateway.bind("fetcher"), &providers);
@@ -716,4 +738,49 @@ fn net_inputs_over_their_bounds_are_refused() {
         Err(Refusal::Rejected { .. })
     ));
     assert!(fetch.callers.borrow().is_empty());
+}
+
+/// The storage provider of rows that never reach it.
+struct UnusedStorage;
+
+/// The one `UnusedStorage` the rows pass.
+const UNUSED_STORAGE: UnusedStorage = UnusedStorage;
+
+impl sdk::generated::storage::Provide for UnusedStorage {
+    fn get(&self, caller: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
+        panic!("the storage provider was reached by {caller}");
+    }
+
+    fn put(&self, caller: &'static str, _: String, _: Vec<u8>) -> Result<(), Refusal> {
+        panic!("the storage provider was reached by {caller}");
+    }
+
+    fn remove(&self, caller: &'static str, _: String) -> Result<bool, Refusal> {
+        panic!("the storage provider was reached by {caller}");
+    }
+
+    fn keys(
+        &self,
+        caller: &'static str,
+        _: Option<String>,
+    ) -> Result<sdk::generated::storage::KeyPage, Refusal> {
+        panic!("the storage provider was reached by {caller}");
+    }
+}
+
+/// The events provider of rows that never reach it.
+struct UnusedEvents;
+
+/// The one `UnusedEvents` the rows pass.
+const UNUSED_EVENTS: UnusedEvents = UnusedEvents;
+
+impl sdk::generated::events::Provide for UnusedEvents {
+    fn read(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: Vec<String>,
+    ) -> Result<sdk::generated::events::EventPage, Refusal> {
+        panic!("the events provider was reached by {caller}");
+    }
 }

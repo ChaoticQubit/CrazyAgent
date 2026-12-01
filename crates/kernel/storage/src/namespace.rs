@@ -72,9 +72,11 @@ struct RecordDeleted {
     key: String,
 }
 
-/// Creates `plugin_records` when the store has none. Input: the connection or open
-/// transaction. Output: Ok, or the store's refusal.
+/// Creates `plugin_records` when the store has none, and the log's plugin kinds index when
+/// the store has a log but no index. Input: the connection or open transaction. Output: Ok,
+/// or the store's refusal.
 pub fn initialize(db: &Connection) -> Result<(), StorageError> {
+    crate::state_log::page::index(db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS plugin_records (
             plugin TEXT NOT NULL CHECK(length(plugin) BETWEEN 1 AND 64),
