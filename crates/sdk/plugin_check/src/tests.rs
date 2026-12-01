@@ -881,6 +881,41 @@ fn a_ui_bundle_refusal_names_its_line_and_words_inside_longer_names_pass() {
 }
 
 #[test]
+fn a_ui_bundle_with_many_refusals_names_each_line_in_one_pass() {
+    const BLOCKS: usize = 30_000;
+    let block = "eval\n\nFunction import\n";
+    let bundle = format!("{GOOD_BUNDLE}{}", block.repeat(BLOCKS));
+    assert!(bundle.len() <= UI_BUNDLE_BYTES_MAX);
+    let (root, _) = ui_plugin("many", &bundle);
+    let mut violations = check_plugins(&root).expect_err("the bundle calls eval");
+    remove_tree(&root);
+    let file = PathBuf::from("t3/demo-ui/dist/plugin.js");
+    let mut expected = Vec::with_capacity(BLOCKS * 3);
+    for at in 0..BLOCKS {
+        let first = 6 + 3 * at;
+        for (line, code) in [
+            (first, "plugin_ui_eval"),
+            (first + 2, "plugin_ui_function"),
+            (first + 2, "plugin_ui_import"),
+        ] {
+            expected.push(Violation {
+                file: file.clone(),
+                line,
+                code,
+            });
+        }
+    }
+    let key = |violation: &Violation| (violation.line, violation.code);
+    violations.sort_by_key(key);
+    expected.sort_by_key(key);
+    assert_eq!(violations.len(), BLOCKS * 3);
+    assert!(
+        violations == expected,
+        "the lines differ from a scan per refusal"
+    );
+}
+
+#[test]
 fn a_ui_plugin_without_its_bundle_or_over_its_bound_is_refused() {
     let (root, dir) = ui_plugin("missing", GOOD_BUNDLE);
     remove(dir.join("dist/plugin.js"));
