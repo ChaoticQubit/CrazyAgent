@@ -69,8 +69,8 @@ fn text(path: &Path) -> &str {
 pub(super) struct Case {
     _root: tempfile::TempDir,
     pub(super) home: PathBuf,
-    engine: PathBuf,
-    database: PathBuf,
+    pub(super) engine: PathBuf,
+    pub(super) database: PathBuf,
     pub(super) repo: PathBuf,
     pub(super) db: Connection,
 }
@@ -299,7 +299,7 @@ impl Case {
             .unwrap();
     }
 
-    fn registered(&self) -> Vec<Registered> {
+    pub(super) fn registered(&self) -> Vec<Registered> {
         vec![Registered {
             project_id: ProjectId::new(PROJECT).unwrap(),
             name: PROJECT.into(),
