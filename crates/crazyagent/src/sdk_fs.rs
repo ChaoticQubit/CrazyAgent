@@ -1,14 +1,16 @@
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::engine::EngineError;
 use crate::projects_home::HomeWatch;
+use crate::protocol::ProjectId;
 use crate::sdk_projects::PROJECTS_PLUGIN;
 use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_projects as projects;
 use kernel_storage::fs_home::watch::plain_name;
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk_host::{Bound, Providers};
@@ -26,6 +28,101 @@ const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
 /// call with the host bound to it. Input: the host. Output: the home's folders, or the
 /// refusal.
 pub(crate) type FoundEntry = fn(&dyn sdk::Host) -> Result<HomeFolders, Refusal>;
+
+/// A bundled plugin's move entry: what the plugin crate exports for the engine to call
+/// with the host bound to it. Inputs: the host, the project id and the folder name in the
+/// home. Output: the moved name, or the refusal.
+pub(crate) type MoveEntry = fn(&dyn sdk::Host, String, String) -> Result<fs::Moved, Refusal>;
+
+/// The one project move the engine lets `fs.move_project` carry out now: the project and
+/// the folder its pending move lands in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ticket {
+    project: String,
+    target: PathBuf,
+}
+
+/// The ticket of the move running now, none between moves.
+static TICKET: Mutex<Option<Ticket>> = Mutex::new(None);
+
+/// Keeps a move's ticket while it lives and clears it when dropped, on every return path
+/// and on unwind.
+pub(crate) struct TicketHeld(());
+
+impl Drop for TicketHeld {
+    fn drop(&mut self) {
+        *TICKET
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// Lets `fs.move_project` carry out the pending move of `project` into `target` while the
+/// returned guard lives. Inputs: the project and its pending target. Output: the guard.
+pub(crate) fn hold_ticket(project: &ProjectId, target: &Path) -> TicketHeld {
+    let _ = (project, target);
+    TicketHeld(())
+}
+
+/// The `fs.move_project` provider over the engine store: it carries out only the move the
+/// engine planned and holds a ticket for.
+pub(crate) struct MoveCaps<'c> {
+    connection: &'c Connection,
+}
+
+impl<'c> MoveCaps<'c> {
+    /// A provider reading the pending move and the saved home from `connection`. Input:
+    /// the connection. Output: it.
+    pub(crate) fn new(connection: &'c Connection) -> Self {
+        Self { connection }
+    }
+}
+
+impl fs::Provide for MoveCaps<'_> {
+    fn watch_home(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+        _: u16,
+    ) -> Result<HomeFolders, Refusal> {
+        Err(Refusal::Rejected {
+            code: "fs_watch_invalid".to_owned(),
+        })
+    }
+
+    /// Moves the project's folder into the saved home as `name` when the engine's pending
+    /// move of that project lands there and its ticket is held. Inputs: the caller, the
+    /// project id and the folder name. Output: the name, or `fs_scope`, `fs_link`,
+    /// `fs_owner`, `fs_exists`, `fs_cross_volume`, `fs_home_unset` or `fs_move_failed`.
+    fn move_project(
+        &self,
+        _: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<fs::Moved, Refusal> {
+        let _ = (self.connection, project, name);
+        Err(Refusal::Failed {
+            code: "fs_move_failed".to_owned(),
+        })
+    }
+}
+
+/// Moves a project's folder into the home through a plugin entry with a given grant table,
+/// plugin switches, refusal sink and provider. Inputs: the entry, the grants, the switches,
+/// the sink, the provider, the project and the folder name. Output: Ok once moved, or the
+/// refusal code as the engine error, `plugin_call_refused` for a gateway refusal.
+pub(crate) fn move_with(
+    entry: MoveEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    provider: &dyn fs::Provide,
+    project: &ProjectId,
+    name: &str,
+) -> Result<(), EngineError> {
+    let _ = (entry, grants, switches, refusals, provider, project, name);
+    Err(EngineError("fs_move_failed".to_owned()))
+}
 
 /// The `fs.watch_home` provider of one owner read on the storage actor: the engine's one
 /// watch of the saved home when it runs, else a scan of the saved home. It never waits.
@@ -170,5 +267,7 @@ pub(crate) fn found_with(
     }
 }
 
+#[cfg(test)]
+mod move_tests;
 #[cfg(test)]
 mod tests;

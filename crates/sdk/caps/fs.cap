@@ -1,4 +1,8 @@
+type Moved { name: text }
 type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: bool }
 capability fs.watch_home(after: option<text>, limit: u16) -> HomeFolders
   tier: kernel
   needs: fs.watch
+capability fs.move_project(project: text, name: text) -> Moved
+  tier: kernel
+  needs: fs.move
