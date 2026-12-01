@@ -404,6 +404,7 @@ pub(super) fn marked(out: &Path) -> Option<String> {
 /// Reports a failed graph build where graphify cannot run in its own stoppable process
 /// group under the sandbox. Takes the build inputs, all unused. Returns a failed ending.
 #[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     _graphify: &Path,
     _repo: &Path,
