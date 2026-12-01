@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     Action, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint, NODES_MAX, Node, Page,
-    REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal,
+    REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Builds a refusal. Inputs: the code and the node it was found at, if any. Output: the
@@ -48,6 +48,7 @@ pub fn check(page: &Page) -> Result<(), UiRefusal> {
     for (index, node) in page.nodes.iter().enumerate() {
         let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
         check_component(&node.component, at)?;
+        check_width(node.width, at)?;
         check_children(page, node, at)?;
     }
     check_tree(page)?;
@@ -83,7 +84,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         Component::ListRow { action } | Component::Card { action } => action
             .as_ref()
             .map_or(Ok(()), |action| check_action(action, at)),
-        Component::KeyList { title, rows } => check_key_list(title, rows, at),
+        Component::KeyList {
+            title,
+            rows,
+            key_width,
+        } => check_key_list(title, rows, *key_width, at),
         Component::Field {
             id, label, value, ..
         } => {
@@ -123,11 +128,19 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     }
 }
 
-/// Checks a key list. Inputs: its title, rows and node index. Output: nothing, or a text or
-/// item refusal.
-fn check_key_list(title: &str, rows: &[KeyHint], at: u16) -> Result<(), UiRefusal> {
+/// Checks a key list. Inputs: its title, rows, key column width and node index. Output:
+/// nothing, or a text, item or `ui_bad_width` refusal.
+fn check_key_list(
+    title: &str,
+    rows: &[KeyHint],
+    key_width: Option<u8>,
+    at: u16,
+) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     check_text(title, at)?;
+    if key_width == Some(0) {
+        return Err(refuse("ui_bad_width", Some(at)));
+    }
     if rows.len() > ITEMS_MAX {
         return Err(refuse("ui_too_many_items", Some(at)));
     }
@@ -179,6 +192,17 @@ fn check_action(action: &Action, at: u16) -> Result<(), UiRefusal> {
         .inputs
         .iter()
         .try_for_each(|input| check_id(input, at))
+}
+
+/// Checks a node's TUI-only width hint. Inputs: the width, if any, and the node index.
+/// Output: nothing, or `ui_bad_width` for 0 or more than [`WIDTH_CELLS_MAX`] cells.
+fn check_width(width: Option<u16>, at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    if width.is_some_and(|cells| cells == 0 || cells > WIDTH_CELLS_MAX) {
+        return Err(refuse("ui_bad_width", Some(at)));
+    }
+    assert!(width.is_none_or(|cells| (1..=WIDTH_CELLS_MAX).contains(&cells)));
+    Ok(())
 }
 
 /// Checks one text value. Inputs: the text and its node index. Output: nothing, or
