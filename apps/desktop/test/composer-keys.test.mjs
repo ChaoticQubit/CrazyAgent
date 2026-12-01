@@ -4,7 +4,15 @@ import test from "node:test";
 import { bundle, withPage } from "./browser.mjs";
 
 const { sendsMessage } = await import("../src/ui/keys.ts");
-const { SHORTCUTS } = await import("../src/ui/go-to.tsx");
+const keysHelp = await import("../../../plugins/t3/keys-help/dist/plugin.js");
+const desktopKeys = await keysHelp.render(null, {
+  client: "desktop",
+  keys: [],
+  arrows: { left: "<", right: ">", up: "^", down: "v" },
+  modifier: "Cmd",
+});
+const SHORTCUTS = desktopKeys.page.nodes[1].component.rows
+  .map(({ keys, meaning }) => [keys, meaning]);
 const fixture = await bundle(new URL("./fixtures/composer-keys.mjs", import.meta.url).pathname);
 const SHIFT = 8;
 const tick = "new Promise((done) => setTimeout(done, 0))";
