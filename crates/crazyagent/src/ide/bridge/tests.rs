@@ -1649,7 +1649,7 @@ async fn read_value(stream: &mut Stream) -> Option<serde_json::Value> {
 
 /// Sends one control frame on an open terminal connection.
 #[cfg(target_os = "macos")]
-async fn control(stream: &mut Stream, request: &crate::terminal::TerminalRequest) {
+pub(super) async fn control(stream: &mut Stream, request: &crate::terminal::TerminalRequest) {
     let body = serde_json::to_vec(request).unwrap();
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend(body);
