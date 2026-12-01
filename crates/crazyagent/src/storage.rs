@@ -3372,6 +3372,9 @@ fn owner_apply_request(
     assert_eq!(next > revision, changed);
     assert!(redacted == 0 || changed, "only an applied removal redacts");
     crate::project_setup::removed::checkpoint_after(db, redacted, changed, &request.operation);
+    if let Err(refused) = kernel_storage::plugin_emits::settle(db) {
+        eprintln!("plugin_events_checkpoint_failed: {}", refused.0);
+    }
     if changed
         && let OwnerOperation::Apply {
             mutation: OwnerMutation::CreateDemo { project_id, .. },

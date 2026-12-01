@@ -297,20 +297,34 @@ fn engine_plugins_kinds_keep_todays_rule() {
 }
 
 #[test]
-fn one_pass_tombstones_at_most_256_and_the_next_pass_continues() {
+fn one_pass_walks_at_most_4096_tombstones_at_most_256_and_the_next_pass_continues_from_the_watermark()
+ {
     let mut db = store();
-    let rows = vec![Row::Plugin(day(1)); PRUNE_PASS_MAX + 4];
+    let mut rows = vec![Row::Ide(day(1)); PRUNE_WALK_MAX - 2];
+    rows.extend([Row::Plugin(day(1)); 3]);
     logged(&mut db, &rows);
-    assert_eq!(pass(&mut db, day(40), 30, None), PRUNE_PASS_MAX as u64);
-    let swept: i64 = db
-        .query_row("SELECT last_seq FROM plugin_events_swept", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(swept, PRUNE_PASS_MAX as i64);
+    assert_eq!(pass(&mut db, day(40), 30, None), 2);
+    assert_eq!(swept(&db), PRUNE_WALK_MAX as i64);
+    assert_eq!(pass(&mut db, day(40), 30, None), 1);
+    assert!(
+        tombstoned(&db)
+            .iter()
+            .filter(|row| row.0 > PRUNE_WALK_MAX as i64 - 2)
+            .all(|row| row.1)
+    );
+
+    let mut db = store();
+    logged(&mut db, &vec![Row::Plugin(day(1)); PRUNE_TOMBSTONE_MAX + 4]);
+    assert_eq!(pass(&mut db, day(40), 30, None), PRUNE_TOMBSTONE_MAX as u64);
+    assert_eq!(swept(&db), PRUNE_TOMBSTONE_MAX as i64);
     assert_eq!(pass(&mut db, day(40), 30, None), 4);
     assert!(tombstoned(&db).iter().all(|row| row.1));
     assert_eq!(pass(&mut db, day(40), 30, None), 0);
+}
+
+/// The watermark's last walked seq. Input: the store. Output: the seq.
+fn swept(db: &Connection) -> i64 {
+    db.query_row(SWEPT_READ_SQL, [], |row| row.get(0)).unwrap()
 }
 
 /// A pruned body leaves no readable copy: the row reads as the tombstone, and the store's
@@ -396,6 +410,8 @@ fn the_pass_reads_and_writes_by_primary_key() {
         KEEP_READ_SQL,
         SWEPT_READ_SQL,
         SWEPT_UPSERT_SQL,
+        OWED_READ_SQL,
+        OWED_SET_SQL,
     ] {
         let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let values: [rusqlite::types::Value; 3] = [0.into(), 10.into(), 1.into()];
@@ -410,4 +426,98 @@ fn the_pass_reads_and_writes_by_primary_key() {
             "{sql}: {plan:?}"
         );
     }
+}
+
+/// A WAL-mode file store in its own temp folder, with no busy wait so a held reader makes
+/// a checkpoint busy at once. Input: the row's name. Output: the folder and the connection.
+fn file_store(name: &str) -> (std::path::PathBuf, Connection) {
+    let folder = std::env::temp_dir().join(format!("plugin-settle-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = Connection::open(folder.join("engine.db")).unwrap();
+    db.busy_timeout(std::time::Duration::ZERO).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+        CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+        CREATE TABLE events (cursor INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        INSERT INTO state VALUES (1,0);",
+    )
+    .unwrap();
+    initialize(&db).unwrap();
+    (folder, db)
+}
+
+/// The WAL's length and whether it holds the body's bytes. Input: the folder. Output: both.
+fn wal(folder: &std::path::Path) -> (u64, bool) {
+    let bytes = std::fs::read(folder.join("engine.db-wal")).unwrap_or_default();
+    let needle = b"plugin bytes";
+    let holds = bytes.windows(needle.len()).any(|window| window == needle);
+    (bytes.len() as u64, holds)
+}
+
+/// Whether a checkpoint is owed, none before the first pass. Input: the store. Output:
+/// the mark.
+fn owed(db: &Connection) -> Option<i64> {
+    db.query_row(OWED_READ_SQL, [], |row| row.get(0))
+        .optional()
+        .unwrap()
+}
+
+#[test]
+fn a_pass_that_pruned_checkpoints_after_commit_and_the_wal_holds_no_body_bytes() {
+    let (folder, mut db) = file_store("pruned");
+    logged(&mut db, &[Row::Plugin(day(1)), Row::Plugin(day(1))]);
+    assert!(wal(&folder).1, "the body is in the WAL before");
+    assert_eq!(pass(&mut db, day(40), 30, None), 2);
+    assert_eq!(owed(&db), Some(1));
+    assert_eq!(settle(&db), Ok(true));
+    assert_eq!(wal(&folder), (0, false));
+    assert_eq!(owed(&db), Some(0));
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_pass_that_pruned_nothing_does_not_checkpoint() {
+    let (folder, mut db) = file_store("nothing");
+    logged(&mut db, &[Row::Plugin(day(39))]);
+    assert_eq!(pass(&mut db, day(40), 30, None), 0);
+    let before = wal(&folder);
+    assert!(before.0 > 0 && before.1);
+    assert_eq!(settle(&db), Ok(true));
+    assert_eq!(wal(&folder), before);
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_rolled_back_pass_owes_no_checkpoint() {
+    let mut db = store();
+    logged(&mut db, &[Row::Plugin(day(1))]);
+    let tx = db.transaction().unwrap();
+    assert_eq!(prune(&tx, day(40), 30, None), Ok(1));
+    tx.rollback().unwrap();
+    assert_eq!(owed(&db), None);
+    assert_eq!(tombstoned(&db), [(1, false)]);
+}
+
+#[test]
+fn a_busy_checkpoint_logs_and_the_request_still_succeeds_and_the_next_pass_retries() {
+    let (folder, mut db) = file_store("busy");
+    logged(&mut db, &[Row::Plugin(day(1)), Row::Plugin(day(39))]);
+    assert_eq!(pass(&mut db, day(40), 30, None), 1);
+    let reader = Connection::open(folder.join("engine.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM state_log;")
+        .unwrap();
+    assert_eq!(settle(&db), Ok(false));
+    assert!(wal(&folder).1, "a busy checkpoint leaves the old frames");
+    assert_eq!(owed(&db), Some(1));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    assert_eq!(pass(&mut db, day(40), 30, None), 0);
+    assert_eq!(settle(&db), Ok(true));
+    assert_eq!(wal(&folder), (0, false));
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
