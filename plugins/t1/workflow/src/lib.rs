@@ -15,8 +15,8 @@ pub use crate::codec::{
 };
 pub use crate::graph::{Block, BlockKind, Edge, FieldSpec, Graph, Kind, Merge, When, validate};
 pub use crate::head::{
-    HEAD_WORKFLOW_BYTES_MAX, Head, JOIN_ITEMS_MAX, Join, PAUSED_BYTES_MAX, PROJECT_BYTES_MAX,
-    Pending, decode_head, encode_head, head_identity, head_len, pause_encoded,
+    HEAD_WORKFLOW_BYTES_MAX, Head, Identity, JOIN_ITEMS_MAX, Join, PAUSED_BYTES_MAX,
+    PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity, head_len, pause_encoded,
 };
 pub use crate::state::{Delta, State, Value, answer_delta, merge};
 pub use crate::step::{Next, Run, step};

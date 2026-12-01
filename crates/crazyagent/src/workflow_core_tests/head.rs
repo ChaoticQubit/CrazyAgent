@@ -142,7 +142,13 @@ fn a_pending_tag_past_end_is_refused() {
 fn a_heads_identity_reads_without_its_graph() {
     let head = full_head();
     let bytes = encode_head(&head).unwrap();
-    assert_eq!(head_identity(&bytes), Ok(("fix".into(), head.graph_hash)));
+    let identity = Identity {
+        workflow: "fix".into(),
+        graph_hash: head.graph_hash,
+        gaps: 5,
+        paused: Some("owner".into()),
+    };
+    assert_eq!(head_identity(&bytes), Ok(identity));
     assert_eq!(head_identity(&bytes[..20]), Err("workflow_codec_cut"));
 }
 

@@ -164,18 +164,29 @@ pub fn decode_head(graph: &Graph, bytes: &[u8]) -> Result<Head, &'static str> {
     Ok(head)
 }
 
-/// Reads which workflow a head follows and the hash of the graph it was started on,
-/// without its graph. Input: the head's bytes. Output: the workflow name and the hash, or
-/// a codec refusal.
-pub fn head_identity(bytes: &[u8]) -> Result<(String, [u8; 32]), &'static str> {
+/// What a head says about itself without its graph: the workflow it follows, the hash of
+/// the graph it was started on, its dropped checkpoints and why it is paused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub workflow: String,
+    pub graph_hash: [u8; 32],
+    pub gaps: u32,
+    pub paused: Option<String>,
+}
+
+/// Reads a head's identity from its header alone, without its graph. Input: the head's
+/// bytes. Output: the identity, or a codec refusal.
+pub fn head_identity(bytes: &[u8]) -> Result<Identity, &'static str> {
     if bytes.len() > VALUE_BYTES_MAX {
         return Err("workflow_codec_bounds");
     }
-    let mut reader = Reader::new(bytes);
-    reader.text(PROJECT_BYTES_MAX)?;
-    let workflow = reader.text(HEAD_WORKFLOW_BYTES_MAX)?;
-    let hash = reader.array::<32>()?;
-    Ok((workflow, hash))
+    let header = read_header(&mut Reader::new(bytes))?;
+    Ok(Identity {
+        workflow: header.workflow,
+        graph_hash: header.graph_hash,
+        gaps: header.gaps,
+        paused: header.paused,
+    })
 }
 
 /// Pauses an encoded head without its graph, for a run whose graph changed: the header is
