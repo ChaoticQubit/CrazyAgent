@@ -742,7 +742,7 @@ fn source_left(kept: u64) -> EngineError {
 /// Input: the complete copy and what is left of the source. Output: Ok once
 /// the source matches the copy again and the copy is gone; otherwise the code
 /// of the step that failed, with nothing taken from the source.
-fn restore(copy: &Path, source: &Path) -> Result<(), EngineError> {
+pub(super) fn restore(copy: &Path, source: &Path) -> Result<(), EngineError> {
     fill_tree(copy, source)?;
     verify_tree(copy, source)?;
     make_writable(copy)
@@ -908,7 +908,7 @@ pub(super) const PERMISSION_DENIED: &str = "CrazyAgent couldn't read or move thi
 /// download it), a folder macOS privacy or its permissions keep CrazyAgent from (EPERM,
 /// EACCES), or else the step's own code. Inputs: the step, the error and that code.
 /// Output: the refusal.
-fn failed_step(step: &str, error: &std::io::Error, other: &'static str) -> EngineError {
+pub(super) fn failed_step(step: &str, error: &std::io::Error, other: &'static str) -> EngineError {
     assert!(!step.is_empty() && other.starts_with("home_"));
     let code = match error.kind() {
         std::io::ErrorKind::Deadlock => "home_icloud_not_downloaded",

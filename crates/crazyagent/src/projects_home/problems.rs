@@ -125,6 +125,9 @@ pub fn plain_problem(code: &str) -> Option<&'static str> {
         "home_move_too_many" => {
             "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved."
         }
+        "home_move_other_drive" => {
+            "Moving the projects home to another drive is not available on Windows yet."
+        }
         "home_move_partial" => {
             "Some projects were moved and could not be moved back. Check both folders."
         }
