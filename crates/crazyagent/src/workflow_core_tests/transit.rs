@@ -120,15 +120,19 @@ fn a_block_not_in_the_graph_or_start_or_end_is_refused_before_step() {
     let g = two_block_graph();
     let head = started(&g);
     assert_eq!(head.live, Some(0));
-    for block in [2, 9, START, END, 1] {
+    for block in [2, 9, START, END] {
         assert_eq!(
             done(&g, &head, block, None, &nothing()).err(),
-            Some("workflow_block_not_live"),
+            Some("workflow_block_unknown"),
             "{block}"
         );
     }
     assert_eq!(
         done(&g, &head, 0, Some(0), &nothing()).err(),
+        Some("workflow_block_unknown")
+    );
+    assert_eq!(
+        done(&g, &head, 1, None, &nothing()).err(),
         Some("workflow_block_not_live")
     );
 }
@@ -137,30 +141,32 @@ fn a_block_not_in_the_graph_or_start_or_end_is_refused_before_step() {
 fn a_fan_out_child_as_the_stepped_block_is_refused_before_step() {
     let g = fan_out_graph();
     let head = started(&g);
-    for item in [None, Some(0)] {
-        assert_eq!(
-            done(&g, &head, LEAD, item, &nothing()).err(),
-            Some("workflow_block_not_live")
-        );
-    }
+    assert_eq!(
+        done(&g, &head, LEAD, None, &nothing()).err(),
+        Some("workflow_block_unknown")
+    );
+    assert_eq!(
+        done(&g, &head, LEAD, Some(0), &nothing()).err(),
+        Some("workflow_block_not_live")
+    );
     let mut child_live = head.clone();
     child_live.live = Some(LEAD);
     assert_eq!(
         done(&g, &child_live, LEAD, None, &nothing()).err(),
-        Some("workflow_block_not_live")
+        Some("workflow_block_unknown")
     );
     let (head, _) = done(&g, &head, MASTER, None, &spawns(&["a", "b", "c"])).unwrap();
     let head = head.unwrap();
     assert_eq!(head.live, Some(LEADS));
-    for (block, item) in [
-        (LEADS, None),
-        (LEADS, Some(0)),
-        (MASTER, None),
-        (LEAD, None),
+    for (block, item, code) in [
+        (LEADS, None, "workflow_block_unknown"),
+        (LEADS, Some(0), "workflow_block_unknown"),
+        (MASTER, None, "workflow_block_not_live"),
+        (LEAD, None, "workflow_block_unknown"),
     ] {
         assert_eq!(
             done(&g, &head, block, item, &nothing()).err(),
-            Some("workflow_block_not_live"),
+            Some(code),
             "{block} {item:?}"
         );
     }
