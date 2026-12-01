@@ -52,7 +52,7 @@ impl Owned {
     /// Takes ownership of an object a create or copy call returned. Input: the reference.
     /// Output: the owner, none for a null reference.
     pub(crate) fn new(object: CfRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        (!object.is_null()).then(|| Self(object))
     }
 
     /// The reference, valid while this owner lives. Output: the reference.
@@ -63,9 +63,11 @@ impl Owned {
 
 impl Drop for Owned {
     /// Releases the one reference this owner holds. Safety contract of its unsafe call: the
-    /// reference is non-null and owned by this value alone, so it is released once.
+    /// reference is non-null, asserted here, and owned by this value alone, so it is
+    /// released once.
     #[allow(unsafe_code)]
     fn drop(&mut self) {
+        assert!(!self.0.is_null(), "an owner never holds a null reference");
         unsafe { CFRelease(self.0) };
     }
 }
@@ -126,7 +128,7 @@ impl Borrowed<'_> {
     /// Takes ownership of a string a no-copy create call returned over borrowed text.
     /// Input: the reference. Output: the owner, none for a null reference.
     pub(crate) fn new(object: CfRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self {
+        (!object.is_null()).then(|| Self {
             object,
             text: std::marker::PhantomData,
         })
@@ -149,9 +151,14 @@ impl Borrowed<'_> {
 impl Drop for Borrowed<'_> {
     /// Releases the string before its text can be zeroed, after asserting nobody else
     /// still holds it, so no reference reads the text once it is gone. Safety contract of
-    /// its unsafe call: the reference is non-null and owned by this value alone.
+    /// its unsafe call: the reference is non-null, asserted here, and owned by this value
+    /// alone.
     #[allow(unsafe_code)]
     fn drop(&mut self) {
+        assert!(
+            !self.object.is_null(),
+            "a borrowed string never holds a null reference"
+        );
         assert_eq!(
             self.retain_count(),
             1,
