@@ -512,6 +512,12 @@ test("a value read from a guarded sandbox and another one is not guarded", () =>
   const and = "sandbox = Some(sandbox).and(Some(loose)).unwrap();";
   assert.equal(lastGuarded(installing([...own, and])), false);
   assert.equal(lastGuarded(installing([...own, "sandbox = grant(sandbox, root);"])), true);
+  const unknown = ["sandbox = sandbox.guard_engine(engine)?;", "sandbox = pick(sandbox, root);"];
+  assert.equal(lastGuarded(installing(unknown)), false);
+  const kept = ["let kept = sandbox.guard_engine(engine)?;", "let loose = make(root)?;"];
+  assert.equal(lastGuarded(installing([...kept, "sandbox = pick(kept, loose);"])), false);
+  const path = "sandbox = crate::sandbox::shared_folders::apply(sandbox, root, &shared)?;";
+  assert.equal(lastGuarded(installing([own[0], path])), true);
 });
 
 test("a loop that reassigns the sandbox after its install is not guarded", () => {
