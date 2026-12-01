@@ -30,6 +30,17 @@ const TABLE: [Permission; 1] = [Permission {
 /// The most events one emit transaction of the rows carries: one minute's budget.
 const PER_MINUTE: usize = 600;
 
+/// The second stem `note-p` serves in the stem rows; its capability emits `kind`.
+/// Input: the kind. Output: the permission.
+const fn memo(kind: &'static [&'static str]) -> Permission {
+    Permission {
+        name: "memo.write",
+        tier: permission::Tier::T1,
+        needs: "memo.call",
+        emits: kind,
+    }
+}
+
 /// A refusal sink that keeps nothing.
 struct Silent;
 
@@ -83,6 +94,7 @@ struct Book {
     refuse: Cell<Option<u64>>,
     hook: RefCell<Option<Hook>>,
     emitted: RefCell<Option<Result<(), Refusal>>>,
+    write: Cell<bool>,
 }
 
 impl Deliver for Book {
@@ -97,6 +109,17 @@ impl Deliver for Book {
             hook(seq);
         }
         *self.emitted.borrow_mut() = Some(caller.emit("NoteWritten", b"{}"));
+        if self.write.get() {
+            caller
+                .serve(
+                    &WRITE,
+                    (),
+                    |_| Ok(()),
+                    |provider, ()| provider.emit("NoteCleared", b"{}"),
+                    |_| Ok(()),
+                )
+                .expect("the write is served");
+        }
         if self.refuse.get() == Some(seq) {
             return Err(Refused);
         }
@@ -344,25 +367,172 @@ fn records_arrive_in_seq_order() {
 }
 
 #[test]
-fn a_handler_refusal_redelivers_the_batch_and_keeps_the_cursor() {
+fn a_handler_refusal_redelivers_the_refused_record_and_keeps_the_accepted_prefix() {
     let mut db = store();
     let book = Book::default();
     let subs = [written(&book)];
     let granted = table(true);
     Dispatcher::start(&mut db, &subs, &granted).unwrap();
-    let start = cursor(&db);
     emit(&mut db, 2);
     let seqs = plugin_seqs(&db);
     book.refuse.set(Some(seqs[1]));
     let mut dispatcher = Dispatcher::default();
     let flip = Flip::default();
     let delivered = step(&mut dispatcher, &mut db, &|| &granted, &flip, &subs).unwrap();
-    assert_eq!(delivered.batches, 0);
-    assert_eq!(cursor(&db), start);
+    assert_eq!(delivered.batches, 1);
+    assert_eq!(cursor(&db), Some((seqs[0], 0)));
     book.refuse.set(None);
     step(&mut dispatcher, &mut db, &|| &granted, &flip, &subs).unwrap();
-    assert_eq!(book.seqs(), [seqs[0], seqs[0], seqs[1]]);
+    assert_eq!(book.seqs(), [seqs[0], seqs[1]]);
     assert_eq!(cursor(&db), Some((seqs[1], 0)));
+}
+
+/// The grant table of the prefix row: as [`table`], with `sub-p` at tier 1 holding
+/// `note.call` too, so its handler writes through `note.write`. Output: the table.
+fn writer_table() -> Grants {
+    Grants::new_serving(
+        &[
+            ("note-p", Tier::T1, &["note.call"]),
+            ("sub-p", Tier::T1, &["note.events", "note.call"]),
+        ],
+        &[("note", "note-p")],
+        &TABLE,
+    )
+    .expect("the table builds")
+}
+
+/// The handler writes of the prefix row: the stored `NoteCleared` records. Input: the
+/// store. Output: the count.
+fn cleared(db: &Connection) -> usize {
+    db.query_row(
+        "SELECT count(*) FROM state_log WHERE kind = 'plugin.note-p.NoteCleared'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|count| usize::try_from(count).unwrap())
+    .unwrap()
+}
+
+/// The grant table of the stem rows: `note-p` serves `note` and `memo`, whose capability
+/// emits `memo_kinds`, built with no load check. Input: the memo kinds. Output: the
+/// table.
+fn two_stems(memo_kinds: &'static [&'static str]) -> Grants {
+    let permissions = [TABLE[0], memo(memo_kinds)];
+    Grants::new_serving(
+        &[
+            ("note-p", Tier::T1, &["note.call", "memo.call"]),
+            ("sub-p", Tier::T3, &["note.events"]),
+        ],
+        &[("note", "note-p"), ("memo", "note-p")],
+        &permissions,
+    )
+    .expect("the table builds")
+}
+
+/// Emits one `kind` event as `note-p` through `memo.write` in one committed own
+/// transaction. Inputs: the store, the grants and the kind. Output: none.
+fn emit_memo(db: &mut Connection, grants: &Grants, kind: &'static str) {
+    const MEMO: Capability = Capability {
+        name: "memo.write",
+        tier: Tier::T1,
+        needs: "memo.call",
+        emits: &["MemoSaved", "NoteWritten"],
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    {
+        let log = TxLog::new(&tx, Append::Own);
+        let none = |_: &rusqlite::Transaction<'_>| Ok(None);
+        let emits = EngineEmits::new(&log, 1_000 * MINUTE_MS).with_floor(&none);
+        let gateway = Gateway::new(grants, &Silent, &AllOn).with_emits(&emits);
+        gateway
+            .bind_for("note-p", &MEMO, |caller| caller.emit(kind, b"{}"))
+            .unwrap();
+        log.healthy().unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn a_refusal_keeps_the_accepted_prefix_and_a_skip_never_loses_it() {
+    let mut db = store();
+    let book = Book::default();
+    book.write.set(true);
+    let subs = [written(&book)];
+    let granted = writer_table();
+    let flip = Flip::default();
+    Dispatcher::start(&mut db, &subs, &granted).unwrap();
+    emit(&mut db, 3);
+    let seqs = plugin_seqs(&db);
+    book.refuse.set(Some(seqs[2]));
+    let mut dispatcher = Dispatcher::default();
+    step(&mut dispatcher, &mut db, &|| &granted, &flip, &subs).unwrap();
+    assert_eq!(cleared(&db), 2, "the accepted prefix's writes commit");
+    assert_eq!(cursor(&db), Some((seqs[1], 0)));
+    for _ in 1..REFUSALS_MAX {
+        step(&mut dispatcher, &mut db, &|| &granted, &flip, &subs).unwrap();
+    }
+    assert_eq!(cursor(&db), Some((seqs[2], 1)));
+    assert_eq!(cleared(&db), 2);
+    step(&mut dispatcher, &mut db, &|| &granted, &flip, &subs).unwrap();
+    assert_eq!(book.seqs(), [seqs[0], seqs[1]]);
+    assert_eq!(cursor(&db), Some((seqs[2], 1)));
+}
+
+#[test]
+fn a_record_whose_kind_maps_to_another_stem_is_skipped_never_delivered() {
+    let mut db = store();
+    let book = Book::default();
+    let subs = [Subscription {
+        plugin: "sub-p",
+        stem: "note",
+        kinds: &["MemoSaved"],
+        handler: &book,
+    }];
+    let granted = two_stems(&["MemoSaved"]);
+    Dispatcher::start(&mut db, &subs, &granted).unwrap();
+    emit_memo(&mut db, &granted, "MemoSaved");
+    let seq = *plugin_seqs(&db).last().unwrap();
+    step(
+        &mut Dispatcher::default(),
+        &mut db,
+        &|| &granted,
+        &Flip::default(),
+        &subs,
+    )
+    .unwrap();
+    assert_eq!(
+        book.seqs(),
+        Vec::<u64>::new(),
+        "a memo record never reaches a note subscription"
+    );
+    assert_eq!(cursor(&db), Some((seq, 1)));
+}
+
+#[test]
+fn a_kind_two_stems_of_one_provider_emit_is_skipped_never_delivered() {
+    let mut db = store();
+    let book = Book::default();
+    let subs = [written(&book)];
+    let granted = two_stems(&["NoteWritten"]);
+    Dispatcher::start(&mut db, &subs, &granted).unwrap();
+    emit_memo(&mut db, &granted, "NoteWritten");
+    let seq = *plugin_seqs(&db).last().unwrap();
+    step(
+        &mut Dispatcher::default(),
+        &mut db,
+        &|| &granted,
+        &Flip::default(),
+        &subs,
+    )
+    .unwrap();
+    assert_eq!(
+        book.seqs(),
+        Vec::<u64>::new(),
+        "an ambiguous kind is never delivered"
+    );
+    assert_eq!(cursor(&db), Some((seq, 1)));
 }
 
 #[test]
