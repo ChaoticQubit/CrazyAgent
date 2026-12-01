@@ -180,7 +180,7 @@ fn put_head(db: &mut Connection, run: u64, head: &Head) {
     let log = TxLog::new(&tx, Append::Request { next });
     log.with(|appender| {
         namespace::put(appender, &own(), &format!("run/{run}"), &bytes, AT)
-            .map_err(|error| crate::error::EngineError(error.0))
+            .map_err(|error| crate::engine::EngineError(error.0))
     })
     .unwrap();
     drop(log);
