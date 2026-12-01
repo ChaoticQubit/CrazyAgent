@@ -669,7 +669,8 @@ impl ProjectSandbox {
     /// Refuses a sandbox whose project folder equals or sits in the engine folder, judged by
     /// entry so another spelling or a link on the way counts too: its agents could write the
     /// engine's own state there. A scratch made in this same engine folder, judged by entry,
-    /// is the one exception; the agent's home and temp are never judged. Inputs: the canonical
+    /// and a master's lease worktree ([`is_lease_worktree`]) are the exceptions; the agent's
+    /// home and temp are never judged. Inputs: the canonical
     /// engine folder and its secrets. Output: unit, or `Invalid` with the engine line.
     fn project_clear_of_engine(
         &mut self,
@@ -681,6 +682,9 @@ impl ProjectSandbox {
             && sits_in_folder(engine, made_in)?
         {
             assert!(sits_in_folder(&self.project_root, engine)?);
+            return Ok(());
+        }
+        if is_lease_worktree(engine, &self.project_root)? {
             return Ok(());
         }
         if self
@@ -1046,3 +1050,41 @@ mod interpreter_tests;
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod walk_tests;
+
+/// Tells whether a project root is a master's lease worktree, `<engine>/worktrees/<name>`
+/// with a name of 64 lowercase hex characters, where both folders on the way are real
+/// folders, not links, of this user's and open to no one else. Inputs: the canonical
+/// engine folder and project root. Output: the answer, or an I/O failure reading them.
+#[cfg(unix)]
+fn is_lease_worktree(engine: &Path, project: &Path) -> Result<bool, SandboxError> {
+    use std::os::unix::fs::MetadataExt;
+    let leases = engine.join("worktrees");
+    let lease_name = project.file_name().and_then(|name| name.to_str());
+    let named = lease_name.is_some_and(|name| {
+        name.len() == 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if project.parent() != Some(leases.as_path()) || !named {
+        return Ok(false);
+    }
+    let user = rustix::process::geteuid().as_raw();
+    for folder in [leases.as_path(), project] {
+        let metadata = fs::symlink_metadata(folder)?;
+        if !metadata.file_type().is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0
+        {
+            return Ok(false);
+        }
+    }
+    assert_eq!(project.parent(), Some(leases.as_path()));
+    assert_eq!(lease_name.map(str::len), Some(64));
+    Ok(true)
+}
+
+/// Where the engine makes no lease worktrees (no private worktree root off Unix), no project
+/// root is one. Inputs: the engine folder and project root. Output: false.
+#[cfg(not(unix))]
+fn is_lease_worktree(_engine: &Path, _project: &Path) -> Result<bool, SandboxError> {
+    Ok(false)
+}
