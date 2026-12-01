@@ -714,6 +714,7 @@ fn a_clear_at_an_old_watermark_leaves_the_mark_owed() {
 #[test]
 fn pending_says_work_only_for_an_old_row_under_the_floor_and_writes_nothing() {
     let mut db = store();
+    crate::state_log::ensure(&db).unwrap();
     assert_eq!(pending(&db, day(40), 30, None), Ok(false));
     logged(&mut db, &[Row::Plugin(day(1)), Row::Plugin(day(39))]);
     let before = db.total_changes();
