@@ -698,7 +698,7 @@ async fn reuse(slot: &Slot, policy: IdePolicy) -> Option<ServerInfo> {
         state.take()
     };
     if let Some(unusable) = unusable {
-        finish(slot, unusable).await;
+        let _ = finish(slot, unusable).await;
     }
     None
 }
@@ -786,7 +786,7 @@ fn due(slot: &Slot, launch: u64, idle: Duration, start: Duration) -> Option<bool
 async fn stop_launch(slot: &Slot, launch: u64) {
     let running = locked(&slot.state).take_if(|running| running.launch == launch);
     if let Some(running) = running {
-        finish(slot, running).await;
+        let _ = finish(slot, running).await;
     }
 }
 
