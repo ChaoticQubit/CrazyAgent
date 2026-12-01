@@ -1,6 +1,8 @@
+use crate::codec::graph_len;
 use crate::{
     ASK_OPTION_BYTES_MAX, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN, BLOCKS_MAX, EDGES_MAX, END, FIELDS_MAX,
-    NAME_BYTES_MAX, QUESTION_BYTES_MAX, START, STEPS_MAX, WHEN_DEPTH_MAX, WHEN_TERMS_MAX,
+    GRAPH_BYTES_MAX, NAME_BYTES_MAX, QUESTION_BYTES_MAX, START, STEPS_MAX, WHEN_DEPTH_MAX,
+    WHEN_TERMS_MAX,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -135,6 +137,9 @@ pub fn validate(graph: &Graph) -> Result<(), &'static str> {
     for edge in &graph.edges {
         edge_target(graph, edge)?;
         when_fits(graph, &edge.when, 1)?;
+    }
+    if graph_len(graph) > GRAPH_BYTES_MAX {
+        return Err("workflow_graph_too_large");
     }
     let touches_child = |index: u8| bit(index).is_some_and(|b| children & b != 0);
     if graph
