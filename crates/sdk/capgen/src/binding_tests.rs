@@ -129,7 +129,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         "no capability without inputs"
     );
     assert_eq!(flat.matches("self.caller.call(").count(), count);
-    assert_eq!(served, 6);
+    assert_eq!(served, 12);
     assert_eq!(flat.matches("self.caller.serve(").count(), served);
     assert!(flat.contains(
         "fnsettings_save_quit(&self,settings:sdk::generated::settings::QuitSettings,)->Result<(),Refusal>{self.caller.call(&settings::SAVE_QUIT,settings,settings::check_save_quit_input,|settings|{self.providers.settings.save_quit(self.caller.plugin(),settings)},settings::check_save_quit_output,)}"
@@ -246,7 +246,7 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
             "{call}"
         );
     }
-    assert_eq!(prod.matches("self.caller.serve(").count(), 6);
+    assert_eq!(prod.matches("self.caller.serve(").count(), 12);
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     assert!(
         flat.starts_with(
