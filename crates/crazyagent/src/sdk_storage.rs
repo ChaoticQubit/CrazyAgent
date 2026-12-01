@@ -58,7 +58,11 @@ impl<'t, 'a, 'c> StorageProvider<'t, 'a, 'c> {
     /// A provider that writes through the request's one log. Inputs: the request's
     /// transaction, its log, the time its events carry, the bundled grants and the
     /// capability facts. Output: the provider.
-    pub fn writing(
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the first engine entry that lends a log calls it")
+    )]
+    pub(crate) fn writing(
         tx: &'t Transaction<'c>,
         log: &'t TxLog<'a, 'c>,
         at_ms: u64,
