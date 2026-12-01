@@ -44,24 +44,13 @@ fn connection(at: usize) -> ModelConnection {
     }
 }
 
-/// An in-memory store with the owner tables admitting [`admission`] and `registered`
+/// An in-memory store with the authority schemas seeded for [`admission`] and `registered`
 /// accounts saved in order, and a config whose catalog holds those plus `unregistered`
 /// more. Inputs: the two counts. Output: the store and the config.
 fn store(registered: usize, unregistered: usize) -> (Connection, EffectiveConfig) {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(&format!(
-        "CREATE TABLE owner_meta (singleton INTEGER PRIMARY KEY, schema_version INTEGER,
-            db_instance TEXT, engine_epoch TEXT, runtime_state TEXT);
-        CREATE TABLE owner_identities (owner_id TEXT PRIMARY KEY, client_kind TEXT,
-            owner_epoch INTEGER, status TEXT);
-        INSERT INTO owner_meta VALUES (1,1,'{0}','{1}','active');
-        INSERT INTO owner_identities VALUES ('{2}','tui',1,'active');",
-        "a".repeat(64),
-        "b".repeat(64),
-        "c".repeat(64)
-    ))
-    .unwrap();
-    initialize(&db).unwrap();
+    crate::storage::initialize_authority_schemas(&db).unwrap();
+    crate::state_log::fence::seed(&db);
     let connections: Vec<ModelConnection> =
         (0..registered + unregistered).map(connection).collect();
     for connection in &connections[unregistered..] {
@@ -91,14 +80,9 @@ fn store(registered: usize, unregistered: usize) -> (Connection, EffectiveConfig
     (db, config)
 }
 
-/// The owner admission [`store`] writes. Output: it.
+/// The owner admission [`crate::state_log::fence::seed`] admits. Output: it.
 fn admission() -> Admission {
-    Admission {
-        db_instance: "a".repeat(64),
-        engine_epoch: "b".repeat(64),
-        owner_id: "c".repeat(64),
-        owner_epoch: 1,
-    }
+    crate::state_log::fence::test_owner()
 }
 
 /// Whether this run times the page of `size` accounts: every size, or only the one
