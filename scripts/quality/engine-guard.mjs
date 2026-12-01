@@ -4,6 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { manifestsProblems } from "./engine-guard-features.mjs";
 import { buildModules, kindOf, testLines, testModules } from "./sleeps.mjs";
 import {
   body,
@@ -537,12 +538,14 @@ function testCodeOf(tests, built) {
  * Scans every tracked, regular Rust file of a repository and checks its install calls against
  * the allowlist; a file a test-only `mod` declares, and every file in that module's folder, is
  * test code whole unless a `mod` for every build names it or a deeper module holding it.
- * Input: the repository root. Output: the problems, as `check` gives them.
+ * Input: the repository root. Output: the problems `check` gives, with every manifest line
+ * turning test-support on outside dev-dependencies, sorted.
  */
 export function run(root) {
   const options = { cwd: root, encoding: "utf8", maxBuffer: LISTING_BYTES_MAX };
   const texts = new Map();
-  for (const file of execFileSync("git", ["ls-files", "-z"], options).split("\0")) {
+  const listed = execFileSync("git", ["ls-files", "-z"], options).split("\0");
+  for (const file of listed) {
     if (kindOf(file) !== "rust") {
       continue;
     }
@@ -570,7 +573,7 @@ export function run(root) {
       found.set(file, result);
     }
   }
-  return check(found, readAllowlist(root));
+  return [...check(found, readAllowlist(root)), ...manifestsProblems(root, listed)].sort();
 }
 
 /**
