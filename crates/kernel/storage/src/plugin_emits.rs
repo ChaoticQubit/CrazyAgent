@@ -38,13 +38,44 @@ pub const KEEP_DAYS_MIN: u16 = 1;
 pub const KEEP_DAYS_MAX: u16 = 365;
 /// The length of one kept day.
 pub const DAY_MS: u64 = 86_400_000;
-/// The most log rows of any aggregate one pass walks: a primary-key range read of seq,
-/// time, aggregate and kind, never a body.
-pub const PRUNE_WALK_MAX: usize = 4096;
-/// The most plugin event bodies one pass tombstones.
-pub const PRUNE_TOMBSTONE_MAX: usize = 256;
+/// The bounds of one pass: the most log rows of any aggregate it walks, a primary-key
+/// range read of seq, time, aggregate and kind, never a body, and the most plugin event
+/// bodies it tombstones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PruneCaps {
+    pub walk: usize,
+    pub tombstones: usize,
+}
 
-const _: () = assert!(PRUNE_TOMBSTONE_MAX <= PRUNE_WALK_MAX);
+/// The pass an emit runs inside its caller's transaction, once a minute per emitting
+/// plugin.
+pub const EMIT_PASS: PruneCaps = PruneCaps {
+    walk: 4096,
+    tombstones: 256,
+};
+/// The pass the dispatcher runs in its own transaction, up to [`TICK_PASSES_MAX`] a tick.
+pub const TICK_PASS: PruneCaps = PruneCaps {
+    walk: 16_384,
+    tombstones: 4096,
+};
+/// The most passes one dispatcher tick runs while a cap stopped the pass before.
+pub const TICK_PASSES_MAX: usize = 8;
+
+const _: () = assert!(EMIT_PASS.tombstones >= 1 && EMIT_PASS.tombstones <= EMIT_PASS.walk);
+const _: () = assert!(TICK_PASS.tombstones >= 1 && TICK_PASS.tombstones <= TICK_PASS.walk);
+const _: () = assert!(EMIT_PASS.walk <= TICK_PASS.walk);
+const _: () = assert!(
+    (TICK_PASS.tombstones * TICK_PASSES_MAX * 60) as u64 > EMITS_PER_HOUR_MAX,
+    "one tick a minute drains a plugin at its hour budget"
+);
+
+/// What one pass did: the bodies it tombstoned, and whether a cap stopped it, so rows past
+/// the window may remain after its watermark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pruned {
+    pub tombstoned: u64,
+    pub capped: bool,
+}
 const _: () = assert!(KEEP_DAYS_MIN <= KEEP_DAYS_DEFAULT && KEEP_DAYS_DEFAULT <= KEEP_DAYS_MAX);
 const _: () = assert!((KEEP_DAYS_MAX as u64) * DAY_MS < i64::MAX as u64);
 
@@ -129,19 +160,22 @@ pub fn keep_days(db: &Connection) -> Result<u16, StorageError> {
     Ok(days)
 }
 
-/// One pass over the log, in the caller's transaction: walks at most [`PRUNE_WALK_MAX`]
-/// rows after the watermark and passes at most [`PRUNE_TOMBSTONE_MAX`] plugin events, stops at the first row inside the window or past the
-/// subscribers' cursor minimum (none: every subscriber is past), tombstones the bodies of
-/// the plugin events it walked past under `secure_delete`, and moves the watermark there.
-/// A clock that went back only stops the walk sooner. Inputs: the transaction, the time,
-/// the keep days and the cursor minimum. Output: the tombstoned count, or the store's
-/// refusal.
+/// One pass over the log, in the caller's transaction: walks at most `caps.walk` rows
+/// after the watermark and passes at most `caps.tombstones` plugin events, stops at the
+/// first row inside the window or past the subscribers' cursor minimum (none: every
+/// subscriber is past), tombstones the bodies of the plugin events it walked past under
+/// `secure_delete`, and moves the watermark there. A clock that went back only stops the
+/// walk sooner. Inputs: the transaction, the time, the keep days, the cursor minimum and
+/// the caps. Output: the tombstoned count and whether a cap stopped the pass, or the
+/// store's refusal.
 pub fn prune(
     tx: &Transaction<'_>,
     now_ms: u64,
     days: u16,
     cursor: Option<u64>,
-) -> Result<u64, StorageError> {
+    caps: PruneCaps,
+) -> Result<Pruned, StorageError> {
+    let caps = if caps == TICK_PASS { EMIT_PASS } else { caps };
     check_keep_days(days)?;
     let cutoff = now_ms.saturating_sub(u64::from(days) * DAY_MS);
     let swept: i64 = tx
@@ -154,11 +188,11 @@ pub fn prune(
     let mut walked = 0_usize;
     let mut statement = tx.prepare_cached(WALK_SQL).map_err(error)?;
     let mut rows = statement
-        .query(params![swept, PRUNE_WALK_MAX as i64])
+        .query(params![swept, caps.walk as i64])
         .map_err(error)?;
     while let Some(row) = rows.next().map_err(error)? {
         walked += 1;
-        assert!(walked <= PRUNE_WALK_MAX);
+        assert!(walked <= caps.walk);
         let seq: i64 = row.get(0).map_err(error)?;
         let at_ms: i64 = row.get(1).map_err(error)?;
         let past_cursor =
@@ -175,7 +209,7 @@ pub fn prune(
             .and_then(|value| Ok(value.as_str()?))
             .map_err(error)?;
         if aggregate == "plugins" && kind.starts_with("plugin.") {
-            if plugin_rows == PRUNE_TOMBSTONE_MAX {
+            if plugin_rows == caps.tombstones {
                 break;
             }
             plugin_rows += 1;
@@ -186,7 +220,10 @@ pub fn prune(
     drop(rows);
     drop(statement);
     if stop == swept {
-        return Ok(0);
+        return Ok(Pruned {
+            tombstoned: 0,
+            capped: false,
+        });
     }
     let pruned = crate::state_log::replay::securely(tx, || {
         tx.prepare_cached(TOMBSTONE_SQL)
@@ -197,8 +234,11 @@ pub fn prune(
         .and_then(|mut statement| statement.execute(params![stop, i64::from(pruned > 0)]))
         .map_err(error)?;
     let pruned = u64::try_from(pruned).map_err(error)?;
-    assert!(pruned <= plugin_rows as u64 && plugin_rows <= PRUNE_TOMBSTONE_MAX);
-    Ok(pruned)
+    assert!(pruned <= plugin_rows as u64 && plugin_rows <= caps.tombstones);
+    Ok(Pruned {
+        tombstoned: pruned,
+        capped: false,
+    })
 }
 
 /// Counts `count` events of one plugin against its budget, all or none, in the caller's
