@@ -481,7 +481,7 @@ const TICK_EVERY_MS: u64 = plugin_emits::MINUTE_MS;
 /// The dispatcher's thread, "plugin-deliver": a read-only connection samples
 /// `PRAGMA data_version` every [`SAMPLE_EVERY`], and each change runs one delivery step
 /// of the [`BUNDLED`] subscriptions on a write connection of its own; a prune tick runs at
-/// start and every [`TICK_EVERY_MS`]. Dropping it stops and joins it.
+/// start and every [`TICK_EVERY_MS`]. Dropping it wakes, stops and joins it.
 pub(crate) struct Thread {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -519,6 +519,7 @@ impl Drop for Thread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -558,7 +559,10 @@ fn run(mut db: Connection, sampler: &Connection, stop: &AtomicBool) {
         return;
     };
     while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(SAMPLE_EVERY);
+        std::thread::park_timeout(SAMPLE_EVERY);
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         let Ok(now) = data_version(sampler) else {
             return;
         };
