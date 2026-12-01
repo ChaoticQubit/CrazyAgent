@@ -126,12 +126,39 @@ fn check_bundle(bundle: &Path, out: &mut Vec<Violation>) {
     if let Some(offset) = text.find("\\u") {
         out.push(at_line(&file, &text, offset, "plugin_ui_escape"));
     }
+    let mut counted = Lines::default();
     for (offset, word) in words(&text) {
         if let Some((_, code)) = REFUSED_WORDS.iter().find(|(refused, _)| *refused == word) {
-            out.push(at_line(&file, &text, offset, code));
+            let line = counted.at(&text, offset);
+            out.push(Violation {
+                line,
+                ..at(file.clone(), code)
+            });
         }
     }
     assert!(out.iter().all(|violation| violation.line >= 1));
+    assert!(counted.offset <= text.len());
+}
+
+/// A line counter that moves forward through one text, so finding the lines of offsets in
+/// increasing order reads each byte once.
+#[derive(Default)]
+struct Lines {
+    offset: usize,
+    newlines: usize,
+}
+
+impl Lines {
+    /// The 1-based line of a byte offset at or past the last one asked. Inputs: the text and
+    /// the offset. Output: the line, the same [`at_line`] gives.
+    fn at(&mut self, text: &str, offset: usize) -> usize {
+        assert!(offset >= self.offset);
+        assert!(offset < text.len());
+        let between = text.as_bytes()[self.offset..offset].iter();
+        self.newlines += between.filter(|byte| **byte == b'\n').count();
+        self.offset = offset;
+        1 + self.newlines
+    }
 }
 
 /// The identifier-like words of a text with their byte offsets: runs of ASCII letters,
