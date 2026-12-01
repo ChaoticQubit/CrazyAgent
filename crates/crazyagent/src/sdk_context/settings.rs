@@ -106,7 +106,7 @@ impl<'t, 'c> SettingsProvider<'t, 'c> {
 }
 
 impl context_rows::Provide for SettingsProvider<'_, '_> {
-    fn texts(&self, _: &'static str, _: String) -> Result<Texts, Refusal> {
+    fn texts(&self, _: &'static str, _: String, _: Option<u64>) -> Result<Texts, Refusal> {
         Err(rejected(REQUEST_REFUSED))
     }
 
@@ -189,7 +189,7 @@ pub(crate) fn order(settings: Settings) -> Order {
 }
 
 /// The engine mode of an order's mode. Input: the order's mode. Output: the engine's.
-fn mode(mode: context_rows::Mode) -> Mode {
+pub(crate) fn mode(mode: context_rows::Mode) -> Mode {
     match mode {
         context_rows::Mode::ProjectOnly => Mode::ProjectOnly,
         context_rows::Mode::AppOnly => Mode::AppOnly,
@@ -199,7 +199,7 @@ fn mode(mode: context_rows::Mode) -> Mode {
 
 /// The engine edit delivery of an order's edits. Input: the order's edits. Output: the
 /// engine's.
-fn edits(edits: context_rows::Edits) -> EditDelivery {
+pub(crate) fn edits(edits: context_rows::Edits) -> EditDelivery {
     match edits {
         context_rows::Edits::NextMessage => EditDelivery::NextMessage,
         context_rows::Edits::Restart => EditDelivery::Restart,
@@ -209,7 +209,7 @@ fn edits(edits: context_rows::Edits) -> EditDelivery {
 
 /// The engine repeated choice of an order's. Input: the order's choice. Output: the
 /// engine's.
-fn repeated(repeated: context_rows::Repeated) -> Repeated {
+pub(crate) fn repeated(repeated: context_rows::Repeated) -> Repeated {
     match repeated {
         context_rows::Repeated::LeaveOut => Repeated::LeaveOut,
         context_rows::Repeated::Keep => Repeated::Keep,

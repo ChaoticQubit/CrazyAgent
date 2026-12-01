@@ -1,7 +1,15 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 25] = [
+pub const WORDS: [(&str, &str); 27] = [
+    (
+        "context.bundle",
+        "Read the instructions an agent of your project is given",
+    ),
+    (
+        "context.save_settings",
+        "Change your project's instruction settings",
+    ),
     (
         "context_rows.save_settings",
         "Save your project's instruction settings",

@@ -1,6 +1,6 @@
 use super::{
-    context_rows, editor, events, fs, net, process, project_rows, projects, sandbox, secrets,
-    service, settings, storage, update,
+    context, context_rows, editor, events, fs, net, process, project_rows, projects, sandbox,
+    secrets, service, settings, storage, update,
 };
 use crate::Refusal;
 
@@ -8,10 +8,26 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_bundle(
+        &self,
+        project: alloc::string::String,
+        agent: u64,
+        budget: u32,
+    ) -> Result<context::Bundle, Refusal>;
+
+    /// Calls context.save_settings (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_save_settings(
+        &self,
+        project: alloc::string::String,
+        order: context::Order,
+    ) -> Result<(), Refusal>;
+
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
         &self,
         project: alloc::string::String,
+        agent: core::option::Option<u64>,
     ) -> Result<context_rows::Texts, Refusal>;
 
     /// Calls context_rows.settings (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.

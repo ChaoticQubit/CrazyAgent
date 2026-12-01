@@ -1,10 +1,10 @@
 enum Mode { project_only, app_only, both }
 enum Repeated { leave_out, keep }
 enum Edits { next_message, restart, badge }
-type Texts { app: list<text>, project: list<text>, mode: Mode, repeated: Repeated }
+type Texts { app: list<text>, project: list<text>, agent: list<text>, mode: Mode, repeated: Repeated }
 type Order { mode: Mode, repeated: Repeated, edits: Edits, budget: u32 }
 type StoredOrder { order: Order, version: u64 }
-capability context_rows.texts(project: text) -> Texts
+capability context_rows.texts(project: text, agent: option<u64>) -> Texts
   tier: kernel
   needs: context_rows.read
 capability context_rows.settings(project: text) -> StoredOrder
