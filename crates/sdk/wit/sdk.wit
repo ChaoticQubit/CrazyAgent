@@ -28,6 +28,44 @@ interface editor {
   spawn: func(launch: editor-launch) -> result<u32, refusal>;
 }
 
+interface events-types {
+  record logged-event {
+    seq: u64,
+    kind: string,
+    at-ms: u64,
+    body: list<u8>,
+  }
+
+  record event-page {
+    events: list<logged-event>,
+    next: u64,
+    more: bool,
+  }
+}
+
+interface events {
+  use sdk-types.{refusal};
+  use events-types.{event-page};
+
+  read: func(after: u64, kinds: list<string>) -> result<event-page, refusal>;
+}
+
+interface fs-types {
+  record home-folders {
+    generation: u64,
+    folders: list<string>,
+    more: bool,
+    readable: bool,
+  }
+}
+
+interface fs {
+  use sdk-types.{refusal};
+  use fs-types.{home-folders};
+
+  watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
+}
+
 interface model-types {
   record account {
     id: u64,
@@ -405,6 +443,26 @@ interface settings {
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
 }
 
+interface storage-types {
+  record key-page {
+    keys: list<string>,
+    more: bool,
+  }
+}
+
+interface storage {
+  use sdk-types.{refusal};
+  use storage-types.{key-page};
+
+  get: func(key: string) -> result<option<list<u8>>, refusal>;
+
+  put: func(key: string, value: list<u8>) -> result<_, refusal>;
+
+  remove: func(key: string) -> result<bool, refusal>;
+
+  keys: func(after: option<string>) -> result<key-page, refusal>;
+}
+
 interface update-types {
   enum update-channel {
     stable,
@@ -421,6 +479,8 @@ interface update {
 
 world plugin {
   import editor;
+  import events;
+  import fs;
   import model;
   import model-rows;
   import net;
@@ -431,5 +491,6 @@ world plugin {
   import secrets;
   import service;
   import settings;
+  import storage;
   import update;
 }

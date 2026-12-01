@@ -23,6 +23,8 @@ use rusqlite::types::Value;
 
 #[path = "profile_tests.rs"]
 mod profile_tests;
+#[path = "save_quit_fence_tests.rs"]
+mod save_quit_fence_tests;
 
 /// The `state` row at revision 0 and the `events` table a store holds before any write, and
 /// the `projects` table holding project p1.

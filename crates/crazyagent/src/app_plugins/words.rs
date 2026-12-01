@@ -6,6 +6,8 @@ pub const WORDS: [(&str, &str); 22] = [
         "editor.spawn",
         "Open one of your projects in the code editor",
     ),
+    ("events.read", "Read its own past events"),
+    ("fs.watch_home", "See the folders in your projects folder"),
     (
         "model.accounts",
         "See your model accounts and whether each is at a limit",
@@ -59,6 +61,10 @@ pub const WORDS: [(&str, &str); 22] = [
         "settings.save_quit",
         "Save what the agents were doing when the app quits",
     ),
+    ("storage.get", "Read the data it saved"),
+    ("storage.keys", "List the data it saved"),
+    ("storage.put", "Save its own data"),
+    ("storage.remove", "Delete the data it saved"),
     (
         "update.set_channel",
         "Change which update channel the app follows",

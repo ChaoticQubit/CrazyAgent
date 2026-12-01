@@ -492,10 +492,10 @@ const FILESEC_BYTES_MAX: usize = 44 + 128 * ACCESS_ENTRY_BYTES;
 const ACCESS_ENTRY_BYTES: usize = 24;
 
 /// Where the fixed attributes of an entry reply end and the `kauth_filesec` may start: the
-/// length, the returned set, the device, the change time, the filesec reference and the
-/// file id, each packed on a 4-byte boundary.
+/// length, the returned set, the device, the file system id, the change time, the filesec
+/// reference and the file id, each packed on a 4-byte boundary.
 #[cfg(target_os = "macos")]
-const ENTRY_REPLY_FIXED: usize = 60;
+const ENTRY_REPLY_FIXED: usize = 68;
 
 /// The buffer an entry reply is read into, room for the fixed attributes and the largest
 /// filesec.
@@ -507,17 +507,18 @@ const _: () = assert!(ENTRY_REPLY_FIXED + FILESEC_BYTES_MAX <= ENTRY_REPLY_BYTES
 
 /// Where the filesec reference sits in an entry reply; its offset counts from here.
 #[cfg(target_os = "macos")]
-const ENTRY_REPLY_SECURITY_AT: usize = 44;
+const ENTRY_REPLY_SECURITY_AT: usize = 52;
 
-/// The common attributes every entry reply must return: the device, the change time and the
-/// file id.
+/// The common attributes every entry reply must return: the device, the file system id, the
+/// change time and the file id.
 #[cfg(target_os = "macos")]
 const ENTRY_REQUIRED: libc::attrgroup_t =
-    libc::ATTR_CMN_DEVID | libc::ATTR_CMN_CHGTIME | libc::ATTR_CMN_FILEID;
+    libc::ATTR_CMN_DEVID | libc::ATTR_CMN_FSID | libc::ATTR_CMN_CHGTIME | libc::ATTR_CMN_FILEID;
 
-/// The bytes of a volume reply: the length, the device and the volume capabilities.
+/// The bytes of a volume reply: the length, the device, the file system type and the volume
+/// capabilities.
 #[cfg(target_os = "macos")]
-const VOLUME_REPLY_BYTES: usize = 4 + 4 + 32;
+const VOLUME_REPLY_BYTES: usize = 4 + 4 + 4 + 32;
 
 /// One entry of an extended access list as the kernel keeps it: the principal's GUID, the
 /// `KAUTH_ACE_*` flags, whose low four bits name allow or deny, and the `KAUTH_VNODE_*`
@@ -537,6 +538,7 @@ pub struct AccessEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessList {
     pub device: u64,
+    pub fs_type: u32,
     pub inode: u64,
     pub changed: (i64, i64),
     pub entries: Vec<AccessEntry>,
@@ -548,14 +550,15 @@ pub struct AccessList {
 /// also not following a link, must name a volume that keeps access lists, since an entry on a
 /// volume without them returns none, as an entry with no list does, and the entry's own
 /// device or, as the sealed system volume reads, the device pair `/` itself reads
-/// ([`root_pair`]). No right on the entry itself is needed, only search on the folders above
-/// it. Input: the path. Output: the list, or an error for a call that failed, a reply cut short
-/// or out of shape, or a volume without access lists or another device.
+/// ([`root_pair`]), with the file system type the entry's own reply names. No right on the
+/// entry itself is needed, only search on the folders above it. Input: the path. Output: the
+/// list, or an error for a call that failed, a reply cut short or out of shape, or a volume
+/// without access lists, another device or another file system type.
 #[cfg(target_os = "macos")]
 pub fn access_list(path: &std::ffi::CStr) -> std::io::Result<AccessList> {
     let read = entry_read(path)?;
     let volume = volume_read(path)?;
-    if !volume_keeps_lists(&volume, read.device, root_pair()) {
+    if !volume_keeps_lists(&volume, read.device, read.fs_type, root_pair()) {
         return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
     }
     Ok(read)
@@ -608,7 +611,7 @@ fn volume_read(path: &std::ffi::CStr) -> std::io::Result<[u8; VOLUME_REPLY_BYTES
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
         commonattr: libc::ATTR_CMN_DEVID,
-        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_FSTYPE | libc::ATTR_VOL_CAPABILITIES,
         dirattr: 0,
         fileattr: 0,
         forkattr: 0,
@@ -681,7 +684,7 @@ fn malformed(what: &str) -> std::io::Error {
 
 /// Reads an entry reply of `getattrlist` packed with `FSOPT_PACK_INVAL_ATTRS`: the length
 /// the kernel needed, which must fit the reply, the returned set, which must hold the device,
-/// change time and file id, then those and the filesec reference, whose bytes must lie
+/// file system id, change time and file id, then those and the filesec reference, whose bytes must lie
 /// inside the length. A filesec that is not returned is an empty list. Input: the reply.
 /// Output: the list, or an error for a reply cut short or out of shape.
 #[cfg(target_os = "macos")]
@@ -696,9 +699,10 @@ fn entry_reply(reply: &[u8]) -> std::io::Result<AccessList> {
         return Err(malformed("the identity was not returned"));
     }
     let device = device_at(reply, 24).ok_or_else(|| malformed("no device"))?;
-    let seconds = eight_at(reply, 28).ok_or_else(|| malformed("no change time"))?;
-    let nanos = eight_at(reply, 36).ok_or_else(|| malformed("no change time"))?;
-    let inode = eight_at(reply, 52).ok_or_else(|| malformed("no file id"))?;
+    let fs_type = u32_at(reply, 32).ok_or_else(|| malformed("no file system type"))?;
+    let seconds = eight_at(reply, 36).ok_or_else(|| malformed("no change time"))?;
+    let nanos = eight_at(reply, 44).ok_or_else(|| malformed("no change time"))?;
+    let inode = eight_at(reply, 60).ok_or_else(|| malformed("no file id"))?;
     let mut entries = Vec::new();
     if returned & libc::ATTR_CMN_EXTENDED_SECURITY != 0 {
         let past = || malformed("a reference past the reply");
@@ -717,6 +721,7 @@ fn entry_reply(reply: &[u8]) -> std::io::Result<AccessList> {
     assert!(entries.len() <= 128);
     Ok(AccessList {
         device,
+        fs_type,
         inode: u64::from_ne_bytes(inode),
         changed: (i64::from_ne_bytes(seconds), i64::from_ne_bytes(nanos)),
         entries,
@@ -766,24 +771,28 @@ fn filesec_entries(filesec: &[u8]) -> std::io::Result<Vec<AccessEntry>> {
 }
 
 /// Whether a volume reply of `getattrlist` names the entry's device, or the one other device
-/// `/` itself pairs with it ([`root_pair`]), and a volume that keeps extended access lists:
-/// the length must be the reply's, and the capability both valid and set. Any other device
-/// reads as not keeping them. Inputs: the reply, the device the entry was read on, and the
-/// root's pair, none when it could not be read. Output: the answer, false for a reply out of
-/// shape.
+/// `/` itself pairs with it ([`root_pair`]), the file system type the entry's own reply
+/// named, and a volume that keeps extended access lists: the length must be the reply's, and
+/// the capability both valid and set. Any other device or type reads as not keeping them, so
+/// a volume swapped for one of another type between the two reads, or within one walk, is
+/// never taken for the one the entry was read on. Inputs: the reply, the device and file
+/// system type the entry was read with, and the root's pair, none when it could not be read.
+/// Output: the answer, false for a reply out of shape.
 #[cfg(target_os = "macos")]
-fn volume_keeps_lists(reply: &[u8], device: u64, root: Option<(u64, u64)>) -> bool {
+fn volume_keeps_lists(reply: &[u8], device: u64, fs_type: u32, root: Option<(u64, u64)>) -> bool {
     let interfaces = libc::VOL_CAPABILITIES_INTERFACES * 4;
-    let (Some(length), Some(on), Some(set), Some(valid)) = (
+    let (Some(length), Some(on), Some(typed), Some(set), Some(valid)) = (
         u32_at(reply, 0),
         device_at(reply, 4),
-        u32_at(reply, 8 + interfaces),
-        u32_at(reply, 8 + 16 + interfaces),
+        u32_at(reply, 8),
+        u32_at(reply, 12 + interfaces),
+        u32_at(reply, 12 + 16 + interfaces),
     ) else {
         return false;
     };
     length as usize == VOLUME_REPLY_BYTES
         && (on == device || root == Some((device, on)))
+        && typed == fs_type
         && set & valid & libc::VOL_CAP_INT_EXTENDED_SECURITY != 0
 }
 
@@ -1116,19 +1125,22 @@ mod tests {
     }
 
     /// An entry reply packed as `getattrlist` packs it: the length field, the returned set,
-    /// the device, the change time, the filesec reference and file id, then the filesec.
-    /// Inputs: the length field, the returned set and the filesec, if any. Output: the bytes.
+    /// the device, the file system id (device 5, type 24), the change time, the filesec
+    /// reference and file id, then the filesec. Inputs: the length field, the returned set and
+    /// the filesec, if any. Output: the bytes.
     fn entry_reply(length: Option<u32>, returned: u32, filesec: Option<&[u8]>) -> Vec<u8> {
         let mut bytes = vec![0u8; super::ENTRY_REPLY_FIXED];
         bytes[4..8].copy_from_slice(&returned.to_ne_bytes());
         bytes[24..28].copy_from_slice(&5i32.to_ne_bytes());
-        bytes[28..36].copy_from_slice(&100i64.to_ne_bytes());
-        bytes[36..44].copy_from_slice(&7i64.to_ne_bytes());
-        bytes[52..60].copy_from_slice(&9u64.to_ne_bytes());
+        bytes[28..32].copy_from_slice(&5i32.to_ne_bytes());
+        bytes[32..36].copy_from_slice(&24u32.to_ne_bytes());
+        bytes[36..44].copy_from_slice(&100i64.to_ne_bytes());
+        bytes[44..52].copy_from_slice(&7i64.to_ne_bytes());
+        bytes[60..68].copy_from_slice(&9u64.to_ne_bytes());
         if let Some(filesec) = filesec {
-            let offset = i32::try_from(super::ENTRY_REPLY_FIXED - 44).unwrap();
-            bytes[44..48].copy_from_slice(&offset.to_ne_bytes());
-            bytes[48..52].copy_from_slice(&u32::try_from(filesec.len()).unwrap().to_ne_bytes());
+            let offset = i32::try_from(super::ENTRY_REPLY_FIXED - 52).unwrap();
+            bytes[52..56].copy_from_slice(&offset.to_ne_bytes());
+            bytes[56..60].copy_from_slice(&u32::try_from(filesec.len()).unwrap().to_ne_bytes());
             bytes.extend_from_slice(filesec);
         }
         let own = u32::try_from(bytes.len()).unwrap();
@@ -1145,6 +1157,7 @@ mod tests {
         let list = filesec(1, &[([3u8; 16], 1, 1 << 4)]);
         let read = super::entry_reply(&entry_reply(None, full, Some(&list))).unwrap();
         assert_eq!((read.device, read.inode, read.changed), (5, 9, (100, 7)));
+        assert_eq!(read.fs_type, 24);
         assert_eq!(read.entries.len(), 1);
         let none = super::entry_reply(&entry_reply(
             None,
@@ -1158,6 +1171,7 @@ mod tests {
         assert!(super::entry_reply(&whole[..whole.len() - 1]).is_err());
         for missing in [
             libc::ATTR_CMN_DEVID,
+            libc::ATTR_CMN_FSID,
             libc::ATTR_CMN_CHGTIME,
             libc::ATTR_CMN_FILEID,
         ] {
@@ -1165,99 +1179,11 @@ mod tests {
             assert!(super::entry_reply(&reply).is_err(), "{missing:#x}");
         }
         let mut past = whole.clone();
-        past[48..52].copy_from_slice(&u32::try_from(list.len() + 24).unwrap().to_ne_bytes());
+        past[56..60].copy_from_slice(&u32::try_from(list.len() + 24).unwrap().to_ne_bytes());
         assert!(super::entry_reply(&past).is_err());
         let mut negative = whole;
-        negative[44..48].copy_from_slice(&(-4i32).to_ne_bytes());
+        negative[52..56].copy_from_slice(&(-4i32).to_ne_bytes());
         assert!(super::entry_reply(&negative).is_err());
-    }
-
-    /// A volume reply as `getattrlist` packs it. Inputs: the length field, the device, the
-    /// interface capabilities set and the ones marked valid. Output: the bytes.
-    fn volume_reply(length: u32, device: i32, set: u32, valid: u32) -> Vec<u8> {
-        let mut bytes = vec![0u8; super::VOLUME_REPLY_BYTES];
-        bytes[0..4].copy_from_slice(&length.to_ne_bytes());
-        bytes[4..8].copy_from_slice(&device.to_ne_bytes());
-        bytes[12..16].copy_from_slice(&set.to_ne_bytes());
-        bytes[28..32].copy_from_slice(&valid.to_ne_bytes());
-        bytes
-    }
-
-    /// A volume keeps access lists for an entry only when the volume reply names the entry's
-    /// own device and its capability is both valid and set: a device that moved between the
-    /// two calls, a volume without the capability or one that does not say, and a reply out
-    /// of shape all read as not keeping them.
-    #[test]
-    fn a_volume_keeps_lists_only_on_the_entry_s_device_with_the_capability() {
-        let lists = libc::VOL_CAP_INT_EXTENDED_SECURITY;
-        let length = u32::try_from(super::VOLUME_REPLY_BYTES).unwrap();
-        assert!(super::volume_keeps_lists(
-            &volume_reply(length, 5, lists, lists),
-            5,
-            None
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 6, lists, lists),
-            5,
-            None
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 5, 0, lists),
-            5,
-            None
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 5, lists, 0),
-            5,
-            None
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length - 4, 5, lists, lists),
-            5,
-            None
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 5, lists, lists)[..20],
-            5,
-            None
-        ));
-        let negative = volume_reply(length, -2, lists, lists);
-        assert!(super::volume_keeps_lists(&negative, u64::MAX - 1, None));
-    }
-
-    /// On a sealed system volume the volume reply names another device than the entry's, as
-    /// `/` itself reads: that one pair, read from `/`, keeps lists when the capability is set,
-    /// and any other device the volume reply names still reads as not keeping them.
-    #[test]
-    fn a_volume_keeps_lists_for_the_root_s_own_device_pair_and_no_other() {
-        let lists = libc::VOL_CAP_INT_EXTENDED_SECURITY;
-        let length = u32::try_from(super::VOLUME_REPLY_BYTES).unwrap();
-        let root = Some((5, 9));
-        assert!(super::volume_keeps_lists(
-            &volume_reply(length, 9, lists, lists),
-            5,
-            root
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 7, lists, lists),
-            5,
-            root
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 9, lists, lists),
-            6,
-            root
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 9, 0, lists),
-            5,
-            root
-        ));
-        assert!(!super::volume_keeps_lists(
-            &volume_reply(length, 9, lists, lists),
-            5,
-            None
-        ));
     }
 
     /// The GUIDs of root, wheel, daemon and admin are the well-known ones, and this user's
@@ -1483,3 +1409,7 @@ int main(void) {
         );
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "volume_tests.rs"]
+mod volume_tests;

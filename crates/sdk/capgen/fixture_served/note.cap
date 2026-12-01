@@ -1,0 +1,11 @@
+capability note.write(text: text) -> unit
+  tier: t1
+  needs: note.call
+  emits: NoteWritten { text: text }
+capability note.clear() -> unit
+  tier: t1
+  needs: note.call
+  emits: NoteCleared { at: u64 }
+capability note.peek() -> u32
+  tier: t1
+  needs: note.call

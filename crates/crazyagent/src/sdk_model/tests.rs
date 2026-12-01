@@ -260,6 +260,8 @@ fn call<T>(
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
+        events: &crate::security_caps::Absent,
+        fs: &crate::security_caps::Absent,
         model_rows: rows,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -268,6 +270,7 @@ fn call<T>(
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let served = served();
