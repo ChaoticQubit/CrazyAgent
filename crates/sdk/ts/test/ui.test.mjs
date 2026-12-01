@@ -77,6 +77,17 @@ test("a lone surrogate, which no Rust string holds, is malformed", () => {
   assert.equal(verdict(reply([text("😀")])), "ok");
 });
 
+test("an array with a missing entry is malformed, not a thrown error", () => {
+  const holed = reply([text("a")]);
+  holed.page.nodes = new Array(1);
+  assert.equal(verdict(holed), "ui_malformed");
+  const kinds = reply([text("a")]);
+  kinds.kinds = new Array(2);
+  kinds.kinds[0] = "a.B";
+  assert.equal(verdict(kinds), "ui_malformed");
+  assert.equal(verdict(reply([text("a")])), "ok");
+});
+
 test("the dropped components have their fallback text", () => {
   assert.deepEqual(tuiForm({ kind: "icon", name: "folder" }), { form: "nothing" });
   for (const feature of ["chart", "terminal", "graph"]) {
