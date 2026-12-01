@@ -17,6 +17,7 @@ const HELD: Duration = Duration::from_secs(2);
 /// A real engine with its owner server running under a private temporary root.
 struct Case {
     root: tempfile::TempDir,
+    projects: tempfile::TempDir,
     engine: Arc<Engine>,
     runtime: OwnerRuntimeHandle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -26,7 +27,8 @@ struct Case {
 impl Case {
     /// Opens the engine and binds its owner server in an `o00000000` generation folder,
     /// so the temporary root plays the engine root that holds `ide/`. Projects `alpha` and
-    /// `beta` are set up with folders under `projects/`.
+    /// `beta` are set up with folders in a second temporary folder, outside the engine root
+    /// as the projects home keeps every project.
     async fn start() -> Self {
         let root = tempfile::Builder::new()
             .prefix("ca-ide-")
@@ -52,8 +54,12 @@ impl Case {
         );
         let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let projects = tempfile::Builder::new()
+            .prefix("ca-ide-projects-")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
+            .unwrap();
         for project in ["alpha", "beta"] {
-            let folder = root.path().join("projects").join(project);
+            let folder = projects.path().join(project);
             std::fs::create_dir_all(&folder).unwrap();
             crate::ide::workspace::tests::add_project(&db, project, &folder);
         }
@@ -64,6 +70,7 @@ impl Case {
         let server = tokio::spawn(server.run(stopped));
         Self {
             root,
+            projects,
             engine,
             runtime,
             stop: Some(stop),
@@ -271,7 +278,7 @@ async fn ide_capability_allows_only_ide_requests_for_its_project() {
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         written["folders"],
-        json!([{ "name": "Project", "path": case.root.path().join("projects").join("alpha") }])
+        json!([{ "name": "Project", "path": case.projects.path().join("alpha") }])
     );
     assert_eq!(
         std::fs::symlink_metadata(&file).unwrap().mode() & 0o7777,
@@ -1396,7 +1403,7 @@ async fn the_ide_pushes_its_project_folder_through_the_engine_and_nothing_else()
         &["init", "-q", "--bare", "-b", "main", "remote.git"],
     );
     let daemon = Daemon::start(&served);
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     owner_repository(&folder, &daemon.url("remote.git"));
     std::fs::write(folder.join("notes.md"), "Planting notes.\n").unwrap();
     ok(&folder, &["add", "notes.md"]);
@@ -1435,7 +1442,7 @@ async fn the_ide_pushes_its_project_folder_through_the_engine_and_nothing_else()
         head
     );
 
-    let beta = case.root.path().join("projects").join("beta");
+    let beta = case.projects.path().join("beta");
     for (args, folder, code) in [
         (
             ["push", "origin", "main"].as_slice(),
@@ -1486,7 +1493,7 @@ async fn the_ide_carries_a_private_index_through_the_engine() {
         &["init", "-q", "--bare", "-b", "main", "remote.git"],
     );
     let daemon = Daemon::start(&served);
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     owner_repository(&folder, &daemon.url("remote.git"));
     let project = ProjectId::new("alpha").unwrap();
     let capability = issue(&case.runtime, &project).unwrap();
@@ -1523,7 +1530,7 @@ async fn the_ide_carries_a_private_index_through_the_engine() {
         "notes.md"
     );
 
-    let beta = case.root.path().join("projects").join("beta");
+    let beta = case.projects.path().join("beta");
     for (args, folder, code) in [
         (
             ["crazyagent-index", "../77"].as_slice(),
@@ -1577,7 +1584,7 @@ async fn ide_git_calls_past_their_cap_are_refused_while_the_others_run() {
     });
     let mut ides = Vec::new();
     for name in ["alpha", "beta"] {
-        let folder = case.root.path().join("projects").join(name);
+        let folder = case.projects.path().join(name);
         ok(&folder, &["init", "-q", "-b", "main"]);
         ok(&folder, &["remote", "add", "slow", &url]);
         let capability = issue(&case.runtime, &ProjectId::new(name).unwrap()).unwrap();
@@ -1720,7 +1727,7 @@ async fn sandboxed_terminal_runs_in_an_engine_pane_and_cannot_read_the_capabilit
     use crate::terminal::TerminalRequest;
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     std::fs::write(folder.join("README.md"), "alpha readme\n").unwrap();
     let database = case.root.path().join("engine.db");
     let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
@@ -1815,9 +1822,8 @@ async fn input_after_its_capability_was_revoked_never_reaches_the_terminal() {
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
     let marker = case
-        .root
+        .projects
         .path()
-        .join("projects")
         .join("alpha")
         .join("typed-after-revoke");
     let path = issue(&case.runtime, &alpha).unwrap();
@@ -1926,36 +1932,6 @@ async fn a_settings_file_that_cannot_be_read_stops_the_terminal() {
     case.stop().await;
 }
 
-/// The project's level picks the pane's words, not the terminal's: a Sandboxed terminal asked
-/// for in a Full access project is not told to raise access.
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn a_full_access_projects_narrower_terminal_is_prepared_without_raising_words() {
-    let mut case = Case::start().await;
-    let alpha = ProjectId::new("alpha").unwrap();
-    let db = rusqlite::Connection::open(case.root.path().join("engine.db")).unwrap();
-    let policy = kernel_sandbox::policy::AgentPolicy {
-        access: AgentAccess::Full,
-        ..kernel_sandbox::policy::AgentPolicy::default()
-    };
-    crate::sandbox::policy_store::save(&db, "alpha", &policy).unwrap();
-    drop(db);
-    let pane = terminal::prepare(
-        &kernel_sandbox::engine_root::EngineRoot::of_database(&case.root.path().join("engine.db"))
-            .unwrap(),
-        &alpha,
-        AgentAccess::Sandboxed,
-        None,
-    )
-    .unwrap();
-    assert!(
-        pane.argv.iter().any(|argument| argument == "This terminal can't stage or commit. Use Source Control, or a Full access terminal."),
-        "{:?}",
-        pane.argv
-    );
-    case.stop().await;
-}
-
 /// Where no sandbox is qualified for the Sandboxed terminal, the call is refused before
 /// any pane starts.
 #[cfg(target_os = "linux")]
@@ -2053,4 +2029,5 @@ fn an_ide_terminal_whose_cargo_name_walk_ran_past_its_budget_stops_with_the_walk
     );
 }
 
+mod engine_place_tests;
 mod terminal_level_tests;
