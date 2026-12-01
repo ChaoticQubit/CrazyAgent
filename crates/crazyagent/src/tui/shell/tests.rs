@@ -152,6 +152,23 @@ fn a_key_pressed_while_a_plugin_render_runs_is_refused_without_a_panic() {
 }
 
 #[test]
+fn a_plugin_opened_with_an_old_clock_still_gets_its_whole_render_time() {
+    let mut shell = at(Place::Home, ctx());
+    let old = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(5))
+        .expect("the clock reads five seconds back");
+    shell.open_keys_help(old);
+    let Some(Overlay::Plugin(view)) = &shell.overlay else {
+        panic!("the keys help opens");
+    };
+    assert!(
+        view.plugin.is_some(),
+        "the first render was not stopped for time"
+    );
+    assert_eq!(view.title, "Keys");
+}
+
+#[test]
 fn esc_goes_back_and_home_is_the_floor() {
     let mut shell = at(Place::Home, ctx());
     shell.key(Key::Char('s'));
