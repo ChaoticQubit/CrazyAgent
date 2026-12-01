@@ -18,6 +18,9 @@ fn the_profile_every_agent_gets_confines_its_signals_and_a_looser_one_does_not()
         format!("{generated}(allow signal)\n"),
         format!("{generated}(allow signal (target others))\n"),
         format!("{generated}(allow file-read* signal)\n"),
+        format!("{generated}(allow file-read* (literal \"x\\\"\") signal)\n"),
+        format!("{generated}(allow file-read* (literal \"x signal)\n"),
+        format!("{generated}(allow file-read* (literal \"x\") (allow default))\n"),
     ] {
         assert!(!confines_signals(&looser), "{looser}");
     }
@@ -88,12 +91,19 @@ fn a_fired_warden_never_confirms_a_run_whose_respawned_process_still_lives() {
     let run = DetachingRun::new(&STAND_IN);
     let mut command = run.command_running(&run.profile, RESPAWNING_RUN);
     let (mut child, warden) = spawn(&mut command).unwrap();
-    let mut processes = vec![run.written("leader.pid"), run.written("respawner.pid")];
+    let respawner = run.written("respawner.pid");
+    let mut processes = vec![run.written("leader.pid"), respawner];
     run.written("spawn-0.pid");
+    let Some(warden) = warden else {
+        let _ = rustix::process::kill_process(respawner, rustix::process::Signal::KILL);
+        processes.extend(run.respawned());
+        let ended = survivors_in(&processes, Duration::ZERO);
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a confining profile got no warden; ended {ended:?} by recorded pid");
+    };
     let started = std::time::Instant::now();
-    let fired = warden
-        .expect("a confining profile gets a warden")
-        .fire(FIRE_TIME);
+    let fired = warden.fire(FIRE_TIME);
     assert!(started.elapsed() <= FIRE_TIME + Duration::from_millis(500));
     assert!(reaped_within(&mut child, Duration::from_secs(2)));
     let respawned = run.respawned();

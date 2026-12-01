@@ -106,16 +106,46 @@ fn wardable(command: &Command) -> io::Result<bool> {
 }
 
 /// Tells whether a Seatbelt profile denies by default and names signals only in the one rule
-/// that keeps them inside the sandbox. Input: the profile text. Output: true only then.
+/// that keeps them inside the sandbox. A path or name in a quoted string, such as a project
+/// folder called `signal-app` or `x(allow default`, is not a rule, so only the text outside
+/// quotes is read; a line with a string left open fails. Input: the profile text. Output:
+/// true only then.
 #[cfg(target_os = "macos")]
 fn confines_signals(profile: &str) -> bool {
     let lines: Vec<&str> = profile.lines().map(str::trim).collect();
     lines.contains(&"(deny default)")
-        && !profile.contains("(allow default")
-        && lines
-            .iter()
-            .filter(|line| line.contains("signal"))
-            .all(|line| *line == CONFINED_SIGNALS)
+        && lines.iter().all(|line| {
+            unquoted(line).is_some_and(|bare| {
+                !bare.contains("(allow default")
+                    && (!bare.contains("signal") || *line == CONFINED_SIGNALS)
+            })
+        })
+}
+
+/// A profile line with every double-quoted string taken out, a backslash in a string keeping
+/// the character after it in that string, as Seatbelt reads them. Input: the line. Output:
+/// the text outside strings, or none for a string left open.
+#[cfg(target_os = "macos")]
+fn unquoted(line: &str) -> Option<String> {
+    let mut bare = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(next) = chars.next() {
+        if next != '"' {
+            bare.push(next);
+            continue;
+        }
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => {
+                    chars.next()?;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(bare.len() <= line.len());
+    Some(bare)
 }
 
 /// What one bounded wait on the engine's end of a warden found.
