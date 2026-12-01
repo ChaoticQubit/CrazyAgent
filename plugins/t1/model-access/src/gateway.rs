@@ -578,3 +578,6 @@ pub fn success_observation(
         kind: (),
     }))
 }
+
+#[cfg(test)]
+mod tests;
