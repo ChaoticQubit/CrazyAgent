@@ -652,11 +652,12 @@ async fn a_real_packed_wrong_password_is_refused_by_the_system_check() {
     let packed = crazyagent_win_sandbox::pack_for_rows(&account, &super::hex(&*wrong));
     let mut framed = zeroize::Zeroizing::new((packed.len() as u32).to_be_bytes().to_vec());
     framed.extend_from_slice(&packed);
+    let nonce = super::hex(&challenge.nonce);
     let (written, refused) = tokio::join!(
         client.write_all(&framed),
         super::answer_proof(
             &mut accepted,
-            &super::hex(&challenge.nonce),
+            &nonce,
             &AdvancedAnswer::Credentials {},
             kernel_security::owner_proof::verify,
         )
