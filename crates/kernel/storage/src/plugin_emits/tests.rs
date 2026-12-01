@@ -429,7 +429,7 @@ fn the_pass_reads_and_writes_by_primary_key() {
         SWEPT_READ_SQL,
         SWEPT_UPSERT_SQL,
         OWED_READ_SQL,
-        OWED_SET_SQL,
+        OWED_CLEAR_SQL,
     ] {
         let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let values: [rusqlite::types::Value; 3] = [0.into(), 10.into(), 1.into()];
