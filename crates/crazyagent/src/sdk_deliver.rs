@@ -37,7 +37,8 @@ pub(crate) enum Record<'b> {
     Pruned,
 }
 
-/// A handler's refusal of one record: the batch rolls back and is delivered again.
+/// A handler's refusal of one record: that record's writes roll back, the records before
+/// it commit, and it is delivered again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused;
 
@@ -45,7 +46,7 @@ pub(crate) struct Refused;
 /// a caller bound to the subscriber, inside the batch's transaction.
 pub(crate) trait Deliver {
     /// Handles one record. Inputs: the caller bound to the subscriber, the record's seq,
-    /// its bare kind and the record. Output: Ok, or a refusal that redelivers the batch.
+    /// its bare kind and the record. Output: Ok, or a refusal that redelivers the record.
     fn on_record(
         &self,
         caller: &Caller<'_>,
@@ -186,9 +187,10 @@ impl Dispatcher {
     }
 
     /// One delivery step: for each subscription that is on, granted and has records after
-    /// its cursor, one immediate transaction that hands each record to its handler, reading
-    /// the grants and the switch again for every record, and moves the cursor; then a
-    /// settle. A step with no work writes nothing. A gone grant drops the cursor; a
+    /// its cursor, one immediate transaction that hands each record to its handler in its
+    /// own savepoint, reading the grants and the switch again for every record, and moves
+    /// the cursor past the records kept; then a settle. A record whose Kind is not its
+    /// provider's for this stem alone is skipped. A step with no work writes nothing. A gone grant drops the cursor; a
     /// returning grant starts it again at the log's last seq. Inputs: the store, the grants
     /// source, the switches and the subscriptions. Output: what it did, or the store's
     /// refusal.
@@ -280,8 +282,9 @@ impl Dispatcher {
                     gone = true;
                     break;
                 }
-                let kind =
-                    bare(&event.kind, provider).filter(|_| now.provider_of(stem) == Some(provider));
+                let kind = bare(&event.kind, provider)
+                    .filter(|_| now.provider_of(stem) == Some(provider))
+                    .filter(|kind| now.stem_of_kind(provider, kind) == Some(stem));
                 let Some(kind) = kind else {
                     skipped += 1;
                     last = Some(event.seq);
@@ -294,11 +297,21 @@ impl Dispatcher {
                 };
                 let gateway = Gateway::new(now, &Quiet, switches).with_emits(&emits);
                 let caller = gateway.bind(plugin);
-                if subscription
+                let opened_before = log.is_open();
+                tx.execute_batch("SAVEPOINT plugin_deliver")
+                    .map_err(sqlite)?;
+                let kept = subscription
                     .handler
                     .on_record(&caller, event.seq, kind, record)
-                    .is_err()
-                {
+                    .is_ok();
+                if close_record(&tx, kept).is_err() {
+                    log.poison();
+                    break;
+                }
+                if !kept {
+                    if !opened_before {
+                        log.forget();
+                    }
                     refused = Some(event.seq);
                     break;
                 }
@@ -309,31 +322,34 @@ impl Dispatcher {
             if std::mem::take(&mut self.poison_next) {
                 log.poison();
             }
-            if refused.is_none() {
-                log.healthy()?;
+            log.healthy()?;
+        }
+        if last.is_some() || gone {
+            if let Some(last) = last {
+                subscriptions::advance(&tx, plugin, stem, last, skipped).map_err(stored)?;
+            }
+            if gone {
+                subscriptions::drop_cursor(&tx, plugin, stem).map_err(stored)?;
+            }
+            tx.commit().map_err(sqlite)?;
+            plugin_emits::settle(db).map_err(stored)?;
+            done.batches += 1;
+            done.records += records;
+            done.skipped += skipped;
+        } else {
+            drop(tx);
+        }
+        match refused {
+            Some(seq) => self.refused(db, subscription, seq, done),
+            None => {
+                self.refusals.remove(&(plugin, stem));
+                Ok(())
             }
         }
-        if let Some(seq) = refused {
-            drop(tx);
-            return self.refused(db, subscription, seq, done);
-        }
-        self.refusals.remove(&(plugin, stem));
-        if let Some(last) = last {
-            subscriptions::advance(&tx, plugin, stem, last, skipped).map_err(stored)?;
-        }
-        if gone {
-            subscriptions::drop_cursor(&tx, plugin, stem).map_err(stored)?;
-        }
-        tx.commit().map_err(sqlite)?;
-        plugin_emits::settle(db).map_err(stored)?;
-        done.batches += 1;
-        done.records += records;
-        done.skipped += skipped;
-        Ok(())
     }
 
-    /// Counts a handler's refusal of a record, the batch already rolled back; the
-    /// [`REFUSALS_MAX`]th in a row skips the record: one line with static ids, the cursor
+    /// Counts a handler's refusal of a record, the records before it already committed
+    /// and the refused one rolled back; the [`REFUSALS_MAX`]th in a row skips the record: one line with static ids, the cursor
     /// moves past it and its skipped count goes up. Inputs: the store, the subscription,
     /// the refused seq and the step's counts. Output: none, or the store's refusal.
     fn refused(
@@ -364,6 +380,19 @@ impl Dispatcher {
         eprintln!("plugin_deliver_record_skipped");
         done.skipped += 1;
         Ok(())
+    }
+}
+
+/// Closes one record's savepoint: releases it after a kept record, rolls back to it and
+/// releases it after a refused one, so a refusal undoes only that record's writes and the
+/// accepted records before it commit. A failed close leaves the transaction's state
+/// unknown, and the caller poisons the log so the batch rolls back whole. Inputs: the
+/// transaction and whether the handler kept the record. Output: Ok, or SQLite's failure.
+fn close_record(tx: &rusqlite::Transaction<'_>, kept: bool) -> rusqlite::Result<()> {
+    if kept {
+        tx.execute_batch("RELEASE plugin_deliver")
+    } else {
+        tx.execute_batch("ROLLBACK TO plugin_deliver; RELEASE plugin_deliver")
     }
 }
 
