@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
+pub(crate) mod account_keys;
 pub(crate) mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod harness_groups;
