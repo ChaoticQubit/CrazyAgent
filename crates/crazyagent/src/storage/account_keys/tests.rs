@@ -1,5 +1,7 @@
+#[cfg(unix)]
+use super::ACCOUNT_KEY_BYTES_MAX;
 use super::memory_store::MemoryStore;
-use super::{ACCOUNT_KEY_BYTES_MAX, ACCOUNT_NAME_BYTES, AccountKeys, account_name};
+use super::{ACCOUNT_NAME_BYTES, AccountKeys, account_name};
 use crate::protocol::CredentialRef;
 use crate::storage::accounts::ACCOUNT_KEYS;
 use kernel_security::secret::SecretString;

@@ -48,7 +48,7 @@ impl AccountKeys {
 
     /// Builds the account keys of an engine root whose store did not open. Inputs: the
     /// engine root and the namespace. Output: the keys, reading key files only.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn without_store(root: &Path, namespace: &str) -> Self {
         Self::build(root, None, namespace)
     }

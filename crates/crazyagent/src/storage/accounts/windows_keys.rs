@@ -226,22 +226,11 @@ fn write_secret(path: &Path, key: &[u8]) -> Result<(), EngineError> {
     }
 }
 
-/// Opens one saved account key on Windows as a W1 private file read without delete sharing,
-/// so it is not renamed or replaced while read, for the key relay and the owner transport.
-/// Inputs: the engine root and the key's credential reference. Output: the open file, none
-/// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1
-/// refuses or a file longer than `KEY_BYTES_MAX`.
-#[cfg(all(windows, test))]
-pub(crate) fn open_key_file(
-    root: &Path,
-    credential: &CredentialRef,
-) -> Result<Option<std::fs::File>, EngineError> {
-    open_key_in(root, ACCOUNT_KEYS, credential)
-}
-
-/// Opens one saved key in one of the engine root's private key folders as [`open_key_file`]
-/// does. Inputs: the engine root, a folder from [`KEY_FOLDERS`] and the reference. Output:
-/// the open file, none when it was never saved, or its refusals.
+/// Opens one saved key in one of the engine root's private key folders as a W1 private file
+/// read without delete sharing, so it is not renamed or replaced while read. Inputs: the
+/// engine root, a folder from [`KEY_FOLDERS`] and the reference. Output: the open file, none
+/// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1 refuses
+/// or a file longer than `KEY_BYTES_MAX`.
 fn open_key_in(
     root: &Path,
     folder: &str,
