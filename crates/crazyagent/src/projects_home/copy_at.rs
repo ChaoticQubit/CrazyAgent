@@ -136,7 +136,10 @@ pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<
 /// `fs_scope` or `home_move_other_drive`.
 #[cfg(windows)]
 pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<(), EngineError> {
-    let drive = |path: &Path| path.components().next();
+    /// The drive part of a path. Input: the path. Output: its first part.
+    fn drive(path: &Path) -> Option<std::path::Component<'_>> {
+        path.components().next()
+    }
     if to.path.starts_with(engine_root)
         || to.path.starts_with(&from.path)
         || from.path.starts_with(&to.path)
@@ -153,6 +156,7 @@ pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Went {
     Renamed,
+    #[cfg(unix)]
     Copied,
 }
 
