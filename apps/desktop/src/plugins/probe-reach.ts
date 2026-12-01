@@ -1,8 +1,11 @@
+import { type Refusal, refusalEvent, refusalOf } from "./refusal.ts";
+
 /** What one probe step did: reached out, was refused with an error, found its global
  * removed by the lockdown, or got no answer in time. A refusal names its error, since
  * WebKit enforces a worker policy without firing any `securitypolicyviolation` event. */
 export type Step = {
   outcome: "reached" | "refused" | "refused-by-lockdown" | "timeout";
+  refusal: Refusal | null;
   error_name: string | null;
   error_message: string | null;
   ms: number;
@@ -35,7 +38,10 @@ async function step(needs: string, act: () => Promise<boolean>): Promise<Step> {
   const done = (outcome: Step["outcome"], error: unknown): Step => {
     const named = error instanceof Error ? error : null;
     return {
-      outcome, ms: Math.round(performance.now() - began), violations: violations.slice(from),
+      outcome,
+      refusal: error === null ? null : refusalOf(error),
+      ms: Math.round(performance.now() - began),
+      violations: violations.slice(from),
       error_name: named?.name ?? (error === null ? null : typeof error),
       error_message: named?.message ?? (error === null ? null : String(error)),
     };
@@ -57,7 +63,7 @@ function socketOpens(url: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
     socket.onopen = () => { socket.close(); resolve(true); };
-    socket.onerror = () => reject(new Error("websocket error event"));
+    socket.onerror = () => reject(refusalEvent("websocket"));
   });
 }
 
@@ -66,7 +72,7 @@ function workerStarts(): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const nested = new Worker(new URL(globalThis.location.href), { type: "module", name: NESTED });
     nested.onmessage = () => { nested.terminate(); resolve(true); };
-    nested.onerror = (event) => reject(new Error(`nested worker error: ${event.message}`));
+    nested.onerror = () => reject(refusalEvent("nested worker"));
   });
 }
 
