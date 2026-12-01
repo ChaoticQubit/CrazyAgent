@@ -122,6 +122,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     assert!(matches!(

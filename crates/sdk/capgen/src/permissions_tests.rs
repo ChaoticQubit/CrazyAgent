@@ -198,8 +198,8 @@ fn a_manifest_refusal_names_its_file_and_line() {
 }
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
-/// generated table carries each file's mark: exactly `agent-quit`, `context`, `model-access` and
-/// `projects`.
+/// generated table carries each file's mark: exactly `agent-quit`, `context`, `model-access`,
+/// `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -210,7 +210,13 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
         .collect();
     assert_eq!(
         essential,
-        ["agent-quit", "context", "model-access", "projects"]
+        [
+            "agent-quit",
+            "context",
+            "model-access",
+            "projects",
+            "workflow"
+        ]
     );
     for grant in &BUNDLED_GRANTS {
         let dir = ["t1", "t2", "t3"]

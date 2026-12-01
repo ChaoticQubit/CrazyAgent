@@ -898,6 +898,7 @@ dependencies = [
  "crazyagent-plugin-context",
  "crazyagent-plugin-model-access",
  "crazyagent-plugin-projects",
+ "crazyagent-plugin-workflow",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
  "crazyagent-ui",
@@ -1158,6 +1159,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-projects"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-workflow"
 version = "2.4.4"
 dependencies = [
  "crazyagent-plugin-check",

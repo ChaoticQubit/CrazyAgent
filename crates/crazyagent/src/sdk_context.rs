@@ -78,6 +78,7 @@ pub(crate) fn given_with(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
     let result = entry(&host, provider.project.id.as_str().to_owned());

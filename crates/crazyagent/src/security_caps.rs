@@ -3,6 +3,7 @@ use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
     context_rows, editor, events, fs, model_rows, project_rows, sandbox, service, storage, update,
+    workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
@@ -331,6 +332,16 @@ impl storage::Provide for Absent {
 
 impl events::Provide for Absent {
     fn read(&self, _: &'static str, _: u64, _: Vec<String>) -> Result<events::EventPage, Refusal> {
+        Err(absent())
+    }
+}
+
+impl workflow_graphs::Provide for Absent {
+    fn load(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Option<workflow_graphs::LoadedGraph>, Refusal> {
         Err(absent())
     }
 }

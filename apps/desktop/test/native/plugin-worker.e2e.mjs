@@ -76,10 +76,10 @@ function hitsOf(hits, kind, who) {
 }
 
 /** Asserts the positive differential for one way out: the no-policy control reached it,
- * so the probe and the server are alive, and the policy worker was refused with an error.
- * Inputs: the three findings, the step, the server count of each when the step hits it, and
- * the error name the refusal throws. Output: none. */
-function differential(all, stepName, counted, errorName) {
+ * so the probe and the server are alive, and the policy worker was refused. Inputs: the
+ * three findings, the step, the server count of each when the step hits it, and the refusal
+ * class, which reads the same for a thrown error and an error event. Output: none. */
+function differential(all, stepName, counted, refusal) {
   const control = all.control.found[stepName];
   const csp = all.csp.found[stepName];
   assert.equal(all.control.probe_policy, all.policy, "the CSP probe is served the worker policy");
@@ -87,7 +87,7 @@ function differential(all, stepName, counted, errorName) {
   assert.equal(control.outcome, "reached", `control must reach: ${JSON.stringify(control)}`);
   if (counted) assert.ok(counted(CONTROL) >= 1, "the server saw the control");
   assert.equal(csp.outcome, "refused", JSON.stringify(csp));
-  assert.equal(csp.error_name, errorName, JSON.stringify(csp));
+  assert.equal(csp.refusal, refusal, JSON.stringify(csp));
   if (counted) assert.equal(counted(CSP), 0, "the server never saw the policy worker");
   assert.equal(all.locked.found[stepName].outcome, "refused-by-lockdown");
   if (counted) assert.equal(counted(LOCKED), 0, "the server never saw the locked worker");
@@ -119,12 +119,12 @@ describe("plugin worker isolation in the real webview", function () {
   });
 
   it("a_plugin_worker_cannot_fetch_the_network", () => {
-    differential(all, "fetch_local", (who) => hitsOf(local.hits, "http /fetch", who), "TypeError");
+    differential(all, "fetch_local", (who) => hitsOf(local.hits, "http /fetch", who), "network");
   });
 
   it("a_plugin_worker_cannot_open_a_websocket", () => {
     differential(all, "websocket_local", (who) => hitsOf(local.hits, "ws /ws", who),
-      "SecurityError");
+      "security");
   });
 
   it("a_plugin_worker_cannot_eval", () => {
@@ -137,7 +137,7 @@ describe("plugin worker isolation in the real webview", function () {
   });
 
   it("a_plugin_worker_cannot_start_a_nested_worker", () => {
-    differential(all, "nested_worker", null, "SecurityError");
+    differential(all, "nested_worker", null, "security");
   });
 
   it("the_removal_step_leaves_no_network_storage_or_worker_global", () => {

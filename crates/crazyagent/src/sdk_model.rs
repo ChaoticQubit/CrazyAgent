@@ -436,6 +436,7 @@ fn serving_with<T>(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let served = crate::generated_served::served::served();
     let host = sdk_host::generated::Bound::serving(gateway.bind(caller), &providers, &served);
