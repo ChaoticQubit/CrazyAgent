@@ -45,9 +45,10 @@ fn sections(text: &str) -> Vec<Section<'_>> {
     }
     for (index, start) in bounds.iter().enumerate() {
         let end = bounds.get(index + 1).copied().unwrap_or(text.len());
-        let part = text[*start..end].trim();
-        let heading = part.lines().next().unwrap_or_default().trim_end();
-        assert!(heading.starts_with("## "));
+        let whole = &text[*start..end];
+        let part = whole.trim();
+        let heading = whole.lines().next().unwrap_or_default().trim_end();
+        assert!(heading.starts_with("##") && part.starts_with(heading));
         let place = found.iter().filter(|seen| seen.heading == heading).count();
         found.push(Section {
             heading,
@@ -181,3 +182,6 @@ pub fn changed_block(started: &str, now: &str, bytes: usize, limit: usize) -> Op
     assert!(message.len() <= bytes);
     Some(message)
 }
+
+#[cfg(test)]
+mod tests;
