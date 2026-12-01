@@ -22,15 +22,16 @@ impl Tier {
 }
 
 /// Every event kind the engine writes under its plugins aggregate and decodes on replay: the
-/// plugin store's six, the namespace's record put and delete, and the refused call. A
+/// plugin store's seven, the namespace's record put and delete, and the refused call. A
 /// plugin may never emit one of these.
-pub const ENGINE_PLUGIN_KINDS: [&str; 9] = [
+pub const ENGINE_PLUGIN_KINDS: [&str; 10] = [
     "AppPluginSwitched",
     "AppPluginCodeSwitched",
     "AppPluginTrusted",
     "AppPluginBound",
     "AppPluginUnbound",
     "AppPluginForgotten",
+    "AppPluginCodeApproved",
     "RecordPut",
     "RecordDeleted",
     "CallRefused",

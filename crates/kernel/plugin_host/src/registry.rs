@@ -794,7 +794,7 @@ const REMOVING: &str = ".rm-";
 const OWED: &str = ".back-";
 
 /// The most folder levels below a plugin folder that deleting it goes down.
-const TREE_DEPTH_MAX: usize = 4;
+pub(crate) const TREE_DEPTH_MAX: usize = 4;
 
 /// The most entries deleting a plugin folder reads from any one folder in it.
 const TREE_ENTRIES_MAX: usize = 64;
@@ -858,6 +858,6 @@ type UserFile = (String, Result<Vec<u8>, Problem>);
 compile_error!("the plugins folder is built for Unix and Windows only");
 
 #[path = "registry_folder.rs"]
-mod folder;
+pub(crate) mod folder;
 
 pub use folder::FolderStep;
