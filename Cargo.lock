@@ -1170,6 +1170,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-ui"
+version = "2.4.4"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crazyagent-win-sandbox"
 version = "2.4.4"
 dependencies = [
