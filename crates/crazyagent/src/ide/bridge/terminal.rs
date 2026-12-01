@@ -38,14 +38,16 @@ type Reader = fn(u32) -> Result<Lineage, Unstopped>;
 /// The Sandboxed IDE terminals one owner server runs, each a pane of the engine's terminal
 /// host named `ide-<16 hex digits>` with the project it serves, the host they run on, the
 /// projects whose capability was revoked since their last grant, which start no terminal,
-/// and whether the panes an earlier engine left were ended, which happens once, before the
-/// first new one starts.
+/// whether the panes an earlier engine left were ended, which happens once, before the
+/// first new one starts, and the recorded panes whose start was not yet checked against a
+/// revoke.
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
     live: Vec<(AgentId, ProjectId)>,
     host: Option<Arc<dyn Host>>,
     revoked: std::collections::BTreeSet<ProjectId>,
+    starting: std::collections::BTreeSet<AgentId>,
     #[cfg(test)]
     read: Option<Reader>,
 }
@@ -154,9 +156,11 @@ async fn open(
 }
 
 /// Claims a terminal slot for a new pane of a project and starts the pane command in it,
-/// releasing the slot when the pane does not start. Inputs: the registry, the host, the
-/// pane's name, its project, the command and the size. Output: the attached viewer, or the
-/// codes of [`claim`] and [`start`].
+/// releasing the slot when the pane does not start. A revoke of the project during the
+/// start refuses while the pane is starting; once the start returns, the pane is ended and
+/// refused as revoked. Inputs: the registry, the host, the pane's name, its project, the
+/// command and the size. Output: the attached viewer, or `ide_capability_revoked`,
+/// `ide_terminal_unavailable` or the codes of [`claim`] and [`start`].
 fn claim_and_start(
     registry: &Mutex<Terminals>,
     host: &Arc<dyn Host>,
@@ -167,10 +171,37 @@ fn claim_and_start(
 ) -> Result<TerminalStream, EngineError> {
     claim(registry, host, name, project)?;
     let viewer = start(host.as_ref(), name, command, size);
-    if viewer.is_err() {
-        release(registry, host.as_ref(), name);
+    let begun = started(registry, name, project);
+    match (viewer, begun) {
+        (Ok(viewer), Ok(())) => Ok(viewer),
+        (viewer, begun) => {
+            drop(viewer);
+            release(registry, host.as_ref(), name);
+            Err(begun
+                .err()
+                .unwrap_or_else(|| failure("ide_terminal_unavailable")))
+        }
     }
-    viewer
+}
+
+/// Marks a pane's start as done, under the registry lock, and checks its project was not
+/// revoked meanwhile. Inputs: the registry, the pane's name and its project. Output: Ok, or
+/// `ide_capability_revoked`, or `ide_terminal_unavailable` for a registry that cannot be
+/// read.
+fn started(
+    registry: &Mutex<Terminals>,
+    name: &AgentId,
+    project: &ProjectId,
+) -> Result<(), EngineError> {
+    let mut terminals = registry
+        .lock()
+        .map_err(|_| failure("ide_terminal_unavailable"))?;
+    let was = terminals.starting.remove(name);
+    assert!(was);
+    if terminals.revoked.contains(project) {
+        return Err(failure("ide_capability_revoked"));
+    }
+    Ok(())
 }
 
 /// A fresh pane name: `ide-` and 16 random hex digits. Output: the name, or
@@ -185,9 +216,9 @@ fn pane_name() -> Result<AgentId, EngineError> {
 
 /// Records a new terminal of a project, at most `TERMINALS_MAX` at once, refused for a
 /// project revoked since its last grant; the first claim of an owner server first ends
-/// every `ide-` pane an earlier engine left. Inputs: the registry, the host, the new pane's
-/// name and its project. Output: Ok, or `ide_capability_revoked`, `ide_terminals_busy` or
-/// the host's code.
+/// every `ide-` pane an earlier engine left. The pane is recorded as starting until
+/// [`started`] checks it. Inputs: the registry, the host, the new pane's name and its
+/// project. Output: Ok, or `ide_capability_revoked`, `ide_terminals_busy` or the host's code.
 fn claim(
     registry: &Mutex<Terminals>,
     host: &Arc<dyn Host>,
@@ -215,6 +246,7 @@ fn claim(
     }
     assert!(!terminals.live.iter().any(|(live, _)| live == name));
     terminals.live.push((name.clone(), project.clone()));
+    terminals.starting.insert(name.clone());
     terminals.host = Some(host.clone());
     assert!(terminals.live.len() <= TERMINALS_MAX);
     Ok(())
@@ -286,23 +318,30 @@ pub(super) fn end_project(
     project: &ProjectId,
 ) -> Result<(), EngineError> {
     let not_ended = || failure("ide_terminal_not_ended");
-    let (names, host, read) = {
+    let (starting, names, host, read) = {
         let mut terminals = registry.lock().map_err(|_| not_ended())?;
         terminals.revoked.insert(project.clone());
-        let names: Vec<AgentId> = terminals
+        let mut names: Vec<AgentId> = terminals
             .live
             .iter()
             .filter(|(_, owner)| owner == project)
             .map(|(name, _)| name.clone())
             .collect();
-        (names, terminals.host.clone(), reader(&terminals))
+        let count = names.len();
+        names.retain(|name| !terminals.starting.contains(name));
+        (
+            names.len() < count,
+            names,
+            terminals.host.clone(),
+            reader(&terminals),
+        )
     };
     assert!(names.len() <= TERMINALS_MAX);
     let Some(host) = host else {
-        return Ok(());
+        return if starting { Err(not_ended()) } else { Ok(()) };
     };
     let mut gone = Vec::new();
-    let mut left = false;
+    let mut left = starting;
     for name in names {
         if end_pane(host.as_ref(), &name, read) {
             gone.push(name);
