@@ -447,7 +447,7 @@ fn npm_installs_into_a_fresh_staging_folder() {
     assert!(!staged.join(MODULES).exists());
     assert_eq!(
         fill(
-            &case.root,
+            &case.engine,
             &staged,
             &work,
             &bin,
@@ -481,7 +481,7 @@ fn a_node_folder_only_an_administrator_can_open_to_containers_is_refused_by_its_
     let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let source = OsStr::new("context-mode.tgz");
     assert_eq!(
-        fill(&case.root, &staged, &work, &bin, VERSION, source),
+        fill(&case.engine, &staged, &work, &bin, VERSION, source),
         Err(unreadable)
     );
     assert!(!staged.join(MODULES).exists());
@@ -602,7 +602,7 @@ fn a_failed_npm_install_leaves_no_container_behind() {
     let folder = install_folder(&case.root, VERSION);
     let before = entries(&case.bin);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);
@@ -772,7 +772,7 @@ fn an_npm_install_releases_the_container_a_crashed_install_left() {
     assert_ne!(entries(&case.bin), before);
     let folder = install_folder(&case.root, VERSION);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);

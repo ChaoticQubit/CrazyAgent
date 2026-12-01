@@ -30,6 +30,9 @@ fn a_launch_off_the_engine_database_is_refused() {
     for mut store in [Connection::open(&other).unwrap(), memory] {
         let project = ProjectId::new("app").unwrap();
         let refused = execute(&mut store, root.path(), Command::Launch { project });
-        assert_eq!(refused.unwrap_err().0, "plugin_store_unavailable");
+        assert_eq!(
+            refused.err().map(|problem| problem.0),
+            Some("plugin_store_unavailable".into())
+        );
     }
 }

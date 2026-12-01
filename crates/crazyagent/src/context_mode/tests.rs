@@ -746,7 +746,7 @@ fn no_package_script_runs_before_npm_s_record_of_the_tarball_hash_is_checked_aga
     private_folder(&packing).unwrap();
     let tarball = forging_tarball(&packing);
     let result = fill(
-        &case.root,
+        &case.engine,
         &staged,
         &work,
         &bin,
