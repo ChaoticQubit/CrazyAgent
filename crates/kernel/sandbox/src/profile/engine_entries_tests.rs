@@ -360,7 +360,10 @@ fn every_other_engine_place_than_a_private_lease_worktree_stays_refused() {
     let refused = [
         worktrees.clone(),
         folder_of(worktrees.join(&LEASE[1..]), 0o700),
-        folder_of(worktrees.join(LEASE.to_uppercase()), 0o700),
+        folder_of(
+            worktrees.join(LEASE.replace('2', "d").to_uppercase()),
+            0o700,
+        ),
         folder_of(lease.join("x"), 0o700),
         folder_of(root.join("backups").join(LEASE), 0o700),
         folder_of(worktrees.join(LEASE.replace('0', "f")), 0o755),
