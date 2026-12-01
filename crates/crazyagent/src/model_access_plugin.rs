@@ -2,6 +2,9 @@ pub(crate) mod order;
 #[cfg(test)]
 #[rustfmt::skip]
 mod order_reference_tests;
+pub(crate) mod pools;
+#[cfg(test)]
+mod pools_reference_tests;
 #[cfg(test)]
 mod request_tests;
 pub(crate) mod retry;
