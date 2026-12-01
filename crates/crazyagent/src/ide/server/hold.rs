@@ -1,6 +1,7 @@
-use super::{Running, Servers, failure, finish, locked};
+use super::{Servers, bridge, failure, finish, locked};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+use std::sync::Arc;
 
 /// Keeps a project's IDE refused while its Delete everything runs. Made by
 /// [`Servers::hold_for_delete`]; dropping it ends the refusal, on every way out of the delete.
@@ -43,8 +44,10 @@ impl Servers {
     /// opens while the returned hold lives, so no server or IDE terminal runs inside folders
     /// on their way to the Trash or the projects home. The hold counts before the stop waits
     /// for the start lock, so an open already starting is stopped here and a later one is
-    /// refused. Input: the project. Output: the hold, or the revoke's failure with the hold
-    /// already let go, `ide_terminal_not_ended` for a terminal pane left.
+    /// refused. The project's capability is revoked here even with no server running, so a
+    /// terminal pane an earlier stop could not end is tried again and refuses the hold.
+    /// Input: the project. Output: the hold, or the revoke's failure with the hold already
+    /// let go, `ide_terminal_not_ended` for a terminal pane left.
     pub async fn hold_for_delete(
         &self,
         project: &ProjectId,
@@ -55,15 +58,19 @@ impl Servers {
             project: project.clone(),
         };
         self.stopped(project).await.1?;
+        revoke(&self.grants, project).await?;
         Ok(hold)
     }
 }
 
-/// Revokes a launch's capability off the async runtime, since ending its terminal panes
-/// waits for their process groups. Input: the launch. Output: Ok, or the revoke's failure,
-/// `ide_terminal_not_ended` also when the blocking step itself failed.
-pub(super) async fn revoke(running: &Running) -> Result<(), EngineError> {
-    let (grants, project) = (running.grants.clone(), running.project.clone());
+/// Revokes a project's capability off the async runtime, since ending its terminal panes
+/// waits for their process groups. Inputs: the grants and the project. Output: Ok, or the
+/// revoke's failure, `ide_terminal_not_ended` also when the blocking step itself failed.
+pub(super) async fn revoke(
+    grants: &Arc<bridge::Grants>,
+    project: &ProjectId,
+) -> Result<(), EngineError> {
+    let (grants, project) = (Arc::clone(grants), project.clone());
     tokio::task::spawn_blocking(move || grants.revoke(&project))
         .await
         .unwrap_or_else(|_| Err(failure("ide_terminal_not_ended")))
