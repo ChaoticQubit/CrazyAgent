@@ -56,6 +56,17 @@ const STATE: service::ServiceState = service::ServiceState {
 /// provider and the output bound check.
 struct Noop;
 
+impl sdk::generated::workflow_graphs::Provide for Noop {
+    fn load(
+        &self,
+        _: &'static str,
+        name: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        black_box(name);
+        Ok(None)
+    }
+}
+
 impl storage::Provide for Noop {
     fn get(&self, _: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
         black_box(key);
@@ -303,6 +314,7 @@ fn capability_calls() {
         settings: &Noop,
         storage: &Noop,
         update: &Noop,
+        workflow_graphs: &Noop,
     };
     let host = Bound::new(gateway.bind(PLUGIN), &providers);
     let secret = secrets::Secret::from_kernel(SECRET_ID);

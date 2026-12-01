@@ -191,6 +191,7 @@ fn the_quit_gateway_never_opens_the_store() {
         service: &Absent,
         storage: &crate::security_caps::Absent,
         update: &Absent,
+        workflow_graphs: &Absent,
     };
     let host = Bound::new(gateway.bind("github"), &providers);
     assert_eq!(

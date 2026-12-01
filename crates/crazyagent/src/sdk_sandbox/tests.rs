@@ -119,6 +119,7 @@ fn as_plugin<T>(
         service: &Absent,
         storage: &crate::security_caps::Absent,
         update: &Absent,
+        workflow_graphs: &Absent,
     };
     let result = call(&Bound::new(gateway.bind(plugin), &providers));
     (result, refusals.count(plugin))

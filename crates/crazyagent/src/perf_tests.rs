@@ -151,6 +151,7 @@ fn providers<'p>(
         settings: &Absent,
         storage: &Absent,
         update,
+        workflow_graphs: &Absent,
     }
 }
 

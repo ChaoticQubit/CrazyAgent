@@ -105,6 +105,7 @@ fn list(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let served = served();
     let host = Bound::serving(gateway.bind(caller), &providers, &served);

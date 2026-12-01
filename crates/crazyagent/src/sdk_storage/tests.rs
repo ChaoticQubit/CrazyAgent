@@ -151,6 +151,7 @@ fn providers<'p>(provider: &'p StorageProvider<'_, '_, '_>) -> Providers<'p> {
         settings: &crate::security_caps::Absent,
         storage: provider,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     }
 }
 
