@@ -15,13 +15,18 @@ pub const TEXT_BYTES_MAX: usize = 8_192;
 /// The most items one list inside a node, or the reply's kinds, may hold.
 pub const ITEMS_MAX: usize = 64;
 /// The most bytes one field id, action id or event kind may hold.
-pub const ID_BYTES_MAX: usize = 128;
+pub const ID_BYTES_MAX: usize = 192;
+/// The most bytes of an action name that leads an action id, before its `:` and target.
+pub const ACTION_NAME_BYTES_MAX: usize = 63;
+/// The most bytes of an engine identity an action id may carry as its target.
+pub const IDENTITY_BYTES_MAX: usize = 128;
 /// The most bytes one encoded reply may hold before it is decoded.
 pub const REPLY_BYTES_MAX: usize = 4_194_304;
 
 const _: () = assert!(NODES_MAX <= u16::MAX as usize);
 const _: () = assert!(DEPTH_MAX <= NODES_MAX);
 const _: () = assert!(ITEMS_MAX <= u16::MAX as usize);
+const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
 
 /// Which client asks a plugin for a page; a plugin may return different trees to each.
