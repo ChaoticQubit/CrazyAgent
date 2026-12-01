@@ -279,9 +279,43 @@ impl ProjectMove {
         assert!(!tally.waiting());
         let written = self.written_text();
         let target = self.add.destination().to_path_buf();
-        let placed = self.add.place(tally)?;
+        let placed = self.place(tally)?;
         carry_written(&self.database, &target, written);
         Ok(Moved { placed, landing })
+    }
+
+    /// Puts the folder in the home: a Move renames it through the projects plugin and
+    /// `fs.move_project` under this move's ticket, and falls to the checked copy when the
+    /// kernel finds the folder on another volume; a Copy copies as an add does. Input: the
+    /// tally. Output: what is left to clear, or the refusal code with the source as it was.
+    fn place(self, tally: &Tally) -> Result<Placed, EngineError> {
+        if self.add.mode() != AddMode::Move {
+            return self.add.place(tally);
+        }
+        tally.go_on()?;
+        let destination = self.add.destination();
+        if std::fs::symlink_metadata(destination).is_ok() {
+            return Err(refused("home_destination_exists"));
+        }
+        let name = destination
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| refused("home_move_failed"))?;
+        let unavailable = |_| refused("move_project_unavailable");
+        let db =
+            Connection::open_with_flags(&self.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(unavailable)?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(unavailable)?;
+        let moved = {
+            let _ticket = crate::sdk_fs::hold_ticket(&self.project, destination);
+            crate::sdk_fs::move_project(&db, &self.project, name)
+        };
+        match moved {
+            Ok(()) => Ok(Placed::Whole),
+            Err(error) if error.0 == "fs_cross_volume" => self.add.place_by_copy(tally),
+            Err(error) => Err(error),
+        }
     }
 
     /// Runs the plan as a move across disks or out of iCloud Drive does, by a checked

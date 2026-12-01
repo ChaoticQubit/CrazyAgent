@@ -335,6 +335,11 @@ impl AddPlan {
         &self.destination
     }
 
+    /// Whether the folder moves or is copied.
+    pub(super) fn mode(&self) -> AddMode {
+        self.mode
+    }
+
     /// Moves or copies the folder into the home. A move is a rename; across
     /// disks, and out of iCloud Drive, whose folders a launchd agent cannot
     /// rename out (EDEADLK), it copies, checks the copy and only then deletes

@@ -42,27 +42,78 @@ struct Ticket {
     target: PathBuf,
 }
 
-/// The ticket of the move running now, none between moves.
-static TICKET: Mutex<Option<Ticket>> = Mutex::new(None);
+/// The most tickets held at once: the engine runs one move at a time, and the bound keeps
+/// a leaked guard from growing the list.
+const TICKETS_MAX: usize = 64;
 
-/// Keeps a move's ticket while it lives and clears it when dropped, on every return path
+/// The tickets of the moves running now, none between moves.
+static TICKETS: Mutex<Vec<Ticket>> = Mutex::new(Vec::new());
+
+/// The held tickets, also after a panic poisoned the lock, since each guard only adds or
+/// removes its own ticket. Output: the locked list.
+fn tickets() -> std::sync::MutexGuard<'static, Vec<Ticket>> {
+    TICKETS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps a move's ticket while it lives and removes it when dropped, on every return path
 /// and on unwind.
-pub(crate) struct TicketHeld(());
+pub(crate) struct TicketHeld(Ticket);
 
 impl Drop for TicketHeld {
     fn drop(&mut self) {
-        *TICKET
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let mut held = tickets();
+        let index = held.iter().position(|ticket| *ticket == self.0);
+        assert!(index.is_some(), "a held ticket was lost");
+        if let Some(index) = index {
+            held.swap_remove(index);
+        }
     }
 }
 
 /// Lets `fs.move_project` carry out the pending move of `project` into `target` while the
 /// returned guard lives. Inputs: the project and its pending target. Output: the guard.
 pub(crate) fn hold_ticket(project: &ProjectId, target: &Path) -> TicketHeld {
-    let _ = (project, target);
-    TicketHeld(())
+    let ticket = Ticket {
+        project: project.as_str().to_owned(),
+        target: target.to_path_buf(),
+    };
+    let mut held = tickets();
+    assert!(held.len() < TICKETS_MAX, "move tickets were never dropped");
+    held.push(ticket.clone());
+    TicketHeld(ticket)
 }
+
+/// Whether a ticket for the move of `project` into `target` is held now. Inputs: the
+/// project and the target. Output: the answer.
+fn ticket_held(project: &str, target: &Path) -> bool {
+    tickets()
+        .iter()
+        .any(|ticket| ticket.project == project && ticket.target == target)
+}
+
+/// The refusal an `fs.move_project` call gets for a code. Inputs: whether the call was
+/// refused before any disk work and the code. Output: the refusal.
+fn move_refusal(rejected: bool, code: &str) -> Refusal {
+    let code = code.to_owned();
+    if rejected {
+        Refusal::Rejected { code }
+    } else {
+        Refusal::Failed { code }
+    }
+}
+
+/// The codes an `fs.move_project` refusal may carry back to the engine.
+const MOVE_CODES: [&str; 7] = [
+    "fs_scope",
+    "fs_link",
+    "fs_owner",
+    "fs_exists",
+    "fs_cross_volume",
+    "fs_home_unset",
+    "fs_move_failed",
+];
 
 /// The `fs.move_project` provider over the engine store: it carries out only the move the
 /// engine planned and holds a ticket for.
@@ -100,10 +151,39 @@ impl fs::Provide for MoveCaps<'_> {
         project: String,
         name: String,
     ) -> Result<fs::Moved, Refusal> {
-        let _ = (self.connection, project, name);
-        Err(Refusal::Failed {
-            code: "fs_move_failed".to_owned(),
-        })
+        use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
+        let home = match crate::projects_home::load(self.connection) {
+            Ok(Some(home)) => home,
+            Ok(None) => return Err(move_refusal(false, HOME_UNSET)),
+            Err(_) => return Err(move_refusal(false, "fs_move_failed")),
+        };
+        if !plain_name(&name) {
+            return Err(move_refusal(true, "fs_scope"));
+        }
+        let target = home.join(&name);
+        let pending = match crate::projects_home::pending(self.connection) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return Err(move_refusal(true, "fs_scope")),
+            Err(_) => return Err(move_refusal(false, "fs_move_failed")),
+        };
+        if pending.project.as_str() != project
+            || pending.target != target
+            || !ticket_held(&project, &target)
+        {
+            return Err(move_refusal(true, "fs_scope"));
+        }
+        match move_into(&home, &pending.origin, &name) {
+            Ok(()) => Ok(fs::Moved { name }),
+            Err(MoveRefusal::Scope) => Err(move_refusal(true, "fs_scope")),
+            Err(MoveRefusal::Link) => Err(move_refusal(true, "fs_link")),
+            Err(MoveRefusal::Owner) => Err(move_refusal(true, "fs_owner")),
+            Err(MoveRefusal::Exists) => Err(move_refusal(true, "fs_exists")),
+            Err(MoveRefusal::CrossVolume) => Err(move_refusal(false, "fs_cross_volume")),
+            Err(MoveRefusal::Failed(step)) => {
+                eprintln!("fs_move_failed step={step}");
+                Err(move_refusal(false, "fs_move_failed"))
+            }
+        }
     }
 }
 
@@ -120,8 +200,56 @@ pub(crate) fn move_with(
     project: &ProjectId,
     name: &str,
 ) -> Result<(), EngineError> {
-    let _ = (entry, grants, switches, refusals, provider, project, name);
-    Err(EngineError("fs_move_failed".to_owned()))
+    let record = CallRecord {
+        sink: refusals,
+        refused: Cell::new(false),
+    };
+    let gateway = Gateway::new(grants, &record, switches);
+    let providers = Providers {
+        editor: &crate::security_caps::Absent,
+        fs: provider,
+        net: &crate::security_caps::Absent,
+        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &crate::security_caps::Absent,
+        sandbox: &crate::security_caps::Absent,
+        secrets: &crate::security_caps::Absent,
+        settings: &crate::security_caps::Absent,
+        service: &crate::security_caps::Absent,
+        update: &crate::security_caps::Absent,
+    };
+    let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
+    let result = entry(&host, project.as_str().to_owned(), name.to_owned());
+    if record.refused.get() {
+        return Err(EngineError("plugin_call_refused".to_owned()));
+    }
+    match result {
+        Ok(moved) if moved.name == name => Ok(()),
+        Err(Refusal::Rejected { code } | Refusal::Failed { code })
+            if MOVE_CODES.contains(&code.as_str()) =>
+        {
+            Err(EngineError(code))
+        }
+        _ => Err(EngineError("plugin_call_invalid".to_owned())),
+    }
+}
+
+/// Moves the project's folder into the saved home as `name` through the bundled projects
+/// plugin and `fs.move_project`, under the ticket of the engine's pending move. Inputs: the
+/// connection, the project and the folder name. Output: Ok once moved, or the code.
+pub(crate) fn move_project(
+    connection: &Connection,
+    project: &ProjectId,
+    name: &str,
+) -> Result<(), EngineError> {
+    move_with(
+        projects::move_project,
+        crate::sdk_slice::bundled_grants(),
+        crate::app_plugins::switches(),
+        crate::sdk_slice::engine_refusals(),
+        &MoveCaps::new(connection),
+        project,
+        name,
+    )
 }
 
 /// The `fs.watch_home` provider of one owner read on the storage actor: the engine's one
