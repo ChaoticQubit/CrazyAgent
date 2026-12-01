@@ -8,6 +8,7 @@ const PINNED: &str = "sha512-94JIaFuLjF9SO2BsGTrbGtyT44K95+9OC8BdbaL/UT76xOkanJL
 struct Case {
     _directory: tempfile::TempDir,
     root: PathBuf,
+    engine: EngineRoot,
     bin: PathBuf,
 }
 
@@ -31,9 +32,11 @@ fn case() -> Case {
     ] {
         fs::write(file, "").unwrap();
     }
+    let engine = kernel_sandbox::engine_root::fixture_root(&root).unwrap();
     Case {
         _directory: directory,
         root,
+        engine,
         bin,
     }
 }
@@ -224,7 +227,7 @@ fn a_checked_install_runs_with_node_exe_and_a_changed_program_never_runs() {
     };
     assert_eq!(shared(&folder, &node, VERSION), Some(wanted.clone()));
     assert_eq!(shared_install(&wanted), Some(folder.as_path()));
-    assert_eq!(for_launch(&case.root, npx_in(&case)), Ok(wanted));
+    assert_eq!(for_launch(&case.engine, npx_in(&case)), Ok(wanted));
     fs::write(&program, "changed").unwrap();
     assert_eq!(
         checked(&folder, VERSION),
@@ -233,7 +236,7 @@ fn a_checked_install_runs_with_node_exe_and_a_changed_program_never_runs() {
     assert_eq!(shared(&folder, &node, VERSION), None);
     fs::remove_file(npm_cli(&case.bin)).unwrap();
     assert_eq!(
-        for_launch(&case.root, npx_in(&case)),
+        for_launch(&case.engine, npx_in(&case)),
         Err(ContextModeOff::Mismatch)
     );
 }
@@ -254,7 +257,7 @@ fn any_other_server_launches_as_approved_on_windows() {
         stdio("npx", "context-mode@1.0.169"),
         stdio(r"C:\Program Files\nodejs\node.exe", "context-mode@1.0.169"),
     ] {
-        assert_eq!(for_launch(&case.root, other.clone()), Ok(other));
+        assert_eq!(for_launch(&case.engine, other.clone()), Ok(other));
     }
 }
 
@@ -329,16 +332,16 @@ fn local_tarball(folder: &Path) -> PathBuf {
 /// the staging and work folders, npm's folder and the tarball. Output: npm's exit and output.
 fn install_output(
     case: &Case,
-    staged: &Path,
+    staged: &EngineScratch,
     work: &Path,
     bin: &Path,
     tarball: &Path,
 ) -> std::process::Output {
-    let mut command = npm_command(&case.root, staged, work, bin, VERSION).unwrap();
+    let mut command = npm_command(&case.engine, staged, work, bin, VERSION).unwrap();
     command
         .arg("install")
         .arg("--prefix")
-        .arg(staged)
+        .arg(staged.as_os_str())
         .args([
             "--no-audit",
             "--no-fund",
@@ -391,9 +394,9 @@ fn the_npm_staging_folder_holds_no_project_guards() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert_eq!(staged.parent(), Some(npm.as_path()));
-    npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
+    npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
     let loaded = BoundaryProfile::load(&npm.join(format!("{prefix}.sb"))).unwrap();
     assert!(
         loaded
@@ -426,7 +429,7 @@ fn npm_installs_into_a_fresh_staging_folder() {
     let packing = work.join("tmp");
     private_folder(&packing).unwrap();
     let tarball = local_tarball(&packing);
-    let bare = staging_folder(&npm, &prefix).unwrap();
+    let bare = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert!(!bare.join(MODULES).exists());
     let installed = install_output(&case, &bare, &work, &bin, &tarball);
     assert!(
@@ -440,11 +443,11 @@ fn npm_installs_into_a_fresh_staging_folder() {
         checked(&bare, VERSION),
         Err("context_mode_integrity_mismatch")
     );
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert!(!staged.join(MODULES).exists());
     assert_eq!(
         fill(
-            &case.root,
+            &case.engine,
             &staged,
             &work,
             &bin,
@@ -471,14 +474,14 @@ fn a_node_folder_only_an_administrator_can_open_to_containers_is_refused_by_its_
     );
     let case = case();
     let unreadable = InstallError("context_mode_node_folder_unreadable");
-    assert_eq!(node_supported(&case.root, &bin), Err(unreadable));
+    assert_eq!(node_supported(&case.engine, &bin), Err(unreadable));
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let source = OsStr::new("context-mode.tgz");
     assert_eq!(
-        fill(&case.root, &staged, &work, &bin, VERSION, source),
+        fill(&case.engine, &staged, &work, &bin, VERSION, source),
         Err(unreadable)
     );
     assert!(!staged.join(MODULES).exists());
@@ -498,13 +501,13 @@ fn a_drive_root_no_app_container_reads_refuses_the_install_by_its_own_code() {
         bin.display()
     );
     let case = case();
-    assert_eq!(node_supported(&case.root, &bin), Ok(true));
+    assert_eq!(node_supported(&case.engine, &bin), Ok(true));
     assert_eq!(
-        can_install(&case.root, &bin, VERSION),
+        can_install(&case.engine, &bin, VERSION),
         Some(Begin::Refused(NODE_DRIVE_ROOT_UNREADABLE))
     );
     assert_eq!(
-        begin_install(&case.root, &bin, VERSION),
+        begin_install(&case.engine, &bin, VERSION),
         Begin::Refused(NODE_DRIVE_ROOT_UNREADABLE)
     );
     assert!(!install_folder(&case.root, VERSION).exists());
@@ -533,7 +536,7 @@ fn an_agent_launch_whose_node_folder_this_user_cannot_change_says_so() {
         "crazyagent.test.node"
     ));
     assert_eq!(
-        for_launch(&case.root, npx_in(&case)),
+        for_launch(&case.engine, npx_in(&case)),
         Err(ContextModeOff::NodeFolderUnreadable)
     );
 }
@@ -578,7 +581,7 @@ fn the_node_probe_leaves_no_container_behind() {
     let npm = case.root.join("setup").join("npm");
     let before = entries(&case.bin);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert_eq!(entries(&case.bin), before);
@@ -599,7 +602,7 @@ fn a_failed_npm_install_leaves_no_container_behind() {
     let folder = install_folder(&case.root, VERSION);
     let before = entries(&case.bin);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);
@@ -618,14 +621,14 @@ fn the_release_takes_back_what_the_npm_job_was_granted() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let before = entries(&staged);
     let job = kernel_sandbox::paths::canonical(&staged).unwrap();
     let home = kernel_sandbox::paths::canonical(&work)
         .unwrap()
         .join("home");
     let (record, package) = container_files(&kernel_sandbox::windows::container_for(&job, &home));
-    let mut command = npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
+    let mut command = npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
     let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(!ran.status.success(), "{}", shown(&ran));
     assert_ne!(entries(&staged), before, "{}", shown(&ran));
@@ -684,7 +687,7 @@ fn crashed_probe(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
     let base = kernel_sandbox::paths::canonical(&scratch).unwrap();
     let name = kernel_sandbox::windows::container_for(&base.join("project"), &base.join("home"));
     let (record, package) = container_files(&name);
-    let mut command = node_command(&case.root, &scratch, &case.bin).unwrap();
+    let mut command = node_command(&case.engine, &scratch, &case.bin).unwrap();
     let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(record.is_file(), "{}", shown(&ran));
     assert!(package.is_dir(), "{}", shown(&ran));
@@ -701,7 +704,7 @@ fn a_node_probe_releases_the_container_a_crashed_probe_left() {
     let (scratch, record, package) = crashed_probe(&case);
     assert_ne!(entries(&case.bin), before);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert_eq!(entries(&case.bin), before);
@@ -726,7 +729,7 @@ fn a_node_probe_leaves_a_live_probe_container_alone() {
         .unwrap();
     held.lock_shared().unwrap();
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert!(record.is_file());
@@ -735,7 +738,7 @@ fn a_node_probe_leaves_a_live_probe_container_alone() {
     held.unlock().unwrap();
     drop(held);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert!(!record.exists());
@@ -753,7 +756,7 @@ fn an_npm_install_releases_the_container_a_crashed_install_left() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let before = entries(&case.bin);
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let random = staged.file_name().unwrap().to_str().unwrap()[prefix.len() + 2..].to_owned();
     let work = npm.join(format!(".{prefix}-work-{random}"));
     fs::create_dir(&work).unwrap();
@@ -762,14 +765,14 @@ fn an_npm_install_releases_the_container_a_crashed_install_left() {
         .unwrap()
         .join("home");
     let (record, package) = container_files(&kernel_sandbox::windows::container_for(&job, &home));
-    let mut command = npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
+    let mut command = npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
     let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(record.is_file(), "{}", shown(&ran));
     assert!(package.is_dir(), "{}", shown(&ran));
     assert_ne!(entries(&case.bin), before);
     let folder = install_folder(&case.root, VERSION);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);
@@ -786,7 +789,7 @@ fn an_install_work_folder_is_paired_with_its_staging_folder_by_name() {
     let case = case();
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let random = staged.file_name().unwrap().to_str().unwrap()[prefix.len() + 2..].to_owned();
     let work = work_folder(&staged, &prefix).unwrap();
     assert_eq!(work, npm.join(format!(".{prefix}-work-{random}")));
@@ -805,7 +808,7 @@ fn a_left_pair_the_profile_does_not_name_is_refused_and_still_removed() {
     let case = case();
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let work = work_folder(&staged, &prefix).unwrap();
     let (job, home) = npm_job(&staged, &work).unwrap();
     let tmp = kernel_sandbox::paths::canonical(&work).unwrap().join("tmp");

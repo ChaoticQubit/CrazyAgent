@@ -131,7 +131,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
         .unwrap();
     let managed = profile.profile_path().unwrap();
     let access = codex_account(&managed);
-    let runtime = base.join("runtime");
+    let runtime = state.join("runtime");
     private_directory(&runtime);
     let root = Root::open(&runtime).unwrap();
     let repository = base.join("repository");
@@ -151,6 +151,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
     let off_folder = MasterRuntimeFolder::new(&root, &off_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &off_ref,
         repository: &repository,
         worktree: &worktree,
@@ -229,6 +230,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
     let tools_folder = MasterRuntimeFolder::new(&root, &tools_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &tools_ref,
         repository: &repository,
         worktree: &worktree,

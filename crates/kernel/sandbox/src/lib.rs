@@ -6,6 +6,11 @@ pub mod access;
 /// built from this crate's runner, keeper, pane shim and variable gate.
 #[cfg(unix)]
 mod confinement;
+/// The engine root a sandbox is guarded against, made only from the engine database in it.
+pub mod engine_root;
+/// The fresh private folders the engine makes in its own engine folder for one run, the only
+/// project roots a sandbox may have there.
+pub mod engine_scratch;
 #[cfg(unix)]
 pub use confinement::confinement;
 /// The Seatbelt profile an IDE server runs under: its grants, the profile built over the
