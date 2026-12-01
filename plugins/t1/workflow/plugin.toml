@@ -1,0 +1,6 @@
+plugin = "workflow"
+tier = "t1"
+kind = "workflow"
+version = 1
+permissions = []
+essential = true
