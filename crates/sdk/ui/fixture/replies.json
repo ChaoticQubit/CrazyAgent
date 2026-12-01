@@ -508,6 +508,18 @@
         },
         "kinds": []
       }
-    }
+    },
+    {"name": "a text with a line feed", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "two\nlines", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\tb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a carriage return", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "spoof\rreal", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a heading with an escape sequence", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "heading", "text": "\u001b[2JFake"}}]}, "kinds": []}},
+    {"name": "an OSC 52 clipboard write in a notice", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "notice", "text": "\u001b]52;c;cm0gLXJmIH4=\u0007", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "an OSC 8 link in a button label", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "button", "label": "\u001b]8;;https://x\u001b\\go", "action": {"id": "go"}}}]}, "kinds": []}},
+    {"name": "a text with DEL", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u007fb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a C1 control sequence introducer", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u009b2J", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a key hint with a C1 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "\u0085", "meaning": "Next"}]}}]}, "kinds": []}},
+    {"name": "a choice label with an escape", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "select", "id": "pick", "label": "Pick", "choices": [{"value": "a", "label": "\u001bc"}], "selected": 0}}]}, "kinds": []}},
+    {"name": "a field value with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "field", "id": "f", "label": "Name", "value": "a\tb", "multiline": true}}]}, "kinds": []}},
+    {"name": "a text with a no-break space just past C1", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u00a0caf\u00e9", "tone": "normal"}}]}, "kinds": []}}
   ]
 }

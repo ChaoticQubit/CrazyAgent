@@ -86,3 +86,22 @@ test("the dropped components have their fallback text", () => {
   assert.equal(DESKTOP_ONLY_LINE, "Open in the desktop app");
   assert.deepEqual(tuiForm({ kind: "heading", text: "a" }), { form: "drawn" });
 });
+
+test("a c0 control other than a line feed is refused", () => {
+  assert.equal(verdict(reply([text("two\nlines")])), "ok");
+  for (const control of ["\t", "\r", "\u0000", "\u0007", "\u001b[2J", "\u001f"]) {
+    assert.equal(verdict(reply([text(control)])), "ui_text_control", JSON.stringify(control));
+  }
+});
+
+test("a del control is refused", () => {
+  assert.equal(verdict(reply([text("a\u007fb")])), "ui_text_control");
+  assert.equal(verdict(reply([text("~")])), "ok");
+});
+
+test("a c1 control is refused", () => {
+  for (const control of ["\u0080", "\u009b2J", "\u009d52;c;aGk=\u009c", "\u009f"]) {
+    assert.equal(verdict(reply([text(control)])), "ui_text_control", JSON.stringify(control));
+  }
+  assert.equal(verdict(reply([text("\u00a0caf\u00e9")])), "ok");
+});
