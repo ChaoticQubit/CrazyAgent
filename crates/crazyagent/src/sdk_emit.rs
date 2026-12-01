@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use bus_gateway::{EMIT_BATCH_MAX, Emits};
 use kernel_storage::state_log::{Appender, Draft};
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::Transaction;
 use sdk::Refusal;
 
 use crate::engine::EngineError;
@@ -16,12 +16,14 @@ mod tests;
 pub(crate) const PLUGIN_EVENT_SCHEMA: u16 = 1;
 
 /// How a transaction's events reach the log: inside an owner request whose signed next
-/// revision the first append moves `state` to, or as the engine's own writer, which moves
-/// `state` once for the transaction and writes its `events` row.
+/// revision the first append moves `state` to, as the engine's own writer, which moves
+/// `state` once for the transaction and writes its `events` row, or not at all, for a read
+/// transaction, where every append is refused before any statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Append {
     Request { next: u64 },
     Own,
+    Read,
 }
 
 /// The one appender of a transaction, opened on its first append behind the store's
@@ -50,17 +52,40 @@ impl<'a, 'c> TxLog<'a, 'c> {
         self.tx
     }
 
-    /// Runs one write on the transaction's appender, opening it first when none is open.
-    /// Input: the write. Output: its result, or the open's refusal.
+    /// Runs one write on the transaction's appender, opening it by the log's mode first
+    /// when none is open. Input: the write. Output: its result, or the open's refusal.
     pub(crate) fn with<T>(
         &self,
         write: impl FnOnce(&mut Appender<'a, 'c>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
+        self.with_open(|| self.open(), write)
+    }
+
+    /// Runs one write on the transaction's appender, opening it with the writer's own open
+    /// only when none is open, so an owner writer that moves `state` itself keeps its order
+    /// when it is first and joins the open appender when a plugin emit came first. Inputs:
+    /// the open and the write. Output: the write's result, or the open's refusal.
+    pub(crate) fn with_open<T>(
+        &self,
+        open: impl FnOnce() -> Result<Appender<'a, 'c>, EngineError>,
+        write: impl FnOnce(&mut Appender<'a, 'c>) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        if self.mode == Append::Read {
+            return Err(EngineError("state_log_read_transaction".to_owned()));
+        }
         let mut slot = self.appender.borrow_mut();
         if slot.is_none() {
-            *slot = Some(self.open()?);
+            *slot = Some(open()?);
         }
-        write(slot.as_mut().expect("the appender was just opened"))
+        let appender = slot.as_mut().expect("the appender was just opened");
+        if let Append::Request { next } = self.mode {
+            assert_eq!(
+                appender.revision(),
+                next,
+                "a request logs at its next revision"
+            );
+        }
+        write(appender)
     }
 
     /// Whether the transaction's appender is open. Output: the answer.
@@ -73,27 +98,16 @@ impl<'a, 'c> TxLog<'a, 'c> {
         *self.appender.borrow_mut() = None;
     }
 
-    /// Opens the appender by the `state` revision now: an owner request moves `state` to
-    /// its next revision when it is one before it, and opens there when it is already
-    /// there; the own writer moves `state` once. Output: the appender, or the fence's or
-    /// the log's refusal.
+    /// Opens the appender behind the store's engine fence: an owner request moves `state`
+    /// from the revision before its next to it, as every owner writer does, and the own
+    /// writer moves `state` once. Output: the appender, or the fence's or the log's
+    /// refusal.
     fn open(&self) -> Result<Appender<'a, 'c>, EngineError> {
         let fence = crate::worktrees::log::store_fence(self.tx)?;
         match self.mode {
-            Append::Request { next } => {
-                let state: Option<i64> = self
-                    .tx
-                    .prepare_cached("SELECT revision FROM state WHERE id=1")
-                    .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
-                    .map_err(|_| EngineError("state_log_revision_stale".to_owned()))?;
-                let state = state.and_then(|state| u64::try_from(state).ok());
-                if state.is_some_and(|state| state.checked_add(1) == Some(next)) {
-                    crate::state_log::owner_moving(self.tx, next, fence)
-                } else {
-                    crate::state_log::owner(self.tx, next, fence)
-                }
-            }
+            Append::Request { next } => crate::state_log::owner_moving(self.tx, next, fence),
             Append::Own => crate::state_log::own(self.tx, fence),
+            Append::Read => unreachable!("a read transaction never opens an appender"),
         }
     }
 }
@@ -156,6 +170,9 @@ impl Emits for EngineEmits<'_, '_, '_> {
         events: &[(&'static str, &[u8])],
     ) -> Result<(), Refusal> {
         assert!(!events.is_empty() && events.len() <= EMIT_BATCH_MAX);
+        if self.log.mode == Append::Read {
+            return Err(failed("capability_emit_log"));
+        }
         let tx = self.log.tx();
         let opened_before = self.log.is_open();
         tx.execute_batch("SAVEPOINT plugin_emit")

@@ -468,7 +468,7 @@ fn an_owner_save_and_a_plugin_emit_in_one_request_share_its_revision_in_either_o
         let mut db = store();
         let tx = db.transaction().unwrap();
         let log = TxLog::new(&tx, Append::Request { next: 1 });
-        let save = || crate::settings_log::save_quit_at(&tx, 0, &quit());
+        let save = || crate::settings_log::save_quit_in(&log, &quit());
         if save_first {
             assert!(save().is_ok(), "{save_first}");
         }
@@ -487,4 +487,27 @@ fn an_owner_save_and_a_plugin_emit_in_one_request_share_its_revision_in_either_o
         assert!(rows.iter().all(|row| row.3 == 1), "{save_first}");
         assert_eq!(counted(&db).0, 1, "{save_first}");
     }
+}
+
+#[test]
+fn an_emit_in_a_read_transaction_is_refused_before_any_statement() {
+    let mut db = store();
+    let before = counted(&db);
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Read);
+    assert_eq!(
+        call(&log, &WRITE, |caller| caller.emit("NoteWritten", b"{}")),
+        failed("capability_emit_log")
+    );
+    assert_eq!(
+        log.with(|appender| Ok(appender.append(&engine_draft())?))
+            .err(),
+        Some(crate::engine::EngineError(
+            "state_log_read_transaction".to_owned()
+        ))
+    );
+    drop(log);
+    tx.commit().unwrap();
+    assert!(logged(&db).is_empty());
+    assert_eq!(counted(&db), before);
 }

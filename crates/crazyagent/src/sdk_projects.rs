@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use crate::engine::EngineError;
 use crate::engine::owner::OwnerSummary;
 use crate::protocol::{FRAME_BYTES_MAX, RequestId, StoredProject};
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::sdk_slice::{CallRecord, EngineRefusals};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_projects as projects;
@@ -179,7 +180,9 @@ pub(crate) fn page_with(
         sink: refusals,
         refused: Cell::new(false),
     };
-    let gateway = Gateway::new(grants, &record, switches);
+    let log = TxLog::new(tx, Append::Read);
+    let emits = EngineEmits::new(&log, 0);
+    let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
