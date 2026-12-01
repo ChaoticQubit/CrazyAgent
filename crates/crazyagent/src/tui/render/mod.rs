@@ -1,4 +1,7 @@
-use ::ui::{CheckedPage, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone};
+use ::ui::{
+    CheckedPage, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone,
+    WIDTH_CELLS_MAX,
+};
 use ratatui::text::Line;
 
 use super::frame::Modal;
@@ -7,14 +10,18 @@ use super::text::{join, pad, styled, width};
 use super::theme::{Role, Theme};
 use super::widgets::{buttons, checkbox, radio};
 
+/// The most lines a row of side-by-side columns draws: no terminal shows more, and the bound
+/// keeps the padding of short columns from growing with the tallest one.
+const ROW_LINES_MAX: usize = 1_024;
+
 /// The narrowest modal box: two border cells and a space on each side, and one cell of body.
 const MODAL_WIDTH_MIN: u16 = 5;
 
 /// Draws a checked page whose root is a dialog as the TUI's modal box. Inputs: a page that
 /// passed `ui::check` (only it builds a [`CheckedPage`]), the theme and the glyph set.
-/// Output: the modal (its width from the root's TUI width hint, else the widest body line
-/// plus the box's four border cells, never under [`MODAL_WIDTH_MIN`]), or None when the
-/// root is not a dialog.
+/// Output: the modal (its width from the root's TUI width hint, else the wider of the widest
+/// body line plus the box's four border cells and the title plus its five header cells, never
+/// under [`MODAL_WIDTH_MIN`]), or None when the root is not a dialog.
 pub(in crate::tui) fn modal(
     checked: &CheckedPage,
     theme: &Theme,
@@ -27,15 +34,20 @@ pub(in crate::tui) fn modal(
         return None;
     };
     let body = column(page, &root.children, 0, 2, theme, glyphs);
+    let title = one_line(title);
     let widest = body.iter().map(Line::width).max().unwrap_or(0);
-    let fallback = u16::try_from(widest + 4).unwrap_or(u16::MAX);
+    let cells = (widest + 4).max(width(&title) + 5);
+    let fallback = u16::try_from(cells)
+        .unwrap_or(u16::MAX)
+        .min(WIDTH_CELLS_MAX);
     let drawn = Modal {
         width: root.width.unwrap_or(fallback).max(MODAL_WIDTH_MIN),
-        title: one_line(title),
+        title,
         body,
         top: None,
     };
     assert!(drawn.width >= MODAL_WIDTH_MIN);
+    assert!(root.width.is_some() || drawn.width <= WIDTH_CELLS_MAX);
     Some(drawn)
 }
 
@@ -223,7 +235,8 @@ fn column(
 }
 
 /// Children side by side: each child is a column padded or cut to its TUI width hint (else
-/// its widest line), `gap` spaces between columns, as many rows as the tallest child.
+/// its widest line), at most `WIDTH_CELLS_MAX` cells, `gap` spaces between columns, as many
+/// rows as the tallest child up to [`ROW_LINES_MAX`].
 /// Inputs: the page, the child indexes, the gap, the children's depth, the theme and the
 /// glyph set. Output: the lines.
 fn row(
@@ -241,14 +254,15 @@ fn row(
             let drawn = lines(page, child, depth, theme, glyphs);
             let hint = page.nodes[usize::from(child)].width.map(usize::from);
             let cells = hint.unwrap_or_else(|| drawn.iter().map(Line::width).max().unwrap_or(0));
-            (cells, drawn)
+            (cells.min(usize::from(WIDTH_CELLS_MAX)), drawn)
         })
         .collect();
     let height = columns
         .iter()
         .map(|(_, drawn)| drawn.len())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(ROW_LINES_MAX);
     let spacer = " ".repeat(usize::from(gap));
     let out: Vec<Line<'static>> = (0..height)
         .map(|index| {
@@ -266,6 +280,12 @@ fn row(
             join(parts)
         })
         .collect();
+    assert!(out.len() <= ROW_LINES_MAX);
+    assert!(
+        columns
+            .iter()
+            .all(|(cells, _)| *cells <= usize::from(WIDTH_CELLS_MAX))
+    );
     out
 }
 
