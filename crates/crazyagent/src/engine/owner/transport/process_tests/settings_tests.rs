@@ -328,9 +328,19 @@ fn settings_plan_uses_the_pk_index() {
 }
 
 /// The settings saves the instruction settings logged, kind, schema and body in log order.
-/// Input: the root. Output: the rows.
+/// Input: the root. Output: the rows, none when the store has no log yet.
 fn instruction_events(root: &Path) -> Vec<(String, i64, Vec<u8>)> {
     let connection = rusqlite::Connection::open(root.join("engine.db")).unwrap();
+    let logged: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='state_log')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if !logged {
+        return Vec::new();
+    }
     connection
         .prepare("SELECT kind, schema, body FROM state_log WHERE kind=?1 ORDER BY seq")
         .unwrap()
@@ -515,4 +525,30 @@ fn settings_round_trip_byte_equal_to_2_4_4() {
     let events = instruction_events(&now);
     assert_eq!(events.len(), 73);
     assert_eq!(events, instruction_events(&then));
+}
+
+#[test]
+fn a_mode_change_that_leaves_none_given_rolls_back_as_2_4_4() {
+    let (_now_directory, now) = root();
+    let (_then_directory, then) = root();
+    let mut project = None;
+    for root in [&now, &then] {
+        let folder = root.join("project");
+        fs::create_dir_all(folder.join(".crazyagent")).unwrap();
+        project = Some(with_project(root, &folder));
+        save(root, None, "App rule.\n", 0).unwrap();
+    }
+    let project = project.unwrap();
+    let project_only = InstructionSettings {
+        mode: Mode::ProjectOnly,
+        ..Default::default()
+    };
+    let got = instruction_settings(&now, &project, Some((project_only, Some(0))));
+    let want = instruction_settings_2_4_4(&then, &project, Some((project_only, Some(0))));
+    assert_eq!(got, want);
+    assert_eq!(got.unwrap_err().0, "process_instructions_would_be_empty");
+    for root in [&now, &then] {
+        assert_eq!(stored(root, &project), (InstructionSettings::default(), 0));
+        assert!(instruction_events(root).is_empty());
+    }
 }
