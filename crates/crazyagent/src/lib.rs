@@ -109,6 +109,9 @@ pub mod scheduling;
 /// The `editor.spawn` provider: a plugin names one project the engine knows, and gets back
 /// only the pid of the editor server the engine's spawner started for it.
 mod sdk_editor;
+/// The engine side of the context plugin: the rows that hold the context plugin's text
+/// moves to the instruction join and change block they replaced.
+mod sdk_context;
 /// The `fs.watch_home` provider: the saved projects home's folders read through the
 /// projects plugin from the engine's one home watch.
 mod sdk_fs;
