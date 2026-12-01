@@ -106,6 +106,9 @@ pub mod routing;
 pub mod sandbox;
 pub mod sandbox_settings;
 pub mod scheduling;
+/// The dispatcher: plugin events handed to subscribing plugins after commit, in seq
+/// order, and the prune tick off the emit path.
+mod sdk_deliver;
 /// The `editor.spawn` provider: a plugin names one project the engine knows, and gets back
 /// only the pid of the editor server the engine's spawner started for it.
 mod sdk_editor;
