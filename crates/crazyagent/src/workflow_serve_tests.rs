@@ -8,7 +8,7 @@ use crazyagent_plugin_workflow::{
 };
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_storage::namespace::{self, Namespace};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use sdk::generated::workflow::{self, BlockDone, Outcome, Serve};
 use sdk::generated::workflow_graphs::{self, Provide};
 use sdk::{Capability, Refusal};
@@ -157,8 +157,20 @@ fn own() -> Namespace {
 /// The stored head of a run, decoded against a graph. Inputs: the store, the graph and
 /// the run. Output: the head, none when the run has no head.
 fn head(db: &Connection, graph: &Graph, run: u64) -> Option<Head> {
-    let bytes = namespace::get(db, &own(), &format!("run/{run:020}")).unwrap()?;
+    let bytes = record(db, &format!("run/{run:020}"))?;
     Some(decode_head(graph, &bytes).unwrap())
+}
+
+/// One stored record of the workflow plugin. Inputs: the store and the key. Output: the
+/// value, none when the key holds none.
+fn record(db: &Connection, key: &str) -> Option<Vec<u8>> {
+    db.query_row(
+        "SELECT value FROM plugin_records WHERE plugin=?1 AND key=?2",
+        rusqlite::params![PLUGIN, key],
+        |row| row.get(0),
+    )
+    .optional()
+    .unwrap()
 }
 
 /// Every stored record of the workflow plugin as key and value. Input: the store.
@@ -739,7 +751,7 @@ fn a_pending_end_emits_run_ended_on_resume_then_frees_the_slot() {
     let (kind, body) = events(&db).pop().unwrap();
     assert_eq!(kind, "WorkflowRunEnded");
     assert_eq!(body["gaps"], 1);
-    let count = namespace::get(&db, &own(), "runs/count").unwrap().unwrap();
+    let count = record(&db, "runs/count").unwrap();
     assert_eq!(count, 0_u64.to_le_bytes());
 }
 

@@ -144,9 +144,9 @@ pub fn resume_entry(
 /// and emits both go through the log. Inputs: the transaction, its log, the grants, the
 /// plugin switches and the time the events carry. Output: how many runs still owe events,
 /// or the plugin's refusal as an engine code.
-pub(crate) fn resume_in(
-    tx: &Transaction<'_>,
-    log: &TxLog<'_, '_>,
+pub(crate) fn resume_in<'a, 'c>(
+    tx: &'a Transaction<'c>,
+    log: &TxLog<'a, 'c>,
     grants: &Grants,
     switches: &dyn Switches,
     at_ms: u64,
