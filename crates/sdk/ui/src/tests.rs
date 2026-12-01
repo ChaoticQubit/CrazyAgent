@@ -217,3 +217,45 @@ fn a_tree_walk_with_the_root_out_of_range_panics() {
     };
     let _ = crate::check::check_tree(&page);
 }
+
+/// The verdict of a page whose one text node holds a value. Input: the text. Output: the
+/// verdict code.
+fn text_verdict(value: &str) -> &'static str {
+    verdict(&reply(vec![text(value)], 0))
+}
+
+#[test]
+fn a_c0_control_other_than_a_line_feed_is_refused() {
+    assert_eq!(text_verdict("two\nlines"), "ok");
+    for control in ["\t", "\r", "\u{0}", "\u{7}", "\u{1b}[2J", "\u{1f}"] {
+        assert_eq!(text_verdict(control), "ui_text_control", "{control:?}");
+    }
+}
+
+#[test]
+fn a_del_control_is_refused() {
+    assert_eq!(text_verdict("a\u{7f}b"), "ui_text_control");
+    assert_eq!(text_verdict("~"), "ok");
+}
+
+#[test]
+fn a_c1_control_is_refused() {
+    for control in ["\u{80}", "\u{9b}2J", "\u{9d}52;c;aGk=\u{9c}", "\u{9f}"] {
+        assert_eq!(text_verdict(control), "ui_text_control", "{control:?}");
+    }
+    assert_eq!(text_verdict("\u{a0}caf\u{e9}"), "ok");
+}
+
+#[test]
+fn the_refused_controls_are_the_unicode_controls_but_a_line_feed() {
+    let refused: Vec<char> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|&char| crate::check::is_refused_control(char))
+        .collect();
+    assert_eq!(refused.len(), 64);
+    assert!(
+        refused
+            .iter()
+            .all(|&char| char.is_control() && char != '\n')
+    );
+}
