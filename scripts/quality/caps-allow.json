@@ -50,7 +50,7 @@
   "crates/crazyagent/src/engine/owner/transport/master_runtime/routing_tests.rs": 4805,
   "crates/crazyagent/src/engine/owner/transport/native_auth_channel.rs": 3874,
   "crates/crazyagent/src/engine/owner/transport/native_auth_restart_tests.rs": 2703,
-  "crates/crazyagent/src/engine/owner/transport/plugins.rs": 1633,
+  "crates/crazyagent/src/engine/owner/transport/plugins.rs": 1623,
   "crates/crazyagent/src/engine/owner/transport/process.rs": 2163,
   "crates/crazyagent/src/engine/owner/transport/process_tests.rs": 2506,
   "crates/crazyagent/src/engine/owner/transport/terminal/tests.rs": 1827,
