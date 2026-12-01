@@ -211,6 +211,7 @@ fn stopped_before_place(seam: Option<()>) -> bool {
 /// is checked and placed, then each source entry still as the check saw it is removed.
 /// Inputs: both spots. Output: Ok, or the code, `home_move_source_left` when part of the
 /// source stayed.
+#[cfg(unix)]
 pub(super) fn move_by_copy(source: Spot<'_>, destination: Spot<'_>) -> Result<(), EngineError> {
     let bounds = super::intake::COPY_BOUNDS;
     let left = std::cell::RefCell::new(Vec::new());
