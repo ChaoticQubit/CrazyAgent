@@ -61,6 +61,7 @@ impl sdk::generated::context_rows::Provide for Noop {
         &self,
         _: &'static str,
         project: alloc::string::String,
+        _: Option<u64>,
     ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
         black_box(project);
         unreachable!("the perf rows call no context capability")

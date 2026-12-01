@@ -279,13 +279,13 @@ fn over_64_kib_refuses_with_the_2_4_4_code_project() {
 /// A launch entry that asks for another project's texts. Inputs: as the plugin's entry.
 /// Output: the texts it read, never joined.
 fn other_project(host: &dyn sdk::Host, _: String) -> Result<String, Refusal> {
-    context_rows::texts(host, "other".to_owned()).map(|_| String::new())
+    context_rows::texts(host, "other".to_owned(), None).map(|_| String::new())
 }
 
 /// A launch entry that reads the texts twice for one launch. Inputs: as the plugin's entry.
 /// Output: the plugin's text from the second read.
 fn twice(host: &dyn sdk::Host, project: String) -> Result<String, Refusal> {
-    context_rows::texts(host, project.clone())?;
+    context_rows::texts(host, project.clone(), None)?;
     crazyagent_plugin_context::given(host, project)
 }
 
@@ -295,13 +295,13 @@ fn another_project_id_is_context_rows_request() {
     let project = project(root.path());
     let provider = TextsProvider::new(&project);
     assert_eq!(
-        provider.texts(CONTEXT_PLUGIN, "other".to_owned()),
+        provider.texts(CONTEXT_PLUGIN, "other".to_owned(), None),
         Err(Refusal::Rejected {
             code: "context_rows_request".to_owned()
         })
     );
     assert_eq!(
-        provider.texts("projects", "process".to_owned()),
+        provider.texts("projects", "process".to_owned(), None),
         Err(Refusal::Rejected {
             code: "context_rows_caller".to_owned()
         })
@@ -357,4 +357,33 @@ fn a_launch_reads_each_file_once() {
     let (counts, given) = through(twice, &project);
     assert_eq!(code(given), "plugin_call_invalid");
     assert_eq!(counts.0, 2);
+}
+
+/// A launch entry that asks for an agent's text, which only a served bundle asks for.
+/// Inputs: as the plugin's entry. Output: the texts it read, never joined.
+fn agent_asked(host: &dyn sdk::Host, project: String) -> Result<String, Refusal> {
+    context_rows::texts(host, project, Some(1)).map(|_| String::new())
+}
+
+/// A launch asks the context plugin once and the plugin asks `context_rows.texts` once with
+/// no agent: the engine adds the agent text itself, so a launch makes no second plugin hop.
+#[test]
+fn a_launch_makes_one_texts_call_and_asks_no_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let project = project(root.path());
+    put_app(&project, b"App rule.\n");
+    let (counts, given) = through(crazyagent_plugin_context::given, &project);
+    assert_eq!(counts.0, 1);
+    assert!(given.unwrap().text.contains("App rule."));
+    let provider = TextsProvider::new(&project);
+    assert_eq!(
+        provider.texts(CONTEXT_PLUGIN, project.id.as_str().to_owned(), Some(1)),
+        Err(Refusal::Rejected {
+            code: "context_rows_request".to_owned()
+        })
+    );
+    assert_eq!(provider.counts().0, 0);
+    let (counts, given) = through(agent_asked, &project);
+    assert_eq!(code(given), "plugin_call_invalid");
+    assert_eq!(counts.0, 0);
 }

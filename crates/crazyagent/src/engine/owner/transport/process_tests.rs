@@ -2507,3 +2507,6 @@ mod registry_tests;
 
 #[path = "process_tests/settings_tests.rs"]
 mod settings_tests;
+
+#[path = "process_tests/served_tests.rs"]
+mod served_tests;
