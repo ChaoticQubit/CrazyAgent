@@ -115,6 +115,45 @@ impl sdk::net::Provide for NoNet {
     }
 }
 
+/// A storage provider the row never reaches: it times only the quit save.
+struct NoStorage;
+
+impl sdk::generated::storage::Provide for NoStorage {
+    fn get(&self, _: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+
+    fn put(&self, _: &'static str, _: String, _: Vec<u8>) -> Result<(), Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+
+    fn remove(&self, _: &'static str, _: String) -> Result<bool, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+
+    fn keys(
+        &self,
+        _: &'static str,
+        _: Option<String>,
+    ) -> Result<sdk::generated::storage::KeyPage, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+}
+
+/// An events provider the row never reaches: it times only the quit save.
+struct NoEvents;
+
+impl sdk::generated::events::Provide for NoEvents {
+    fn read(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: Vec<String>,
+    ) -> Result<sdk::generated::events::EventPage, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+}
+
 /// A service provider the row never reaches: it times only the quit save.
 struct NoService;
 
@@ -237,6 +276,7 @@ fn overhead_per_sdk_call() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -245,6 +285,7 @@ fn overhead_per_sdk_call() {
         secrets: &NoSecrets,
         settings: &provider,
         service: &NoService,
+        storage: &NoStorage,
         update: &NoUpdate,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
@@ -322,6 +363,7 @@ fn gateway_secrets_call_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -330,6 +372,7 @@ fn gateway_secrets_call_p95() {
         secrets: &Found,
         settings: &Noop,
         service: &NoService,
+        storage: &NoStorage,
         update: &NoUpdate,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
@@ -378,6 +421,7 @@ fn gateway_update_set_channel_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -386,6 +430,7 @@ fn gateway_update_set_channel_p95() {
         secrets: &NoSecrets,
         settings: &Noop,
         service: &NoService,
+        storage: &NoStorage,
         update: &Saved,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
@@ -449,6 +494,7 @@ fn gateway_service_status_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -457,6 +503,7 @@ fn gateway_service_status_p95() {
         secrets: &NoSecrets,
         settings: &Noop,
         service: &Reported,
+        storage: &NoStorage,
         update: &NoUpdate,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
@@ -515,6 +562,7 @@ fn gateway_sandbox_save_settings_p95() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -523,6 +571,7 @@ fn gateway_sandbox_save_settings_p95() {
         secrets: &NoSecrets,
         settings: &Noop,
         service: &NoService,
+        storage: &NoStorage,
         update: &NoUpdate,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
@@ -594,6 +643,7 @@ fn projects_page_overhead() {
     });
     let providers = Providers {
         editor: &NoEditor,
+        events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
@@ -602,6 +652,7 @@ fn projects_page_overhead() {
         secrets: &NoSecrets,
         settings: &Noop,
         service: &NoService,
+        storage: &NoStorage,
         update: &NoUpdate,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);

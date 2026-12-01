@@ -210,3 +210,17 @@ fn a_backups_prune_checks_every_folder_it_may_remove_but_not_the_one_it_just_mad
     assert!(outside.path().is_dir());
     assert!(made.join(CHECKED).is_file());
 }
+
+#[test]
+fn file_digest_matches_sha256_across_read_buffer_edges() {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir().unwrap();
+    let edge = DIGEST_READ_BYTES;
+    for size in [0, 1, edge - 1, edge, edge + 1, 3 * 1024 * 1024 + 7] {
+        let bytes: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+        let path = root.path().join(format!("file-{size}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(file_digest(&path).unwrap(), expected, "size {size}");
+    }
+}

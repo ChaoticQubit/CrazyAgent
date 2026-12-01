@@ -14,11 +14,13 @@ use sdk_host::{Bound, Providers};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-/// An in-memory store with every table the engine opens. Output: the connection.
+/// An in-memory store with every table the engine opens, the event log and the emit
+/// budget included. Output: the connection.
 fn engine_store() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     crate::storage::initialize_authority_schemas(&db).unwrap();
     crate::state_log::fence::seed(&db);
+    crate::state_log::initialize(&db).unwrap();
     db
 }
 
@@ -107,6 +109,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
     let providers = Providers {
         editor: &editor,
+        events: &crate::security_caps::Absent,
         fs: &provider,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -115,6 +118,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         secrets: &crate::security_caps::Absent,
         settings: &crate::security_caps::Absent,
         service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
@@ -320,4 +324,44 @@ fn a_folder_with_a_backslash_is_left_out_and_the_rest_lists() {
     let watch = HomeWatch::start(&home).unwrap();
     let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
     assert_eq!(found, vec!["good".to_owned()]);
+}
+
+/// The home-folders gateway carries the engine's emit sink in read mode, and the bundled
+/// projects plugin emits nothing on base: a found-folders read logs no event, so the log,
+/// made on the first append, holds no row or is not made, and counts no emit budget.
+#[test]
+fn a_found_folders_read_through_the_plugin_logs_nothing() {
+    let (_temp, home) = home_with(&["alpha"]);
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    let found = found_with(
+        projects::found_folders,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        &FsCaps::new(None, Some(&home)),
+    )
+    .unwrap();
+    assert_eq!(found, ["alpha"]);
+    tx.commit().unwrap();
+    let made: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='state_log')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let logged: i64 = match made {
+        true => db
+            .query_row("SELECT count(*) FROM state_log", [], |row| row.get(0))
+            .unwrap(),
+        false => 0,
+    };
+    let counted: i64 = db
+        .query_row("SELECT count(*) FROM plugin_emit_minutes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!((logged, counted), (0, 0));
 }

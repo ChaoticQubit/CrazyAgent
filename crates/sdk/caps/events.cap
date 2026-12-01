@@ -1,0 +1,5 @@
+type LoggedEvent { seq: u64, kind: text, at_ms: u64, body: bytes }
+type EventPage { events: list<LoggedEvent>, next: u64, more: bool }
+capability events.read(after: u64, kinds: list<text>) -> EventPage
+  tier: kernel
+  needs: events.read

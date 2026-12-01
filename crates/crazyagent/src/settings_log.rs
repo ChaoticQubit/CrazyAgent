@@ -11,6 +11,7 @@ use crate::protocol::{Command, Outcome, ProjectId};
 use crate::provider_retry::ProviderRetry;
 use crate::quit_settings::QuitSettings;
 use crate::roadmap_status::Refresh;
+use crate::sdk_emit::{Append, TxLog};
 use crate::state_log::Aggregate;
 use crate::state_log::fence::Fence;
 use crate::storage::opening::Opening;
@@ -744,22 +745,22 @@ pub(crate) fn harness_update(db: &Connection, settings: UpdateSettings) -> Resul
 /// refused (v2.5 L6 Q9). Inputs: the transaction and the event. Output: the revision it
 /// moved to, or the first refusal, which the caller rolls back.
 pub(crate) fn record_own(tx: &Transaction<'_>, event: &Event) -> Result<u64, EngineError> {
-    let fence = crate::worktrees::log::store_fence(tx)?;
-    let mut appender = crate::state_log::own(tx, fence)?;
-    let seq = record(&mut appender, Clock::System.now_ms(), event)?;
-    let revision = appender.revision();
+    let log = TxLog::new(tx, Append::Own);
+    let (seq, revision) = log.with(|appender| {
+        let seq = record(appender, Clock::System.now_ms(), event)?;
+        Ok((seq, appender.revision()))
+    })?;
     assert!(seq > 0, "a recorded event has a seq");
     assert!(revision > 0, "own moved the revision");
     Ok(revision)
 }
 
 /// Saves the owner's agents-on-quit choice in the request: refuses invalid settings, else
-/// logs one `AgentQuitSaved` event at the next revision. The SDK slice's provider calls it.
-/// Inputs: the request transaction, the signed revision and the settings. Output: the
-/// outcome, or the engine error.
-pub(crate) fn save_quit_at(
-    tx: &Transaction<'_>,
-    revision: u64,
+/// logs one `AgentQuitSaved` event through the request's shared log at its next revision.
+/// The SDK slice's provider calls it. Inputs: the request's log and the settings. Output:
+/// the outcome, or the engine error.
+pub(crate) fn save_quit_in(
+    log: &TxLog<'_, '_>,
     settings: &QuitSettings,
 ) -> Result<Outcome, EngineError> {
     if let Some(rejected) = crate::quit_settings::check(settings) {
@@ -768,11 +769,8 @@ pub(crate) fn save_quit_at(
     let event = Event::Quit(Saved {
         settings: *settings,
     });
-    let next = revision
-        .checked_add(1)
-        .ok_or_else(|| error("revision_exhausted"))?;
-    record_at(tx, next, &event)?;
-    assert!(!tx.is_autocommit(), "the save is part of the request");
+    record_in(log, &event)?;
+    assert!(!log.tx().is_autocommit(), "the save is part of the request");
     Ok(Outcome::Applied)
 }
 
@@ -784,30 +782,21 @@ fn cached(db: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite
 }
 
 /// Writes one settings event inside an owner request whose next revision is already signed:
-/// moves `state` from one before it to it, then applies and logs the event there through
-/// `owner`, so the request's own `events` row at next covers the change. Inputs: the
+/// behind the store's fence, the kernel moves `state` from one before it to it, then the
+/// event is applied and logged there, so the request's own `events` row at next covers the
+/// change. Inputs: the
 /// request's transaction, its next revision and the event. Output: Ok,
 /// `state_log_revision_stale` when `state` is not one before next, or the first refusal.
 fn record_at(tx: &Transaction<'_>, next: u64, event: &Event) -> Result<(), EngineError> {
-    let stale = || error("state_log_revision_stale");
-    let before = next.checked_sub(1).ok_or_else(stale)?;
-    let moved = cached(
-        tx,
-        "UPDATE state SET revision=?1 WHERE id=1 AND revision=?2",
-        params![
-            i64::try_from(next).map_err(error)?,
-            i64::try_from(before).map_err(error)?
-        ],
-    )
-    .map_err(error)?;
-    if moved != 1 {
-        return Err(stale());
-    }
-    let fence = crate::worktrees::log::store_fence(tx)?;
-    let mut appender = crate::state_log::owner(tx, next, fence)?;
-    let seq = record(&mut appender, Clock::System.now_ms(), event)?;
+    record_in(&TxLog::new(tx, Append::Request { next }), event)
+}
+
+/// Writes one settings event through the request's shared log, so it lands at the same
+/// revision as every other append of the request, a plugin emit included, in either
+/// order. Inputs: the request's log and the event. Output: Ok, or the first refusal.
+fn record_in(log: &TxLog<'_, '_>, event: &Event) -> Result<(), EngineError> {
+    let seq = log.with(|appender| record(appender, Clock::System.now_ms(), event))?;
     assert!(seq > 0, "a recorded event has a seq");
-    assert_eq!(appender.revision(), next);
     Ok(())
 }
 
