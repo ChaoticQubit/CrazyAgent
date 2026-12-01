@@ -1,19 +1,26 @@
-use ::ui::{Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone};
+use ::ui::{CheckedPage, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone};
 use ratatui::text::Line;
 
 use super::frame::Modal;
 use super::glyphs::Glyphs;
 use super::text::{join, pad, styled, width};
 use super::theme::{Role, Theme};
+use super::widgets::{buttons, checkbox, radio};
 
-/// The line the TUI shows for a component it cannot draw yet.
-const NOT_READY: &str = "Not ready yet";
+/// The narrowest modal box: two border cells and a space on each side, and one cell of body.
+const MODAL_WIDTH_MIN: u16 = 5;
 
 /// Draws a checked page whose root is a dialog as the TUI's modal box. Inputs: a page that
-/// passed `ui::check`, the theme and the glyph set. Output: the modal (its width from the
-/// root's TUI width hint, else the widest body line plus the box's four border cells), or
-/// None when the root is not a dialog.
-pub(in crate::tui) fn modal(page: &Page, theme: &Theme, glyphs: &Glyphs) -> Option<Modal> {
+/// passed `ui::check` (only it builds a [`CheckedPage`]), the theme and the glyph set.
+/// Output: the modal (its width from the root's TUI width hint, else the widest body line
+/// plus the box's four border cells, never under [`MODAL_WIDTH_MIN`]), or None when the
+/// root is not a dialog.
+pub(in crate::tui) fn modal(
+    checked: &CheckedPage,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Option<Modal> {
+    let page = checked.page();
     assert!(usize::from(page.root) < page.nodes.len());
     let root = &page.nodes[usize::from(page.root)];
     let Component::Dialog { title } = &root.component else {
@@ -23,12 +30,12 @@ pub(in crate::tui) fn modal(page: &Page, theme: &Theme, glyphs: &Glyphs) -> Opti
     let widest = body.iter().map(Line::width).max().unwrap_or(0);
     let fallback = u16::try_from(widest + 4).unwrap_or(u16::MAX);
     let drawn = Modal {
-        width: root.width.unwrap_or(fallback),
-        title: title.clone(),
+        width: root.width.unwrap_or(fallback).max(MODAL_WIDTH_MIN),
+        title: one_line(title),
         body,
         top: None,
     };
-    assert!(drawn.width >= 1);
+    assert!(drawn.width >= MODAL_WIDTH_MIN);
     Some(drawn)
 }
 
@@ -49,18 +56,40 @@ fn lines(page: &Page, at: u16, depth: usize, theme: &Theme, glyphs: &Glyphs) -> 
             gap,
         } => row(page, below, *gap, depth + 1, theme, glyphs),
         Component::Dialog { .. }
-        | Component::Drawer { .. }
         | Component::List { .. }
         | Component::ListRow { .. }
         | Component::Card { .. } => column(page, below, 0, depth + 1, theme, glyphs),
-        Component::Heading { text } => vec![styled(text.clone(), Role::Heading, theme)],
+        Component::Drawer { title } => {
+            let mut out = vec![styled(one_line(title), Role::Heading, theme)];
+            out.extend(column(page, below, 0, depth + 1, theme, glyphs));
+            out
+        }
+        Component::Tabs {
+            labels, selected, ..
+        } => {
+            assert!(below.len() == labels.len());
+            let mut out = vec![tab_strip(labels, *selected, theme)];
+            if let Some(&child) = below.get(usize::from(*selected)) {
+                out.extend(lines(page, child, depth + 1, theme, glyphs));
+            }
+            out
+        }
+        leaf => leaf_lines(leaf, theme, glyphs),
+    }
+}
+/// The lines of a component with no children. Inputs: the component, the theme and the
+/// glyph set. Output: its lines; an icon draws nothing.
+fn leaf_lines(component: &Component, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'static>> {
+    assert!(!component.is_container());
+    match component {
+        Component::Heading { text } => vec![styled(one_line(text), Role::Heading, theme)],
         Component::Text { text, tone }
         | Component::StatusChip { text, tone }
-        | Component::Notice { text, tone } => vec![toned(text, *tone, theme)],
+        | Component::Notice { text, tone } => text_lines(text, tone_role(*tone), theme),
         Component::Empty { text } | Component::Loading { text } => {
-            vec![styled(text.clone(), Role::Muted, theme)]
+            text_lines(text, Some(Role::Muted), theme)
         }
-        Component::LoadError { text } => vec![styled(text.clone(), Role::Error, theme)],
+        Component::LoadError { text } => text_lines(text, Some(Role::Error), theme),
         Component::KeyList {
             title,
             rows,
@@ -68,28 +97,106 @@ fn lines(page: &Page, at: u16, depth: usize, theme: &Theme, glyphs: &Glyphs) -> 
         } => key_list(title, rows, *key_width, theme, glyphs),
         Component::Icon { .. } => Vec::new(),
         Component::DesktopOnly { .. } => vec![styled(DESKTOP_ONLY_LINE, Role::Muted, theme)],
-        Component::Button { .. }
-        | Component::Field { .. }
-        | Component::Select { .. }
-        | Component::Segmented { .. }
-        | Component::Switch { .. }
-        | Component::Tabs { .. }
-        | Component::OwnerConfirmation {} => vec![styled(NOT_READY, Role::Muted, theme)],
+        Component::Button { label, .. } => vec![buttons(&[&one_line(label)], None, theme)],
+        Component::Switch { label, on, .. } => vec![Line::raw(checkbox(*on, &one_line(label)))],
+        Component::Field { label, value, .. } => {
+            let mut out = vec![styled(one_line(label), Role::Muted, theme)];
+            out.extend(text_lines(value, None, theme));
+            out
+        }
+        Component::Select {
+            label,
+            choices,
+            selected,
+            ..
+        } => {
+            let chosen = &choices[usize::from(*selected)].label;
+            let shown = format!("{} {}", one_line(chosen), glyphs.down);
+            vec![join([
+                styled(format!("{} ", one_line(label)), Role::Muted, theme),
+                Line::raw(shown),
+            ])]
+        }
+        Component::Segmented {
+            label,
+            choices,
+            selected,
+            ..
+        } => {
+            let picks: Vec<String> = choices
+                .iter()
+                .enumerate()
+                .map(|(index, choice)| {
+                    radio(index == usize::from(*selected), &one_line(&choice.label))
+                })
+                .collect();
+            vec![
+                styled(one_line(label), Role::Muted, theme),
+                Line::raw(picks.join("   ")),
+            ]
+        }
+        Component::OwnerConfirmation {} => unreachable!("ui::check refuses owner_confirmation"),
+        Component::Stack { .. }
+        | Component::List { .. }
+        | Component::ListRow { .. }
+        | Component::Card { .. }
+        | Component::Dialog { .. }
+        | Component::Drawer { .. }
+        | Component::Tabs { .. } => unreachable!("containers are drawn by lines"),
     }
 }
 
-/// One text in its tone's colour role; a normal tone is unstyled. Inputs: the text, its tone
-/// and the theme. Output: the line.
-fn toned(text: &str, tone: Tone, theme: &Theme) -> Line<'static> {
-    let role = match tone {
-        Tone::Normal => return Line::raw(text.to_owned()),
-        Tone::Muted => Role::Muted,
-        Tone::Accent => Role::Accent,
-        Tone::Success => Role::Success,
-        Tone::Warning => Role::Warning,
-        Tone::Danger => Role::Error,
-    };
-    styled(text.to_owned(), role, theme)
+/// The colour role of a tone; a normal tone is unstyled. Input: the tone. Output: the role.
+fn tone_role(tone: Tone) -> Option<Role> {
+    match tone {
+        Tone::Normal => None,
+        Tone::Muted => Some(Role::Muted),
+        Tone::Accent => Some(Role::Accent),
+        Tone::Success => Some(Role::Success),
+        Tone::Warning => Some(Role::Warning),
+        Tone::Danger => Some(Role::Error),
+    }
+}
+
+/// A text that may hold line feeds, one drawn line per text line. Inputs: the text, its
+/// colour role if any and the theme. Output: at least one line.
+fn text_lines(text: &str, role: Option<Role>, theme: &Theme) -> Vec<Line<'static>> {
+    let out: Vec<Line<'static>> = cell_text(text)
+        .split('\n')
+        .map(|part| match role {
+            Some(role) => styled(part.to_owned(), role, theme),
+            None => Line::raw(part.to_owned()),
+        })
+        .collect();
+    assert!(out.len() == text.matches('\n').count() + 1);
+    out
+}
+
+/// A text for a one-line slot (a title, label, key or heading): line feeds become spaces.
+/// Input: the text. Output: the line's text.
+fn one_line(text: &str) -> String {
+    let flat = cell_text(text).replace('\n', " ");
+    assert!(flat.len() == text.len());
+    flat
+}
+
+/// The tab labels on one line, the selected one in the accent role. Inputs: the labels, the
+/// selected index and the theme. Output: the line.
+fn tab_strip(labels: &[String], selected: u16, theme: &Theme) -> Line<'static> {
+    assert!(usize::from(selected) < labels.len());
+    let mut parts = Vec::with_capacity(labels.len() * 2);
+    for (index, label) in labels.iter().enumerate() {
+        if index > 0 {
+            parts.push(Line::raw("   "));
+        }
+        let role = if index == usize::from(selected) {
+            Role::Accent
+        } else {
+            Role::Muted
+        };
+        parts.push(styled(one_line(label), role, theme));
+    }
+    join(parts)
 }
 
 /// Children stacked top to bottom with `gap` empty lines between them. Inputs: the page, the
@@ -159,7 +266,6 @@ fn row(
             join(parts)
         })
         .collect();
-    assert!(out.len() == height);
     out
 }
 
@@ -178,16 +284,28 @@ fn key_list(
     assert!(cells >= 1);
     let mut out = Vec::with_capacity(rows.len() + 1);
     if !title.is_empty() {
-        out.push(styled(title.to_owned(), Role::Heading, theme));
+        out.push(styled(one_line(title), Role::Heading, theme));
     }
     for hint in rows {
         out.push(join([
-            pad(styled(hint.keys.clone(), Role::Muted, theme), cells, glyphs),
-            Line::raw(hint.meaning.clone()),
+            pad(
+                styled(one_line(&hint.keys), Role::Muted, theme),
+                cells,
+                glyphs,
+            ),
+            Line::raw(one_line(&hint.meaning)),
         ]));
     }
     assert!(out.len() <= rows.len() + 1);
     out
+}
+
+/// A plugin text bound for terminal cells. Input: a text from a checked page. Output: an
+/// owned copy. Panics if it holds a control character `ui::check` refuses, since a
+/// terminal would act on it.
+fn cell_text(text: &str) -> String {
+    assert!(!text.chars().any(::ui::is_refused_control));
+    text.to_owned()
 }
 
 #[cfg(test)]
