@@ -280,7 +280,7 @@ fn private_child(
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
     let refused = || crate::error::invalid("the terminal folder must be a real folder");
     let folder = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(|_| refused())?;
-    let stat = rustix::fs::fstat(&folder)?;
+    let stat = rustix::fs::fstat(&folder).map_err(|_| refused())?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
         || stat.st_uid != rustix::process::geteuid().as_raw()
     {
@@ -297,7 +297,7 @@ fn still_made_here(home: &Path, folder: &std::os::fd::OwnedFd) -> Result<(), San
     use std::os::unix::fs::MetadataExt;
     let refused = || crate::error::invalid("the terminal folder must be a real folder");
     let named = std::fs::symlink_metadata(home).map_err(|_| refused())?;
-    let open = rustix::fs::fstat(folder)?;
+    let open = rustix::fs::fstat(folder).map_err(|_| refused())?;
     if !named.file_type().is_dir()
         || (named.dev(), named.ino()) != (open.st_dev as u64, open.st_ino as u64)
     {
