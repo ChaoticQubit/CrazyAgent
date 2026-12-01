@@ -31,7 +31,7 @@ function text(value) {
   return { component: { kind: "text", text: value, tone: "normal" } };
 }
 
-test("every shared case gets the same verdict as the Rust decoder", () => {
+test("the_ts_mirror_matches_the_rust_schema", () => {
   assert.ok(shared.cases.length >= 30);
   for (const { name, expect, reply: value } of shared.cases) {
     assert.equal(verdict(value), expect, `case: ${name}`);

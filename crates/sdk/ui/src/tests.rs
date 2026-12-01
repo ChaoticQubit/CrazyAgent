@@ -77,7 +77,7 @@ fn a_cycle_in_child_indexes_is_refused() {
 }
 
 #[test]
-fn a_page_at_the_node_limit_passes_and_one_over_is_refused() {
+fn a_page_over_the_node_limit_is_refused() {
     let mut nodes = vec![stack((1..NODES_MAX).collect())];
     nodes.extend((1..NODES_MAX).map(|_| text("")));
     assert_eq!(verdict(&reply(nodes.clone(), 0)), "ok");
@@ -87,7 +87,7 @@ fn a_page_at_the_node_limit_passes_and_one_over_is_refused() {
 }
 
 #[test]
-fn a_page_at_the_depth_limit_passes_and_one_deeper_is_refused() {
+fn a_page_over_the_depth_limit_is_refused() {
     let chain = |depth: usize| -> Vec<Value> {
         let mut nodes: Vec<Value> = (1..depth).map(|below| stack(vec![below])).collect();
         nodes.push(text("deepest"));
@@ -200,4 +200,20 @@ fn the_dropped_components_have_their_fallback_text() {
         Component::Heading { text: "a".into() }.tui_form(),
         TuiForm::Drawn
     );
+}
+
+#[test]
+#[should_panic(expected = "assertion failed")]
+fn a_refusal_code_without_the_ui_prefix_panics() {
+    let _ = crate::check::refuse("bad_code", None);
+}
+
+#[test]
+#[should_panic(expected = "assertion failed")]
+fn a_tree_walk_with_the_root_out_of_range_panics() {
+    let page = crate::Page {
+        nodes: vec![],
+        root: 0,
+    };
+    let _ = crate::check::check_tree(&page);
 }

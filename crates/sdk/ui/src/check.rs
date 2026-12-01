@@ -7,7 +7,7 @@ use crate::{
 
 /// Builds a refusal. Inputs: the code and the node it was found at, if any. Output: the
 /// refusal.
-fn refuse(code: &'static str, node: Option<u16>) -> UiRefusal {
+pub(crate) fn refuse(code: &'static str, node: Option<u16>) -> UiRefusal {
     assert!(code.starts_with("ui_"));
     assert!(node.is_none_or(|at| usize::from(at) < NODES_MAX));
     UiRefusal { code, node }
@@ -244,7 +244,7 @@ fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
 /// node lies deeper than [`DEPTH_MAX`]. Input: a page whose child indexes are in range.
 /// Output: nothing, or `ui_cycle`, `ui_shared_child`, `ui_row_outside_list`, `ui_too_deep` or
 /// `ui_orphan_node`.
-fn check_tree(page: &Page) -> Result<(), UiRefusal> {
+pub(crate) fn check_tree(page: &Page) -> Result<(), UiRefusal> {
     let count = page.nodes.len();
     let root = usize::from(page.root);
     assert!(root < count);
