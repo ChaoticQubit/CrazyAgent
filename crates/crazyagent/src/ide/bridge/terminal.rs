@@ -92,13 +92,13 @@ pub(super) async fn serve(
         }
         Err(_) => "terminal_viewer_gone",
     };
-    let ended = tokio::task::spawn_blocking(move || release(&registry, &name)).await;
-    assert!(ended.is_ok());
+    let ending = tokio::task::spawn_blocking(move || release(&registry, &name));
     let closed = TerminalFrame::Closed {
         reason: reason.into(),
     };
     let _ = send(&mut writer, &closed).await;
     let _ = writer.shutdown().await;
+    assert!(ending.await.is_ok());
 }
 
 /// Builds the shell's sandboxed command, then claims a terminal slot and starts it, on a
@@ -309,7 +309,8 @@ pub(super) fn shell_refusal(error: SandboxError) -> EngineError {
 }
 
 /// Builds the pane command for the owner's login shell under the project's agent sandbox,
-/// starting in the project folder. Inputs: the engine root, the project, the level asked for
+/// starting in the project folder, and on macOS under the keeper, whose warden ends what the
+/// shell started when the pane ends. Inputs: the engine root, the project, the level asked for
 /// and the engine's settings files. Output: the command, or
 /// `ide_terminal_project_unavailable`, `ide_terminal_above_project`,
 /// `ide_terminal_level_refused`, `ide_settings_unavailable`, `ide_terminal_shell_unknown`,
@@ -363,6 +364,17 @@ pub(super) fn prepare(
     assert_eq!(
         command.argv.first().map(String::as_str),
         Some(kernel_sandbox::profile::command::SANDBOX_EXEC)
+    );
+    #[cfg(target_os = "macos")]
+    let command = InteractiveCommand {
+        argv: kernel_sandbox::profile::command::kept_pane(command.argv, None)
+            .ok_or_else(|| failure("ide_terminal_refused"))?,
+        ..command
+    };
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        command.argv.first().map(String::as_str),
+        Some(kernel_sandbox::profile::command::KEEPER[0])
     );
     Ok(command)
 }
