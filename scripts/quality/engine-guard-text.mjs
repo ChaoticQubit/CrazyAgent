@@ -90,13 +90,22 @@ export function masked(text) {
  * The body of one function in masked text: the offset just inside its first `{` and its
  * closing one, the brace depth at each offset (1 directly in the body), its blocks as
  * `{ open, close, header }` (header: where the statement opening it starts) and its statements
- * at every depth as `{ start, end, block }`. Output: the body, or null for a declaration.
+ * at every depth as `{ start, end, block }`. A `;` before the `{` ends a declaration only
+ * outside brackets, not in a type such as `[u8; 32]`. Output: the body, or null for a
+ * declaration.
  */
 export function body(text, starts, fn) {
   const from = starts[fn.start];
   const to = fn.end + 1 < starts.length ? starts[fn.end + 1] : text.length;
   const open = text.indexOf("{", from);
-  if (open === -1 || open >= to || text.slice(from, open).includes(";")) {
+  const head = text.slice(from, open);
+  let nesting = 0;
+  const ends = Array.from(head).some((char, at) => {
+    const closes = ")]".includes(char) || (char === ">" && head[at - 1] !== "-");
+    nesting += "([<".includes(char) ? 1 : closes ? -1 : 0;
+    return char === ";" && nesting === 0;
+  });
+  if (open === -1 || open >= to || ends) {
     return null;
   }
   const depth = new Map();
