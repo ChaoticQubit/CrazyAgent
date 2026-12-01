@@ -388,7 +388,8 @@ impl Event {
 }
 
 /// Writes one event into the plugin store tables, as the statement it replaces did; a
-/// code plugin's switch is kept under `code:<id>`. Inputs: the connection, inside the
+/// code plugin's switch and approval are kept under `code:<id>`, and forgetting a plugin
+/// drops its approval too, so the same bytes added again ask again. Inputs: the connection, inside the
 /// caller's transaction, and the event. Output: Ok, or the database's refusal.
 pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
     match event {
@@ -432,12 +433,13 @@ pub fn apply(db: &Connection, event: &Event) -> Result<(), Refused> {
             .map(drop)
             .map_err(sqlite),
         Event::Forgotten { plugin } => [
-            "DELETE FROM app_plugin_secrets WHERE plugin=?1",
-            "DELETE FROM app_plugin_state WHERE name=?1",
-            "DELETE FROM app_plugin_trust WHERE name=?1",
+            ("DELETE FROM app_plugin_secrets WHERE plugin=?1", plugin.clone()),
+            ("DELETE FROM app_plugin_state WHERE name=?1", plugin.clone()),
+            ("DELETE FROM app_plugin_trust WHERE name=?1", plugin.clone()),
+            ("DELETE FROM app_plugin_trust WHERE name=?1", code_key(plugin)),
         ]
         .iter()
-        .try_for_each(|sql| db.execute(sql, [plugin]).map(drop))
+        .try_for_each(|(sql, name)| db.execute(sql, [name]).map(drop))
         .map_err(sqlite),
         Event::CodeApproved {
             plugin,
