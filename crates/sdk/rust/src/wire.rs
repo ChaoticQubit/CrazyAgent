@@ -235,3 +235,82 @@ impl<'de> Deserialize<'de> for Id {
         .map(Self)
     }
 }
+
+/// The most bytes one call's input or output may hold on the wire, the frame bound.
+pub const CALL_BYTES_MAX: usize = 1_048_576;
+
+/// The refusal of a call the wire names that no capability has.
+pub const CAPABILITY_UNKNOWN: &str = "capability_unknown";
+
+/// The refusal of a call input that is not the capability's input envelope.
+pub const CALL_INPUT_INVALID: &str = "capability_input_invalid";
+
+/// The refusal of a call input over [`CALL_BYTES_MAX`], refused before it is decoded.
+pub const CALL_INPUT_TOO_LARGE: &str = "capability_input_too_large";
+
+/// The failure of a call output over [`CALL_BYTES_MAX`] once encoded.
+pub const CALL_OUTPUT_TOO_LARGE: &str = "capability_output_too_large";
+
+/// Reads one call's input envelope from the wire, its size checked before it is decoded.
+/// Input: the input bytes, JSON. Output: the envelope, or a `Rejected` refusal with
+/// `capability_input_too_large` or `capability_input_invalid`.
+pub fn call_input<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, crate::Refusal> {
+    let rejected = |code: &str| crate::Refusal::Rejected {
+        code: code.to_owned(),
+    };
+    if input.len() > CALL_BYTES_MAX {
+        return Err(rejected(CALL_INPUT_TOO_LARGE));
+    }
+    let read = serde_json::from_slice(input).map_err(|_| rejected(CALL_INPUT_INVALID))?;
+    assert!(input.len() <= CALL_BYTES_MAX);
+    Ok(read)
+}
+
+/// Writes one call's outcome for the wire: the output envelope as JSON, or the refusal
+/// unchanged. Input: the call's outcome. Output: the JSON bytes, at most
+/// [`CALL_BYTES_MAX`], else a `Failed` refusal with `capability_output_too_large`.
+pub fn call_output<T: Serialize>(
+    outcome: Result<T, crate::Refusal>,
+) -> Result<Vec<u8>, crate::Refusal> {
+    let failed = |code: &str| crate::Refusal::Failed {
+        code: code.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&outcome?).map_err(|_| failed(CALL_OUTPUT_TOO_LARGE))?;
+    if bytes.len() > CALL_BYTES_MAX {
+        return Err(failed(CALL_OUTPUT_TOO_LARGE));
+    }
+    assert!(!bytes.is_empty());
+    Ok(bytes)
+}
+
+/// The refusal of a call the wire names that no capability has. Output: it.
+pub fn capability_unknown() -> crate::Refusal {
+    let refusal = crate::Refusal::Rejected {
+        code: CAPABILITY_UNKNOWN.to_owned(),
+    };
+    assert!(matches!(&refusal, crate::Refusal::Rejected { code } if !code.is_empty()));
+    refusal
+}
+
+/// A refusal as the wire carries it to a TS plugin, the `Refusal` type of the TS SDK's
+/// `core.ts`: its snake kind with its capability, permission or code. Input: the refusal.
+/// Output: the JSON value.
+pub fn refusal_to_wire(refusal: &crate::Refusal) -> serde_json::Value {
+    let value = match refusal {
+        crate::Refusal::NotGranted { capability, needs } => {
+            serde_json::json!({ "kind": "not_granted", "capability": capability, "needs": needs })
+        }
+        crate::Refusal::TierTooHigh { capability } => {
+            serde_json::json!({ "kind": "tier_too_high", "capability": capability })
+        }
+        crate::Refusal::PluginOff { capability } => {
+            serde_json::json!({ "kind": "plugin_off", "capability": capability })
+        }
+        crate::Refusal::Rejected { code } => {
+            serde_json::json!({ "kind": "rejected", "code": code })
+        }
+        crate::Refusal::Failed { code } => serde_json::json!({ "kind": "failed", "code": code }),
+    };
+    assert!(value.get("kind").is_some_and(serde_json::Value::is_string));
+    value
+}
