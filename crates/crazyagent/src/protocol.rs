@@ -200,6 +200,10 @@ pub enum Command {
         choice: crate::log_compaction::LogCompaction,
     },
     #[serde(skip_deserializing)]
+    OwnerPluginEventsKeep {
+        days: u16,
+    },
+    #[serde(skip_deserializing)]
     OwnerMasterSteps {
         settings: crate::master_step_limit::MasterStepSettings,
     },
@@ -445,6 +449,7 @@ impl Command {
             | Self::OwnerMasterSteps { .. }
             | Self::OwnerMasterTime { .. }
             | Self::OwnerMasterFrames { .. }
+            | Self::OwnerPluginEventsKeep { .. }
             | Self::OwnerLearningMark { .. }
             | Self::OwnerSetup { .. }
             | Self::Onboarding { .. } => Topic::Settings,
