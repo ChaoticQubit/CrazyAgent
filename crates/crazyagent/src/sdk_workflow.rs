@@ -169,7 +169,7 @@ impl File {
             .keys()
             .any(|name| name == START_NAME || name == END_NAME)
         {
-            return Err("workflow_name_duplicate");
+            return Err("workflow_name_reserved");
         }
         let field_names: Vec<&str> = self.state.keys().map(String::as_str).collect();
         let block_names: Vec<&str> = self.blocks.keys().map(String::as_str).collect();
