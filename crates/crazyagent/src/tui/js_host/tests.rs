@@ -304,3 +304,25 @@ fn a_plugin_page_whose_root_is_not_a_dialog_shows_the_load_error() {
     );
     assert!(rows.iter().all(|row| !row.contains("Loose")));
 }
+
+#[test]
+fn a_plugin_title_that_cannot_be_drawn_opens_under_the_host_title() {
+    use super::super::render_tests::{ready, render, shell_at};
+    let long = "t".repeat(::ui::TEXT_BYTES_MAX + 1);
+    for title in [
+        "\u{202e}gnp.exe",
+        "a\u{1b}]52;c;aGk=\u{7}",
+        "",
+        long.as_str(),
+    ] {
+        let mut shell = shell_at(ready(80, 24), super::super::screens::Place::Home);
+        shell.open_plugin(title, &heading_plugin("\"ok\""), Instant::now());
+        let rows = render(&mut shell, 80, 24);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(super::PLUGIN_TITLE_FALLBACK)),
+            "{rows:#?}"
+        );
+    }
+    assert_eq!(super::plugin_title("Keys"), "Keys");
+}

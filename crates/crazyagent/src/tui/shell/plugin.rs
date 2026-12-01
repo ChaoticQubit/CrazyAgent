@@ -2,7 +2,9 @@ use std::time::Instant;
 
 use ::ui::{CheckedPage, Component, KeyHint};
 
-use super::super::js_host::{JsPlugin, Limits, Pump, Stop, loading_page, stopped_page};
+use super::super::js_host::{
+    JsPlugin, Limits, Pump, Stop, loading_page, plugin_title, stopped_page,
+};
 use super::{Overlay, Shell};
 
 /// A UI plugin's page in the shell's modal slot: the plugin's title, the plugin while it can
@@ -25,6 +27,7 @@ impl Shell {
         )
     )]
     pub(in crate::tui) fn open_plugin(&mut self, title: &str, source: &str, now: Instant) {
+        let title = plugin_title(title);
         let keys: Vec<KeyHint> = self
             .top()
             .keys(&self.ctx)

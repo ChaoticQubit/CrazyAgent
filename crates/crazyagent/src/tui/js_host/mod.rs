@@ -391,6 +391,27 @@ fn message(ctx: &Ctx<'_>) -> String {
         .unwrap_or_default()
 }
 
+/// The title the host shows when a plugin's own title cannot be drawn.
+pub(in crate::tui) const PLUGIN_TITLE_FALLBACK: &str = "Plugin";
+
+/// The title the host draws for a plugin: its own when it is a text `ui::check` passes
+/// (not empty, within [`::ui::TEXT_BYTES_MAX`], no control or direction character), else
+/// [`PLUGIN_TITLE_FALLBACK`]. Input: the plugin's title. Output: the title to draw.
+pub(in crate::tui) fn plugin_title(title: &str) -> &str {
+    let drawable = !title.is_empty()
+        && title.len() <= ::ui::TEXT_BYTES_MAX
+        && !title.chars().any(::ui::is_refused_control)
+        && !title.chars().any(::ui::is_bidi_control);
+    let shown = if drawable {
+        title
+    } else {
+        PLUGIN_TITLE_FALLBACK
+    };
+    assert!(!shown.is_empty());
+    assert!(!shown.chars().any(::ui::is_bidi_control));
+    shown
+}
+
 /// A page the host draws for a plugin that is not done: a dialog under the plugin's title
 /// holding one node. Inputs: the title and the node's component. Output: the checked page.
 fn host_page(title: &str, component: Component) -> CheckedPage {
