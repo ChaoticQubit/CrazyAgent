@@ -99,3 +99,40 @@ fn a_decoded_graph_is_validated() {
     g.edges.retain(|e| e.to != 1);
     assert_eq!(decode_graph(&encode_graph(&g)), Err("workflow_unreachable"));
 }
+
+#[test]
+fn a_graph_valid_but_encoding_past_64_kib_is_refused_by_validate() {
+    let blocks: Vec<Block> = (0..BLOCKS_MAX)
+        .map(|at| Block {
+            name: format!("ask{at}"),
+            kind: BlockKind::AskOwner {
+                question: "q".repeat(QUESTION_BYTES_MAX),
+                options: vec!["Yes".into(), "No".into()],
+                into: 0,
+                comment_into: None,
+            },
+        })
+        .collect();
+    let last = u8::try_from(BLOCKS_MAX - 1).unwrap();
+    let mut edges = vec![edge(START, 0, When::Always)];
+    edges.extend((0..last).map(|at| edge(at, at + 1, When::Always)));
+    edges.push(edge(last, END, When::Always));
+    let big = graph(vec![field("ok", Kind::Bool, Merge::Replace)], blocks, edges);
+    assert_eq!(validate(&big), Err("workflow_graph_too_large"));
+    let mut fits = big.clone();
+    fits.blocks.truncate(1);
+    fits.edges = vec![edge(START, 0, When::Always), edge(0, END, When::Always)];
+    assert_eq!(validate(&fits), Ok(()));
+    for g in [
+        two_block_graph(),
+        check_loop_graph(),
+        fix_shape_graph(),
+        fan_out_graph(),
+        approve_graph(),
+        list_graph(),
+        text_graph(),
+        fits,
+    ] {
+        assert!(encode_graph(&g).len() <= GRAPH_BYTES_MAX, "{}", g.name);
+    }
+}
