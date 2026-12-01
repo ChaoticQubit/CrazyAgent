@@ -530,3 +530,17 @@ test("a chain that swaps the sandbox after its guard is not guarded", () => {
   const kept = ["sandbox = sandbox.guard_engine(engine)?.allow_read(root)?;"];
   assert.equal(lastGuarded(installing(kept)), true);
 });
+
+test("a test-only module inside a production module's folder stays test code", () => {
+  const files = {
+    "crates/a/src/lib.rs": "mod windows;\n",
+    "crates/a/src/windows.rs": "#[cfg(all(test, windows))]\nmod engine_rows;\n",
+    "crates/a/src/windows/engine_rows.rs": builder("planted", false),
+  };
+  const root = repository(files, {});
+  try {
+    assert.deepEqual(run(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

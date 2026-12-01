@@ -512,8 +512,8 @@ function readAllowlist(root) {
 /**
  * Scans every tracked, regular Rust file of a repository and checks its install calls against
  * the allowlist; a file a test-only `mod` declares, and every file in that module's folder, is
- * test code whole unless a `mod` for every build names it too. Input: the repository root.
- * Output: the problems, as `check` gives them.
+ * test code whole unless a `mod` for every build names it or a deeper module holding it.
+ * Input: the repository root. Output: the problems, as `check` gives them.
  */
 export function run(root) {
   const options = { cwd: root, encoding: "utf8", maxBuffer: LISTING_BYTES_MAX };
@@ -541,7 +541,8 @@ export function run(root) {
   const found = new Map();
   for (const [file, text] of texts) {
     const inside = (module) => file === `${module}.rs` || file.startsWith(`${module}/`);
-    const result = scan(file, text, tests.some(inside) && !built.some(inside));
+    const deepest = (modules) => Math.max(-1, ...modules.filter(inside).map((m) => m.length));
+    const result = scan(file, text, deepest(tests) > deepest(built));
     if (result.guarded.size > 0 || result.sites.length > 0) {
       found.set(file, result);
     }
