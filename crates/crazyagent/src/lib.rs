@@ -148,6 +148,9 @@ pub mod watch_feed;
 pub mod worker_dispatch;
 pub mod worktrees;
 
+#[cfg(test)]
+mod workflow_core_tests;
+
 #[cfg(all(test, unix))]
 #[path = "../tests/poll_support/mod.rs"]
 mod poll_support;
