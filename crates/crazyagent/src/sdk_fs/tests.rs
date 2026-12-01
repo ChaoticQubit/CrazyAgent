@@ -112,6 +112,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &provider,
+        model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &crate::security_caps::Absent,

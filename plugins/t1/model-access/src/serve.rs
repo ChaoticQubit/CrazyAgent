@@ -1,0 +1,216 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+use sdk::Refusal;
+use sdk::generated::model::{Account, AccountPage, Pick, Serve, Usage};
+use sdk::generated::model_rows::{self, CandidateRow};
+
+use crate::order;
+
+/// The page sizes `model.accounts` takes, the bound of the engine's projects page.
+pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
+
+/// The length of one usage hour, the step `model.usage` rounds its start down to.
+pub const HOUR_MS: u64 = 3_600_000;
+
+/// The cost units in one cent: usage rows count cost in nanodollars.
+pub const NANOS_PER_CENT: u64 = 10_000_000;
+
+/// A refusal of the call itself with `code`. Input: the code. Output: the refusal.
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected { code: code.into() }
+}
+
+/// One window as the order reads it: the used percent from its bits and the reset time
+/// back to signed milliseconds. Input: the row window. Output: the window.
+fn window(row: model_rows::Window) -> order::Window {
+    let used_percent = f64::from_bits(row.used_percent_bits);
+    assert!(used_percent.is_finite());
+    assert_eq!(used_percent.to_bits(), row.used_percent_bits);
+    order::Window {
+        used_percent,
+        resets_at_ms: row.resets_at_ms.map(|at| at as i64),
+    }
+}
+
+/// One account's limits as the order reads them. Input: the row limits. Output: them.
+fn limits(row: &model_rows::Limits) -> order::Limits {
+    order::Limits {
+        five_hour: row.five_hour.map(window),
+        weekly: row.weekly.map(window),
+        polled_five_hour: row.polled_five_hour.map(window),
+        polled_weekly: row.polled_weekly.map(window),
+        five_hour_reset_override_ms: row.five_hour_reset_override_ms.map(|at| at as i64),
+        weekly_reset_override_ms: row.weekly_reset_override_ms.map(|at| at as i64),
+    }
+}
+
+/// The owner's plan for one account as the order reads it. Inputs: the rank, the weekly
+/// percent kept back, 0 to 100, and the pin. Output: the plan.
+fn plan(rank: Option<u16>, reserve_percent: u16, pin: Option<model_rows::Pin>) -> order::Plan {
+    assert!(reserve_percent <= 100);
+    order::Plan {
+        rank,
+        reserve_percent: u8::try_from(reserve_percent).expect("a reserve is at most 100"),
+        pin: pin.map(|pin| match pin {
+            model_rows::Pin::UseLast => order::Pin::UseLast,
+            model_rows::Pin::NeverUse => order::Pin::NeverUse,
+        }),
+    }
+}
+
+/// The order's strategy for a row strategy. Input: the strategy. Output: its mirror.
+fn strategy(strategy: model_rows::Strategy) -> order::Strategy {
+    match strategy {
+        model_rows::Strategy::UseItOrLoseIt => order::Strategy::UseItOrLoseIt,
+        model_rows::Strategy::ManualRank => order::Strategy::ManualRank,
+        model_rows::Strategy::Balanced => order::Strategy::Balanced,
+    }
+}
+
+/// Whether the order leaves an account out on its limits now: a full 5-hour window or
+/// weekly use at its reserve ceiling. A `never_use` pin is the owner's choice, not a
+/// limit. Inputs: the plan, the limits and the clock. Output: the answer.
+pub fn limited(plan: order::Plan, limits: Option<order::Limits>, now_ms: i64) -> bool {
+    let account = order::Account {
+        plan: order::Plan { pin: None, ..plan },
+        limits,
+        load: 0,
+        current: false,
+    };
+    let placed = order::order(order::Strategy::Balanced, now_ms, &[account]);
+    assert_eq!(placed.ready.len() + placed.excluded.len(), 1);
+    matches!(
+        placed.excluded.first(),
+        Some((
+            _,
+            order::Excluded::FiveHourCap { .. } | order::Excluded::WeeklyReserve { .. }
+        ))
+    )
+}
+
+/// The account the stored state puts first: the candidates not paused, ordered with no
+/// live load and no running work. It reads stored state only and is not the launch
+/// decision, which also counts live agents and the in-memory sign-in check. Inputs: the
+/// strategy, the clock and the candidates. Output: the index of the first, or none.
+pub fn first(strategy: order::Strategy, now_ms: i64, candidates: &[CandidateRow]) -> Option<usize> {
+    let open: Vec<usize> = (0..candidates.len())
+        .filter(|at| candidates.get(*at).is_some_and(|row| !row.paused))
+        .collect();
+    let accounts: Vec<order::Account> = open
+        .iter()
+        .filter_map(|at| candidates.get(*at))
+        .map(|row| order::Account {
+            plan: plan(row.rank, row.reserve_percent, row.pin),
+            limits: row.limits.as_ref().map(limits),
+            load: 0,
+            current: false,
+        })
+        .collect();
+    assert_eq!(accounts.len(), open.len());
+    let placed = order::order(strategy, now_ms, &accounts);
+    placed.ready.first().and_then(|at| open.get(*at)).copied()
+}
+
+/// The usage of one account in owner units: input tokens with cache reads and writes,
+/// output tokens, and cost in whole cents rounded down. Inputs: the account and the sums.
+/// Output: the usage.
+pub fn usage(account: u64, sums: &model_rows::UsageSums) -> Usage {
+    Usage {
+        account,
+        input_tokens: sums
+            .input
+            .saturating_add(sums.cache_read)
+            .saturating_add(sums.cache_write),
+        output_tokens: sums.output,
+        cents: sums.cost_nanos / NANOS_PER_CENT,
+    }
+}
+
+/// The model access plugin's server for `model.*`: it holds no state; every read goes
+/// through the host the gateway bound to model access.
+pub struct Model;
+
+/// The served provider the engine's generated `served()` names for the `model` stem.
+pub static MODEL: Model = Model;
+
+impl Serve for Model {
+    /// Serves one page of saved accounts in `accounts.seq` order, each with whether its
+    /// limits leave it out now and whether it can sign in from stored state. Inputs: the
+    /// host, the seq the page starts after and the page size, 1 to 32. Output: the page,
+    /// `model_accounts_limit` for another size, or the refusal.
+    fn accounts(
+        &self,
+        host: &dyn sdk::Host,
+        after: Option<u64>,
+        limit: u16,
+    ) -> Result<AccountPage, Refusal> {
+        if !LIMITS.contains(&limit) {
+            return Err(rejected("model_accounts_limit"));
+        }
+        let page = model_rows::accounts(host, after, limit)?;
+        assert!(page.rows.len() <= usize::from(limit));
+        let now_ms = page.now_ms as i64;
+        let items: Vec<Account> = page
+            .rows
+            .into_iter()
+            .map(|row| Account {
+                id: row.seq,
+                limited: limited(
+                    plan(None, row.reserve_percent, row.pin),
+                    row.limits.as_ref().map(limits),
+                    now_ms,
+                ),
+                signed_in: row.signed_in,
+                provider: row.provider,
+                label: row.name,
+            })
+            .collect();
+        assert!(items.windows(2).all(|pair| pair[0].id < pair[1].id));
+        Ok(AccountPage {
+            items,
+            more: page.more,
+        })
+    }
+
+    /// Picks the account the stored state puts first for a harness in a project: the
+    /// role and task do not move it. It reads stored state only, never live workers, so
+    /// it is not the launch decision. Inputs: the host, the harness, the role, the
+    /// project and the task. Output: the account seq and its model, `model_pick_project`
+    /// with no project before any read, `model_pick_none` when no account can take work,
+    /// or the refusal.
+    fn pick(
+        &self,
+        host: &dyn sdk::Host,
+        harness: String,
+        _role: Option<String>,
+        project: Option<String>,
+        _task: String,
+    ) -> Result<Pick, Refusal> {
+        if project.is_none() {
+            return Err(rejected("model_pick_project"));
+        }
+        let rows = model_rows::choice(host, harness, project)?;
+        let chosen = first(
+            strategy(rows.strategy),
+            rows.now_ms as i64,
+            &rows.candidates,
+        )
+        .and_then(|at| rows.candidates.into_iter().nth(at))
+        .ok_or_else(|| rejected("model_pick_none"))?;
+        assert!(!chosen.paused);
+        Ok(Pick {
+            account: chosen.seq,
+            model: chosen.model,
+        })
+    }
+
+    /// Reads one account's usage since the start of the hour holding `since_ms`, as the
+    /// usage report counts it. Inputs: the host, the account seq and the start. Output:
+    /// the usage, or the refusal.
+    fn usage(&self, host: &dyn sdk::Host, account: u64, since_ms: u64) -> Result<Usage, Refusal> {
+        let hour = since_ms - since_ms % HOUR_MS;
+        assert!(hour <= since_ms && since_ms - hour < HOUR_MS);
+        let sums = model_rows::usage(host, account, hour)?;
+        Ok(usage(account, &sums))
+    }
+}

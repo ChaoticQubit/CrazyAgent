@@ -5,6 +5,8 @@ import * as context_rows from "./context_rows.ts";
 import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as fs from "./fs.ts";
+import * as model from "./model.ts";
+import * as model_rows from "./model_rows.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
 import * as project_rows from "./project_rows.ts";
@@ -22,6 +24,8 @@ export {
   editor,
   events,
   fs,
+  model,
+  model_rows,
   net,
   process,
   project_rows,
@@ -44,6 +48,12 @@ export const CAPABILITIES: readonly Capability[] = [
   editor.SPAWN,
   events.READ,
   fs.WATCH_HOME,
+  model.ACCOUNTS,
+  model.PICK,
+  model.USAGE,
+  model_rows.ACCOUNTS,
+  model_rows.CHOICE,
+  model_rows.USAGE,
   net.REQUEST,
   process.INSTALL,
   project_rows.PAGE,

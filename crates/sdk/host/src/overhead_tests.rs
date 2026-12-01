@@ -118,6 +118,38 @@ impl sdk::generated::fs::Provide for NoFs {
     }
 }
 
+/// The model rows provider of the overhead rows, which never call it.
+struct NoModelRows;
+
+impl sdk::generated::model_rows::Provide for NoModelRows {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+}
+
 /// The projects read provider of the overhead rows, which never call it.
 struct NoProjectRows;
 
@@ -304,6 +336,7 @@ fn overhead_per_sdk_call() {
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -392,6 +425,7 @@ fn gateway_secrets_call_p95() {
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &Found,
@@ -451,6 +485,7 @@ fn gateway_update_set_channel_p95() {
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -525,6 +560,7 @@ fn gateway_service_status_p95() {
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -594,6 +630,7 @@ fn gateway_sandbox_save_settings_p95() {
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &SavedSandbox,
         secrets: &NoSecrets,
@@ -674,6 +711,7 @@ fn projects_page_overhead() {
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
+        model_rows: &NoModelRows,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &fixed,

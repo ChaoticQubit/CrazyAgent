@@ -113,6 +113,7 @@ fn as_plugin<T>(
         fs: &Absent,
         net: &Absent,
         process: &Absent,
+        model_rows: &Absent,
         project_rows: &Absent,
         sandbox: &provider,
         secrets: &Absent,

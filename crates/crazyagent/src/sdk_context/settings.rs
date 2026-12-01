@@ -237,6 +237,7 @@ fn bound<T>(
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
