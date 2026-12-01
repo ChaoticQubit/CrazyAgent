@@ -776,8 +776,9 @@ fn a_planted_link_at_a_check_server_folder_is_refused_before_any_clear() {
 
 /// The sandbox a server check runs in writes neither the check folder, its parent, the
 /// server's folder in it nor any folder above them, in either spelling of the data volume,
-/// so only the engine's user outside every sandbox could swap the server's folder for a link.
-#[cfg(target_os = "macos")]
+/// nor, on Linux, through a Landlock write or git write grant, so only the engine's user
+/// outside every sandbox could swap the server's folder for a link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
     use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
@@ -816,5 +817,18 @@ fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
             assert_ne!(root, folder, "{} is written", folder.display());
             assert_ne!(&real, folder, "{} is written", folder.display());
         }
+    }
+    #[cfg(target_os = "linux")]
+    for granted in kernel_sandbox::linux::launch::written_roots(installed.sandbox())
+        .unwrap()
+        .iter()
+        .flatten()
+    {
+        let real = kernel_sandbox::paths::canonical(granted).unwrap();
+        assert!(
+            !kept.contains(granted) && !kept.contains(&real),
+            "{}",
+            granted.display()
+        );
     }
 }
