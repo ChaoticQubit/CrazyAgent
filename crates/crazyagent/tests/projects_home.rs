@@ -99,7 +99,7 @@ fn wait_for(watch: &HomeWatch, want: impl Fn(&[String]) -> bool) -> Duration {
     let (mut generation, mut folders) = watch.folders();
     while !want(&folders) {
         assert!(start.elapsed() < Duration::from_secs(10), "{folders:?}");
-        generation = watch.wait_changed(generation, Duration::from_millis(500));
+        generation = watch.wait_changed(generation, 500).unwrap();
         folders = watch.folders().1;
     }
     start.elapsed()
@@ -168,10 +168,7 @@ fn the_watch_sees_a_new_folder_and_a_removed_one_within_seconds() {
     assert_eq!(watch.folders().1, ["finder", "first", "last"]);
 
     let (generation, _) = watch.folders();
-    assert_eq!(
-        watch.wait_changed(generation, Duration::from_millis(200)),
-        generation
-    );
+    assert_eq!(watch.wait_changed(generation, 200).unwrap(), generation);
 }
 
 #[test]

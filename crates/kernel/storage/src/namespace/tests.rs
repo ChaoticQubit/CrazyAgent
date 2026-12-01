@@ -454,6 +454,31 @@ fn a_storage_perf_row_is_exempt_and_product_code_is_not() {
     }
 }
 
+/// The engine's `storage.*` provider, the one file outside the gateway that mints a
+/// namespace: only for the caller id the bus set.
+const ENGINE_STORAGE_PROVIDER: &str = "crates/crazyagent/src/sdk_storage.rs";
+
+/// Checks the engine provider mints a namespace in one place only, `fn own(caller)`, and
+/// that every use of it passes the bus-set `caller`, never an input. Input: the provider's
+/// code. Output: none.
+fn engine_storage_mints_only_the_callers_own(code: &str) {
+    let own = "fn own(caller: &str) -> Result<Namespace, Refusal> {\n    \
+               Namespace::for_plugin(caller).map_err(refusal)\n}";
+    assert_eq!(code.matches("Namespace::for_plugin").count(), 1, "one mint");
+    assert!(code.contains(own), "the one mint is fn own(caller)");
+    let uses: Vec<&str> = code
+        .match_indices("own(")
+        .filter(|(at, _)| {
+            let before = code[..*at].chars().next_back();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && !code[..*at].ends_with("fn ")
+        })
+        .map(|(at, _)| &code[at..(at + "own(caller)".len()).min(code.len())])
+        .collect();
+    assert_eq!(uses.len(), 4, "the four calls of fn own: {uses:?}");
+    assert!(uses.iter().all(|call| *call == "own(caller)"), "{uses:?}");
+}
+
 #[test]
 fn namespace_is_made_only_by_the_bus_gateway() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -497,9 +522,13 @@ fn namespace_is_made_only_by_the_bus_gateway() {
         }
     }
 
+    let storage = std::fs::read_to_string(repo.join(ENGINE_STORAGE_PROVIDER)).unwrap();
+    engine_storage_mints_only_the_callers_own(&storage);
+
     let callers: Vec<&PathBuf> = walked
         .iter()
         .filter(|path| !exempt(path.strip_prefix(&repo).unwrap()))
+        .filter(|path| !path.ends_with(ENGINE_STORAGE_PROVIDER))
         .filter(|path| {
             std::fs::read_to_string(path)
                 .unwrap_or_else(|error| panic!("read {path:?}: {error}"))
