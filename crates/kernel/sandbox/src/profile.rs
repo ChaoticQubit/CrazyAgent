@@ -624,9 +624,12 @@ impl ProjectSandbox {
         Ok(self)
     }
 
-    /// Guards the sandbox against the engine root ([`Self::guard_runtime`] on its folder).
-    /// Input: the engine root. Output: the guarded sandbox, or a refusal.
+    /// Guards the sandbox against the engine root ([`Self::guard_runtime`] on its folder),
+    /// once the root's path is checked to still name the folder it was named for
+    /// ([`EngineRoot::verify`]). Input: the engine root. Output: the guarded sandbox, or a
+    /// refusal.
     pub fn guard_engine(self, engine: &EngineRoot) -> Result<Self, SandboxError> {
+        engine.verify()?;
         self.guard_runtime(engine.path())
     }
 
@@ -704,12 +707,14 @@ impl ProjectSandbox {
     /// one secret folder ([`carved_folder`]): that folder stays a secret and only this home is
     /// carved back out of it, so every other home, even one made later, stays denied. Inputs:
     /// the engine root and the runtime folder, one folder directly in it. Output: the guarded
-    /// sandbox, or a refusal for a runtime folder anywhere else.
+    /// sandbox, or a refusal for a root no longer its folder ([`EngineRoot::verify`]) or a
+    /// runtime folder anywhere else.
     pub fn guard_engine_around(
         mut self,
         engine: &EngineRoot,
         runtime: &Path,
     ) -> Result<Self, SandboxError> {
+        engine.verify()?;
         let engine = engine.path().to_path_buf();
         if canonical(runtime)? != runtime
             || !clean_absolute(runtime)

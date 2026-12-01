@@ -98,6 +98,7 @@ pub fn install_folder(root: &Path, version: &str) -> PathBuf {
 /// ([`crate::plugins::found_context_mode`]). Every other server is unchanged. Inputs: the
 /// engine root and the spec. Output: the spec, or why it is left out.
 pub fn for_launch(engine: &EngineRoot, spec: ServerSpec) -> Result<ServerSpec, ContextModeOff> {
+    engine.verify().map_err(|_| ContextModeOff::Failed)?;
     let root = engine.path();
     let Some((bin, version)) = crate::plugins::found_context_mode(root, &spec)? else {
         return Ok(spec);
@@ -206,6 +207,9 @@ pub fn shared_install(spec: &ServerSpec) -> Option<&Path> {
 /// and the program's own hash check out.
 /// Inputs: the engine root, npx's folder and the version. Output: the folder, or the code.
 pub fn install(engine: &EngineRoot, bin: &Path, version: &str) -> Result<PathBuf, InstallError> {
+    engine
+        .verify()
+        .map_err(|_| InstallError("setup_store_unavailable"))?;
     let root = engine.path();
     if !exact_version(version) {
         return Err(InstallError("context_mode_version_invalid"));
