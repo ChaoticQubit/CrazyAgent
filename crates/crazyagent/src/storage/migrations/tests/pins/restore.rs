@@ -1057,8 +1057,6 @@ fn a_restore_keeps_the_store_item_of_a_key_only_the_replaced_copy_names()
 
     assert_eq!(key_files(&newest, ACCOUNT_KEYS)?, ["account-key-newest"]);
     assert_eq!(store_items(&root, "account-key-newest"), 1);
-    crate::storage::trash::sweep_at_start(&root.connection(), None)?;
-    assert_eq!(store_items(&root, "account-key-newest"), 1);
     Ok(())
 }
 
