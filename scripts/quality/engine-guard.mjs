@@ -4,7 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { kindOf, testLines, testModules } from "./sleeps.mjs";
+import { buildModules, kindOf, testLines, testModules } from "./sleeps.mjs";
 import { body, COMMENT, functions, GUARD, masked, topGuards } from "./engine-guard-text.mjs";
 
 /** The allowlist of unguarded install functions, relative to the repository root. */
@@ -512,7 +512,8 @@ function readAllowlist(root) {
 /**
  * Scans every tracked, regular Rust file of a repository and checks its install calls against
  * the allowlist; a file a test-only `mod` declares, and every file in that module's folder, is
- * test code whole. Input: the repository root. Output: the problems, as `check` gives them.
+ * test code whole unless a `mod` for every build names it too. Input: the repository root.
+ * Output: the problems, as `check` gives them.
  */
 export function run(root) {
   const options = { cwd: root, encoding: "utf8", maxBuffer: LISTING_BYTES_MAX };
@@ -532,14 +533,15 @@ export function run(root) {
       texts.set(file, readFileSync(full, "utf8"));
     }
   }
-  const modules = [];
+  const [tests, built] = [[], []];
   for (const [file, text] of texts) {
-    modules.push(...testModules(file, text.split("\n")));
+    tests.push(...testModules(file, text.split("\n")));
+    built.push(...buildModules(file, text.split("\n")));
   }
   const found = new Map();
   for (const [file, text] of texts) {
     const inside = (module) => file === `${module}.rs` || file.startsWith(`${module}/`);
-    const result = scan(file, text, modules.some(inside));
+    const result = scan(file, text, tests.some(inside) && !built.some(inside));
     if (result.guarded.size > 0 || result.sites.length > 0) {
       found.set(file, result);
     }
