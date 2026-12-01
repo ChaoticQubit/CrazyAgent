@@ -286,3 +286,21 @@ fn check_hands_back_the_page_it_passed_and_nothing_it_refused() {
         })
     );
 }
+
+#[test]
+fn a_direction_control_is_refused() {
+    for control in [
+        "\u{202e}gnp.exe",
+        "a\u{200f}b",
+        "\u{2066}x\u{2069}",
+        "\u{61c}",
+    ] {
+        assert_eq!(text_verdict(control), "ui_text_bidi", "{control:?}");
+    }
+    assert_eq!(text_verdict("\u{645}\u{631} \u{5e9}\u{5dc}"), "ok");
+    let refused = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|&char| crate::is_bidi_control(char))
+        .count();
+    assert_eq!(refused, 12);
+}

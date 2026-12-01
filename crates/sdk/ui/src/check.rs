@@ -217,8 +217,9 @@ fn check_width(width: Option<u16>, at: u16) -> Result<(), UiRefusal> {
 }
 
 /// Checks one text value, which the TUI writes into terminal cells. Inputs: the text and its
-/// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes, or
-/// `ui_text_control` for any control character other than a line feed.
+/// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes,
+/// `ui_text_control` for any control character other than a line feed, or `ui_text_bidi`
+/// for a direction control.
 fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     if text.len() > TEXT_BYTES_MAX {
@@ -227,7 +228,18 @@ fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
     if text.chars().any(is_refused_control) {
         return Err(refuse("ui_text_control", Some(at)));
     }
+    if text.chars().any(is_bidi_control) {
+        return Err(refuse("ui_text_bidi", Some(at)));
+    }
     Ok(())
+}
+
+/// Whether a character changes text direction, so it could reorder what the owner reads: the
+/// Arabic letter mark, the left-to-right and right-to-left marks, embeddings, overrides and
+/// isolates. Input: the character. Output: the answer.
+pub fn is_bidi_control(char: char) -> bool {
+    matches!(char,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether a character is a control a terminal could act on: C0 other than a line feed, DEL
