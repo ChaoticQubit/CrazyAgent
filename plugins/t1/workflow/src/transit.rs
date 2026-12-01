@@ -24,7 +24,9 @@ const _: () = assert!(EVENTS_MAX <= EMIT_BATCH_EVENTS_MAX);
 /// The refusal for a finish that names no block the run waits on.
 const NOT_LIVE: &str = "workflow_block_not_live";
 
-/// What a transition tells the world, in order, for the caller to emit in one batch.
+/// What a transition tells the world, in order, for the caller to emit in one batch. A
+/// fan-out item's announce carries its index and text; a finished child's checkpoint
+/// carries its index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     RunStarted {
@@ -34,12 +36,14 @@ pub enum Event {
         step: u32,
         block: u8,
         kind: &'static str,
+        index: Option<u8>,
         item: Option<String>,
     },
     Stepped {
         step: u32,
         block: u8,
         outcome: Outcome,
+        item: Option<u8>,
         delta: Vec<u8>,
     },
     RunEnded {
@@ -101,14 +105,14 @@ pub fn decode_answer(bytes: &[u8]) -> Result<Answer, &'static str> {
 
 /// Starts a run: merges the input into an empty state and announces the first block the
 /// start edges reach. Inputs: the validated graph, its hash, the project and the input.
-/// Output: the head, with no live block when the run ended at once, and the events, or
+/// Output: the head, none when the start edges ended the run at once, and the events, or
 /// `workflow_head_bounds`, a merge refusal or `workflow_item_too_large`.
 pub fn start(
     graph: &Graph,
     hash: [u8; 32],
     project: String,
     input: &Delta,
-) -> Result<(Head, Vec<Event>), &'static str> {
+) -> Result<(Option<Head>, Vec<Event>), &'static str> {
     if project.len() > PROJECT_BYTES_MAX || graph.name.len() > HEAD_WORKFLOW_BYTES_MAX {
         return Err("workflow_head_bounds");
     }
@@ -132,9 +136,9 @@ pub fn start(
     let mut events = vec![Event::RunStarted {
         workflow: graph.name.clone(),
     }];
-    advance(graph, &mut head, START, None, &mut events)?;
+    let ended = advance(graph, &mut head, START, None, &mut events)?;
     assert!(events.len() <= EVENTS_MAX);
-    Ok((head, events))
+    Ok((if ended { None } else { Some(head) }, events))
 }
 
 /// Finishes a block of a run: refuses a block the run does not wait on, an owner question
@@ -181,20 +185,20 @@ pub fn finish(
     };
     let mut next = head.clone();
     merge(graph, &mut next.state, &delta)?;
-    let stepped = (block, outcome, encode_delta(&delta));
+    let stepped = Event::Stepped {
+        step: next.step,
+        block,
+        outcome,
+        item: joined,
+        delta: encode_delta(&delta),
+    };
     let mut events = Vec::new();
     let ended = match joined {
         Some(at) => {
             let mut join = next.join.expect("a joined item has a join");
             join.done |= 1 << at;
             assert!(join.done & !all_items(join.items) == 0);
-            let (block, outcome, delta) = stepped;
-            events.push(Event::Stepped {
-                step: next.step,
-                block,
-                outcome,
-                delta,
-            });
+            events.push(stepped);
             if join.done != all_items(join.items) {
                 next.join = Some(join);
                 return Ok((Some(next), events));
@@ -235,13 +239,13 @@ fn all_items(items: u8) -> u64 {
 /// Steps a run on from START or a finished block until it waits on a block or ends: an
 /// empty fan-out steps on at once, a fan-out with items announces one block per item.
 /// Inputs: the graph, the head to change, where to step from, the checkpoint to emit once
-/// the step is counted, and the events to extend. Output: true when the run ended, or
-/// `workflow_item_too_large`.
+/// the step is counted (its step set to the counted one), and the events to extend.
+/// Output: true when the run ended, or `workflow_item_too_large`.
 fn advance(
     graph: &Graph,
     head: &mut Head,
     from: u8,
-    mut stepped: Option<(u8, Outcome, Vec<u8>)>,
+    mut stepped: Option<Event>,
     events: &mut Vec<Event>,
 ) -> Result<bool, &'static str> {
     let mut run = Run { step: head.step };
@@ -249,13 +253,11 @@ fn advance(
     loop {
         let next = step(graph, &mut run, &head.state, done);
         head.step = run.step;
-        if let Some((block, outcome, delta)) = stepped.take() {
-            events.push(Event::Stepped {
-                step: head.step,
-                block,
-                outcome,
-                delta,
-            });
+        if let Some(mut checkpoint) = stepped.take() {
+            if let Event::Stepped { step, .. } = &mut checkpoint {
+                *step = head.step;
+            }
+            events.push(checkpoint);
         }
         let block = match next {
             Next::Block(block) => block,
@@ -271,6 +273,7 @@ fn advance(
                 step: head.step,
                 block,
                 kind: kind_name(kind),
+                index: None,
                 item: None,
             });
             return Ok(false);
@@ -288,11 +291,12 @@ fn advance(
         }
         let count = u8::try_from(items.len()).expect("a list holds at most 64 items");
         let child_kind = kind_name(&graph.blocks[usize::from(child)].kind);
-        for item in items {
+        for (index, item) in (0..count).zip(items) {
             events.push(Event::BlockStarted {
                 step: head.step,
                 block: child,
                 kind: child_kind,
+                index: Some(index),
                 item: Some(item.clone()),
             });
         }
