@@ -842,7 +842,13 @@ fn npm_command(
         .allow_node_for(&canonical(&bin.join("npm"))?)
         .map_err(refused)?;
     let profile = npm_profile(parent, version);
-    os::npm_wrap(sandbox, root, &profile, bin, &canonical(staged.path())?)
+    os::npm_wrap(
+        sandbox,
+        engine.path(),
+        &profile,
+        bin,
+        &canonical(staged.path())?,
+    )
 }
 
 #[cfg(all(test, unix))]

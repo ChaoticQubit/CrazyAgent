@@ -15,7 +15,7 @@ use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::ide_shell::{self, Launch, TERMINAL_VARIABLES};
 use kernel_sandbox::policy::AgentAccess;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
