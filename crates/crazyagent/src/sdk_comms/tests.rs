@@ -523,15 +523,19 @@ fn pending_lists_only_sent_mail_oldest_first_up_to_its_cap() {
     assert_eq!(unread(&connection, sub, usize::MAX).unwrap()[0].id, ids[0]);
 }
 
-/// The plan lines SQLite gives one statement. Inputs: the connection and the statement.
-/// Output: each plan line's detail.
+/// The plan lines SQLite gives one statement, each placeholder bound to 1 so the
+/// statement runs as prepared. Inputs: the connection and the statement. Output: each
+/// plan line's detail.
 #[cfg(unix)]
 fn plan(connection: &Connection, sql: &str) -> Vec<String> {
     let mut statement = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap();
+    let bound = vec![1_i64; statement.parameter_count()];
     let lines = statement
-        .query_map([], |row| row.get::<_, String>(3))
+        .query_map(rusqlite::params_from_iter(bound), |row| {
+            row.get::<_, String>(3)
+        })
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
