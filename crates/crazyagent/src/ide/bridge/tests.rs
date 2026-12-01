@@ -1677,16 +1677,10 @@ pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> S
             }
         }
     };
-    if tokio::time::timeout(Duration::from_secs(20), read)
-        .await
-        .is_err()
-    {
-        panic!(
-            "{wanted:?} never came: {:?}",
-            String::from_utf8_lossy(&seen)
-        );
-    }
-    String::from_utf8_lossy(&seen).into_owned()
+    let waited = tokio::time::timeout(Duration::from_secs(20), read).await;
+    let shown = String::from_utf8_lossy(&seen).into_owned();
+    assert!(waited.is_ok(), "{wanted:?} never came: {shown:?}");
+    shown
 }
 
 /// Skips output frames until the terminal's final frame, within 20 seconds.
