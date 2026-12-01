@@ -30,8 +30,8 @@ const END_NAME: &str = "end";
 /// Reads one graph file: refuses it over [`FILE_BYTES_MAX`] before parsing, parses the TOML
 /// with unknown keys refused, resolves block and field names to indexes, fills the default
 /// step cap, validates the graph and encodes it. Input: the file text. Output: the encoded
-/// graph, or `workflow_file_too_large`, `workflow_file_toml`, a validation code, or
-/// `workflow_graph_too_large` when the encoding passes the plugin's graph bound.
+/// graph, or `workflow_file_too_large`, `workflow_file_toml` or a validation code, which
+/// includes `workflow_graph_too_large` for an encoding past the plugin's graph bound.
 pub fn read_graph(text: &str) -> Result<Vec<u8>, EngineError> {
     if text.len() > FILE_BYTES_MAX {
         return Err(failure("workflow_file_too_large"));
@@ -40,9 +40,7 @@ pub fn read_graph(text: &str) -> Result<Vec<u8>, EngineError> {
     let graph = file.graph().map_err(failure)?;
     validate(&graph).map_err(failure)?;
     let bytes = encode_graph(&graph);
-    if bytes.len() > GRAPH_BYTES_MAX {
-        return Err(failure("workflow_graph_too_large"));
-    }
+    assert!(bytes.len() <= GRAPH_BYTES_MAX);
     assert_eq!(decode_graph(&bytes).as_ref(), Ok(&graph));
     Ok(bytes)
 }
