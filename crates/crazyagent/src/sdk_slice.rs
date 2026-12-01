@@ -205,6 +205,7 @@ pub(crate) fn save_quit_with(
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);
     let result = entry(&host, (*settings).into());
+    log.healthy()?;
     if record.refused.get() {
         return Err(EngineError("plugin_call_refused".to_owned()));
     }
