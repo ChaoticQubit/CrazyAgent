@@ -164,6 +164,31 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
         self.caller.emit("NoteWritten", &sdk::event_body(body))
     }
 
+    /// Emits a batch of note.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn note_emit_batch(
+        &self,
+        events: &[sdk::fixture_served::note::Emitted],
+    ) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::fixture_served::note::Emitted::NoteWritten(body) => {
+                    ("NoteWritten", sdk::event_body(body))
+                }
+                sdk::fixture_served::note::Emitted::NoteCleared(body) => {
+                    ("NoteCleared", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
     /// Calls note.clear (note.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn note_clear(&self) -> Result<(), Refusal> {

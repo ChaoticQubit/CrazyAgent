@@ -2,7 +2,8 @@ use std::hint::black_box;
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use sdk::generated::{
-    editor, fs, net, process, project_rows, sandbox, secrets, service, settings, update,
+    editor, events, fs, net, process, project_rows, sandbox, secrets, service, settings, storage,
+    update,
 };
 use sdk::{Capability, Refusal, Tier};
 
@@ -54,6 +55,47 @@ const STATE: service::ServiceState = service::ServiceState {
 /// only the SDK path: the input bound check, the gateway admit, the dispatch to the
 /// provider and the output bound check.
 struct Noop;
+
+impl storage::Provide for Noop {
+    fn get(&self, _: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
+        black_box(key);
+        Ok(None)
+    }
+
+    fn put(&self, _: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
+        black_box((key, value));
+        Ok(())
+    }
+
+    fn remove(&self, _: &'static str, key: String) -> Result<bool, Refusal> {
+        black_box(key);
+        Ok(false)
+    }
+
+    fn keys(&self, _: &'static str, after: Option<String>) -> Result<storage::KeyPage, Refusal> {
+        black_box(after);
+        Ok(storage::KeyPage {
+            keys: Vec::new(),
+            more: false,
+        })
+    }
+}
+
+impl events::Provide for Noop {
+    fn read(
+        &self,
+        _: &'static str,
+        after: u64,
+        kinds: Vec<String>,
+    ) -> Result<events::EventPage, Refusal> {
+        black_box(kinds);
+        Ok(events::EventPage {
+            events: Vec::new(),
+            next: after,
+            more: false,
+        })
+    }
+}
 
 impl editor::Provide for Noop {
     fn spawn(&self, _: &'static str, launch: editor::EditorLaunch) -> Result<u32, Refusal> {
@@ -254,6 +296,7 @@ fn capability_calls() {
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
         editor: &Noop,
+        events: &Noop,
         fs: &Noop,
         net: &Noop,
         process: &Noop,
@@ -262,6 +305,7 @@ fn capability_calls() {
         secrets: &Noop,
         service: &Noop,
         settings: &Noop,
+        storage: &Noop,
         update: &Noop,
     };
     let host = Bound::new(gateway.bind(PLUGIN), &providers);
