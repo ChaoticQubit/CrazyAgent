@@ -385,6 +385,7 @@ fn advanced_set_writes_its_switch_row_and_names_no_plugin() {
         set_ms: u64::MAX,
     };
     assert_eq!(code(past.body()), Some(REFUSED));
+}
 
 /// Forgetting a leftover under a bundled code plugin's id keeps that plugin's own switch
 /// under its code key, so an owner's off stays off.
