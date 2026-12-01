@@ -36,6 +36,7 @@ struct Fake {
     refuse: Option<String>,
     refuse_grants: Option<String>,
     seen: Vec<String>,
+    advanced: bool,
 }
 
 fn problem(code: &str, line: Option<u32>, field: Option<&str>, message: &str) -> Problem {
@@ -286,6 +287,7 @@ impl Fake {
             refuse: None,
             refuse_grants: None,
             seen: Vec::new(),
+            advanced: false,
         }
     }
 
@@ -308,7 +310,7 @@ impl Fake {
                 value: self.stored,
                 project_override: self.project_override,
             },
-            advanced: false,
+            advanced: self.advanced,
         }))
     }
 
@@ -373,6 +375,12 @@ impl Fake {
             AppPluginsJob::SetWhenOff { when_off } => {
                 if self.refuse.is_none() {
                     self.stored = when_off;
+                }
+                self.page()
+            }
+            AppPluginsJob::SetAdvanced { on } => {
+                if self.refuse.is_none() {
+                    self.advanced = on;
                 }
                 self.page()
             }
@@ -487,6 +495,14 @@ fn line(shell: &mut Shell, title: &str) -> String {
 
 fn page(fake: &mut Fake) -> Shell {
     let mut shell = Shell::with(ctx(WIDE.0, WIDE.1), Box::new(AppPluginsPage::new()));
+    serve(&mut shell, fake);
+    shell
+}
+
+/// The page as the TUI builds it on the named OS. Inputs: the fake and the OS name, as
+/// `std::env::consts::OS` gives it. Output: the shell with the page read.
+fn page_on(fake: &mut Fake, os: &str) -> Shell {
+    let mut shell = Shell::with(ctx(WIDE.0, WIDE.1), Box::new(AppPluginsPage::for_os(os)));
     serve(&mut shell, fake);
     shell
 }
@@ -1472,4 +1488,71 @@ fn every_advanced_code_is_listed_with_a_sentence_in_both_apps() {
             "{code} has a desktop sentence"
         );
     }
+}
+
+/// On macOS and Windows the TUI never asks for the password: v on an off switch says to
+/// turn Advanced on from the desktop app and sends nothing.
+#[test]
+fn v_on_macos_and_windows_points_to_the_desktop_app_and_sends_nothing() {
+    for os in ["macos", "windows"] {
+        let mut fake = Fake::new();
+        let mut shell = page_on(&mut fake, os);
+        assert!(shows(&mut shell, "Advanced features: Off"), "{os}");
+        assert!(bar(&mut shell).contains("v Advanced"), "{os}");
+        shell.key(Key::Char('v'));
+        assert!(requests(&mut shell).is_empty(), "{os}: nothing sent");
+        assert!(
+            said(&shell).contains("Turn on Advanced from the CrazyAgent desktop app"),
+            "{os}: {}",
+            said(&shell)
+        );
+        assert!(shows(&mut shell, "Advanced features: Off"), "{os}");
+    }
+}
+
+/// On Linux polkit asks the owner itself, so v turns Advanced on through the engine.
+#[test]
+fn v_on_linux_turns_advanced_on_through_polkit() {
+    let mut fake = Fake::new();
+    let mut shell = page_on(&mut fake, "linux");
+    shell.key(Key::Char('v'));
+    let job = one(&mut shell);
+    assert!(matches!(job, AppPluginsJob::SetAdvanced { on: true }));
+    answer(&mut shell, &mut fake, job);
+    assert!(shows(&mut shell, "Advanced features: On"));
+}
+
+/// Turning Advanced off needs no proof, so v on an on switch sends off on every OS.
+#[test]
+fn v_turns_advanced_off_on_every_os_with_no_prompt() {
+    for os in ["macos", "windows", "linux"] {
+        let mut fake = Fake::new();
+        fake.advanced = true;
+        let mut shell = page_on(&mut fake, os);
+        assert!(shows(&mut shell, "Advanced features: On"), "{os}");
+        shell.key(Key::Char('v'));
+        let job = one(&mut shell);
+        assert!(matches!(job, AppPluginsJob::SetAdvanced { on: false }), "{os}");
+        answer(&mut shell, &mut fake, job);
+        assert!(shows(&mut shell, "Advanced features: Off"), "{os}");
+    }
+}
+
+/// A refused Advanced change keeps the switch as it was and says the refusal's sentence.
+#[test]
+fn a_refused_advanced_change_says_why_and_keeps_the_switch() {
+    let mut fake = Fake::new();
+    let mut shell = page_on(&mut fake, "linux");
+    fake.refuse = Some("plugin_owner_proof_refused".into());
+    shell.key(Key::Char('v'));
+    let job = one(&mut shell);
+    answer(&mut shell, &mut fake, job);
+    assert!(
+        said(&shell).contains(&sentence("plugin_owner_proof_refused")),
+        "{}",
+        said(&shell)
+    );
+    shell.key(Key::Char('r'));
+    serve(&mut shell, &mut fake);
+    assert!(shows(&mut shell, "Advanced features: Off"));
 }

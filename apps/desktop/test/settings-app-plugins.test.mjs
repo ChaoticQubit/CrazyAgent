@@ -228,6 +228,7 @@ test("App plugins: each action is a direct bridge call with its own arguments, a
     ["desktop_app_plugin_set_enabled", "{ name, enabled, whenOff }"], ["desktop_app_plugin_users", "{ name }"], ["desktop_app_plugin_remove", "{ name }"],
     ["desktop_app_plugin_bind_account", "{ name, secret, account }"], ["desktop_app_plugin_set_key", "{ name, secret, key }"],
     ["desktop_app_plugin_unbind", "{ name, secret }"], ["desktop_app_plugin_set_when_off", "{ whenOff }"],
+    ["desktop_app_plugin_set_advanced", "{ on }"],
   ]) {
     const shape = args === null ? `\\("${command}"\\)` : `\\("${command}", ${args.replace(/[{}]/gu, "\\$&")}\\)`;
     assert.match(file, new RegExp(`call<[^>]+>${shape}`, "u"), `${command} is called with ${args ?? "nothing"}`);
@@ -235,6 +236,37 @@ test("App plugins: each action is a direct bridge call with its own arguments, a
   const view = source("../src/screens/settings/app-plugins.tsx");
   assert.match(view, /pickFolder\("app_plugin"\)/u, "Add picks a folder; the bridge never reads plugin files");
   assert.match(view, /keyRef\.current\.value = ""/u, "the key field is cleared once its value is sent");
+});
+
+test("App plugins: the Advanced switch shows the page's state and says what turning it on allows", () => {
+  const off = render({ page: { kind: "ok", value: page({ advanced: false }) } });
+  assert.match(switchOf(off, "advanced"), /aria-checked="false"/u);
+  assert.ok(text(off).includes("Advanced features"));
+  assert.ok(text(off).includes("Let added plugins run code"), "the switch names what it allows");
+  const on = render({ page: { kind: "ok", value: page({ advanced: true }) } });
+  assert.match(switchOf(on, "advanced"), /aria-checked="true"/u);
+});
+
+test("App plugins: Advanced carries only the switch state; the password is asked for by the app's own sheet, never in the page", () => {
+  const file = source("../src/api-app-plugins.ts");
+  assert.match(file, /export async function setAdvanced\(on: boolean\): Promise<AppPluginsPage>/u);
+  const view = source("../src/screens/settings/app-plugins.tsx");
+  assert.match(view, /setAdvanced\(/u, "the switch calls setAdvanced");
+  const advanced = render({ page: { kind: "ok", value: page({ advanced: false }) } });
+  const section = advanced.slice(advanced.indexOf("app-plugin-advanced") - 400, advanced.indexOf("app-plugin-advanced") + 400);
+  assert.ok(!/type="password"/u.test(section), "no password field near the Advanced switch");
+});
+
+test("App plugins: the Advanced command is granted to the main window only, so no plugin view can raise the password sheet", () => {
+  const permission = "allow-desktop-app-plugin-set-advanced";
+  assert.ok(source("../src-tauri/capabilities/main-window.json").includes(`"${permission}"`), "main window");
+  for (const other of ["terminal-wall", "webview-terminal"]) {
+    assert.ok(!source(`../src-tauri/capabilities/${other}.json`).includes(permission), `not ${other}`);
+  }
+  assert.ok(source("../src-tauri/build.rs").includes('"desktop_app_plugin_set_advanced"'), "built");
+  const commands = source("../src-tauri/src/app_plugin_commands.rs");
+  const body = commands.slice(commands.indexOf("async fn desktop_app_plugin_set_advanced("));
+  assert.match(body, /^async fn desktop_app_plugin_set_advanced\([^)]*\)[^{]*\{\s*main_window\(&webview\)\?;/u, "the command checks its window first");
 });
 
 test("Settings lists App plugins under App next to the other app pages and keeps Plugins and skills as it was", async () => {

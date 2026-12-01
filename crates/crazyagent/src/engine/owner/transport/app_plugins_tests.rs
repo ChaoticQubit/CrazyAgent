@@ -1063,3 +1063,133 @@ fn outside_tests_only_the_system_gate_is_built_and_the_transport_passes_it() {
             .any(|(_, test, text)| *test && text.contains("OwnerGate::fake("))
     );
 }
+
+/// What one answer of the Advanced flow carried, copied out for a row to compare: the
+/// nonce, the answer's kind and its credentials bytes, if any.
+type Sent = std::sync::Arc<std::sync::Mutex<Option<(String, &'static str, Option<Vec<u8>>)>>>;
+
+/// Runs the Advanced flow with a challenge that answers the given result, a prompt that
+/// gives the given entry and counts its calls, and an answer step that records what it was
+/// sent and refuses with `answered`. Inputs: the challenge result and the prompt's entry.
+/// Output: the flow's result, the prompt count and what was sent.
+async fn advanced_flow(
+    challenge: Result<super::AdvancedChallenge, crate::engine::EngineError>,
+    entry: super::Prompted,
+) -> (
+    Result<super::AppPluginsPage, crate::engine::EngineError>,
+    usize,
+    Option<(String, &'static str, Option<Vec<u8>>)>,
+) {
+    let prompts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent: Sent = std::sync::Arc::default();
+    let counted = prompts.clone();
+    let record = sent.clone();
+    let result = super::advanced_on(
+        || async move { challenge },
+        move |asked: &super::AdvancedChallenge| {
+            assert_eq!(asked.nonce, "22".repeat(kernel_security::owner_proof::NONCE_BYTES));
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { entry }
+        },
+        move |nonce: String, answer: super::OwnerAnswer| {
+            let copied = match &answer {
+                super::OwnerAnswer::Credentials(bytes) => ("credentials", Some(bytes.to_vec())),
+                super::OwnerAnswer::Polkit => ("polkit", None),
+                super::OwnerAnswer::Cancelled => ("cancelled", None),
+            };
+            *record.lock().unwrap() = Some((nonce, copied.0, copied.1));
+            async { Err(crate::engine::EngineError("answered".into())) }
+        },
+    )
+    .await;
+    let count = prompts.load(std::sync::atomic::Ordering::SeqCst);
+    let sent = sent.lock().unwrap().take();
+    (result, count, sent)
+}
+
+fn flow_challenge() -> Result<super::AdvancedChallenge, crate::engine::EngineError> {
+    Ok(super::AdvancedChallenge {
+        nonce: "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+        expires_in_ms: 60_000,
+    })
+}
+
+/// A refused challenge (a dev build, a busy slot, a backoff) comes back as its code, and
+/// the owner is never asked for a password.
+#[tokio::test]
+async fn a_refused_challenge_returns_its_code_and_never_prompts() {
+    for refused in [
+        "plugin_owner_proof_unsigned_client",
+        "plugin_owner_proof_busy",
+        "plugin_owner_proof_backoff",
+    ] {
+        let (result, prompts, sent) = advanced_flow(
+            Err(crate::engine::EngineError(refused.into())),
+            super::Prompted::Cancelled,
+        )
+        .await;
+        assert_eq!(code(result), refused);
+        assert_eq!(prompts, 0, "{refused}: no prompt");
+        assert!(sent.is_none(), "{refused}: no answer");
+    }
+}
+
+/// What the owner typed reaches the credentials answer byte for byte, NUL bytes included,
+/// with the challenge's own nonce.
+#[tokio::test]
+async fn typed_bytes_reach_the_credentials_answer_byte_for_byte() {
+    let typed = b"pa\0ss\xff word".to_vec();
+    let (result, prompts, sent) = advanced_flow(
+        flow_challenge(),
+        super::Prompted::Typed(zeroize::Zeroizing::new(typed.clone())),
+    )
+    .await;
+    assert_eq!(code(result), "answered");
+    assert_eq!(prompts, 1);
+    assert_eq!(
+        sent,
+        Some((
+            "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+            "credentials",
+            Some(typed)
+        ))
+    );
+}
+
+/// A cancelled prompt and an empty entry each answer Cancelled with the challenge's nonce,
+/// so the engine frees its one proof slot, and no frame is sent.
+#[tokio::test]
+async fn a_cancel_or_an_empty_entry_answers_cancelled_and_frees_the_slot() {
+    for entry in [
+        super::Prompted::Cancelled,
+        super::Prompted::Typed(zeroize::Zeroizing::new(Vec::new())),
+    ] {
+        let (result, prompts, sent) = advanced_flow(flow_challenge(), entry).await;
+        assert_eq!(code(result), "answered");
+        assert_eq!(prompts, 1);
+        assert_eq!(
+            sent,
+            Some((
+                "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+                "cancelled",
+                None
+            ))
+        );
+    }
+}
+
+/// Polkit asks the owner itself, so its answer carries no frame.
+#[tokio::test]
+async fn a_polkit_entry_answers_polkit_with_no_frame() {
+    let (result, prompts, sent) = advanced_flow(flow_challenge(), super::Prompted::Polkit).await;
+    assert_eq!(code(result), "answered");
+    assert_eq!(prompts, 1);
+    assert_eq!(
+        sent,
+        Some((
+            "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+            "polkit",
+            None
+        ))
+    );
+}
