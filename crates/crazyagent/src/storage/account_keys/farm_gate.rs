@@ -1,4 +1,6 @@
+use crate::protocol::CredentialRef;
 use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The variable only the test farm's workflow sets, opting a test build into the real
@@ -36,4 +38,12 @@ pub fn store_opens() -> usize {
 /// engine root. Output: none.
 pub fn open_keys(root: &std::path::Path) {
     drop(super::AccountKeys::open(root));
+}
+
+/// Whether the secret store of an engine root holds exactly the expected key for one
+/// credential reference, read once through the real open path, gate first. Inputs: the
+/// engine root, the reference and the expected key bytes. Output: the answer, or none
+/// when the store did not open or the read failed.
+pub fn stored_equals(_root: &Path, _credential: &CredentialRef, _expected: &[u8]) -> Option<bool> {
+    None
 }
