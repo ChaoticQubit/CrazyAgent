@@ -127,6 +127,24 @@ test("a select shows and sends only a value its current choices offer", () => {
   assert.equal(render.offeredValue({ ...select(["a", "c"], 1), kind: "segmented" }, "b"), "c");
 });
 
+test("a redraw with another selected tab keeps the tabs mounted", () => {
+  const page = (selected) => checked({
+    root: 0,
+    nodes: [
+      { component: { kind: "tabs", id: "view", labels: ["One", "Two"], selected }, children: [1, 2] },
+      { component: { kind: "text", text: "first", tone: "normal" } },
+      { component: { kind: "field", id: "note", label: "Note", value: "kept", multiline: false } },
+    ],
+  });
+  const tabs = (drawn) => drawn[0].element.type(drawn[0].element.props);
+  const first = tabs(render.drawPage(page(0), []));
+  const next = tabs(render.drawPage(page(1), []));
+  assert.equal(first.key, null);
+  assert.equal(next.key, first.key);
+  assert.equal(next.type, first.type);
+  assert.equal(next.props.selected, 1);
+});
+
 test("lists, rows and cards draw, pressable only with an action", () => {
   const drawn = markup({
     root: 0,
