@@ -364,39 +364,39 @@ fn block_done_on_an_unknown_run_is_stale() {
 }
 
 #[test]
-fn a_block_done_naming_no_block_of_the_graph_is_stale_before_step() {
+fn a_block_done_naming_no_block_of_the_graph_is_refused_before_step() {
     let mut db = store();
     let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
     let records_before = records(&db);
     let answer = done(&mut db, run, "nowhere", None, Outcome::Done, nothing());
-    assert_eq!(answer, Ok(BlockDone::Stale));
+    assert_eq!(answer, Err(rejected("workflow_block_unknown")));
     assert_eq!(records(&db), records_before);
 }
 
 #[test]
-fn a_block_done_naming_a_fan_out_child_as_the_stepped_block_is_stale_before_step() {
+fn a_block_done_naming_a_fan_out_child_as_the_stepped_block_is_refused_before_step() {
     let mut db = store();
     let run = fanned_out(&mut db);
     let records_before = records(&db);
     let answer = done(&mut db, run, "lead", None, Outcome::Done, nothing());
-    assert_eq!(answer, Ok(BlockDone::Stale));
+    assert_eq!(answer, Err(rejected("workflow_block_unknown")));
     assert_eq!(records(&db), records_before);
 }
 
 #[test]
-fn a_block_done_naming_start_or_end_is_stale() {
+fn a_block_done_naming_start_or_end_is_refused_before_step() {
     let mut db = store();
     let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
     let records_before = records(&db);
     for name in ["start", "end"] {
         let answer = done(&mut db, run, name, None, Outcome::Done, nothing());
-        assert_eq!(answer, Ok(BlockDone::Stale), "{name}");
+        assert_eq!(answer, Err(rejected("workflow_block_unknown")), "{name}");
     }
     assert_eq!(records(&db), records_before);
 }
 
 #[test]
-fn an_item_index_past_255_is_stale_not_truncated() {
+fn an_item_index_past_255_is_refused_before_step() {
     let mut db = store();
     let run = fanned_out(&mut db);
     let records_before = records(&db);
@@ -408,6 +408,16 @@ fn an_item_index_past_255_is_stale_not_truncated() {
         Outcome::Done,
         nothing(),
     );
+    assert_eq!(answer, Err(rejected("workflow_block_unknown")));
+    assert_eq!(records(&db), records_before);
+}
+
+#[test]
+fn an_item_index_past_the_join_is_stale() {
+    let mut db = store();
+    let run = fanned_out(&mut db);
+    let records_before = records(&db);
+    let answer = done(&mut db, run, "lead", Some(3), Outcome::Done, nothing());
     assert_eq!(answer, Ok(BlockDone::Stale));
     assert_eq!(records(&db), records_before);
 }
