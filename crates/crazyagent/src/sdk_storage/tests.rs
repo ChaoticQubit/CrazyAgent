@@ -534,11 +534,12 @@ engine_kind_rows! {
     engine_kind_7_is_never_readable => 7,
     engine_kind_8_is_never_readable => 8,
     engine_kind_9_is_never_readable => 9,
+    engine_kind_10_is_never_readable => 10,
 }
 
 #[test]
 fn engine_kind_rows_cover_every_engine_kind() {
-    assert_eq!(ENGINE_PLUGIN_KINDS.len(), 10);
+    assert_eq!(ENGINE_PLUGIN_KINDS.len(), 11);
 }
 
 #[test]
