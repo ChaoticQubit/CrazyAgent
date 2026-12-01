@@ -5,7 +5,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildModules, kindOf, testLines, testModules } from "./sleeps.mjs";
-import { body, COMMENT, functions, GUARD, masked, topGuards } from "./engine-guard-text.mjs";
+import {
+  body,
+  COMMENT,
+  functions,
+  LOOP,
+  masked,
+  sandboxPlaces,
+  swaps,
+  topGuards,
+  tupleParts,
+} from "./engine-guard-text.mjs";
 
 /** The allowlist of unguarded install functions, relative to the repository root. */
 export const ALLOWLIST = "scripts/quality/engine-guard-allow.json";
@@ -47,8 +57,10 @@ const KEYWORDS = new Set(["self", "Self", "Some", "Ok", "Err", "None", "mut", "m
 /**
  * Whether a name holds a sandbox guarded against the engine root at a point: walking, in
  * order, the statements before it that bind it in a block holding the point, the `if let`
- * headers of those blocks, and its plain assignments in other blocks, which only clear it.
- * Each read is at an earlier point, so it ends. Inputs: the masked text, the body, the depth-1
+ * headers of those blocks, and its plain assignments in other blocks, which only clear it;
+ * then each plain assignment after the point in a loop holding it, which reaches the point
+ * on the next pass and must keep the guard. A read met again while it runs is a loop's
+ * invariant and counts as held, so it ends. Inputs: the masked text, the body, the depth-1
  * guards, the name, the point and the answers so far by `name@point`. Output: the answer.
  */
 function holdsGuard(text, fnBody, guardAt, name, point, memo = new Map()) {
@@ -56,7 +68,7 @@ function holdsGuard(text, fnBody, guardAt, name, point, memo = new Map()) {
   if (memo.has(key)) {
     return memo.get(key);
   }
-  memo.set(key, false);
+  memo.set(key, true);
   const word = new RegExp(`\\b${name}\\b`);
   const holds = (block) => block.open < point && point <= block.close;
   const events = [];
@@ -81,6 +93,7 @@ function holdsGuard(text, fnBody, guardAt, name, point, memo = new Map()) {
       }
     }
   }
+  const clean = (event) => !swaps(event.value) && !mixed(text, fnBody, guardAt, event, memo);
   let guarded = false;
   for (const event of events.sort((a, b) => a.start - b.start)) {
     const fresh = /\bProjectSandbox::new\s*\(/.test(event.value);
@@ -88,14 +101,32 @@ function holdsGuard(text, fnBody, guardAt, name, point, memo = new Map()) {
     if (event.header) {
       guarded = read();
     } else if (!event.visible) {
-      guarded = guarded && (word.test(event.value) || read());
+      guarded = guarded && ((word.test(event.value) && clean(event)) || read());
     } else if (chainGuarded(text, event.from, event.from + event.value.length, guardAt)) {
       guarded = true;
     } else if (/^\s*None\s*;?\s*$/.test(event.value)) {
       guarded = true;
     } else if (!word.test(event.value) || fresh) {
       guarded = read();
+    } else {
+      guarded = guarded && clean(event);
     }
+  }
+  const loops = fnBody.blocks.filter((b) => holds(b) && LOOP.test(text.slice(b.header, b.open)));
+  for (const statement of fnBody.statements.filter((s) => guarded && s.start >= point)) {
+    const source = text.slice(statement.start, statement.end);
+    const bound = BINDING.exec(source);
+    const looped = loops.some((b) => b.open < statement.start && statement.end <= b.close);
+    if (!looped || bound === null || bound[1] !== undefined || !word.test(bound[2])) {
+      continue;
+    }
+    const event = element(text, bound[2], statement.start + bound[0].length, statement.end, word);
+    const at = { ...event, start: statement.start };
+    const fresh = /\bProjectSandbox::new\s*\(/.test(event.value);
+    guarded =
+      chainGuarded(text, event.from, event.from + event.value.length, guardAt) ||
+      (word.test(event.value) && !fresh && clean(at)) ||
+      (!fresh && fromGuarded(text, fnBody, guardAt, event.value, statement.start, memo));
   }
   memo.set(key, guarded);
   return guarded;
@@ -124,38 +155,10 @@ function chainGuarded(text, from, to, guardAt) {
         opens.pop();
       }
     }
-    return opens.length === 0 || (opens.length === 1 && STEP.test(text.slice(opens[0], guard)));
+    const step = opens.length === 1 && STEP.test(text.slice(opens[0], guard));
+    const reached = opens.length === 0 || step;
+    return reached && !swaps(text.slice(guard, to));
   });
-}
-
-/**
- * The parts of a tuple literal: `(a, b)` split at its top-level commas, as offsets. Inputs:
- * the masked text and the span holding the literal, with its `?` or `;` tail. Output: the
- * parts as `{ from, to }`, or null when the span is no single tuple literal.
- */
-function tupleParts(text, from, to) {
-  const span = text.slice(from, to);
-  const start = span.search(/\S/);
-  const end = span.replace(/[\s?;]*$/, "").length;
-  if (start === -1 || span[start] !== "(" || span[end - 1] !== ")") {
-    return null;
-  }
-  const parts = [];
-  let level = 0;
-  let part = from + start + 1;
-  for (let at = from + start; at < from + end; at += 1) {
-    const char = text[at];
-    level += "([{".includes(char) ? 1 : ")]}".includes(char) ? -1 : 0;
-    if (level === 0 && at < from + end - 1) {
-      return null;
-    }
-    if (level === 1 && char === ",") {
-      parts.push({ from: part, to: at });
-      part = at + 1;
-    }
-  }
-  parts.push({ from: part, to: from + end - 1 });
-  return parts.filter((p) => text.slice(p.from, p.to).trim() !== "");
 }
 
 /**
@@ -183,14 +186,38 @@ function element(text, pattern, from, to, word) {
 
 /**
  * Whether a value is read from a sandbox guarded at a point: some name it reads holds one
- * ([`holdsGuard`]). Inputs: the masked text, the body, the depth-1 guards, the value's text,
- * the point and the answers so far. Output: the answer.
+ * ([`holdsGuard`]), no step of it can swap that sandbox for another ([`swaps`]) and it reads
+ * no name a fresh `ProjectSandbox::new` bound that holds no guard. Inputs: the masked text,
+ * the body, the depth-1 guards, the value's text, the point and the answers so far.
+ * Output: the answer.
  */
 function fromGuarded(text, fnBody, guardAt, value, point, memo) {
   const names = Array.from(value.matchAll(NAMES), (found) => found[1]);
-  return names
+  const held = names
     .filter((name) => !KEYWORDS.has(name))
-    .some((name) => holdsGuard(text, fnBody, guardAt, name, point, memo));
+    .filter((name) => holdsGuard(text, fnBody, guardAt, name, point, memo));
+  const other = mixed(text, fnBody, guardAt, { value, start: point }, memo);
+  return held.length > 0 && !swaps(value) && !other;
+}
+
+/**
+ * Whether a value also reads a name a fresh `ProjectSandbox::new` bound before it, which
+ * holds no guard there, so the value may be that other sandbox. Inputs: the masked text, the
+ * body, the depth-1 guards, the value with its start, and the answers so far. Output: the
+ * answer.
+ */
+function mixed(text, fnBody, guardAt, { value, start }, memo) {
+  const names = new Set(Array.from(value.matchAll(NAMES), (found) => found[1]));
+  return [...names].some((name) => {
+    const word = new RegExp(`\\b${name}\\b`);
+    const fresh = fnBody.statements.some((statement) => {
+      const source = text.slice(statement.start, statement.end);
+      const bound = BINDING.exec(source);
+      const makes = /\bProjectSandbox::new\s*\(/.test(source);
+      return statement.end <= start && bound !== null && word.test(bound[2]) && makes;
+    });
+    return fresh && !holdsGuard(text, fnBody, guardAt, name, start, memo);
+  });
 }
 
 /**
@@ -282,41 +309,6 @@ function builds(text, starts, fn, fnBody) {
   const params = signature.slice(0, signature.lastIndexOf("->"));
   const makes = /\bProjectSandbox::new\s*\(/.test(text.slice(fnBody.open, fnBody.close));
   return makes || !TAKES_SANDBOX.test(params);
-}
-
-/**
- * The places of `ProjectSandbox` in what a function returns: under a `Result` or `Option`,
- * each tuple element that is one, or null when the value is the sandbox itself. Input: the
- * signature's text. Output: the element indexes, or null.
- */
-function sandboxPlaces(signature) {
-  let type = signature.slice(signature.lastIndexOf("->") + 2).trim();
-  const wrapped = /^(?:Result|Option)\s*<(.*)>$/s.exec(type);
-  if (wrapped !== null) {
-    let level = 0;
-    let end = 0;
-    for (; end < wrapped[1].length && !(level === 0 && wrapped[1][end] === ","); end += 1) {
-      level += "(<".includes(wrapped[1][end]) ? 1 : ")>".includes(wrapped[1][end]) ? -1 : 0;
-    }
-    type = wrapped[1].slice(0, end).trim();
-  }
-  if (!type.startsWith("(")) {
-    return null;
-  }
-  const kinds = [];
-  let level = 0;
-  let part = "";
-  for (const char of type.slice(1, -1)) {
-    level += "(<".includes(char) ? 1 : ")>".includes(char) ? -1 : 0;
-    if (level === 0 && char === ",") {
-      kinds.push(part.trim());
-      part = "";
-    } else {
-      part += char;
-    }
-  }
-  kinds.push(part.trim());
-  return kinds.flatMap((kind, index) => (kind === "ProjectSandbox" ? [index] : []));
 }
 
 /**

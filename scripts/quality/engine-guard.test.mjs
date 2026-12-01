@@ -504,6 +504,14 @@ test("a value read from a guarded sandbox and another one is not guarded", () =>
   assert.equal(lastGuarded(installing(mixed)), false);
   const alone = ["let kept = sandbox.guard_engine(engine)?;", "sandbox = kept;"];
   assert.equal(lastGuarded(installing(alone)), true);
+  const own = [
+    "sandbox = sandbox.guard_engine(engine)?;",
+    "let loose = ProjectSandbox::new(&HOOKS, root, root, root, network())?;",
+  ];
+  assert.equal(lastGuarded(installing([...own, "sandbox = pick(sandbox, loose);"])), false);
+  const and = "sandbox = Some(sandbox).and(Some(loose)).unwrap();";
+  assert.equal(lastGuarded(installing([...own, and])), false);
+  assert.equal(lastGuarded(installing([...own, "sandbox = grant(sandbox, root);"])), true);
 });
 
 test("a loop that reassigns the sandbox after its install is not guarded", () => {
@@ -520,6 +528,14 @@ test("a loop that reassigns the sandbox after its install is not guarded", () =>
   const swapped = ["sandbox = ProjectSandbox::new(&HOOKS, root, root, root, network())?;"];
   assert.equal(lastGuarded(looped(swapped)), false);
   assert.equal(lastGuarded(looped([])), true);
+  assert.equal(lastGuarded(looped(["sandbox = sandbox.allow_read(root)?;"])), true);
+  const kept = [
+    "sandbox = match sandbox.keep_out(path) {",
+    "    Ok(sandbox) => sandbox,",
+    "    Err(_) => return Ok(()),",
+    "};",
+  ];
+  assert.equal(lastGuarded(looped(kept)), true);
 });
 
 test("a chain that swaps the sandbox after its guard is not guarded", () => {
@@ -529,6 +545,15 @@ test("a chain that swaps the sandbox after its guard is not guarded", () => {
   assert.equal(lastGuarded(installing(passed)), true);
   const kept = ["sandbox = sandbox.guard_engine(engine)?.allow_read(root)?;"];
   assert.equal(lastGuarded(installing(kept)), true);
+  const nested = ["sandbox = sandbox.guard_engine(engine)?.allow_read(paths.map(|p| p.x()))?;"];
+  assert.equal(lastGuarded(installing(nested)), true);
+  const step = (closure) => [`sandbox = sandbox.guard_engine(engine).and_then(${closure})?;`];
+  assert.equal(lastGuarded(installing(step("|s| grant(s, root)"))), true);
+  assert.equal(lastGuarded(installing(step("|_| Ok(other)"))), false);
+  const arms = "|s| match wanted { Some(w) => s.allow_read(w), None => Ok(s) }";
+  assert.equal(lastGuarded(installing(step(arms))), true);
+  const loose = "|s| match wanted { Some(_) => Ok(other), None => Ok(s) }";
+  assert.equal(lastGuarded(installing(step(loose))), false);
 });
 
 test("a test-only module inside a production module's folder stays test code", () => {
