@@ -98,7 +98,7 @@ fn user_name(uid: u32) -> Option<String> {
 /// Takes ownership of an error a directory call returned, reading its code only, never
 /// its text. Input: the error reference. Output: the code, none for no error.
 #[allow(unsafe_code)]
-fn error_code(error: CfRef) -> Option<isize> {
+pub(crate) fn error_code(error: CfRef) -> Option<isize> {
     let error = cf::Owned::new(error)?;
     Some(unsafe { CFErrorGetCode(error.get()) })
 }

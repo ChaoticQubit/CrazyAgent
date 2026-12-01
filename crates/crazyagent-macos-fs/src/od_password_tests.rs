@@ -1,5 +1,12 @@
 use crate::cf;
-use crate::od_password::{OdAnswer, PASSWORD_BYTES_MAX, own_uid, screen, verify_own};
+use crate::od_password::{OdAnswer, PASSWORD_BYTES_MAX, error_code, own_uid, screen, verify_own};
+
+/// A directory call that left its error out-parameter null reports no error code and
+/// releases nothing, as every successful call does.
+#[test]
+fn no_error_reference_reads_no_code() {
+    assert_eq!(error_code(std::ptr::null()), None);
+}
 
 /// A password for another uid than the engine's is refused before any directory call, so
 /// a client of another user never reaches the owner's record.

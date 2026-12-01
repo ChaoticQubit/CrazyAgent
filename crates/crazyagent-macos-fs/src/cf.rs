@@ -123,6 +123,15 @@ pub(crate) struct Borrowed<'a> {
 }
 
 impl Borrowed<'_> {
+    /// Takes ownership of a string a no-copy create call returned over borrowed text.
+    /// Input: the reference. Output: the owner, none for a null reference.
+    pub(crate) fn new(object: CfRef) -> Option<Self> {
+        (!object.is_null()).then_some(Self {
+            object,
+            text: std::marker::PhantomData,
+        })
+    }
+
     /// The reference, valid while this value lives. Output: the reference.
     pub(crate) fn get(&self) -> CfRef {
         self.object
@@ -170,8 +179,5 @@ pub(crate) fn borrowed_string(text: &str) -> Option<Borrowed<'_>> {
             kCFAllocatorNull,
         )
     };
-    (!object.is_null()).then_some(Borrowed {
-        object,
-        text: std::marker::PhantomData,
-    })
+    Borrowed::new(object)
 }
