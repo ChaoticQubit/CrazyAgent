@@ -25,6 +25,7 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
         ids,
         [
             "agent-quit",
+            "comms",
             "model-access",
             "near",
             "ollama",
@@ -45,6 +46,37 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
                 name: "settings.save_quit".to_owned(),
                 tier: "kernel".to_owned(),
             }],
+        }
+    );
+    let comms: Vec<GrantedCapability> = [
+        "message_rows.delivered_into",
+        "message_rows.mark",
+        "message_rows.message",
+        "message_rows.outbox",
+        "message_rows.pending",
+        "message_rows.reply",
+        "message_rows.requeue_aborted",
+        "message_rows.requeue_dead",
+        "message_rows.send",
+        "message_rows.unread",
+        "message_rows.unseen",
+        "message_rows.withdraw",
+    ]
+    .into_iter()
+    .map(|name| GrantedCapability {
+        name: name.to_owned(),
+        tier: "kernel".to_owned(),
+    })
+    .collect();
+    assert_eq!(
+        entry(&listing, "comms", Origin::Bundled),
+        &PluginGrants {
+            plugin: "comms".to_owned(),
+            tier: "t1".to_owned(),
+            origin: Origin::Bundled,
+            state: GrantState::On,
+            essential: true,
+            capabilities: comms,
         }
     );
     let near = entry(&listing, "near", Origin::User);
