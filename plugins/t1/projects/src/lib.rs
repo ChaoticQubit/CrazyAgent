@@ -90,7 +90,21 @@ pub fn move_project(
     project: String,
     name: String,
 ) -> Result<fs::Moved, Refusal> {
+    if !plain(&name) {
+        return Err(Refusal::Rejected {
+            code: "fs_scope".into(),
+        });
+    }
     fs::move_project(host, project, name)
+}
+
+/// Whether `name` is one plain folder name: not empty, at most 255 bytes, no separator,
+/// NUL or drive colon, and not hidden or a dot entry. Input: the name. Output: the answer.
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0', ':'])
 }
 
 /// The projects plugin's server for `projects.list`: it holds no state; every read goes
