@@ -292,77 +292,122 @@ fn a_pane_started_while_its_projects_revoke_runs_refuses_the_revoke_then_is_ende
     assert_eq!(grants.revoke(&alpha), Ok(()));
 }
 
-/// The listing command the lineage reader of the unfinished-lineage row reads.
-static LISTING: Mutex<Option<&'static [&'static str]>> = Mutex::new(None);
+/// The listing command each fixture row's lineage reader reads, by its pane's process id.
+static LISTINGS: Mutex<Vec<(u32, &'static [&'static str])>> = Mutex::new(Vec::new());
 
-/// Reads a pane's session from [`LISTING`] in place of the process table. Input: the pane's
-/// process id. Output: the lineage, or uncertain.
+/// Reads a pane's session from the listing its row set in [`LISTINGS`] in place of the
+/// process table. Input: the pane's process id. Output: the lineage, or uncertain.
 fn listed(pid: u32) -> Result<Lineage, Unstopped> {
-    let table = LISTING.lock().unwrap().expect("the row set its listing");
+    let table = LISTINGS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(owner, _)| *owner == pid)
+        .map(|(_, table)| *table)
+        .expect("the row set its listing");
     Lineage::listed_by(pid, table)
 }
 
-/// A child process of the row, killed and reaped when the row ends without reaping it.
-struct Owned(Option<std::process::Child>);
+/// A child process of the row that leads a session of its own, with a fixture listing that
+/// names it and is registered in [`LISTINGS`] under its id. The child is killed and reaped,
+/// and the listing dropped, when the row ends.
+struct Session {
+    child: Option<std::process::Child>,
+    pid: u32,
+    raw: rustix::process::Pid,
+    fixture: std::path::PathBuf,
+    _folder: tempfile::TempDir,
+}
 
-impl Owned {
-    /// Waits for the child to end and reaps it. Output: none.
+impl Session {
+    /// Starts a `sleep` in a session of its own and writes its one process table row to a
+    /// fixture listing. Output: the session.
+    fn start() -> Self {
+        let mut child = std::process::Command::new("/usr/bin/perl");
+        child.args(["-e", "use POSIX; setsid(); exec '/bin/sleep', '600'"]);
+        child.stdin(std::process::Stdio::null());
+        child.stdout(std::process::Stdio::null());
+        child.stderr(std::process::Stdio::null());
+        let child = kernel_processes::spawn_gate::spawn(&mut child).unwrap();
+        let pid = child.id();
+        let raw = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let fixture = folder.path().join("listing");
+        let session = Self {
+            child: Some(child),
+            pid,
+            raw,
+            fixture,
+            _folder: folder,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rustix::process::getsid(Some(raw)).ok() != Some(raw) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child never led a session"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut ps = std::process::Command::new("/bin/ps");
+        ps.args([
+            "-ww",
+            "-o",
+            "pid=,ppid=,uid=,stat=,lstart=",
+            "-p",
+            &pid.to_string(),
+        ]);
+        ps.stdin(std::process::Stdio::null());
+        ps.stdout(std::process::Stdio::piped());
+        ps.stderr(std::process::Stdio::null());
+        let line = kernel_processes::spawn_gate::output(&mut ps)
+            .unwrap()
+            .stdout;
+        assert_eq!(String::from_utf8_lossy(&line).lines().count(), 1);
+        std::fs::write(&session.fixture, &line).unwrap();
+        let path: &'static str = Box::leak(
+            session
+                .fixture
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        let table: &'static [&'static str] = Box::leak(Box::new(["/bin/cat", path]));
+        LISTINGS.lock().unwrap().push((pid, table));
+        session
+    }
+
+    /// Waits for the child to end and reaps it, then checks its id is gone. Output: none.
     fn reap(&mut self) {
-        let mut child = self.0.take().expect("the child is reaped once");
+        let mut child = self.child.take().expect("the child is reaped once");
         child.wait().unwrap();
+        assert_eq!(
+            rustix::process::test_kill_process(self.raw),
+            Err(rustix::io::Errno::SRCH)
+        );
+    }
+
+    /// Empties the fixture listing, so the lineage reads its processes as gone. Output: none.
+    fn clear(&self) {
+        std::fs::write(&self.fixture, "").unwrap();
     }
 }
 
-impl Drop for Owned {
+impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Ok(mut listings) = LISTINGS.lock() {
+            listings.retain(|(owner, _)| *owner != self.pid);
         }
     }
 }
 
 #[test]
 fn a_pane_whose_processes_were_not_confirmed_ended_refuses_every_revoke_until_they_are() {
-    let mut child = std::process::Command::new("/usr/bin/perl");
-    child.args(["-e", "use POSIX; setsid(); exec '/bin/sleep', '600'"]);
-    child.stdin(std::process::Stdio::null());
-    child.stdout(std::process::Stdio::null());
-    child.stderr(std::process::Stdio::null());
-    let mut owned = Owned(Some(
-        kernel_processes::spawn_gate::spawn(&mut child).unwrap(),
-    ));
-    let pid = owned.0.as_ref().unwrap().id();
-    let raw = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while rustix::process::getsid(Some(raw)).ok() != Some(raw) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the child never led a session"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let mut ps = std::process::Command::new("/bin/ps");
-    ps.args([
-        "-ww",
-        "-o",
-        "pid=,ppid=,uid=,stat=,lstart=",
-        "-p",
-        &pid.to_string(),
-    ]);
-    ps.stdin(std::process::Stdio::null());
-    ps.stdout(std::process::Stdio::piped());
-    ps.stderr(std::process::Stdio::null());
-    let line = kernel_processes::spawn_gate::output(&mut ps)
-        .unwrap()
-        .stdout;
-    assert_eq!(String::from_utf8_lossy(&line).lines().count(), 1);
-    let folder = tempfile::tempdir().unwrap();
-    let fixture = folder.path().join("listing");
-    std::fs::write(&fixture, &line).unwrap();
-    let path: &'static str = Box::leak(fixture.to_string_lossy().into_owned().into_boxed_str());
-    let table: &'static [&'static str] = Box::leak(Box::new(["/bin/cat", path]));
-    *LISTING.lock().unwrap() = Some(table);
+    let mut session = Session::start();
+    let pid = session.pid;
     let grants = Grants::default();
     let (stub, host) = stub("");
     *stub.pane.lock().unwrap() = Some(pid);
@@ -373,16 +418,12 @@ fn a_pane_whose_processes_were_not_confirmed_ended_refuses_every_revoke_until_th
         grants.revoke(&alpha),
         Err(failure("ide_terminal_not_ended"))
     );
-    owned.reap();
-    assert_eq!(
-        rustix::process::test_kill_process(raw),
-        Err(rustix::io::Errno::SRCH)
-    );
+    session.reap();
     assert_eq!(
         grants.revoke(&alpha),
         Err(failure("ide_terminal_not_ended"))
     );
-    std::fs::write(&fixture, "").unwrap();
+    session.clear();
     assert_eq!(grants.revoke(&alpha), Ok(()));
     assert!(grants.terminals.lock().unwrap().live.is_empty());
 }
