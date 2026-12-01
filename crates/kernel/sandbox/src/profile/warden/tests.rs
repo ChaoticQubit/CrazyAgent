@@ -52,9 +52,24 @@ fn a_fired_warden_stops_every_process_its_run_detached_and_reports_it() {
 /// its signals, the run still gets a warden, and the warden still ends it.
 #[test]
 fn a_profile_granting_a_path_that_holds_signal_still_arms_its_warden() {
-    let run = DetachingRun::named(&STAND_IN, "signal-app");
+    arms_for_a_project_named("signal-app");
+}
+
+/// A project whose path holds `(allow default` names it only inside a quoted path, never as a
+/// rule, so the profile still denies by default: it still confines its signals, the run still
+/// gets a warden, and the warden still ends it.
+#[test]
+fn a_profile_granting_a_path_that_holds_allow_default_still_arms_its_warden() {
+    arms_for_a_project_named("x(allow default");
+}
+
+/// Installs the agent profile for a project folder called `name`, checks a profile line names
+/// it, then runs the detaching run under it and checks its warden arms and ends every process.
+/// Input: the folder name.
+fn arms_for_a_project_named(name: &str) {
+    let run = DetachingRun::named(&STAND_IN, name);
     let generated = std::fs::read_to_string(&run.profile).unwrap();
-    assert!(generated.lines().any(|line| line.contains("signal-app")));
+    assert!(generated.lines().any(|line| line.contains(name)));
     assert!(confines_signals(&generated));
     let (mut child, warden) = spawn(&mut run.command(&run.profile)).unwrap();
     let processes = run.processes();
