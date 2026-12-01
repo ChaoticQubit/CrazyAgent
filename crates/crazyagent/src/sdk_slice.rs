@@ -15,8 +15,10 @@ use crate::engine::EngineError;
 use crate::engine::owner::{HostStamp, failure};
 use crate::protocol::{Cursor, Outcome};
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
+use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::state_log::Aggregate;
 use crate::state_log::fence::Fence;
+use kernel_storage::state_log::Clock;
 use kernel_storage::state_log::Draft;
 
 #[cfg(test)]
@@ -173,9 +175,12 @@ pub(crate) fn save_quit_with(
     revision: u64,
     settings: &QuitSettings,
 ) -> Result<Outcome, EngineError> {
+    let next = revision
+        .checked_add(1)
+        .ok_or_else(|| EngineError("revision_exhausted".to_owned()))?;
+    let log = TxLog::new(tx, Append::Request { next });
     let provider = QuitProvider {
-        tx,
-        revision,
+        log: &log,
         calls: Cell::new(0),
         outcome: Cell::new(None),
         error: RefCell::new(None),
@@ -184,7 +189,8 @@ pub(crate) fn save_quit_with(
         sink: refusals,
         refused: Cell::new(false),
     };
-    let gateway = Gateway::new(grants, &record, switches);
+    let emits = EngineEmits::new(&log, Clock::System.now_ms());
+    let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
         editor: &editor,
@@ -202,6 +208,7 @@ pub(crate) fn save_quit_with(
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);
     let result = entry(&host, (*settings).into());
+    log.healthy()?;
     if record.refused.get() {
         return Err(EngineError("plugin_call_refused".to_owned()));
     }
@@ -339,18 +346,17 @@ impl Refusals for EngineRefusals {
     }
 }
 
-/// The settings provider the gateway hands an admitted quit save to: it saves in the
-/// request transaction once, counts every call, and keeps the exact outcome or error for
+/// The settings provider the gateway hands an admitted quit save to: it saves through the
+/// request's shared log once, counts every call, and keeps the exact outcome or error for
 /// the caller.
-struct QuitProvider<'t, 'c> {
-    tx: &'t Transaction<'c>,
-    revision: u64,
+struct QuitProvider<'l, 't, 'c> {
+    log: &'l TxLog<'t, 'c>,
     calls: Cell<u32>,
     outcome: Cell<Option<Outcome>>,
     error: RefCell<Option<EngineError>>,
 }
 
-impl Provide for QuitProvider<'_, '_> {
+impl Provide for QuitProvider<'_, '_, '_> {
     fn save_quit(
         &self,
         _caller: &'static str,
@@ -363,7 +369,7 @@ impl Provide for QuitProvider<'_, '_> {
                 code: "plugin_call_invalid".to_owned(),
             });
         }
-        match crate::settings_log::save_quit_at(self.tx, self.revision, &settings.into()) {
+        match crate::settings_log::save_quit_in(self.log, &settings.into()) {
             Ok(Outcome::Applied) => {
                 self.outcome.set(Some(Outcome::Applied));
                 Ok(())
