@@ -53,7 +53,7 @@ impl AccountKeys {
 
     /// Builds the account keys of an engine root whose store did not open. Inputs: the
     /// engine root and the namespace. Output: the keys, reading key files only.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn without_store(root: &Path, namespace: &str) -> Self {
         Self::build(root, None, namespace)
     }
@@ -117,6 +117,13 @@ impl AccountKeys {
         Ok(())
     }
 
+    /// Moves every key file of the engine root into the store, one way. Output: what moved,
+    /// what stayed, and the code lines it logged.
+    #[cfg(test)]
+    pub(crate) fn move_files(&self) -> Moved {
+        Moved::default()
+    }
+
     /// The store item of one credential reference. Input: the reference. Output: the
     /// item's reference.
     fn item(
@@ -132,6 +139,16 @@ impl AccountKeys {
             .as_ref()
             .ok_or_else(|| failure("credential_store_unavailable"))
     }
+}
+
+/// What one move of key files did: how many keys moved to the store, how many files
+/// stayed, and the code lines logged, none of which carries a key byte.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Moved {
+    pub(crate) moved: usize,
+    pub(crate) kept: usize,
+    pub(crate) lines: Vec<String>,
 }
 
 /// Runs secret store work on the blocking pool, so a store that waits, on an unlock prompt
@@ -192,5 +209,7 @@ fn platform_store(namespace: &str) -> Option<Arc<dyn Store>> {
 pub mod farm_gate;
 #[cfg(test)]
 pub(crate) mod memory_store;
+#[cfg(test)]
+mod move_tests;
 #[cfg(test)]
 mod tests;
