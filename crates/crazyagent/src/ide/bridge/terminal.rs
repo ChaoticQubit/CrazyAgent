@@ -40,8 +40,8 @@ type Reader = fn(u32) -> Result<Lineage, Unstopped>;
 /// projects whose capability was revoked since their last grant, which start no terminal,
 /// whether the panes an earlier engine left were ended, which happens once, before the
 /// first new one starts, the recorded panes whose start was not yet checked against a
-/// revoke, those one caller is ending now, and the processes of a killed pane that an end
-/// did not confirm gone, which its next end tries again.
+/// revoke, those one caller is ending now, and what an end of a pane did not confirm gone,
+/// which its next end tries again.
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
@@ -50,9 +50,18 @@ pub(super) struct Terminals {
     revoked: std::collections::BTreeSet<ProjectId>,
     starting: std::collections::BTreeSet<AgentId>,
     ending: std::collections::BTreeSet<AgentId>,
-    unfinished: std::collections::BTreeMap<AgentId, Box<Lineage>>,
+    unfinished: std::collections::BTreeMap<AgentId, Unfinished>,
     #[cfg(test)]
     read: Option<Reader>,
+}
+
+/// What an end of a pane did not confirm gone, kept for its next end: the processes still
+/// left in its session, or the pane's process id when its session could not be read. No
+/// later end reads that session again, as the id may name another process by then, so such
+/// a pane stays not ended until the engine restarts.
+enum Unfinished {
+    Left(Box<Lineage>),
+    Unread(u32),
 }
 
 /// Reads a pane's session as the engine does: the sandboxed lineage of the pane's process,
@@ -305,23 +314,31 @@ fn end_recorded(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) ->
 /// process group is killed until gone, bounded by the group wait, then every process left
 /// in its session outside that group is ended through [`Lineage::end_now`], bounded by twice
 /// its grace. Processes an earlier end left are ended first, the same way, and while any is
-/// left nothing else is tried. A pane the host no longer knows is ended; one whose
-/// processes cannot be read is not. A pane the host names no process for is ended once
-/// killed and no longer listed. Inputs: the host, the pane's name, the reader of its
-/// session and the processes an earlier end left. Output: Ok once everything is confirmed
-/// gone, else the processes of a killed pane still left, if any, to keep for the next end.
+/// left nothing else is tried; a pane whose session an earlier end could not read is not
+/// ended. A pane the host no longer knows is otherwise ended. A pane the host names no
+/// process for is ended once killed and no longer listed. Inputs: the host, the pane's
+/// name, the reader of its session and what an earlier end left. Output: Ok once everything
+/// is confirmed gone, else what is still unconfirmed, if any, to keep for the next end,
+/// whether or not the kill worked.
 fn end_pane(
     host: &dyn Host,
     name: &AgentId,
     read: Reader,
-    stored: Option<Box<Lineage>>,
-) -> Result<(), Option<Box<Lineage>>> {
+    stored: Option<Unfinished>,
+) -> Result<(), Option<Unfinished>> {
     let not_ended = |code: &str| eprintln!("ide_terminal_not_ended code={code}");
-    if let Some(stored) = stored
-        && let Err(left) = stored.end_now()
-    {
-        not_ended("ide_pane_processes_left");
-        return Err(Some(left));
+    match stored {
+        Some(Unfinished::Unread(pid)) => {
+            eprintln!("ide_terminal_not_ended code=ide_pane_session_unread pid={pid}");
+            return Err(Some(Unfinished::Unread(pid)));
+        }
+        Some(Unfinished::Left(stored)) => {
+            if let Err(left) = stored.end_now() {
+                not_ended("ide_pane_processes_left");
+                return Err(Some(Unfinished::Left(left)));
+            }
+        }
+        None => {}
     }
     let pid = match host.pane_pid(name) {
         Ok(pid) => pid,
@@ -346,8 +363,8 @@ fn end_pane(
             let ended = crate::harnesses::launch::end_pane_group(pid, held);
             match lineage.map(|lineage| lineage.end_now()) {
                 Ok(Ok(())) => (ended, None),
-                Ok(Err(left)) => (false, killed.then_some(left)),
-                Err(_) => (false, None),
+                Ok(Err(left)) => (false, Some(Unfinished::Left(left))),
+                Err(_) => (false, Some(Unfinished::Unread(pid))),
             }
         }
         _ => (host.alive().is_ok_and(|alive| !alive.contains(name)), None),
@@ -364,8 +381,9 @@ fn end_pane(
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
 /// outlives the revoke: each through [`end_recorded`] and [`end_pane`], which read the
 /// pane's session before any kill, kill the pane and its process group, then end every
-/// process left in its session, and keep the processes of a killed pane not yet confirmed
-/// gone for the next revoke. At most `TERMINALS_MAX` panes, each bounded by the group wait
+/// process left in its session, and keep what a pane's end did not confirm gone for the
+/// next revoke; a pane whose session could not be read stays not ended until the engine
+/// restarts. At most `TERMINALS_MAX` panes, each bounded by the group wait
 /// and twice the lineage grace, plus twice that grace for processes an earlier end left. The
 /// project starts no terminal until its next grant. A pane still starting is left alone and
 /// counts as not ended, as its open ends it once its start returns. Its panes keep their
