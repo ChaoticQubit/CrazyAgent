@@ -500,3 +500,6 @@ async fn send(
         .map_err(|_| failure("ide_reader_slow"))?
         .map_err(|_| failure("ide_connection_closed"))
 }
+
+#[cfg(test)]
+mod tests;
