@@ -232,3 +232,12 @@ fn a_panic_in_store_work_goes_on_as_that_panic() {
         .unwrap();
     let _: Result<(), _> = runtime.block_on(super::blocking(|| panic!("store work panicked")));
 }
+
+#[test]
+fn the_store_account_name_of_the_wall_reference_is_k_and_40_hex_digits_of_its_sha256() {
+    let credential = CredentialRef::new("account-key-wall").unwrap();
+    assert_eq!(
+        account_name(&credential),
+        "k44c89fb060a7291be79a7d5dd1103576de74c406"
+    );
+}
