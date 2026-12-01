@@ -1,0 +1,60 @@
+use super::{Servers, finish, locked};
+use crate::engine::EngineError;
+use crate::protocol::ProjectId;
+
+/// Keeps a project's IDE refused while its Delete everything runs. Made by
+/// [`Servers::hold_for_delete`]; dropping it ends the refusal, on every way out of the delete.
+pub struct DeleteHold<'a> {
+    servers: &'a Servers,
+    project: ProjectId,
+}
+
+impl Drop for DeleteHold<'_> {
+    fn drop(&mut self) {
+        let mut deleting = locked(&self.servers.deleting);
+        let holds = deleting
+            .get_mut(&self.project)
+            .expect("a live hold is counted");
+        assert!(*holds > 0);
+        *holds -= 1;
+        if *holds == 0 {
+            deleting.remove(&self.project);
+        }
+    }
+}
+
+impl Servers {
+    /// Stops a project's server as [`Servers::stop`] does and tells whether its capability
+    /// was revoked whole. Input: the project. Output: whether one was running, and Ok or
+    /// the revoke's failure, `ide_terminal_not_ended` for a terminal pane left.
+    async fn stopped(&self, project: &ProjectId) -> (bool, Result<(), EngineError>) {
+        let Some(slot) = locked(&self.slots).get(project).cloned() else {
+            return (false, Ok(()));
+        };
+        let _start = slot.start.lock().await;
+        let running = locked(&slot.state).take();
+        match running {
+            Some(running) => (true, finish(&slot, running).await),
+            None => (false, Ok(())),
+        }
+    }
+
+    /// Stops a project's server for Delete everything or a project move and refuses its
+    /// opens while the returned hold lives, so no server or IDE terminal runs inside folders
+    /// on their way to the Trash or the projects home. The hold counts before the stop waits
+    /// for the start lock, so an open already starting is stopped here and a later one is
+    /// refused. Input: the project. Output: the hold, or the revoke's failure with the hold
+    /// already let go, `ide_terminal_not_ended` for a terminal pane left.
+    pub async fn hold_for_delete(
+        &self,
+        project: &ProjectId,
+    ) -> Result<DeleteHold<'_>, EngineError> {
+        *locked(&self.deleting).entry(project.clone()).or_default() += 1;
+        let hold = DeleteHold {
+            servers: self,
+            project: project.clone(),
+        };
+        self.stopped(project).await.1?;
+        Ok(hold)
+    }
+}

@@ -32,14 +32,16 @@ const REQUESTS_QUEUED: usize = 16;
 const _: () = assert!(TERMINALS_MAX + super::SUBSCRIBERS_MAX < super::CONNECTIONS_MAX);
 
 /// The Sandboxed IDE terminals one owner server runs, each a pane of the engine's terminal
-/// host named `ide-<16 hex digits>` with the project it serves, the host they run on, and
-/// whether the panes an earlier engine left were ended, which happens once, before the
+/// host named `ide-<16 hex digits>` with the project it serves, the host they run on, the
+/// projects whose capability was revoked since their last grant, which start no terminal,
+/// and whether the panes an earlier engine left were ended, which happens once, before the
 /// first new one starts.
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
     live: Vec<(AgentId, ProjectId)>,
     host: Option<Arc<dyn Host>>,
+    revoked: std::collections::BTreeSet<ProjectId>,
 }
 
 /// Serves one Sandboxed IDE terminal: starts the owner's shell under the project's agent
@@ -134,10 +136,11 @@ fn pane_name() -> Result<AgentId, EngineError> {
     Ok(name)
 }
 
-/// Records a new terminal of a project, at most `TERMINALS_MAX` at once; the first claim
-/// of an owner server first ends every `ide-` pane an earlier engine left. Inputs: the
-/// registry, the host, the new pane's name and its project. Output: Ok, or
-/// `ide_terminals_busy` or the host's code.
+/// Records a new terminal of a project, at most `TERMINALS_MAX` at once, refused for a
+/// project revoked since its last grant; the first claim of an owner server first ends
+/// every `ide-` pane an earlier engine left. Inputs: the registry, the host, the new pane's
+/// name and its project. Output: Ok, or `ide_capability_revoked`, `ide_terminals_busy` or
+/// the host's code.
 fn claim(
     registry: &Mutex<Terminals>,
     host: &Arc<dyn Host>,
@@ -147,6 +150,9 @@ fn claim(
     let mut terminals = registry
         .lock()
         .map_err(|_| failure("ide_terminal_unavailable"))?;
+    if terminals.revoked.contains(project) {
+        return Err(failure("ide_capability_revoked"));
+    }
     if !terminals.swept {
         for agent in host.alive()? {
             if agent.as_str().starts_with(PREFIX)
@@ -177,13 +183,19 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
-/// outlives the revoke: each is forgotten and killed before this returns, at most
-/// `TERMINALS_MAX` kills. Inputs: the registry and the project.
-pub(super) fn end_project(registry: &Mutex<Terminals>, project: &ProjectId) {
+/// outlives the revoke: each is forgotten and ended before this returns, at most
+/// `TERMINALS_MAX`, and the project starts no terminal until its next grant. Every pane is
+/// tried even after one fails; a pane already gone counts as ended. Inputs: the registry
+/// and the project. Output: Ok, or `ide_terminal_not_ended` for a pane not ended or a
+/// registry that cannot be read.
+pub(super) fn end_project(
+    registry: &Mutex<Terminals>,
+    project: &ProjectId,
+) -> Result<(), EngineError> {
+    let not_ended = || failure("ide_terminal_not_ended");
     let (names, host) = {
-        let Ok(mut terminals) = registry.lock() else {
-            return;
-        };
+        let mut terminals = registry.lock().map_err(|_| not_ended())?;
+        terminals.revoked.insert(project.clone());
         let names: Vec<AgentId> = terminals
             .live
             .iter()
@@ -195,12 +207,23 @@ pub(super) fn end_project(registry: &Mutex<Terminals>, project: &ProjectId) {
     };
     assert!(names.len() <= TERMINALS_MAX);
     let Some(host) = host else {
-        return;
+        return Ok(());
     };
+    let mut result = Ok(());
     for name in &names {
         if let Err(problem) = ended(host.kill(name)) {
             eprintln!("ide_terminal_not_ended code={}", problem.0);
+            result = result.and(Err(not_ended()));
         }
+    }
+    result
+}
+
+/// Lets a project start terminals again once it has a new grant. Inputs: the registry and
+/// the project.
+pub(super) fn reopen(registry: &Mutex<Terminals>, project: &ProjectId) {
+    if let Ok(mut terminals) = registry.lock() {
+        terminals.revoked.remove(project);
     }
 }
 

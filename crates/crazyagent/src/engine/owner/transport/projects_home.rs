@@ -473,30 +473,54 @@ pub(super) async fn serve(
             match admitted {
                 Ok(Ok(())) => {
                     #[cfg(unix)]
-                    let _ide_refused = match &work {
-                        Work::Delete(plan, _) => {
-                            Some(authority.ide_servers.hold_for_delete(&plan.project).await)
-                        }
-                        _ => None,
+                    let held = match &work {
+                        Work::Delete(plan, _) => authority
+                            .ide_servers
+                            .hold_for_delete(&plan.project)
+                            .await
+                            .map(Some),
+                        Work::MoveProject(plan) => authority
+                            .ide_servers
+                            .hold_for_delete(plan.project())
+                            .await
+                            .map(Some),
+                        _ => Ok(None),
                     };
                     #[cfg(unix)]
-                    if let Work::MoveProject(plan) = &work {
-                        _moved_ide =
-                            Some(authority.ide_servers.hold_for_delete(plan.project()).await);
+                    let (_ide_refused, refused) = match held {
+                        Ok(hold) if matches!(&work, Work::MoveProject(_)) => {
+                            _moved_ide = hold;
+                            (None, None)
+                        }
+                        Ok(hold) => (hold, None),
+                        Err(error) => {
+                            eprintln!("home_ide_not_stopped code={}", error.0);
+                            let code = match &work {
+                                Work::MoveProject(_) => "move_project_busy".to_owned(),
+                                _ => error.0,
+                            };
+                            (None, Some(code))
+                        }
+                    };
+                    #[cfg(not(unix))]
+                    let refused: Option<String> = None;
+                    if let Some(code) = refused {
+                        (Ok(Step::Record(Err(code))), deadline, false)
+                    } else {
+                        if let Some(landing) = work.landing() {
+                            tally.land_at(landing);
+                        }
+                        let interrupted = work.interrupted();
+                        let tallied = Arc::clone(&tally);
+                        let step = tokio::task::spawn_blocking(move || work.run(&tallied))
+                            .await
+                            .map_err(|_| failure(interrupted))
+                            .map(|(step, left)| {
+                                after = left;
+                                step
+                            });
+                        (step, Instant::now() + engine.timeout, true)
                     }
-                    if let Some(landing) = work.landing() {
-                        tally.land_at(landing);
-                    }
-                    let interrupted = work.interrupted();
-                    let tallied = Arc::clone(&tally);
-                    let step = tokio::task::spawn_blocking(move || work.run(&tallied))
-                        .await
-                        .map_err(|_| failure(interrupted))
-                        .map(|(step, left)| {
-                            after = left;
-                            step
-                        });
-                    (step, Instant::now() + engine.timeout, true)
                 }
                 Ok(Err(code)) => (Ok(Step::Record(Err(code))), deadline, false),
                 Err(e) => (Err(e), deadline, false),

@@ -2404,8 +2404,8 @@ async fn a_projects_ide_stays_refused_until_its_last_delete_hold_ends() {
     let servers = servers_in(folder.path(), Duration::from_secs(60));
     let held = project("held");
     let open = || servers.open(&held, folder.path(), folder.path());
-    let first = servers.hold_for_delete(&held).await;
-    let second = servers.hold_for_delete(&held).await;
+    let first = servers.hold_for_delete(&held).await.unwrap();
+    let second = servers.hold_for_delete(&held).await.unwrap();
     drop(first);
     assert_eq!(open().await.unwrap_err().0, "ide_project_deleting");
     drop(second);
@@ -2434,7 +2434,7 @@ async fn a_delete_hold_counts_before_its_stop_waits_for_the_start_lock() {
         "an open arriving while the stop waits must be refused"
     );
     drop(held);
-    drop(holding.await);
+    drop(holding.await.unwrap());
     assert!(!servers.deleting(&id));
 }
 
@@ -2461,7 +2461,7 @@ async fn a_delete_hold_landing_on_a_starting_open_stops_what_it_started() {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
-        (group, servers.hold_for_delete(&starting).await)
+        (group, servers.hold_for_delete(&starting).await.unwrap())
     };
     let (opened, (group, hold)) = tokio::join!(opening, holding);
     assert!(opened.is_ok(), "{opened:?}");
