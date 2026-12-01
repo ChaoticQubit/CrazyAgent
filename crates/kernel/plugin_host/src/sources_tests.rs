@@ -446,3 +446,27 @@ fn approve_refuses_hard_linked_file() {
         Some("plugin_code_file_unsafe".into())
     );
 }
+
+#[test]
+fn a_forgotten_plugin_needs_approval_again() {
+    let (root, source, db) = setup("forgotten");
+    let first = approve(&db, &root, &source).0.unwrap();
+    assert_eq!(
+        sources::load(&db, &root, "counter").unwrap().sha256,
+        first.sha256
+    );
+    let ((), _) = captured(&db, || {
+        crate::store_log::record(
+            &db,
+            Event::Forgotten {
+                plugin: "counter".into(),
+            },
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        code(sources::load(&db, &root, "counter")),
+        Some("plugin_code_needs_approval".into()),
+        "the same bytes added again ask again"
+    );
+}
