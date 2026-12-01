@@ -359,5 +359,4 @@ pub fn queue_order(a: &QueueKey<'_>, b: &QueueKey<'_>, scheduling: Scheduling) -
 }
 
 #[cfg(test)]
-#[path = "routing_tests.rs"]
 mod tests;
