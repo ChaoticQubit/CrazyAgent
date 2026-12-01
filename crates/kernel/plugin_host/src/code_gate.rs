@@ -23,14 +23,13 @@ pub fn advanced_enabled() -> bool {
 }
 
 /// The one entry that loads a code plugin. Code plugins are off, so it refuses every
-/// source. Inputs: a code plugin's manifest and where its files come from. Output: the
+/// source. Inputs: a plugin's manifest and where its files come from. Output:
+/// `plugin_manifest_invalid` at `kind` for a manifest with no code, else the
 /// `plugin_code_off` problem.
 pub fn load_code(manifest: &Manifest, source: CodeSource) -> Result<Infallible, Problem> {
-    assert!(
-        manifest.code.is_some(),
-        "only a code plugin reaches the code gate"
-    );
-    assert!(!advanced_enabled());
+    if manifest.code.is_none() {
+        return Err(Problem::new("plugin_manifest_invalid", None, Some("kind")));
+    }
     match source {
         CodeSource::Bundled | CodeSource::Folder | CodeSource::Git | CodeSource::Project => {
             Err(Problem::new(CODE_OFF, None, None))

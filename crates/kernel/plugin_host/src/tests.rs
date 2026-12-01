@@ -1035,6 +1035,33 @@ fn wasm_manifest_refuses_duplicate_path_any_case() {
 }
 
 #[test]
+fn wasm_manifest_refuses_file_and_folder_of_one_name() {
+    for (first, second) in [
+        ("bin", "bin/m.wasm"),
+        ("BIN", "bin/m.wasm"),
+        ("bin/m.wasm", "Bin"),
+        ("a/b", "A/B/c.wasm"),
+    ] {
+        let text = wasm_text(
+            "[]",
+            "\"m.wasm\"",
+            &format!("[\"m.wasm\", \"{first}\", \"{second}\"]"),
+        );
+        assert_eq!(
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_invalid", 7),
+            "{first} {second}"
+        );
+    }
+    let fine = wasm_text(
+        "[]",
+        "\"m.wasm\"",
+        "[\"m.wasm\", \"bin\", \"bin2/a.wasm\", \"binx\"]",
+    );
+    assert!(manifest::parse(&fine).is_ok());
+}
+
+#[test]
 fn wasm_manifest_needs_permissions_in_table() {
     let text = wasm_text("[\"projects.write_all\"]", "\"m.wasm\"", "[\"m.wasm\"]");
     assert_eq!(
@@ -1084,12 +1111,8 @@ fn wasm_manifest_refuses_permission_outside_code_ceiling() {
     for word in refused {
         let text = wasm_text(&format!("[\"{word}\"]"), "\"m.wasm\"", "[\"m.wasm\"]");
         assert_eq!(
-            manifest::parse(&text).map_err(|refused| refused.code),
-            Err(if word == "net.request" {
-                "plugin_net_without_permission"
-            } else {
-                "plugin_manifest_not_allowed"
-            }),
+            manifest::parse(&text),
+            wasm_refused("plugin_manifest_not_allowed", 5),
             "{word}"
         );
     }
