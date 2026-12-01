@@ -180,6 +180,7 @@ fn the_quit_gateway_never_opens_the_store() {
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
         editor: &Absent,
+        events: &crate::security_caps::Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,
@@ -187,6 +188,7 @@ fn the_quit_gateway_never_opens_the_store() {
         secrets: &Absent,
         settings: &Absent,
         service: &Absent,
+        storage: &crate::security_caps::Absent,
         update: &Absent,
     };
     let host = Bound::new(gateway.bind("github"), &providers);

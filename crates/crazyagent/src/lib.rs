@@ -122,6 +122,9 @@ mod sdk_projects;
 /// owner read and settings log save the Settings screens use.
 pub mod sdk_sandbox;
 mod sdk_slice;
+/// The `storage.*` and `events.read` provider: a plugin's own namespace and its own served
+/// event kinds, in the owner request that lends its appender.
+pub mod sdk_storage;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
