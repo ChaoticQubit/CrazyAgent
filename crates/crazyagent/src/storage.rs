@@ -11,13 +11,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(any(test, not(feature = "test-support")))]
-pub(crate) mod account_keys;
-#[cfg(all(feature = "test-support", not(test)))]
 pub mod account_keys;
 pub(crate) mod account_profile;
 pub(crate) mod accounts;
