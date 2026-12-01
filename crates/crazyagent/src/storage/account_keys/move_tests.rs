@@ -62,10 +62,10 @@ impl Store for SwitchStore {
     }
 
     fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        let key = self.inner.get(found)?;
         if self.fires(Fail::Get) {
             return Err(StoreError::code("credential_store_unavailable"));
         }
-        let key = self.inner.get(found)?;
         if self.fires(Fail::GetOther) {
             let mut other = key.expose().as_bytes().to_vec();
             let last = other.len() - 1;
@@ -342,4 +342,48 @@ fn a_key_compare_is_equal_only_for_the_same_bytes() {
     other[last] ^= 1;
     assert!(!same_key(&key(MARKER), &SecretString::new(other).unwrap()));
     assert!(!same_key(&key(MARKER), &key(&MARKER[..MARKER.len() - 1])));
+}
+
+#[test]
+fn a_stale_key_file_never_overwrites_a_newer_key_in_the_store() {
+    let credential = CredentialRef::new(NAME).unwrap();
+    let newer = SecretString::new(b"sk-newer-key-in-the-store-0001".to_vec()).unwrap();
+    let (root, store, keys) = fresh();
+    let file = plant(root.path(), NAME, MARKER.as_bytes());
+    keys.put(&credential, &newer).unwrap();
+    let moved = keys.move_files();
+    assert!(file.is_file());
+    assert_eq!((moved.moved, moved.kept), (0, 1));
+    assert!(logged(&moved, "account_key_move_conflict"));
+    assert!(
+        keys.get(&credential).unwrap().unwrap().expose() == newer.expose(),
+        "the store keeps the newer key"
+    );
+    assert_eq!(store.held().len(), 1);
+
+    let (root, store, keys) = fresh();
+    let file = plant(root.path(), NAME, MARKER.as_bytes());
+    keys.put(&credential, &marker_key()).unwrap();
+    let moved = keys.move_files();
+    assert!(!file.exists());
+    assert_eq!((moved.moved, moved.kept), (1, 0));
+    assert!(one_marker_item(&store), "the equal item stays as it was");
+
+    let (root, store, keys) = fresh();
+    let file = plant(root.path(), NAME, MARKER.as_bytes());
+    keys.put(&credential, &marker_key()).unwrap();
+    store.fail(Fail::Get);
+    let moved = keys.move_files();
+    assert!(file.is_file());
+    assert_eq!((moved.moved, moved.kept), (0, 1));
+    assert!(logged(&moved, "credential_store_unavailable"));
+    assert!(
+        one_marker_item(&store),
+        "a refused read leaves the item as it was"
+    );
+}
+
+/// The marker key as a secret. Output: the key.
+fn marker_key() -> SecretString {
+    SecretString::new(MARKER.as_bytes().to_vec()).unwrap()
 }
