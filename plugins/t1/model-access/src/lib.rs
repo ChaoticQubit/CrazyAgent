@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+pub mod gateway;
 pub mod number;
 pub mod order;
 pub mod pools;
