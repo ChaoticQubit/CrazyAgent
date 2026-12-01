@@ -368,9 +368,7 @@ async fn canary_child_answers_with_the_canary_password() {
         ("panicking", panicking_verifier),
     ];
     for (label, verifier) in verifiers {
-        let frame =
-            crate::engine::owner::account_profile::AccountSecret::new(CANARY.as_bytes().to_vec())
-                .unwrap();
+        let frame = kernel_security::secret::Zeroizing::new(CANARY.as_bytes().to_vec());
         let outcome = super::advanced_answer(
             &accepted,
             NONCE_HEX,
@@ -421,6 +419,77 @@ fn a_password_never_reaches_a_log_an_error_or_an_event() {
             .windows(CANARY.len())
             .any(|window| window == CANARY.as_bytes()),
         "the canary reached the child's output"
+    );
+}
+
+/// A Windows packed credential buffer: UTF-16 text with NULs, offsets and bytes that are
+/// not UTF-8, as CredUI returns it.
+const PACKED: [u8; 12] = [
+    0x01, 0x00, 0x00, 0x00, 0xff, 0xfe, 0x61, 0x00, 0x00, 0xd8, 0x0d, 0x0a,
+];
+
+/// A verifier that passes only the packed buffer, byte for byte. Inputs: as the owner
+/// check. Output: a proof for those bytes, refused for any other answer.
+fn packed_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    response: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    match response {
+        kernel_security::owner_proof::Response::Credentials(bytes) if *bytes == PACKED => {
+            Ok(kernel_security::owner_proof::Proof::for_rows())
+        }
+        _ => Err(kernel_security::owner_proof::Refusal::Refused),
+    }
+}
+
+/// A connected owner socket pair in a fresh folder. Output: the folder, kept alive, the
+/// client end and the engine's end.
+async fn owner_pair() -> (tempfile::TempDir, crate::ipc::Stream, crate::ipc::Stream) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("owner.sock");
+    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
+    let client = crate::ipc::owner_connect(&path).await.unwrap();
+    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
+    (folder, client, accepted)
+}
+
+/// A credentials answer's frame is read as raw bytes, so a Windows packed buffer with NULs
+/// and bytes that are not UTF-8 reaches the owner check byte for byte; the system's own
+/// check screens it.
+#[tokio::test]
+async fn a_packed_credentials_frame_reaches_the_check_byte_for_byte() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let mut framed = (PACKED.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&PACKED);
+    client.write_all(&framed).await.unwrap();
+    let frame = super::receive_answer(&mut accepted).await.unwrap();
+    assert_eq!(*frame, PACKED);
+    let proof = super::advanced_answer(
+        &accepted,
+        NONCE_HEX,
+        &AdvancedAnswer::Credentials {},
+        Some(frame),
+        packed_verifier,
+    )
+    .await;
+    assert!(proof.is_ok(), "{proof:?}");
+}
+
+/// A credentials frame longer than the answer bound is refused before any check, and the
+/// bound holds a whole Windows packed buffer and a whole macOS password.
+#[tokio::test]
+async fn an_oversized_credentials_frame_is_refused_before_any_check() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let size = super::ANSWER_BYTES_MAX + 1;
+    let mut framed = (size as u32).to_be_bytes().to_vec();
+    framed.resize(4 + size, 0x41);
+    client.write_all(&framed).await.unwrap();
+    assert_eq!(
+        code(super::receive_answer(&mut accepted).await),
+        "app_plugin_request_bounds"
     );
 }
 
