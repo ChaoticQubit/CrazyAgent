@@ -254,6 +254,7 @@ fn main() {
         "desktop_app_plugin_set_key",
         "desktop_app_plugin_unbind",
         "desktop_app_plugin_set_when_off",
+        "desktop_app_plugin_set_advanced",
         "desktop_quit_settings",
         "desktop_set_quit_settings",
         "desktop_provider_retry",

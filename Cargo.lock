@@ -959,6 +959,7 @@ version = "2.4.4"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
+ "block2 0.6.2",
  "bytemuck",
  "crazyagent",
  "crazyagent-kernel-common",

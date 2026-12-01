@@ -45,8 +45,9 @@ tauri-plugin-wdio-webdriver = { version = "=1.5.0", optional = true }
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSApplication", "NSControl", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSImageView", "NSPasteboard", "NSResponder", "NSTextInputClient", "NSTextInputContext", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSImageView", "NSPasteboard", "NSResponder", "NSSecureTextField", "NSTextField", "NSTextInputClient", "NSTextInputContext", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDate", "NSGeometry", "NSObjCRuntime", "NSRange", "NSString", "objc2-core-foundation"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

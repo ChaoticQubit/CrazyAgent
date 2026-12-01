@@ -110,6 +110,10 @@ fn choice_words(choice: TurnOff) -> &'static str {
 }
 
 /// The other turn-off choice. Input: the choice. Output: the one Tab switches to.
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
 fn other(choice: TurnOff) -> TurnOff {
     match choice {
         TurnOff::RefuseNewCalls => TurnOff::StopRuns,
@@ -235,6 +239,7 @@ enum Pending {
     Save,
     Users,
     Setting,
+    Advanced,
     Accounts,
 }
 
@@ -303,11 +308,19 @@ pub(in crate::tui) struct AppPluginsPage {
     checking: Option<PathBuf>,
     failure: Option<String>,
     notices: Vec<String>,
+    polkit: bool,
 }
 
 impl AppPluginsPage {
     /// The page, loading until the engine answers. Output: the screen; `shown` reads.
     pub fn new() -> Self {
+        Self::for_os(std::env::consts::OS)
+    }
+
+    /// The page as built on the named OS: on Linux polkit asks the owner itself, so the
+    /// TUI can turn Advanced on; elsewhere only the desktop app asks for the password.
+    /// Input: the OS name, as `std::env::consts::OS` gives it. Output: the screen.
+    pub fn for_os(os: &str) -> Self {
         Self {
             state: State::Loading,
             grants: Grants::Loading,
@@ -319,7 +332,23 @@ impl AppPluginsPage {
             checking: None,
             failure: None,
             notices: Vec::new(),
+            polkit: os == "linux",
         }
+    }
+
+    fn advanced(&mut self, ctx: &mut Ctx) {
+        let State::Ready(page) = &self.state else {
+            return;
+        };
+        let on = !page.advanced;
+        if on && !self.polkit {
+            ctx.say(Message::warning(
+                "Advanced stays off.",
+                "Turn on Advanced from the CrazyAgent desktop app.",
+            ));
+            return;
+        }
+        self.ask(AppPluginsJob::SetAdvanced { on }, Pending::Advanced, ctx);
     }
 
     fn ask(&mut self, job: AppPluginsJob, pending: Pending, ctx: &mut Ctx) {
@@ -669,6 +698,12 @@ impl AppPluginsPage {
                 if pending == Some(Pending::Save) {
                     ctx.say(Message::success("Saved.", saved_line(&was)));
                 }
+                if pending == Some(Pending::Advanced) {
+                    ctx.say(Message::success(
+                        "Saved.",
+                        &format!("Advanced features: {}.", on_off(page.advanced)),
+                    ));
+                }
                 if pending == Some(Pending::Setting) {
                     let now = choice_words(page.when_turned_off.value);
                     ctx.say(Message::success(
@@ -893,6 +928,10 @@ impl AppPluginsPage {
             lines.extend(muted(&format!(
                 "When turned off: {}",
                 choice_words(setting.value)
+            )));
+            lines.extend(muted(&format!(
+                "Advanced features: {}",
+                on_off(page.advanced)
             )));
             if setting.project_override {
                 lines.extend(
@@ -1124,6 +1163,7 @@ impl AppPluginsPage {
         }
         hints.push(hint("a", "Add plugin"));
         hints.push(hint("w", "When turned off"));
+        hints.push(hint("v", "Advanced"));
         hints.push(hint(vertical, "Move"));
         hints.push(hint("r", "Read again"));
         hints.push(hint("Esc", "Back"));
@@ -1298,6 +1338,9 @@ impl Screen for AppPluginsPage {
             Key::Char('a') if matches!(self.state, State::Ready(_)) && self.pending.is_none() => {
                 self.failure = None;
                 self.open = Open::Add(Box::new(path_field()));
+            }
+            Key::Char('v') if matches!(self.state, State::Ready(_)) && self.pending.is_none() => {
+                self.advanced(ctx);
             }
             Key::Char('x') if idle => self.remove(ctx),
             Key::Char('k') if idle => self.key_form(ctx),

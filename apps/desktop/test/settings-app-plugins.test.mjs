@@ -240,21 +240,22 @@ test("App plugins: each action is a direct bridge call with its own arguments, a
 
 test("App plugins: the Advanced switch shows the page's state and says what turning it on allows", () => {
   const off = render({ page: { kind: "ok", value: page({ advanced: false }) } });
-  assert.match(switchOf(off, "advanced"), /aria-checked="false"/u);
+  const advancedSwitch = (markup) => markup.match(/<button id="advanced-features"[^>]*>/u)?.[0] ?? "";
+  assert.match(advancedSwitch(off), /aria-checked="false"/u);
   assert.ok(text(off).includes("Advanced features"));
   assert.ok(text(off).includes("Let added plugins run code"), "the switch names what it allows");
   const on = render({ page: { kind: "ok", value: page({ advanced: true }) } });
-  assert.match(switchOf(on, "advanced"), /aria-checked="true"/u);
+  assert.match(advancedSwitch(on), /aria-checked="true"/u);
 });
 
 test("App plugins: Advanced carries only the switch state; the password is asked for by the app's own sheet, never in the page", () => {
   const file = source("../src/api-app-plugins.ts");
-  assert.match(file, /export async function setAdvanced\(on: boolean\): Promise<AppPluginsPage>/u);
+  assert.match(file, /export function setAdvanced\(on: boolean\): Promise<Result<AppPluginsPage>>/u);
   const view = source("../src/screens/settings/app-plugins.tsx");
   assert.match(view, /setAdvanced\(/u, "the switch calls setAdvanced");
   const advanced = render({ page: { kind: "ok", value: page({ advanced: false }) } });
-  const section = advanced.slice(advanced.indexOf("app-plugin-advanced") - 400, advanced.indexOf("app-plugin-advanced") + 400);
-  assert.ok(!/type="password"/u.test(section), "no password field near the Advanced switch");
+  assert.ok(advanced.includes('id="advanced-features"'), "the switch renders");
+  assert.ok(!/type="password"/u.test(advanced), "no password field anywhere in the App plugins render");
 });
 
 test("App plugins: the Advanced command is granted to the main window only, so no plugin view can raise the password sheet", () => {

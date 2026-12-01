@@ -273,6 +273,13 @@ export function setAppPluginWhenOff(whenOff: TurnOff): Promise<Result<AppPlugins
   return call<AppPluginsPage>("desktop_app_plugin_set_when_off", { whenOff });
 }
 
+/** Turns Advanced on or off. Off needs no proof; on asks the engine for a challenge and the
+ * owner for the account password in the app's own native sheet, which the page never sees.
+ * Input: the switch. Output: the page, with Advanced as the engine holds it. */
+export function setAdvanced(on: boolean): Promise<Result<AppPluginsPage>> {
+  return call<AppPluginsPage>("desktop_app_plugin_set_advanced", { on });
+}
+
 /** Clears where a secret's key comes from and deletes a key entered for it. Inputs: the
  * plugin and the secret. Output: the page. */
 export function unbindAppPlugin(name: string, secret: string): Promise<Result<AppPluginsPage>> {

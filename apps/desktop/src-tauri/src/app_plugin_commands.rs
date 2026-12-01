@@ -148,6 +148,16 @@ pub(crate) async fn desktop_app_plugin_unbind(
 }
 
 #[tauri::command]
+pub(crate) async fn desktop_app_plugin_set_advanced(
+    webview: Webview,
+    state: State<'_, NativeState>,
+    on: bool,
+) -> Result<AppPluginsPage, BridgeError> {
+    main_window(&webview)?;
+    super::owner_sheet::set_advanced(webview.window(), &state, on).await
+}
+
+#[tauri::command]
 pub(crate) async fn desktop_app_plugin_set_when_off(
     webview: Webview,
     state: State<'_, NativeState>,

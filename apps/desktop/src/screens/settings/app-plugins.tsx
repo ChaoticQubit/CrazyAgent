@@ -3,7 +3,7 @@ import { listAccounts, pickFolder, type AccountView, type Result } from "../../a
 import {
   addAppPlugin, appPluginRefusal, appPluginUsers, failureTone, bindAppPluginAccount, changedLine, ESSENTIAL_NOTE, grantSummary, keyAccounts, keyHosts, loadAppPlugins,
   loadPluginGrants, permissionWords, pluginState, previewAppPlugin, problemText, PROJECT_OVERRIDE_LINE, removeAppPlugin, REMOVE_KEY_LINE, reviewAppPlugin,
-  reviewHosts, setAppPluginEnabled, setAppPluginKey, setAppPluginWhenOff, trustAppPlugin, TURN_OFF_WORDS, unbindAppPlugin,
+  reviewHosts, setAdvanced, setAppPluginEnabled, setAppPluginKey, setAppPluginWhenOff, trustAppPlugin, TURN_OFF_WORDS, unbindAppPlugin,
   type AppPluginsPage, type PermissionWords, type PluginGrants, type PluginUser, type PluginView, type Preview, type Problem, type RunsView, type SecretView,
   type TrustView, type TurnOff,
 } from "../../api-app-plugins";
@@ -37,6 +37,7 @@ export interface AppPluginActions {
   onConfirmOff: () => void;
   onOffChoice: (choice: TurnOff) => void;
   onWhenOff: (choice: TurnOff) => void;
+  onAdvanced: (on: boolean) => void;
   onReview: (name: string) => void;
   onRemove: (plugin: PluginView) => void;
   onConfirmRemove: () => void;
@@ -254,6 +255,12 @@ export function AppPluginsView({ page, grants, dialog, accounts, busy, failure, 
           {whenOff.project_override && <p className="muted small">{PROJECT_OVERRIDE_LINE}</p>}
         </div>
       </SettingSection>
+      <SettingSection title="Advanced features" about="Let added plugins run code. Turning this on asks for your account password in this window.">
+        <div className="set-body">
+          <Switch id="advanced-features" label="Advanced features" checked={page.value.advanced}
+            onChecked={(on) => { if (!busy) actions.onAdvanced(on); }} />
+        </div>
+      </SettingSection>
       <CodePluginsSection grants={grants} words={words} busy={busy} actions={actions} />
       <SettingSection title="Plugins" about="Built-in plugins ship with CrazyAgent. Yours are copied into your plugins folder when you approve them, and run only while their files match what you trusted."
         actions={<Button variant="primary" disabled={busy} onClick={actions.onAdd}>Add plugin</Button>}>
@@ -395,6 +402,7 @@ export function AppPluginsSettings() {
     onConfirmOff: () => { if (!busy) void confirmOff(); },
     onOffChoice: (choice) => { if (dialog.kind === "off") setDialog({ ...dialog, choice }); },
     onWhenOff: (choice) => { if (!busy) void changed(() => setAppPluginWhenOff(choice), `Turning a plugin off now uses "${TURN_OFF_WORDS[choice].title}".`); },
+    onAdvanced: (on) => { if (!busy) void changed(() => setAdvanced(on), on ? "Advanced features are on." : "Advanced features are off."); },
     onReview: (name) => { if (!busy) void review(name); },
     onRemove: (plugin) => {
       fail("");

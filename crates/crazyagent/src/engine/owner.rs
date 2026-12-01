@@ -19,12 +19,15 @@ pub use native_auth::{
     NativeAuthScope, NativeAuthStart, SignInWay, ends_operation,
 };
 
+#[cfg(windows)]
+pub use crazyagent_win_sandbox::prompt_packed;
 pub use kernel_plugin_host::views::{Listing, Preview};
 pub use kernel_plugin_host::{grants::PluginGrants, usage::TurnOff};
 pub use transport::accounts::{AccountCheck, AccountPage};
 pub use transport::agents::{AGENT_CONTROL_CODES, AGENTS_PAGE, AgentPage, RELEASE_WAIT};
 pub use transport::app_plugins::{
-    APP_PLUGINS_CODES, AdvancedChallenge, AppPluginsPage, OwnerAnswer, PluginUser, WhenTurnedOff,
+    APP_PLUGINS_CODES, AdvancedChallenge, AppPluginsPage, OwnerAnswer, PluginUser, Prompted,
+    WhenTurnedOff, advanced_on,
 };
 pub use transport::changes::CHANGES_CODES;
 pub use transport::cleanup::CLEANUP_CODES;

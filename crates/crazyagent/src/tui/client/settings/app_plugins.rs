@@ -36,6 +36,9 @@ pub(in crate::tui) enum AppPluginsJob {
     SetWhenOff {
         when_off: TurnOff,
     },
+    SetAdvanced {
+        on: bool,
+    },
     Remove {
         name: String,
     },
@@ -90,6 +93,7 @@ impl AppPluginsJob {
             Self::SetEnabled { .. } => "AppPluginSetEnabled",
             Self::Users { .. } => "AppPluginUsers",
             Self::SetWhenOff { .. } => "AppPluginSetWhenOff",
+            Self::SetAdvanced { .. } => "AppPluginSetAdvanced",
             Self::Remove { .. } => "AppPluginRemove",
             Self::BindAccount { .. } => "AppPluginBindAccount",
             Self::SetKey { .. } => "AppPluginSetKey",
@@ -116,6 +120,7 @@ impl AppPluginsEvent {
             | AppPluginsJob::Trust { .. }
             | AppPluginsJob::SetEnabled { .. }
             | AppPluginsJob::SetWhenOff { .. }
+            | AppPluginsJob::SetAdvanced { .. }
             | AppPluginsJob::Remove { .. }
             | AppPluginsJob::BindAccount { .. }
             | AppPluginsJob::SetKey { .. }
@@ -190,6 +195,9 @@ impl NativeOwner {
             }
             AppPluginsJob::SetWhenOff { when_off } => {
                 page(controller.app_plugin_set_when_off(when_off).await, lost)
+            }
+            AppPluginsJob::SetAdvanced { on } => {
+                page(controller.app_plugin_set_advanced_polkit(on).await, lost)
             }
             AppPluginsJob::Remove { name } => page(controller.app_plugin_remove(name).await, lost),
             AppPluginsJob::BindAccount {

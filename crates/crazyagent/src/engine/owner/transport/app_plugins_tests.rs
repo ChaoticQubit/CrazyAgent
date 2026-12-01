@@ -1087,7 +1087,10 @@ async fn advanced_flow(
     let result = super::advanced_on(
         || async move { challenge },
         move |asked: &super::AdvancedChallenge| {
-            assert_eq!(asked.nonce, "22".repeat(kernel_security::owner_proof::NONCE_BYTES));
+            assert_eq!(
+                asked.nonce,
+                "22".repeat(kernel_security::owner_proof::NONCE_BYTES)
+            );
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async move { entry }
         },

@@ -1532,7 +1532,10 @@ fn v_turns_advanced_off_on_every_os_with_no_prompt() {
         assert!(shows(&mut shell, "Advanced features: On"), "{os}");
         shell.key(Key::Char('v'));
         let job = one(&mut shell);
-        assert!(matches!(job, AppPluginsJob::SetAdvanced { on: false }), "{os}");
+        assert!(
+            matches!(job, AppPluginsJob::SetAdvanced { on: false }),
+            "{os}"
+        );
         answer(&mut shell, &mut fake, job);
         assert!(shows(&mut shell, "Advanced features: Off"), "{os}");
     }

@@ -3909,6 +3909,10 @@ async fn desktop_set_cleanup_settings(
 mod app_plugin_commands;
 use app_plugin_commands::*;
 
+/// The owner's own prompt for turning Advanced on, attached to the main window: a password
+/// sheet on macOS, the system credential prompt on Windows and polkit on Linux.
+mod owner_sheet;
+
 #[tauri::command]
 async fn desktop_quit_settings(
     webview: Webview,
@@ -6141,6 +6145,7 @@ native_commands! {
     desktop_app_plugin_set_key,
     desktop_app_plugin_unbind,
     desktop_app_plugin_set_when_off,
+    desktop_app_plugin_set_advanced,
     desktop_quit_settings,
     desktop_set_quit_settings,
     desktop_provider_retry,

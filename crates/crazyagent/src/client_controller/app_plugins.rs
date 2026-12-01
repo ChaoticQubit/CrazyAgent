@@ -127,4 +127,23 @@ impl OwnerController {
             .app_plugin_set_when_off(when_off)
             .await
     }
+
+    /// Turns Advanced off, which needs no proof, or on through polkit, which asks the owner
+    /// itself: the engine's challenge, then a polkit answer. Input: the switch. Output: the
+    /// page, or the refusal's code.
+    pub async fn app_plugin_set_advanced_polkit(
+        &self,
+        on: bool,
+    ) -> Result<AppPluginsPage, EngineError> {
+        let client = self.app_plugins_client()?;
+        if !on {
+            return client.app_plugin_set_advanced(false).await;
+        }
+        crate::engine::owner::advanced_on(
+            || client.app_plugin_advanced_challenge(),
+            |_| async { crate::engine::owner::Prompted::Polkit },
+            |nonce, answer| client.app_plugin_set_advanced_answer(nonce, answer),
+        )
+        .await
+    }
 }

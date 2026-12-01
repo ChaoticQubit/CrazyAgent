@@ -1,8 +1,8 @@
 use super::{BridgeError, NativeBridge, Unlocked, caused, failure};
 use crazyagent::engine::EngineError;
 use crazyagent::engine::owner::{
-    APP_PLUGINS_CODES, AccountSecret, AppPluginsPage, OwnerClient, OwnerData, OwnerRead,
-    PluginGrants, PluginUser, Preview, TurnOff,
+    APP_PLUGINS_CODES, AccountSecret, AdvancedChallenge, AppPluginsPage, OwnerClient, OwnerData,
+    OwnerRead, PluginGrants, PluginUser, Preview, Prompted, TurnOff, advanced_on,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -222,6 +222,36 @@ impl NativeBridge {
                 .app_plugin_unbind(name, secret)
                 .await
                 .map_err(app_plugin_error)
+        }))
+    }
+
+    /// Turns Advanced on or off, run without the bridge lock. Off needs no proof; on asks the
+    /// engine for a challenge, then the given prompt, then answers with what it gave.
+    /// Inputs: the switch and the owner's prompt. Output: the page.
+    pub fn app_plugin_set_advanced<P, F>(
+        &self,
+        on: bool,
+        prompt: P,
+    ) -> Result<Unlocked<AppPluginsPage>, BridgeError>
+    where
+        P: FnOnce(&AdvancedChallenge) -> F + Send + 'static,
+        F: std::future::Future<Output = Prompted> + Send + 'static,
+    {
+        let client = self.app_plugins_client()?;
+        Ok(Box::pin(async move {
+            if !on {
+                return client
+                    .app_plugin_set_advanced(false)
+                    .await
+                    .map_err(app_plugin_error);
+            }
+            advanced_on(
+                || client.app_plugin_advanced_challenge(),
+                prompt,
+                |nonce, answer| client.app_plugin_set_advanced_answer(nonce, answer),
+            )
+            .await
+            .map_err(app_plugin_error)
         }))
     }
 

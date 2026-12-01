@@ -233,6 +233,41 @@ pub enum OwnerAnswer {
     Cancelled,
 }
 
+/// What the owner's prompt gave for a challenge: typed credentials, held zeroed on drop;
+/// polkit, which asks the owner itself; or a cancel. It has no Debug, so the typed bytes
+/// can never be printed.
+pub enum Prompted {
+    Typed(zeroize::Zeroizing<Vec<u8>>),
+    Polkit,
+    Cancelled,
+}
+
+/// Turns Advanced on: asks the engine for a challenge, asks the owner's prompt, then
+/// answers with what it gave. A refused challenge returns its code before any prompt; an
+/// empty entry answers as a cancel, so the engine frees its proof slot. Inputs: the
+/// challenge call, the prompt and the answer call. Output: the page, or the refusal's code.
+pub async fn advanced_on<C, CF, P, PF, A, AF>(
+    challenge: C,
+    prompt: P,
+    answer: A,
+) -> Result<AppPluginsPage, EngineError>
+where
+    C: FnOnce() -> CF,
+    CF: std::future::Future<Output = Result<AdvancedChallenge, EngineError>>,
+    P: FnOnce(&AdvancedChallenge) -> PF,
+    PF: std::future::Future<Output = Prompted>,
+    A: FnOnce(String, OwnerAnswer) -> AF,
+    AF: std::future::Future<Output = Result<AppPluginsPage, EngineError>>,
+{
+    let asked = challenge().await?;
+    let given = match prompt(&asked).await {
+        Prompted::Typed(bytes) if !bytes.is_empty() => OwnerAnswer::Credentials(bytes),
+        Prompted::Typed(_) | Prompted::Cancelled => OwnerAnswer::Cancelled,
+        Prompted::Polkit => OwnerAnswer::Polkit,
+    };
+    answer(asked.nonce, given).await
+}
+
 /// The request that answers a challenge, and the secret frame it carries: only credentials
 /// carry one. Inputs: the challenge's nonce and the answer. Output: the action and frame.
 fn answer_request(

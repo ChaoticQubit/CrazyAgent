@@ -249,6 +249,7 @@
     "allow-desktop-app-plugin-set-key",
     "allow-desktop-app-plugin-unbind",
     "allow-desktop-app-plugin-set-when-off",
+    "allow-desktop-app-plugin-set-advanced",
     "allow-desktop-quit-settings",
     "allow-desktop-set-quit-settings",
     "allow-desktop-provider-retry",
