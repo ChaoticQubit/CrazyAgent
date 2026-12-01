@@ -2,6 +2,7 @@ use super::{IdeReply, hex, refusal};
 use crate::engine::EngineError;
 use crate::engine::owner::{OwnerRuntimeHandle, failure};
 use crate::harnesses::interactive::InteractiveCommand;
+use crate::harnesses::leftovers::Lineage;
 use crate::ipc::{OwnedWriteHalf, Stream};
 use crate::protocol::{ProjectId, encode_frame};
 use crate::terminal::{TerminalFrame, TerminalRequest};
@@ -184,18 +185,40 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
     }
 }
 
-/// Ends one pane and its process group through the terminal host's left-pane path, bounded
-/// by that path's group wait. Inputs: the host and the pane's name. Output: whether the
-/// pane is confirmed gone; a pane already gone is.
+/// Ends one IDE pane and every process its shell started, with no keeper, as an IDE pane
+/// has none and its interactive shell may ignore SIGTERM: the pane's session is read before
+/// any kill, with no lineage token, as an IDE shell carries none; the pane is killed, its
+/// process group is killed until gone, bounded by the group wait, then every process left
+/// in its session outside that group is ended through [`Lineage::end_now`], bounded by twice
+/// its grace. A pane the host no longer knows is ended; one whose processes cannot be read
+/// is not. A pane the host names no process for is ended once killed and no longer listed.
+/// Inputs: the host and the pane's name. Output: whether everything is confirmed gone.
 fn end_pane(host: &dyn Host, name: &AgentId) -> bool {
-    match crate::harnesses::terminal_session::end_left_pane(host, name, "ide") {
-        Ok(confirmed) => confirmed,
+    let not_ended = |code: &str| {
+        eprintln!("ide_terminal_not_ended code={code}");
+        false
+    };
+    let pid = match host.pane_pid(name) {
+        Ok(pid) => pid,
+        Err(problem) if problem.0 == "terminal_agent_unknown" => return true,
+        Err(problem) => return not_ended(&problem.0),
+    };
+    let held = pid.and_then(kernel_processes::group::Ending::claim);
+    let lineage = pid.map(|pid| Lineage::of_sandboxed(pid, None));
+    let killed = match host.kill(name) {
+        Ok(()) => true,
         Err(problem) if problem.0 == "terminal_agent_unknown" => true,
-        Err(problem) => {
-            eprintln!("ide_terminal_not_ended code={}", problem.0);
-            false
+        Err(problem) => not_ended(&problem.0),
+    };
+    let swept = match (pid, lineage) {
+        (Some(pid), Some(lineage)) => {
+            let ended = crate::harnesses::launch::end_pane_group(pid, held);
+            let settled = lineage.is_ok_and(|lineage| lineage.end_now().is_ok());
+            ended && settled
         }
-    }
+        _ => host.alive().is_ok_and(|alive| !alive.contains(name)),
+    };
+    killed && (swept || not_ended("ide_pane_processes_left"))
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none

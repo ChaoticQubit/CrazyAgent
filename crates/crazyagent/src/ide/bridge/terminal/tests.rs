@@ -6,11 +6,11 @@ use kernel_processes::terminal::{AgentId, Host, HostError, PaneCommand, PaneRef,
 use std::sync::{Arc, Mutex, mpsc};
 
 /// A terminal host that starts nothing and answers each kill with `answer`, empty for Ok,
-/// naming `pid` as every pane's process. It keeps the names it was asked to kill. With a
-/// gate, its first kill says it started and then waits for the gate's release.
+/// naming no process for any pane, so a pane ends once killed and no longer listed. It
+/// keeps the names it was asked to kill. With a gate, its first kill says it started and
+/// then waits for the gate's release.
 struct Stub {
     answer: &'static str,
-    pid: Option<u32>,
     killed: Mutex<Vec<AgentId>>,
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
@@ -51,19 +51,8 @@ impl Host for Stub {
     }
 
     fn pane_pid(&self, _: &AgentId) -> Result<Option<u32>, HostError> {
-        Ok(self.pid)
+        Ok(None)
     }
-}
-
-/// The pid of a process that already ended and was reaped, so no group answers to it.
-/// Output: the pid.
-fn gone_pid() -> u32 {
-    let mut child =
-        kernel_processes::spawn_gate::spawn(&mut std::process::Command::new("/usr/bin/true"))
-            .unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    pid
 }
 
 /// A stub host answering kills with `answer`. Input: the answer. Output: the stub, and the
@@ -71,7 +60,6 @@ fn gone_pid() -> u32 {
 fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
     let stub = Arc::new(Stub {
         answer,
-        pid: Some(gone_pid()),
         killed: Mutex::default(),
         gate: Mutex::default(),
     });
