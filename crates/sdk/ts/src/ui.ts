@@ -249,9 +249,14 @@ function isId(value: string): boolean {
   return value.length > 0 && value.length <= ID_BYTES_MAX && /^[A-Za-z0-9_.:-]+$/.test(value);
 }
 
-/** Refuses a text over TEXT_BYTES_MAX bytes. Inputs: the text and its node. */
+/** C0 other than a line feed, DEL and C1: controls a terminal could act on. */
+const REFUSED_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u;
+
+/** Refuses a text over TEXT_BYTES_MAX bytes or holding a control other than a line feed,
+ * since the TUI writes it into terminal cells. Inputs: the text and its node. */
 function text(value: string, at: number): void {
   if (utf8Bytes(value) > TEXT_BYTES_MAX) refuse("ui_text_too_long", at);
+  if (REFUSED_CONTROL.test(value)) refuse("ui_text_control", at);
 }
 
 /** Refuses a malformed id. Inputs: the id and its node. */
