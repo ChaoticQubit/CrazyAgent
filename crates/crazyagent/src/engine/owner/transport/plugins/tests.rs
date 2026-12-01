@@ -788,6 +788,7 @@ fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
     const ID: &str = "mcp-0123456789abcdef0123456e";
     let engine = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
+    let reads = kernel_sandbox::paths::canonical(bin.path()).unwrap();
     let root = kernel_sandbox::paths::canonical(engine.path()).unwrap();
     let checks = root.join(CHECK_FOLDER);
     let mut private = std::fs::DirBuilder::new();
@@ -798,7 +799,7 @@ fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
     let reach = check_folders::CheckReach {
         network: kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         kept: &[],
-        reads: bin.path(),
+        reads: &reads,
         install: None,
     };
     let profile = check_profile(&checks, ID);
