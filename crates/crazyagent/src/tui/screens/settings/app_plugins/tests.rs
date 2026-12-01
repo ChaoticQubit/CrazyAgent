@@ -1015,7 +1015,7 @@ fn a_refusal_shows_its_sentence_and_every_app_plugin_code_has_one() {
     let mut checked = 0;
     for code in APP_PLUGINS_CODES
         .iter()
-        .filter(|code| code.starts_with("app_plugin"))
+        .filter(|code| code.starts_with("app_plugin") || code.starts_with("plugin_"))
     {
         assert!(
             !sentence(code).contains(code),
@@ -1443,4 +1443,29 @@ fn the_plugins_and_skills_page_lists_app_plugins_and_enter_opens_it() {
     shell.key(Key::End);
     shell.key(Key::Enter);
     assert_eq!(shell.place(), Some(Place::AppPlugins));
+}
+
+/// Every code the Advanced switch can answer reaches both apps: the engine passes it to
+/// clients, and the TUI and the desktop each have their own sentence for it.
+#[test]
+fn every_advanced_code_is_listed_with_a_sentence_in_both_apps() {
+    let desktop = include_str!("../../../../../../../apps/desktop/src/api-app-plugins.ts");
+    for code in [
+        "plugin_code_unloadable",
+        "plugin_owner_proof_busy",
+        "plugin_owner_proof_refused",
+        "plugin_owner_proof_timeout",
+        "plugin_owner_proof_unavailable",
+    ] {
+        assert!(
+            kernel_plugin_host::problem::plain_problem(code).is_some(),
+            "{code} is an engine code"
+        );
+        assert!(APP_PLUGINS_CODES.contains(&code), "{code} reaches clients");
+        assert!(!sentence(code).contains(code), "{code} has a TUI sentence");
+        assert!(
+            desktop.contains(&format!("\n  {code}: \"")),
+            "{code} has a desktop sentence"
+        );
+    }
 }

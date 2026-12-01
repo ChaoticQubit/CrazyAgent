@@ -198,7 +198,8 @@ test("App plugins: loading, not ready and a refused read each keep the title", (
 test("App plugins: every app plugin code the engine can answer has its own sentence", () => {
   const engine = source("../../../crates/crazyagent/src/engine/owner/transport/app_plugins.rs");
   const block = engine.match(/pub const APP_PLUGINS_CODES: &\[&str\] = &\[([\s\S]*?)\];/u)?.[1] ?? "";
-  const codes = [...block.matchAll(/"(app_plugins?_[a-z_]+)"/gu)].map((match) => match[1]);
+  const codes = [...block.matchAll(/"((?:app_)?plugins?_[a-z_]+)"/gu)].map((match) => match[1]);
+  assert.ok(codes.includes("plugin_owner_proof_busy") && codes.includes("plugin_code_unloadable"), "the Advanced codes were read");
   assert.ok(codes.includes("app_plugin_setting_unsafe") && codes.length >= 20, `the engine's codes were read: ${codes.length}`);
   for (const code of codes) assert.ok(Object.hasOwn(api.APP_PLUGIN_REFUSALS, code), `${code} has a sentence`);
   assert.match(api.appPluginRefusal({ code: "app_plugin_folder_unavailable" }), /^CrazyAgent couldn't open your plugins folder\. Try again\.$/u);

@@ -68,6 +68,19 @@ pub(in crate::tui) fn sentence(code: &str) -> String {
         "owner_entropy_unavailable" => {
             "This computer couldn't make a random value for the request. Nothing changed; try again."
         }
+        "plugin_code_unloadable" => "Code plugins can't run yet in this version.",
+        "plugin_owner_proof_busy" => {
+            "A device owner check is already open on this computer's screen."
+        }
+        "plugin_owner_proof_refused" => {
+            "The device owner check did not pass, so Advanced stays off."
+        }
+        "plugin_owner_proof_timeout" => {
+            "Nobody answered the device owner check on this computer's screen in time, so Advanced stays off."
+        }
+        "plugin_owner_proof_unavailable" => {
+            "This computer cannot run the device owner check, so Advanced stays off."
+        }
         _ => return coded("CrazyAgent couldn't do that.", code),
     };
     known.to_owned()

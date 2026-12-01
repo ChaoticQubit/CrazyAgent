@@ -56,6 +56,11 @@ pub const APP_PLUGINS_CODES: &[&str] = &[
     "owner_socket_replaced",
     "owner_socket_unsafe",
     "peer_owner_mismatch",
+    "plugin_code_unloadable",
+    "plugin_owner_proof_busy",
+    "plugin_owner_proof_refused",
+    "plugin_owner_proof_timeout",
+    "plugin_owner_proof_unavailable",
 ];
 
 /// One App plugins request. Reads: `list`, `preview` (the trust screen of a folder the
