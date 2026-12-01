@@ -125,6 +125,7 @@ mod tests {
             "tauri://localhost/assets/keys-help.plugin-worker-AbC_12-x.js",
             "http://tauri.localhost/assets/probe.plugin-worker-0123456789.js?v=1",
             "tauri://localhost/assets/keys-help.plugin-worker-AbC_12-x.js?a=b#frag",
+            "tauri://localhost/assets/keys-help.plugin-worker-AbC12345.js?x",
         ] {
             let response = served(url);
             let all: Vec<_> = response
@@ -148,13 +149,14 @@ mod tests {
             let worker = case["worker"].as_bool().unwrap();
             assert_eq!(is_plugin_worker(path), worker, "{path}");
             let url = format!("tauri://localhost{path}");
-            if url.parse::<tauri::http::Uri>().is_err() {
+            let Ok(uri) = url.parse::<tauri::http::Uri>() else {
                 continue;
-            }
+            };
             served_count += 1;
             let response = served(&url);
             let policy = response.headers().get(CONTENT_SECURITY_POLICY).unwrap();
-            assert_eq!(policy == PLUGIN_WORKER_CSP, worker, "{path}");
+            let served_worker = is_plugin_worker(uri.path());
+            assert_eq!(policy == PLUGIN_WORKER_CSP, served_worker, "{path}");
         }
         assert!(
             served_count * 10 >= cases.len() * 8,
