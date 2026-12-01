@@ -225,3 +225,16 @@ fn a_secret_header_handle_is_refused_for_another_plugin_or_host_before_send() {
     );
     assert!(!rig.events().contains(&"send".to_owned()));
 }
+
+#[test]
+fn every_secret_header_wire_name_is_a_reserved_token() {
+    for name in [SecretHeader::XApiKey, SecretHeader::XGoogApiKey] {
+        assert_eq!(secret_header_name(name.wire()), name.wire());
+    }
+}
+
+#[test]
+#[should_panic(expected = "a secret header name is not a reserved token")]
+fn a_wire_name_that_is_not_a_reserved_token_trips_the_header_assert() {
+    secret_header_name("x api-key");
+}

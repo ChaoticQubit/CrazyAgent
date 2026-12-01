@@ -236,6 +236,7 @@ fn a_net_refusal_keeps_its_code_and_kind() {
             bearer: None,
             form: Vec::new(),
             secret_form: Vec::new(),
+            secret_headers: Vec::new(),
             json: None,
             reply_headers: Vec::new(),
             capture: Vec::new(),

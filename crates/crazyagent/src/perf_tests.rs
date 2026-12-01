@@ -351,6 +351,7 @@ fn net_request(grants: &Grants) {
         bearer: Some(secrets::Secret::from_kernel(bearer)),
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: Vec::new(),
         capture: Vec::new(),
