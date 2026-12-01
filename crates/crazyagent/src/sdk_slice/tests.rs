@@ -674,7 +674,7 @@ fn engine_plugin_kinds_equal_the_engine_decoders() {
     engine.sort_unstable();
     listed.sort_unstable();
     assert_eq!(listed, engine);
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
     listed.dedup();
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
 }
