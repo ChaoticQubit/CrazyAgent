@@ -1358,6 +1358,10 @@ mod windows_user_path;
 #[cfg(target_os = "macos")]
 mod socket_check;
 
+/// The bounded definition read rows: the limit reads whole and one byte more reads none, in
+/// UTF-8 and in a Windows task's UTF-16LE. Inputs: files in a temporary folder. Output: none.
+mod definition_read;
+
 #[test]
 fn service_labels_are_unchanged() {
     assert_eq!(LAUNCHD_LABEL, "dev.crazyagent.engine");
