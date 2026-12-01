@@ -3,7 +3,8 @@ use crate::sdk_storage::StorageProvider;
 use crate::sdk_workflow::Graphs;
 use bus_gateway::{AllOn, Gateway, Grants};
 use crazyagent_plugin_workflow::{
-    Caller, Delta, Graph, Head, Value, decode_graph, decode_head, encode_delta, encode_head, serve,
+    Caller, Delta, Graph, Head, Pending, Value, decode_graph, decode_head, encode_delta,
+    encode_head, serve,
 };
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_storage::namespace::{self, Namespace};
@@ -627,4 +628,143 @@ fn a_bundled_graph_loads_with_its_sha256() {
     let hash: [u8; 32] = sha2::Sha256::digest(bytes).into();
     assert_eq!(loaded.hash, hash.to_vec());
     let _: workflow_graphs::LoadedGraph = loaded;
+}
+
+/// Frees the workflow plugin's emit budget again. Input: the store. Output: none.
+fn budget_free(db: &Connection) {
+    db.execute("DELETE FROM plugin_emit_minutes", []).unwrap();
+}
+
+/// Runs the resume tick once. Input: the store. Output: how many runs still owe events.
+fn resume(db: &mut Connection) -> Result<u32, Refusal> {
+    request(db, &workflow::RESUME, |host| serve::resume(host))
+}
+
+#[test]
+fn a_budget_refused_step_commits_the_head_and_counts_a_gap() {
+    let mut db = store();
+    let team = graph("team");
+    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    let kinds_before = kinds(&db);
+    budget_spent(&db);
+    let output = encode_delta(&Delta {
+        sets: vec![
+            (field(&team, "done"), Value::Bool(true)),
+            (field(&team, "ask_before_merge"), Value::Bool(true)),
+        ],
+    });
+    let answer = done(&mut db, run, "master", None, Outcome::Done, output);
+    assert_eq!(answer, Ok(BlockDone::Accepted));
+    let head = head(&db, &team, run).unwrap();
+    assert_eq!(head.live, Some(block(&team, "approve")));
+    assert_eq!(head.gaps, 1);
+    assert_eq!(head.pending, Some(Pending::Announce));
+    assert_eq!(kinds(&db), kinds_before);
+    let view = request(&mut db, &workflow::STATUS, |host| serve::status(host, run)).unwrap();
+    assert_eq!(view.gaps, 1);
+}
+
+#[test]
+fn a_pause_mid_join_keeps_items_finished_while_pending() {
+    let mut db = store();
+    let team = graph("team");
+    let run = fanned_out(&mut db);
+    budget_spent(&db);
+    for (item, gaps) in [(0, 1), (2, 2)] {
+        let answer = done(&mut db, run, "lead", Some(item), Outcome::Done, nothing());
+        assert_eq!(answer, Ok(BlockDone::Accepted));
+        let head = head(&db, &team, run).unwrap();
+        assert_eq!(head.gaps, gaps);
+        assert_eq!(head.live, Some(block(&team, "leads")));
+    }
+    let join = head(&db, &team, run).unwrap().join.unwrap();
+    assert_eq!(join.done, 0b101);
+}
+
+#[test]
+fn resume_re_announces_the_unset_items_of_a_pending_join() {
+    let mut db = store();
+    let team = graph("team");
+    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    budget_spent(&db);
+    let leads = Value::List(vec!["a".into(), "b".into(), "c".into()]);
+    let output = encode_delta(&set(field(&team, "spawns"), leads));
+    assert_eq!(
+        done(&mut db, run, "master", None, Outcome::Done, output),
+        Ok(BlockDone::Accepted)
+    );
+    assert_eq!(
+        head(&db, &team, run).unwrap().pending,
+        Some(Pending::Announce)
+    );
+    assert_eq!(
+        done(&mut db, run, "lead", Some(1), Outcome::Done, nothing()),
+        Ok(BlockDone::Accepted)
+    );
+    let before = events(&db).len();
+    budget_free(&db);
+    assert_eq!(resume(&mut db), Ok(0));
+    let sent: Vec<serde_json::Value> = events(&db)[before..]
+        .iter()
+        .map(|(kind, body)| {
+            assert_eq!(kind, "WorkflowBlockStarted");
+            body["index"].clone()
+        })
+        .collect();
+    assert_eq!(sent, [serde_json::json!(0), serde_json::json!(2)]);
+    assert_eq!(head(&db, &team, run).unwrap().pending, None);
+    assert_eq!(resume(&mut db), Ok(0));
+    assert_eq!(events(&db).len(), before + 2);
+}
+
+#[test]
+fn a_pending_end_emits_run_ended_on_resume_then_frees_the_slot() {
+    let mut db = store();
+    let team = graph("team");
+    let run = start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    budget_spent(&db);
+    let output = encode_delta(&set(field(&team, "done"), Value::Bool(true)));
+    assert_eq!(
+        done(&mut db, run, "master", None, Outcome::Done, output),
+        Ok(BlockDone::Accepted)
+    );
+    let kept = head(&db, &team, run).expect("the head waits to send its end");
+    assert_eq!(kept.pending, Some(Pending::End));
+    assert_eq!(kept.live, None);
+    assert_eq!(kept.gaps, 1);
+    assert_eq!(resume(&mut db), Ok(1));
+    budget_free(&db);
+    assert_eq!(resume(&mut db), Ok(0));
+    assert!(head(&db, &team, run).is_none());
+    let (kind, body) = events(&db).pop().unwrap();
+    assert_eq!(kind, "WorkflowRunEnded");
+    assert_eq!(body["gaps"], 1);
+    let count = namespace::get(&db, &own(), "runs/count").unwrap().unwrap();
+    assert_eq!(count, 0_u64.to_le_bytes());
+}
+
+#[test]
+fn runs_lists_live_runs_with_their_gaps_in_id_order() {
+    let mut db = store();
+    let team = graph("team");
+    for _ in 0..12 {
+        start(&mut db, "team", &Delta { sets: Vec::new() }).unwrap();
+    }
+    budget_spent(&db);
+    let output = encode_delta(&set(field(&team, "done"), Value::Bool(false)));
+    done(&mut db, 10, "master", None, Outcome::Done, output).unwrap();
+    budget_free(&db);
+    let first = request(&mut db, &workflow::RUNS, |host| serve::runs(host, None, 5)).unwrap();
+    let ids: Vec<u64> = first.runs.iter().map(|item| item.run).collect();
+    assert_eq!(ids, [1, 2, 3, 4, 5]);
+    assert!(first.more);
+    let rest = request(&mut db, &workflow::RUNS, |host| {
+        serve::runs(host, Some(8), 64)
+    })
+    .unwrap();
+    let ids: Vec<(u64, u32)> = rest.runs.iter().map(|item| (item.run, item.gaps)).collect();
+    assert_eq!(ids, [(9, 0), (10, 1), (11, 0), (12, 0)]);
+    assert!(!rest.more);
+    let refused = request(&mut db, &workflow::RUNS, |host| serve::runs(host, None, 65));
+    assert_eq!(refused, Err(rejected("workflow_page_limit")));
 }
