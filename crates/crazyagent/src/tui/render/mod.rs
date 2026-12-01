@@ -1,4 +1,7 @@
-use ::ui::{CheckedPage, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone};
+use ::ui::{
+    CheckedPage, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, Page, Tone,
+    WIDTH_CELLS_MAX,
+};
 use ratatui::text::Line;
 
 use super::frame::Modal;
@@ -6,6 +9,10 @@ use super::glyphs::Glyphs;
 use super::text::{join, pad, styled, width};
 use super::theme::{Role, Theme};
 use super::widgets::{buttons, checkbox, radio};
+
+/// The most lines a row of side-by-side columns draws: no terminal shows more, and the bound
+/// keeps the padding of short columns from growing with the tallest one.
+const ROW_LINES_MAX: usize = 1_024;
 
 /// The narrowest modal box: two border cells and a space on each side, and one cell of body.
 const MODAL_WIDTH_MIN: u16 = 5;
@@ -223,7 +230,8 @@ fn column(
 }
 
 /// Children side by side: each child is a column padded or cut to its TUI width hint (else
-/// its widest line), `gap` spaces between columns, as many rows as the tallest child.
+/// its widest line), at most `WIDTH_CELLS_MAX` cells, `gap` spaces between columns, as many
+/// rows as the tallest child up to [`ROW_LINES_MAX`].
 /// Inputs: the page, the child indexes, the gap, the children's depth, the theme and the
 /// glyph set. Output: the lines.
 fn row(
@@ -241,14 +249,15 @@ fn row(
             let drawn = lines(page, child, depth, theme, glyphs);
             let hint = page.nodes[usize::from(child)].width.map(usize::from);
             let cells = hint.unwrap_or_else(|| drawn.iter().map(Line::width).max().unwrap_or(0));
-            (cells, drawn)
+            (cells.min(usize::from(WIDTH_CELLS_MAX)), drawn)
         })
         .collect();
     let height = columns
         .iter()
         .map(|(_, drawn)| drawn.len())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(ROW_LINES_MAX);
     let spacer = " ".repeat(usize::from(gap));
     let out: Vec<Line<'static>> = (0..height)
         .map(|index| {
@@ -266,6 +275,12 @@ fn row(
             join(parts)
         })
         .collect();
+    assert!(out.len() <= ROW_LINES_MAX);
+    assert!(
+        columns
+            .iter()
+            .all(|(cells, _)| *cells <= usize::from(WIDTH_CELLS_MAX))
+    );
     out
 }
 
