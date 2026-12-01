@@ -25,7 +25,11 @@ fn load_code_refuses_every_source_while_off() {
         CodeSource::Project,
     ] {
         let refused = code_gate::load_code(&manifest, source).expect_err("code stays off");
-        assert_eq!(refused, Problem::new("plugin_code_off", None, None), "{source:?}");
+        assert_eq!(
+            refused,
+            Problem::new("plugin_code_off", None, None),
+            "{source:?}"
+        );
         assert_eq!(
             refused.message,
             "Code plugins are off. Turn on Advanced in Settings to run them."
