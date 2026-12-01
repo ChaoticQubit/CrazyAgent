@@ -258,7 +258,7 @@ impl update::Provide for Absent {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 impl storage::Provide for Absent {
     fn get(&self, _: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {

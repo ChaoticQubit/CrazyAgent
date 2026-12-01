@@ -2,6 +2,8 @@ use super::last_error;
 use super::owner::{token_user, user_sid};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_LOGON_FAILURE, HANDLE};
+#[cfg(feature = "test-principals")]
+use windows_sys::Win32::Security::Credentials::CredPackAuthenticationBufferW;
 use windows_sys::Win32::Security::Credentials::{
     CREDUI_INFOW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUIWIN_GENERIC,
     CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
@@ -49,6 +51,46 @@ fn wide(text: &str) -> Vec<u16> {
 
 /// The largest packed credential buffer the engine reads from a client.
 pub const PACKED_BYTES_MAX: usize = 8192;
+
+/// Packs a name and password the way the credential prompt does, for rows that test the
+/// owner check with a real packed buffer; only rows build one, behind a feature no release
+/// build turns on. Safety contract of its unsafe calls: both strings are zero-terminated
+/// locals that outlive each call, and the buffer is a local of the length the first call
+/// asked for. Inputs: the account and the password. Output: the packed bytes, zeroed on
+/// drop.
+#[cfg(feature = "test-principals")]
+#[allow(unsafe_code)]
+pub fn pack_for_rows(name: &str, password: &str) -> zeroize::Zeroizing<Vec<u8>> {
+    let name = wide(name);
+    let mut secret = wide(password);
+    let mut size = 0u32;
+    let sized = unsafe {
+        CredPackAuthenticationBufferW(
+            0,
+            name.as_ptr(),
+            secret.as_ptr(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    assert_eq!(sized, 0, "the first call only asks for the length");
+    assert!(size > 0 && size as usize <= PACKED_BYTES_MAX);
+    let mut packed = zeroize::Zeroizing::new(vec![0u8; size as usize]);
+    let filled = unsafe {
+        CredPackAuthenticationBufferW(
+            0,
+            name.as_ptr(),
+            secret.as_ptr(),
+            packed.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    wipe(&mut secret);
+    assert_ne!(filled, 0, "the packed buffer is filled");
+    assert!(size as usize <= packed.len());
+    packed.truncate(size as usize);
+    packed
+}
 
 /// Shows the credential prompt for the signed-in user with the reason, parented to the
 /// client's own window so it opens where the owner is working, and hands back the packed

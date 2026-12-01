@@ -588,6 +588,103 @@ async fn a_peer_that_never_reads_an_oversized_answer_cannot_hold_the_engine() {
     usage.stop().await;
 }
 
+/// A credentials answer whose frame holds NUL bytes is routed past the key check to the raw
+/// answer read, through the whole request path: on macOS the unsigned test binary is then
+/// refused as unsigned, never as an invalid key.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credentials_frame_with_nul_bytes_is_routed_past_the_key_check() {
+    use super::super::usage_tests::Usage;
+    use tokio::io::AsyncWriteExt;
+    let usage = Usage::start().await;
+    let runtime = usage.runtime();
+    let packet = usage.packet();
+    let admission = runtime.authority.authenticate(&packet).unwrap();
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let body = serde_json::to_vec(&super::Envelope {
+        app_plugins: Action::SetAdvanced {
+            on: true,
+            nonce: Some(NONCE_HEX.into()),
+            answer: Some(AdvancedAnswer::Credentials {}),
+        },
+        secret_present: true,
+    })
+    .unwrap();
+    let mut framed = (PACKED.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&PACKED);
+    let (written, served) = tokio::join!(
+        client.write_all(&framed),
+        super::serve(
+            &mut accepted,
+            &runtime.engine,
+            &runtime.authority,
+            &packet,
+            &admission,
+            &body,
+        )
+    );
+    written.unwrap();
+    served.unwrap();
+    let reply = crate::engine::read_frame(&mut client).await.unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&reply[4..]).unwrap();
+    assert_eq!(reply["code"], "plugin_owner_proof_unsigned_client");
+    usage.stop().await;
+}
+
+/// On Windows a real packed buffer for the runner account with a wrong password goes
+/// through the answer read and the system's logon check, and is refused as a failed check,
+/// never as an invalid key. The password is random and never printed.
+#[cfg(windows)]
+#[ignore = "farm only: a real logon check of the runner account with a wrong password"]
+#[tokio::test]
+async fn a_real_packed_wrong_password_is_refused_by_the_system_check() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let peer = super::peer_of(&accepted).unwrap();
+    let challenge = kernel_security::owner_proof::challenge(peer).unwrap();
+    let mut wrong = zeroize::Zeroizing::new([0u8; 16]);
+    getrandom::fill(&mut *wrong).unwrap();
+    let account = format!(
+        "{}\\{}",
+        std::env::var("USERDOMAIN").unwrap(),
+        std::env::var("USERNAME").unwrap()
+    );
+    let packed = crazyagent_win_sandbox::pack_for_rows(&account, &super::hex(&*wrong));
+    let mut framed = zeroize::Zeroizing::new((packed.len() as u32).to_be_bytes().to_vec());
+    framed.extend_from_slice(&packed);
+    let (written, refused) = tokio::join!(
+        client.write_all(&framed),
+        super::answer_proof(
+            &mut accepted,
+            &super::hex(&challenge.nonce),
+            &AdvancedAnswer::Credentials {},
+            kernel_security::owner_proof::verify,
+        )
+    );
+    written.unwrap();
+    let refused = code(refused);
+    println!("the system check refused with {refused}");
+    assert_eq!(refused, "plugin_owner_proof_refused");
+}
+
+/// The packer of real credential buffers is test code alone: no source outside tests
+/// calls it.
+#[test]
+fn only_tests_pack_credentials() {
+    let sources = crate::security_caps::tests::crate_sources();
+    let outside: Vec<_> = sources
+        .iter()
+        .filter(|(_, test, text)| !*test && text.contains("pack_for_rows("))
+        .map(|(path, _, _)| path)
+        .collect();
+    assert!(outside.is_empty(), "{outside:?}");
+    assert!(
+        sources
+            .iter()
+            .any(|(_, test, text)| *test && text.contains("pack_for_rows("))
+    );
+}
+
 /// On Linux the challenge binds to the client's uid, pid and process start, so a reused
 /// pid is another peer.
 #[cfg(target_os = "linux")]
