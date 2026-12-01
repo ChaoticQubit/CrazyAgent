@@ -892,7 +892,7 @@ fn a_ui_bundle_with_many_refusals_names_each_line_in_one_pass() {
     let file = PathBuf::from("t3/demo-ui/dist/plugin.js");
     let mut expected = Vec::with_capacity(BLOCKS * 3);
     for at in 0..BLOCKS {
-        let first = 6 + 3 * at;
+        let first = GOOD_BUNDLE.lines().count() + 1 + 3 * at;
         for (line, code) in [
             (first, "plugin_ui_eval"),
             (first + 2, "plugin_ui_function"),
