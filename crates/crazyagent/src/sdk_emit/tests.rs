@@ -772,6 +772,7 @@ fn a_refused_emit_whose_rollback_succeeds_keeps_the_log_usable() {
 #[test]
 fn every_prod_gateway_carries_the_emit_sink() {
     let sources = [
+        ("sdk_deliver.rs", include_str!("../sdk_deliver.rs")),
         ("sdk_fs.rs", include_str!("../sdk_fs.rs")),
         ("sdk_projects.rs", include_str!("../sdk_projects.rs")),
         ("sdk_slice.rs", include_str!("../sdk_slice.rs")),

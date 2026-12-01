@@ -362,3 +362,30 @@ fn an_events_permission_for_an_unserved_or_silent_stem_is_refused() {
         );
     }
 }
+
+#[test]
+fn reads_events_agrees_with_event_stems() {
+    let table = events_table();
+    let t1 = permission::Tier::T1;
+    let t3 = permission::Tier::T3;
+    let built = Grants::from_table(
+        &[
+            serving("p", t1, &["note"]),
+            holding("r", t3, &["note.events"]),
+            holding("q", t3, &["note.call"]),
+        ],
+        &table,
+    )
+    .expect("the table builds");
+    for plugin in ["p", "r", "q", "absent"] {
+        for stem in ["note", "quiet", "absent"] {
+            assert_eq!(
+                built.reads_events(plugin, stem),
+                built.event_stems(plugin).contains(&stem),
+                "{plugin} {stem}"
+            );
+        }
+    }
+    assert!(built.reads_events("p", "note") && built.reads_events("r", "note"));
+    assert!(!built.reads_events("q", "note"));
+}

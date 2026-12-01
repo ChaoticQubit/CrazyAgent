@@ -69,14 +69,19 @@ impl Switches for Flip {
     }
 }
 
+/// One record a handler got: its seq, bare kind and body, none for a pruned record.
+type Got = (u64, String, Option<Vec<u8>>);
+/// A row's code run before each record a handler gets. Input: the record's seq.
+type Hook = Box<dyn Fn(u64)>;
+
 /// A handler that keeps what it got: seq, kind and body, none for a pruned record. It
 /// refuses the seq in `refuse`, runs `hook` first on every record and keeps the result
 /// of its caller's emit.
 #[derive(Default)]
 struct Book {
-    got: RefCell<Vec<(u64, String, Option<Vec<u8>>)>>,
+    got: RefCell<Vec<Got>>,
     refuse: Cell<Option<u64>>,
-    hook: RefCell<Option<Box<dyn Fn(u64)>>>,
+    hook: RefCell<Option<Hook>>,
     emitted: RefCell<Option<Result<(), Refusal>>>,
 }
 
@@ -396,16 +401,9 @@ fn a_restart_resumes_from_the_cursor() {
 fn a_kind_outside_the_grant_is_never_delivered() {
     let mut db = store();
     let book = Book::default();
-    let cleared = Book::default();
     let out = Book::default();
     let subs = [
         written(&book),
-        Subscription {
-            plugin: "sub-p",
-            stem: "note",
-            kinds: &["NoteCleared"],
-            handler: &cleared,
-        },
         Subscription {
             plugin: "out-p",
             stem: "note",
@@ -425,7 +423,7 @@ fn a_kind_outside_the_grant_is_never_delivered() {
     )
     .unwrap();
     assert_eq!(book.seqs(), plugin_seqs(&db));
-    assert!(cleared.seqs().is_empty());
+    assert!(book.got.borrow().iter().all(|got| got.1 == "NoteWritten"));
     assert!(out.seqs().is_empty());
     assert_eq!(subscriptions::read(&db, "out-p", "note").unwrap(), None);
 }
@@ -857,4 +855,21 @@ fn an_emit_pass_keeps_a_record_an_active_subscriber_has_not_received() {
     .unwrap();
     let ticked = prune_tick(&mut db, 40 * DAY_MS + MINUTE_MS, &granted, &flip, &subs).unwrap();
     assert_eq!(ticked.tombstoned, 2);
+}
+
+#[test]
+fn the_thread_prunes_at_engine_start_and_stops_and_joins_on_drop() {
+    let (folder, mut db, other) = file_store("thread");
+    drop(other);
+    emit_on(&mut db, 2, 1);
+    assert_eq!(pruned(&db), 0);
+    let thread = Thread::start(&folder).unwrap();
+    drop(thread);
+    assert_eq!(
+        pruned(&db),
+        2,
+        "the start tick ran before the join returned"
+    );
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
 }

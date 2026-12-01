@@ -233,7 +233,21 @@ impl Grants {
 
     /// The plugin that serves a capability stem. Input: the stem. Output: its provider's
     /// id, or `None` for a stem no plugin serves.
-    pub(crate) fn provider_of(&self, stem: &str) -> Option<&'static str> {
+    pub fn provider_of(&self, stem: &str) -> Option<&'static str> {
         self.served.get(stem).copied()
+    }
+
+    /// Whether a plugin may read one stem's plugin event kinds: it serves the stem, or it
+    /// holds `<stem>.events`. The same answer as [`Grants::event_stems`] holding the stem,
+    /// with no allocation, for a check run once per delivered record. Inputs: the plugin
+    /// id and the stem. Output: the answer, false for a plugin the table does not hold.
+    pub fn reads_events(&self, plugin: &str, stem: &str) -> bool {
+        let Some((_, held)) = self.by_plugin.get(plugin) else {
+            return false;
+        };
+        self.provider_of(stem) == Some(plugin)
+            || held
+                .iter()
+                .any(|held| held.strip_suffix(EVENTS_SUFFIX) == Some(stem))
     }
 }
