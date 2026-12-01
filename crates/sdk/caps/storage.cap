@@ -1,0 +1,13 @@
+type KeyPage { keys: list<text>, more: bool }
+capability storage.get(key: text) -> option<bytes>
+  tier: kernel
+  needs: storage.read
+capability storage.put(key: text, value: bytes) -> unit
+  tier: kernel
+  needs: storage.write
+capability storage.remove(key: text) -> bool
+  tier: kernel
+  needs: storage.write
+capability storage.keys(after: option<text>) -> KeyPage
+  tier: kernel
+  needs: storage.read

@@ -36,13 +36,23 @@ const PLIST_BYTES_MAX: u64 = 64 << 10;
 /// missing, not UTF-8 or larger than [`PLIST_BYTES_MAX`].
 pub(super) fn bounded_text(path: &Path) -> Option<String> {
     use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(PLIST_BYTES_MAX + 1)
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::with_capacity(read_hint(&file));
+    file.take(PLIST_BYTES_MAX + 1)
         .read_to_string(&mut text)
         .ok()?;
     (text.len() as u64 <= PLIST_BYTES_MAX).then_some(text)
+}
+
+/// The bytes to reserve before a bounded read of an opened file: its size as the open
+/// descriptor reports it, never more than one byte past [`PLIST_BYTES_MAX`], or none when
+/// the size cannot be read. The read itself stays capped, so a file that grows or shrinks
+/// after this answer is still read within the bound. Input: the file. Output: the bytes.
+fn read_hint(file: &std::fs::File) -> usize {
+    let hint = file
+        .metadata()
+        .map_or(0, |metadata| metadata.len().min(PLIST_BYTES_MAX + 1));
+    usize::try_from(hint).expect("the hint fits the read bound")
 }
 
 /// Reads a definition file in the encoding its manager reads: UTF-16LE after a byte order
@@ -54,10 +64,9 @@ pub(super) fn bounded_definition(path: &Path, platform: Platform) -> Option<Stri
     if platform != Platform::Windows {
         return bounded_text(path);
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(PLIST_BYTES_MAX + 1)
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(read_hint(&file));
+    file.take(PLIST_BYTES_MAX + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     let (pairs, rest) = bytes.strip_prefix(&[0xff, 0xfe])?.as_chunks::<2>();

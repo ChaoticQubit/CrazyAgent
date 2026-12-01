@@ -6,12 +6,14 @@ mod ctx;
 mod dispatch;
 mod frame;
 mod glyphs;
+mod js_host;
 #[cfg(any(test, feature = "test-support"))]
 pub mod keys;
 #[cfg(not(any(test, feature = "test-support")))]
 mod keys;
 mod master_session;
 mod prefs;
+mod render;
 mod run;
 mod screens;
 mod seam;

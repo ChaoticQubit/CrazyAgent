@@ -4,7 +4,9 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use sdk::Refusal;
+use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
 
@@ -24,6 +26,57 @@ pub fn list(host: &dyn sdk::Host, after: Option<String>, limit: u16) -> Result<R
     let page = project_rows::page(host, after, limit)?;
     assert!(page.rows.len() <= usize::from(limit));
     Ok(page)
+}
+
+/// The folder names one `fs.watch_home` page asks for, the SDK's bound on one list.
+const FOLDERS_PAGE: u16 = 64;
+
+/// The most pages one pass reads: the kernel watch lists at most 512 names.
+const PAGES_MAX: usize = 8;
+
+/// The passes one read takes: a pass whose pages see another generation starts over once.
+const PASSES: usize = 2;
+
+/// Reads every top-level folder of the owner's projects home through `fs.watch_home`, page
+/// by page while more follow, all from one generation of the kernel's list; a pass that
+/// sees the generation move starts over once. The kernel holds the home, so the plugin
+/// names no path. Input: the host the kernel bound to this plugin. Output: the folders in
+/// name order, `fs_home_unset` with no saved home, `fs_watch_moved` when the list moved
+/// in both passes, `fs_watch_pages` past `PAGES_MAX` pages, or the bus refusal.
+pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
+    for _ in 0..PASSES {
+        let first = fs::watch_home(host, None, FOLDERS_PAGE)?;
+        let mut folders: Vec<String> = first.folders;
+        let mut more = first.more;
+        let mut pages = 1;
+        let mut moved = false;
+        while more {
+            if pages == PAGES_MAX {
+                return Err(Refusal::Failed {
+                    code: "fs_watch_pages".into(),
+                });
+            }
+            let next = fs::watch_home(host, folders.last().cloned(), FOLDERS_PAGE)?;
+            pages += 1;
+            if next.generation != first.generation {
+                moved = true;
+                break;
+            }
+            folders.extend(next.folders);
+            more = next.more;
+        }
+        if !moved {
+            return Ok(HomeFolders {
+                generation: first.generation,
+                folders,
+                more: false,
+                readable: first.readable,
+            });
+        }
+    }
+    Err(Refusal::Failed {
+        code: "fs_watch_moved".into(),
+    })
 }
 
 /// The projects plugin's server for `projects.list`: it holds no state; every read goes
