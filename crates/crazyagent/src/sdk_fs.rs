@@ -122,7 +122,10 @@ const MOVE_CODES: [&str; 7] = [
 ];
 
 /// The codes an `fs.move_home` refusal may carry back to the engine.
-const HOME_MOVE_CODES: [&str; 17] = [
+const HOME_MOVE_CODES: [&str; 20] = [
+    "home_permission_denied",
+    "home_icloud_not_downloaded",
+    "home_source_not_folder",
     "fs_pick_refused",
     "fs_picks_full",
     "fs_scope",
@@ -192,16 +195,19 @@ impl fs::Provide for HomeCaps<'_> {
         let failed = |code: &str| Refusal::Failed {
             code: code.to_owned(),
         };
-        let _ = self.engine_root;
         let Ok(Some((exchange, origin, folders))) = pending_home(self.connection) else {
             return Err(failed("fs_move_failed"));
         };
         let path = self
             .picks
             .take(caller, target.kernel_id(), PickKind::HomeTarget, exchange)
-            .map_err(|refusal| failed(refusal.code()))?;
+            .map_err(|refusal| Refusal::Rejected {
+                code: refusal.code().to_owned(),
+            })?;
         let from = crate::projects_home::copy_at::hold(&origin).map_err(|e| failed(&e.0))?;
         let to = crate::projects_home::copy_at::hold(&path).map_err(|e| failed(&e.0))?;
+        crate::projects_home::copy_at::check_scope(&from, &to, self.engine_root)
+            .map_err(|e| failed(&e.0))?;
         crate::projects_home::copy_at::move_folders(
             &from,
             &to,

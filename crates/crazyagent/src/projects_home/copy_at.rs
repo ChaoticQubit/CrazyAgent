@@ -1,4 +1,5 @@
-use super::intake::{MovePlan, Tally};
+use super::intake::Tally;
+use super::refused;
 use crate::engine::EngineError;
 use std::path::{Path, PathBuf};
 
@@ -16,20 +17,143 @@ thread_local! {
     pub(crate) static SEAM: std::cell::Cell<Option<Seam>> = const { std::cell::Cell::new(None) };
 }
 
-/// A folder a home move holds open for the whole call, opened once with no link followed
-/// in any part, so every later step works under it and never resolves its path again.
-#[derive(Debug)]
+/// The most folders a walk up a held folder's `..` chain visits before it gives up.
+#[cfg(unix)]
+const CHAIN_MAX: usize = 4096;
+
+/// A folder's device and inode, as the platform's stat gives them.
+#[cfg(unix)]
+type FolderId = (rustix::fs::Dev, u64);
+
+/// The id of a stat. Input: the stat. Output: its device and inode.
+#[cfg(unix)]
+fn folder_id(stat: &rustix::fs::Stat) -> FolderId {
+    (stat.st_dev, stat.st_ino)
+}
+
+/// A folder a home move holds for the whole call. Unix: opened once with no link followed
+/// in any part, so every later step works under the handle and never resolves the path
+/// again. Windows: its path, each folder move opening the home as itself.
 pub(crate) struct Held {
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
     path: PathBuf,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Held")
+    }
 }
 
 /// Opens a folder for a home move to hold. Input: the canonical path. Output: the held
 /// folder, or `fs_link` for a link in any part, `fs_owner` for a folder another user owns,
 /// or `fs_move_failed`.
+#[cfg(unix)]
 pub(crate) fn hold(path: &Path) -> Result<Held, EngineError> {
+    use rustix::fs::OFlags;
+    use rustix::io::Errno;
+    let below = path
+        .strip_prefix("/")
+        .map_err(|_| refused("fs_move_failed"))?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = crate::platform::open_beneath(Path::new("/"), below, flags).map_err(|errno| {
+        if matches!(errno, Errno::LOOP | Errno::NOTDIR) {
+            refused("fs_link")
+        } else {
+            eprintln!("home_move_hold_failed errno={}", errno.raw_os_error());
+            refused("fs_move_failed")
+        }
+    })?;
+    let stat = rustix::fs::fstat(&fd).map_err(|_| refused("fs_move_failed"))?;
+    if stat.st_uid != rustix::process::geteuid().as_raw() {
+        return Err(refused("fs_owner"));
+    }
+    Ok(Held {
+        fd,
+        path: path.to_path_buf(),
+    })
+}
+
+/// Holds a folder for a home move on Windows: a real folder, no link or junction. Each
+/// folder move then opens the home and the folder as themselves through the kernel's
+/// checked handle move. Input: the canonical path. Output: the held folder, `fs_link`, or
+/// `fs_move_failed`.
+#[cfg(windows)]
+pub(crate) fn hold(path: &Path) -> Result<Held, EngineError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| refused("fs_move_failed"))?;
+    if metadata.file_type().is_symlink() {
+        return Err(refused("fs_link"));
+    }
+    if !metadata.is_dir() {
+        return Err(refused("fs_move_failed"));
+    }
     Ok(Held {
         path: path.to_path_buf(),
     })
+}
+
+/// The device and inode of a held folder and of each folder above it up to the root,
+/// walked through `..` from its handle, never by path. Input: the held folder. Output: the
+/// ids, the folder's own first, or `fs_move_failed`.
+#[cfg(unix)]
+fn chain(held: &Held) -> Result<Vec<FolderId>, EngineError> {
+    use rustix::fs::{Mode, OFlags};
+    let failed = |_| refused("fs_move_failed");
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut ids = vec![folder_id(&rustix::fs::fstat(&held.fd).map_err(failed)?)];
+    let mut at = rustix::fs::openat(&held.fd, "..", flags, Mode::empty()).map_err(failed)?;
+    while ids.len() < CHAIN_MAX {
+        let next = folder_id(&rustix::fs::fstat(&at).map_err(failed)?);
+        if ids.last() == Some(&next) {
+            return Ok(ids);
+        }
+        ids.push(next);
+        at = rustix::fs::openat(&at, "..", flags, Mode::empty()).map_err(failed)?;
+    }
+    Err(refused("fs_move_failed"))
+}
+
+/// Refuses a new home that is the engine's data folder or inside it, or that is the old
+/// home, inside it or holding it, read from the held folders at use time. Inputs: the held
+/// old home, the held new home and the engine data folder. Output: Ok, or `fs_scope`.
+#[cfg(unix)]
+pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<(), EngineError> {
+    let engine = rustix::fs::stat(engine_root).map_err(|_| refused("fs_move_failed"))?;
+    let engine = folder_id(&engine);
+    let target = chain(to)?;
+    let home = chain(from)?;
+    assert!(!target.is_empty() && !home.is_empty());
+    if target.contains(&engine) || target.contains(&home[0]) || home.contains(&target[0]) {
+        return Err(refused("fs_scope"));
+    }
+    Ok(())
+}
+
+/// Refuses a new home that is the engine's data folder or inside it, the old home, inside
+/// it or holding it, or on another drive, which Windows does not move a home to yet.
+/// Inputs: the held old home, the held new home and the engine data folder. Output: Ok,
+/// `fs_scope` or `home_move_other_drive`.
+#[cfg(windows)]
+pub(crate) fn check_scope(from: &Held, to: &Held, engine_root: &Path) -> Result<(), EngineError> {
+    let drive = |path: &Path| path.components().next();
+    if to.path.starts_with(engine_root)
+        || to.path.starts_with(&from.path)
+        || from.path.starts_with(&to.path)
+    {
+        return Err(refused("fs_scope"));
+    }
+    if drive(&to.path) != drive(&from.path) {
+        return Err(refused("home_move_other_drive"));
+    }
+    Ok(())
+}
+
+/// How one folder of a home move went: renamed between the held homes, or copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Went {
+    Renamed,
+    Copied,
 }
 
 /// Moves each named folder from the held old home into the held new home: a rename on one
@@ -42,8 +166,119 @@ pub(crate) fn move_folders(
     folders: &[String],
     tally: &Tally,
 ) -> Result<(), EngineError> {
-    let _ = tally;
-    MovePlan::new(from.path.clone(), to.path.clone(), folders.to_vec()).run()
+    let mut moved: Vec<(&String, Went)> = Vec::with_capacity(folders.len());
+    for name in folders {
+        let went = match move_one(from, to, name, tally) {
+            Ok(went) => went,
+            Err(failure) => {
+                for (back, went) in moved.into_iter().rev() {
+                    if put_back(from, to, back, went).is_err() {
+                        return Err(refused("home_move_partial"));
+                    }
+                }
+                return Err(failure);
+            }
+        };
+        moved.push((name, went));
+    }
+    assert_eq!(moved.len(), folders.len());
+    Ok(())
+}
+
+/// Moves one folder between the held homes. Inputs: both homes, the name and the tally.
+/// Output: how it went, or the code.
+#[cfg(unix)]
+fn move_one(from: &Held, to: &Held, name: &str, tally: &Tally) -> Result<Went, EngineError> {
+    use rustix::io::Errno;
+    tally.go_on()?;
+    #[cfg(test)]
+    if SEAM.with(std::cell::Cell::get).is_some() {
+        return copy_one(from, to, name).map(|()| Went::Copied);
+    }
+    match rename_between(&from.fd, &to.fd, name) {
+        Ok(()) => Ok(Went::Renamed),
+        Err(Errno::XDEV | Errno::DEADLK) => copy_one(from, to, name).map(|()| Went::Copied),
+        Err(Errno::EXIST | Errno::NOTEMPTY) => Err(refused("home_destination_exists")),
+        Err(errno) => Err(super::intake::failed_step(
+            "rename",
+            &std::io::Error::from(errno),
+            "home_move_failed",
+        )),
+    }
+}
+
+/// Moves one folder between the held homes on Windows through the kernel's checked handle
+/// move, which opens the folder and the new home as themselves and renames the handle with
+/// no replace. Inputs: both homes, the name and the tally. Output: how it went, or the code.
+#[cfg(windows)]
+fn move_one(from: &Held, to: &Held, name: &str, tally: &Tally) -> Result<Went, EngineError> {
+    tally.go_on()?;
+    checked_move(&to.path, &from.path.join(name), name).map(|()| Went::Renamed)
+}
+
+/// The kernel's checked handle move of one folder into `home` as `name`, its refusals as
+/// home move codes. Inputs: the home, the folder and the name. Output: Ok, or the code.
+#[cfg(windows)]
+fn checked_move(home: &Path, folder: &Path, name: &str) -> Result<(), EngineError> {
+    use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
+    move_into(home, folder, name).map_err(|refusal| {
+        refused(match refusal {
+            MoveRefusal::Scope => "fs_scope",
+            MoveRefusal::Link => "fs_link",
+            MoveRefusal::Owner => "fs_owner",
+            MoveRefusal::Exists => "home_destination_exists",
+            MoveRefusal::CrossVolume => "home_move_other_drive",
+            MoveRefusal::Failed(_) => "home_move_failed",
+        })
+    })
+}
+
+/// Renames `name` from one held folder to the other, never replacing anything there.
+/// Inputs: both folders and the name. Output: Ok, or the errno.
+#[cfg(unix)]
+fn rename_between(
+    from: &std::os::fd::OwnedFd,
+    to: &std::os::fd::OwnedFd,
+    name: &str,
+) -> Result<(), rustix::io::Errno> {
+    rustix::fs::renameat_with(from, name, to, name, rustix::fs::RenameFlags::NOREPLACE)
+}
+
+/// Copies one folder into the new home with the 2.4.4 checked copy and clears its source
+/// once the check matched; a source the clear could not empty is made whole again. Inputs:
+/// both homes and the name. Output: Ok, or the code.
+#[cfg(unix)]
+fn copy_one(from: &Held, to: &Held, name: &str) -> Result<(), EngineError> {
+    let (source, landed) = (from.path.join(name), to.path.join(name));
+    match super::intake::move_by_copy(&source, &landed) {
+        Err(failure) if failure.0 == "home_move_source_left" => {
+            Err(match super::intake::restore(&landed, &source) {
+                Ok(()) => refused("home_move_failed"),
+                Err(_) => refused("home_move_partial"),
+            })
+        }
+        moved => moved,
+    }
+}
+
+/// Puts one moved folder back in the old home. Inputs: both homes, the name and how it
+/// went. Output: Ok, or the code.
+#[cfg(unix)]
+fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), EngineError> {
+    match went {
+        Went::Renamed => {
+            rename_between(&to.fd, &from.fd, name).map_err(|_| refused("home_move_partial"))
+        }
+        Went::Copied => super::intake::move_by_copy(&to.path.join(name), &from.path.join(name)),
+    }
+}
+
+/// Puts one moved folder back in the old home on Windows. Inputs: both homes, the name and
+/// how it went. Output: Ok, or the code.
+#[cfg(windows)]
+fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), EngineError> {
+    assert_eq!(went, Went::Renamed);
+    checked_move(&from.path, &to.path.join(name), name)
 }
 
 /// Removes the staging folders a stopped copy left in a held new home: only entries named
