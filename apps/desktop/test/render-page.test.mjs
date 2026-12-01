@@ -1,12 +1,13 @@
 import "./load-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { checkReply } from "../../../crates/sdk/ts/src/ui.ts";
 
 const render = await import("../src/render/page.tsx");
-const goTo = await import("../src/ui/go-to.tsx");
+const keysHelp = await import("../../../plugins/t3/keys-help/dist/plugin.js");
 const keys = await import("../src/ui/keys.ts");
 
 const HOST = { act() {}, close() {}, retry() {} };
@@ -19,30 +20,26 @@ function checked(page) {
   return verdict.reply.page;
 }
 
-/** The keys page a plugin builds from the client keys it was given: a dialog holding one
- * untitled key list. Output: the checked page. */
-function keysPage() {
-  const rows = goTo.SHORTCUTS.map(([shortcut, meaning]) => ({
-    keys: keys.keyLabel(shortcut), meaning,
-  }));
-  return checked({
-    root: 0,
-    nodes: [
-      { component: { kind: "dialog", title: "Keyboard shortcuts" }, children: [1] },
-      { component: { kind: "key_list", title: "", rows } },
-    ],
+/** The keys page as the keys help plugin builds it for this platform's shortcut key.
+ * Output: the checked page. */
+async function keysPage() {
+  const reply = await keysHelp.render(null, {
+    client: "desktop", keys: [], arrows: { left: "<", right: ">", up: "^", down: "v" },
+    modifier: keys.isMac() ? "Cmd" : "Ctrl",
   });
+  return checked(reply.page);
 }
 
 const sameIds = (markup) => markup.replace(/(id|aria-labelledby)="[^"]*"/gu, "$1=\"x\"");
 
-test("the keys page renders the shortcuts dialog markup", () => {
-  const dialog = createElement(goTo.ShortcutsDialog, { open: true, onClose() {} });
-  const today = renderToStaticMarkup(dialog);
-  const page = createElement(render.PageView, { page: keysPage(), host: HOST });
+test("the keys page renders the shortcuts dialog markup", async () => {
+  const platform = keys.isMac() ? "mac" : "other";
+  const url = new URL(`./fixtures/shortcuts-dialog.${platform}.html`, import.meta.url);
+  const today = readFileSync(url, "utf8").trimEnd();
+  const page = createElement(render.PageView, { page: await keysPage(), host: HOST });
   const drawn = renderToStaticMarkup(page);
   assert.ok(today.includes("<dl class=\"shortcuts\">"), today.slice(0, 200));
-  assert.equal(sameIds(drawn), sameIds(today));
+  assert.equal(sameIds(drawn), today);
 });
 
 test("an update redraws only the changed node and its ancestors", () => {
