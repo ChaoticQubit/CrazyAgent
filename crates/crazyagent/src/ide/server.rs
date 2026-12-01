@@ -811,7 +811,7 @@ async fn follow(slot: &Slot, launch: u64) {
 /// failure, `ide_terminal_not_ended` for a terminal pane left; the rest still ends.
 async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
     running.proxy.abort();
-    let revoked = hold::revoke(&running).await;
+    let revoked = hold::revoke(&running.grants, &running.project).await;
     let _ = (&mut running.proxy).await;
     let lineage = match running.followed.take() {
         Some(followed) => Some(
