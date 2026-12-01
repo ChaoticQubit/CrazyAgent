@@ -25,6 +25,7 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
         ids,
         [
             "agent-quit",
+            "context",
             "model-access",
             "near",
             "ollama",
