@@ -72,6 +72,34 @@ function invariant(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(`plugin host invariant: ${message}`);
 }
 
+/** The file a request path is served as, exactly as the app's Rust `served_file` reads it:
+ * percent-decoded once (an escape that is not two hex digits stays, bad UTF-8 becomes
+ * U+FFFD), split on `/` and `\`, the last segment neither empty nor `.`. Input: the path.
+ * Output: the file name, empty when there is none. */
+export function servedFile(path: string): string {
+  const bytes: number[] = [];
+  const raw = new TextEncoder().encode(path);
+  for (let at = 0; at < raw.length; at += 1) {
+    const pair = String.fromCharCode(raw[at + 1] ?? 0, raw[at + 2] ?? 0);
+    if (raw[at] === 0x25 && at + 2 < raw.length && /^[0-9A-Fa-f]{2}$/u.test(pair)) {
+      bytes.push(Number.parseInt(pair, 16));
+      at += 2;
+    } else {
+      bytes.push(raw[at] as number);
+    }
+  }
+  invariant(bytes.length <= raw.length, "decoding never grows a path");
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes));
+  const segments = text.split(/[/\\]/u).filter((segment) => segment !== "" && segment !== ".");
+  return segments[segments.length - 1] ?? "";
+}
+
+/** Whether a request path is served as a built plugin worker, the cases the app's Rust
+ * `is_plugin_worker` reads too. Input: the path. Output: the answer. */
+export function isPluginWorkerPath(path: string): boolean {
+  return PLUGIN_WORKER_FILE.test(servedFile(path));
+}
+
 /** Whether a URL names a built plugin worker (or, on the dev server only, its source).
  * Inputs: the URL and whether this is the dev server. Output: the answer. */
 export function isPluginWorker(url: string, dev: boolean): boolean {
@@ -81,8 +109,7 @@ export function isPluginWorker(url: string, dev: boolean): boolean {
   } catch {
     return false;
   }
-  const file = path.slice(path.lastIndexOf("/") + 1);
-  return PLUGIN_WORKER_FILE.test(file) || (dev && PLUGIN_WORKER_DEV_FILE.test(file));
+  return isPluginWorkerPath(path) || (dev && PLUGIN_WORKER_DEV_FILE.test(servedFile(path)));
 }
 
 /** The title the host draws for a plugin: its own when checkReply passes it in a dialog,

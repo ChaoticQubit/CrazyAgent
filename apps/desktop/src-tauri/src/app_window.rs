@@ -25,12 +25,45 @@ const HASH_CHARS_MIN: usize = 8;
 /// The marker between a plugin worker's name and its hash.
 const MARKER: &str = ".plugin-worker-";
 
-/// Whether a request path names a built plugin worker: a last segment of the form
-/// `<name>.plugin-worker-<hash>.js`, the name in lower-case letters, digits and dashes, the
+/// The file a request path is served as: the path percent-decoded once (an escape that is
+/// not two hex digits stays as it is, bad UTF-8 becomes U+FFFD), split on `/` and `\`, the
+/// last segment that is neither empty nor `.`. Tauri decodes the same way before its asset
+/// lookup, drops a trailing `/`, and on Windows also splits on `\` and skips `.`. Input:
+/// the request path. Output: the file name, empty when there is none.
+pub fn served_file(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escape = bytes[at] == b'%'
+            && at + 2 < bytes.len()
+            && bytes[at + 1].is_ascii_hexdigit()
+            && bytes[at + 2].is_ascii_hexdigit();
+        if escape {
+            let pair = std::str::from_utf8(&bytes[at + 1..at + 3]).expect("hex digits are ASCII");
+            decoded.push(u8::from_str_radix(pair, 16).expect("two hex digits are one byte"));
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    assert!(decoded.len() <= bytes.len());
+    let text = String::from_utf8_lossy(&decoded);
+    let file = text
+        .split(['/', '\\'])
+        .rfind(|segment| !segment.is_empty() && *segment != ".")
+        .unwrap_or_default();
+    file.to_owned()
+}
+
+/// Whether a request path is served as a built plugin worker: its [`served_file`] is
+/// `<name>.plugin-worker-<hash>.js`, the name lower-case letters, digits and dashes, the
 /// hash at least eight letters, digits, `_` or `-`. The query and fragment are not part of
-/// the path. Input: the path. Output: the answer.
+/// the path. The desktop host's `isPluginWorkerPath` reads the same cases. Input: the
+/// path. Output: the answer.
 pub fn is_plugin_worker(path: &str) -> bool {
-    let file = path.rsplit('/').next().unwrap_or_default();
+    let file = served_file(path);
     let Some(stem) = file.strip_suffix(".js") else {
         return false;
     };
@@ -101,6 +134,32 @@ mod tests {
                 .collect();
             assert_eq!(all, [PLUGIN_WORKER_CSP], "{url}");
         }
+    }
+
+    #[test]
+    fn the_rust_and_host_worker_matchers_agree_on_every_shared_case() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/plugin-worker-names.json")).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        let mut served_count = 0;
+        for case in cases {
+            let path = case["path"].as_str().unwrap();
+            let worker = case["worker"].as_bool().unwrap();
+            assert_eq!(is_plugin_worker(path), worker, "{path}");
+            let url = format!("tauri://localhost{path}");
+            if url.parse::<tauri::http::Uri>().is_err() {
+                continue;
+            }
+            served_count += 1;
+            let response = served(&url);
+            let policy = response.headers().get(CONTENT_SECURITY_POLICY).unwrap();
+            assert_eq!(policy == PLUGIN_WORKER_CSP, worker, "{path}");
+        }
+        assert!(
+            served_count * 10 >= cases.len() * 8,
+            "most cases reach the handler"
+        );
     }
 
     #[test]

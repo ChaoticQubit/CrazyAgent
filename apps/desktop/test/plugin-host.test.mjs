@@ -1,6 +1,7 @@
 import "./load-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 const host = await import("../src/plugins/host.ts");
 const protocol = await import("../src/plugins/protocol.ts");
@@ -184,5 +185,13 @@ test("a plugin title that cannot be drawn opens under the host title", () => {
   for (const title of ["‮gnp.exe", "a\u001b]52;c;aGk=\u0007", ""]) {
     const { shown } = opened({ title });
     assert.equal(shown[0].page.nodes[0].component.title, host.PLUGIN_TITLE_FALLBACK);
+  }
+});
+
+test("the host and Rust worker matchers agree on every shared case", () => {
+  const shared = JSON.parse(readFileSync(new URL("./plugin-worker-names.json", import.meta.url)));
+  assert.ok(shared.cases.length >= 20);
+  for (const { path, worker } of shared.cases) {
+    assert.equal(host.isPluginWorkerPath(path), worker, path);
   }
 });
