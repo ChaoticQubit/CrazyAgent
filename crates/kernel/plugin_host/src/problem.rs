@@ -87,6 +87,22 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "this plugin's network settings hold a key or a value the app does not take.",
     ),
     (
+        "plugin_subscribes_code",
+        "only plugins built into the app can subscribe to events for now.",
+    ),
+    (
+        "plugin_subscribes_malformed",
+        "each subscribes entry is a capability name, a dot and an event name, like note.NoteWritten, with no *.",
+    ),
+    (
+        "plugin_subscribes_too_many",
+        "a plugin can subscribe to at most 64 events.",
+    ),
+    (
+        "plugin_subscribes_duplicate",
+        "this plugin lists the same event in subscribes twice.",
+    ),
+    (
         "plugin_net_without_permission",
         "this plugin lists network hosts without asking for network access, or asks for network access without listing its hosts.",
     ),
