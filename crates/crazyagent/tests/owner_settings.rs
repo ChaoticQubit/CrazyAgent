@@ -24,7 +24,7 @@ impl Service {
     async fn start(root: &Path, config: &EffectiveConfig) -> Self {
         config.validate().unwrap();
         let engine = Arc::new(
-            Engine::open(&root.join("db"), config.clone())
+            Engine::open(&root.join("engine.db"), config.clone())
                 .await
                 .unwrap(),
         );
@@ -124,7 +124,7 @@ async fn assert_settings(client: &OwnerClient, state: &OwnerReadReply, expected:
 }
 
 fn database_state(root: &Path) -> (i64, i64) {
-    let db = rusqlite::Connection::open(root.join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.join("engine.db")).unwrap();
     let events = db
         .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
         .unwrap();
@@ -195,7 +195,7 @@ async fn settings_read_tracks_actual_actor_config_and_preserves_snapshot_history
     assert_settings(&client, &updated, &next).await;
     assert_ne!(old.config_id, updated.config_id);
     assert_eq!(old.revision, updated.revision);
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     let old_body: String = db
         .query_row(
             "SELECT body FROM configs WHERE id=?1",

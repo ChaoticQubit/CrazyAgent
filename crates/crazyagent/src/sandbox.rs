@@ -170,13 +170,15 @@ pub const ACCESS_HOOKS: AccessHooks = AccessHooks {
     untracked: access_untracked,
 };
 
-/// The refusal code of a launch whose engine state folder has no parent, so there is no
-/// engine root to guard its sandbox against.
-pub(crate) const ENGINE_ROOT_MISSING: &str = "engine_root_missing";
-
-/// A team launch's line for [`ENGINE_ROOT_MISSING`]: the plain sandbox line with that code.
-pub(crate) const NO_ENGINE_ROOT: &str =
-    "the agent sandbox could not be set up. (engine_root_missing)";
+/// Names the engine root by the engine database a connection is open on, the one way a
+/// caller holding only a connection reaches it. Input: the connection. Output: the root, or
+/// none for a connection on any other file, in memory or temporary.
+pub(crate) fn engine_of(
+    connection: &rusqlite::Connection,
+) -> Option<kernel_sandbox::engine_root::EngineRoot> {
+    let database = std::path::Path::new(connection.path()?);
+    kernel_sandbox::engine_root::EngineRoot::of_database(database).ok()
+}
 
 /// The engine's real profile hooks, the only [`ProfileHooks`] production code passes: its
 /// access and toolchain hooks, and the engine's own folder and file names, agent home lists

@@ -795,6 +795,7 @@ impl RunnerSlot {
 
 struct Authority {
     root: Root,
+    engine_root: kernel_sandbox::engine_root::EngineRoot,
     socket: SocketIdentity,
     host: HostStamp,
     slots: Mutex<[Slot; 2]>,
@@ -1583,6 +1584,7 @@ impl OwnerRuntimeHandle {
         Ok(crate::ide::bridge::IdeHost {
             grants: &self.authority.ide,
             root,
+            engine: self.authority.engine_root.clone(),
             socket: self.authority.root.path.join(SOCKET),
         })
     }
@@ -1622,6 +1624,7 @@ impl OwnerServer {
         config: &crate::config::EffectiveConfig,
     ) -> Result<(Self, OwnerRuntimeHandle), EngineError> {
         crate::config::validate_settings(&config.settings).map_err(io_error)?;
+        let engine_root = engine.engine_root()?;
         let root = Root::open(path)?;
         for name in [SOCKET, KEYS[0], KEYS[1]] {
             match std::fs::symlink_metadata(root.path.join(name)) {
@@ -1683,6 +1686,7 @@ impl OwnerServer {
             let (listener, socket) = root.listen(&mut created_socket)?;
             let authority = Arc::new(Authority {
                 root,
+                engine_root,
                 socket,
                 host: host.clone(),
                 slots: Mutex::new(slots),
@@ -3846,7 +3850,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let bin = root.path().join("setup/bin");
         let found = || {
             kernel_processes::terminal::tmux::installed_at(&crate::tools::tools_new(
@@ -3882,7 +3888,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let (old, new) = (root.path().join("old/tmux"), root.path().join("new/tmux"));
         let mut newer = None;
         let older = engine
@@ -3915,7 +3923,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let (program, other) = (
             root.path().join("kept/tmux"),
             root.path().join("other/tmux"),
@@ -4290,46 +4300,6 @@ fallback_allowed = false
         assert!(directory.path().join("extra").exists());
     }
 
-    #[tokio::test]
-    async fn partial_bind_failure_removes_created_keys_and_stops_owner() {
-        let root = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let long = root.path().join("x".repeat(100));
-        std::fs::create_dir(&long).unwrap();
-        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = long.join(SOCKET);
-        let address = kernel_processes::socket_address::address(&path).unwrap();
-        let link = address.parent().unwrap();
-        std::fs::remove_file(link).unwrap();
-        std::fs::create_dir(link).unwrap();
-        let expected = kernel_processes::spawn_gate::bind_unix(&path)
-            .err()
-            .unwrap()
-            .to_string();
-        assert_eq!(expected, "socket_alias_unsafe");
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Arc::new(
-            Engine::open(&root.path().join("db"), config.clone())
-                .await
-                .unwrap(),
-        );
-        let error = OwnerServer::bind(&long, engine.clone(), &config)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0, expected);
-        assert_eq!(std::fs::read_dir(&long).unwrap().count(), 0);
-        std::fs::remove_dir(link).unwrap();
-        let (server, _) = OwnerServer::bind(root.path(), engine.clone(), &config)
-            .await
-            .unwrap();
-        let (stop, stopped) = oneshot::channel();
-        stop.send(()).unwrap();
-        server.run(stopped).await.unwrap();
-        engine.close().await.unwrap();
-    }
-
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn actual_socket_backpressure_holds_delivery_barrier_until_drained() {
@@ -4339,7 +4309,7 @@ fallback_allowed = false
         let config =
             crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
         let engine = Arc::new(
-            Engine::open(&root.path().join("db"), config.clone())
+            Engine::open(&root.path().join("engine.db"), config.clone())
                 .await
                 .unwrap(),
         );
@@ -4453,6 +4423,7 @@ fallback_allowed = false
         engine.close().await.unwrap();
     }
 
+    mod bind_tests;
     mod dispatch_deadline_tests;
 }
 

@@ -786,6 +786,7 @@ impl OwnerRuntimeHandle {
         };
         let sandbox = super::master_host_launch::master_sandbox(
             &self.authority.root,
+            &self.authority.engine_root,
             &runtime_ref,
             &prepared.repository,
             &prepared.cwd,

@@ -305,9 +305,10 @@ fn for_project_skills(
     layout: Layout,
     chosen: Option<&[String]>,
 ) -> Result<AgentContext, LaunchError> {
-    let root = engine_root(connection)?;
+    let engine = crate::sandbox::engine_of(connection)
+        .ok_or_else(|| failure("launch_context_database_unknown"))?;
     let tx = connection.unchecked_transaction().map_err(unavailable)?;
-    let mut plugins = crate::storage::plugins::launch_set(&tx, &root, project)
+    let mut plugins = crate::storage::plugins::launch_set(&tx, &engine, project)
         .map_err(|problem| LaunchError(problem.0, None))?;
     if let Some(names) = chosen {
         let before = plugins.skills.len();
@@ -319,7 +320,7 @@ fn for_project_skills(
     let transcripts = crate::instruction_files::load(&tx, project)
         .map_err(failure)?
         .transcripts;
-    let hooks = crate::storage::plugins::effective_hooks(&tx, &root, project, &plugins)
+    let hooks = crate::storage::plugins::effective_hooks(&tx, engine.path(), project, &plugins)
         .map_err(|problem| LaunchError(problem.0, None))?;
     let off_tools = off_tools(&tx, project, &plugins)?;
     let catch_up_main = crate::team::catch_up_main(&tx, project)
@@ -3600,7 +3601,6 @@ mod tests;
 mod windows_tests;
 
 #[cfg(test)]
-#[path = "launch_context/sized_json_tests.rs"]
 mod sized_json_tests;
 
 #[cfg(all(test, unix))]

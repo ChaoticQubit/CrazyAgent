@@ -21,7 +21,7 @@ async fn tui_and_desktop_owners_list_the_engine_harness_catalog() {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
     let engine = Arc::new(
-        Engine::open(&root.path().join("db"), config.clone())
+        Engine::open(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );

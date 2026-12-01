@@ -30,6 +30,7 @@ mod rules;
 
 use crate::access::AccessHooks;
 use crate::elf;
+use crate::engine_root::EngineRoot;
 use crate::error::{SandboxError, invalid};
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::host::LinuxHost;
@@ -623,13 +624,19 @@ impl ProjectSandbox {
         Ok(self)
     }
 
+    /// Guards the sandbox against the engine root ([`Self::guard_runtime`] on its folder).
+    /// Input: the engine root. Output: the guarded sandbox, or a refusal.
+    pub fn guard_engine(self, engine: &EngineRoot) -> Result<Self, SandboxError> {
+        self.guard_runtime(engine.path())
+    }
+
     /// Names the engine runtime folder whose secrets no granted root may hold or sit inside:
     /// engine.db, the owner socket, the GitHub files, the account and plugin keys, the upgrade
     /// backups, the native profiles, the configured SDK homes, the terminal and IDE folders
     /// and every engine socket and socket folder in it now; the agent's home and temp may sit
     /// in it; the project folder may not, nor be it ([`crate::lines::project_in_engine_line`]).
     /// Input: the existing runtime folder. Output: the guarded sandbox, or a refusal.
-    pub fn guard_engine(mut self, runtime: &Path) -> Result<Self, SandboxError> {
+    fn guard_runtime(mut self, runtime: &Path) -> Result<Self, SandboxError> {
         let runtime = canonical(runtime)?;
         if !clean_absolute(&runtime) || !runtime.is_dir() {
             return Err(invalid("engine runtime must be an existing plain folder"));
@@ -686,29 +693,29 @@ impl ProjectSandbox {
         Ok(())
     }
 
-    /// Adds the engine root's secrets for an agent whose runtime folder is one folder in it,
-    /// as an owner generation is for a master: every entry guard_engine would name for the
-    /// engine root except that folder itself, where the agent's home lives. A master's home
-    /// may instead sit in one secret folder ([`carved_folder`]): that folder stays a secret and
-    /// only this home is carved back out of it, so every other home, even one made later,
-    /// stays denied. Call it after guard_engine on the runtime folder, whose secrets stay.
-    /// Inputs: the engine root and the runtime folder. Output: the guarded sandbox, or a
-    /// refusal.
+    /// Guards the sandbox of an agent whose runtime folder is one folder in the engine root,
+    /// as an owner generation is for a master: the runtime folder's own secrets
+    /// ([`Self::guard_runtime`]), then every entry the engine root's guard would name except
+    /// that folder itself, where the agent's home lives. A master's home may instead sit in
+    /// one secret folder ([`carved_folder`]): that folder stays a secret and only this home is
+    /// carved back out of it, so every other home, even one made later, stays denied. Inputs:
+    /// the engine root and the runtime folder, one folder directly in it. Output: the guarded
+    /// sandbox, or a refusal for a runtime folder anywhere else.
     pub fn guard_engine_around(
         mut self,
-        engine: &Path,
+        engine: &EngineRoot,
         runtime: &Path,
     ) -> Result<Self, SandboxError> {
-        let engine = canonical(engine)?;
-        let runtime = canonical(runtime)?;
-        if !clean_absolute(&engine)
-            || !engine.is_dir()
+        let engine = engine.path().to_path_buf();
+        if canonical(runtime)? != runtime
+            || !clean_absolute(runtime)
             || runtime.parent() != Some(engine.as_path())
         {
             return Err(invalid(
                 "engine root must be the existing folder around the runtime",
             ));
         }
+        self = self.guard_runtime(runtime)?;
         let carved = carved_folder(self.hooks, &engine, &self.agent_home)
             .map(|folder| (self.agent_home.clone(), folder));
         let secrets: Vec<PathBuf> = engine_secrets_in(self.hooks, &engine)?
@@ -733,7 +740,7 @@ impl ProjectSandbox {
                 self.engine_secrets.push(secret);
             }
         }
-        assert!(!self.engine_secrets.contains(&runtime));
+        assert!(!self.engine_secrets.iter().any(|secret| secret == runtime));
         if let Some((home, folder)) = carved {
             assert!(self.engine_secrets.contains(&folder));
             assert!(

@@ -490,6 +490,7 @@ pub(super) fn extension_version(version: &str) -> bool {
 pub(crate) struct IdeHost<'a> {
     pub(crate) grants: &'a Grants,
     pub(crate) root: PathBuf,
+    pub(crate) engine: kernel_sandbox::engine_root::EngineRoot,
     pub(crate) socket: PathBuf,
 }
 

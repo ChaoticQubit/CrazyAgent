@@ -1,6 +1,7 @@
 use crate::plugins::{ContextModeOff, ServerSpec, exact_version};
 use base64::Engine;
 use kernel_processes::run::InstallError;
+use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::engine_scratch::EngineScratch;
 use kernel_sandbox::error::SandboxError;
 use os::{
@@ -96,7 +97,8 @@ pub fn install_folder(root: &Path, version: &str) -> PathBuf {
 /// it, whose npx the tool resolver does not find, is left out too
 /// ([`crate::plugins::found_context_mode`]). Every other server is unchanged. Inputs: the
 /// engine root and the spec. Output: the spec, or why it is left out.
-pub fn for_launch(root: &Path, spec: ServerSpec) -> Result<ServerSpec, ContextModeOff> {
+pub fn for_launch(engine: &EngineRoot, spec: ServerSpec) -> Result<ServerSpec, ContextModeOff> {
+    let root = engine.path();
     let Some((bin, version)) = crate::plugins::found_context_mode(root, &spec)? else {
         return Ok(spec);
     };
@@ -108,7 +110,7 @@ pub fn for_launch(root: &Path, spec: ServerSpec) -> Result<ServerSpec, ContextMo
     }
     let mismatch = found.is_err_and(|code| code.ends_with("_mismatch"));
     Err(
-        match after_begin(begin_install(root, bin, version), &folder, &node, version) {
+        match after_begin(begin_install(engine, bin, version), &folder, &node, version) {
             ForCheck::Run(shared) => return Ok(shared),
             ForCheck::Refused(NODE_TOO_OLD) => ContextModeOff::NodeTooOld,
             ForCheck::Refused(NODE_FOLDER_UNREADABLE) => ContextModeOff::NodeFolderUnreadable,
@@ -128,7 +130,8 @@ pub fn for_launch(root: &Path, spec: ServerSpec) -> Result<ServerSpec, ContextMo
 /// starts the shared install when one can run, but it never hands back the pinned npx spec.
 /// A shared install found complete after the start wins, so an install that finished between
 /// the two reads still runs. Inputs: the engine root and the approved spec. Output: the run.
-pub fn for_check(root: &Path, spec: ServerSpec) -> ForCheck {
+pub fn for_check(engine: &EngineRoot, spec: ServerSpec) -> ForCheck {
+    let root = engine.path();
     let (bin, version) = match crate::plugins::found_context_mode(root, &spec) {
         Ok(Some(found)) => found,
         Ok(None) => return ForCheck::Run(spec),
@@ -143,7 +146,7 @@ pub fn for_check(root: &Path, spec: ServerSpec) -> ForCheck {
     if let Some(shared) = shared(&folder, &node, version) {
         return ForCheck::Run(shared);
     }
-    after_begin(begin_install(root, bin, version), &folder, &node, version)
+    after_begin(begin_install(engine, bin, version), &folder, &node, version)
 }
 
 /// Reads what a check runs once its install request went one way: the shared install when
@@ -202,7 +205,8 @@ pub fn shared_install(spec: &ServerSpec) -> Option<&Path> {
 /// folder that becomes the install folder only after the package, npm's recorded tarball hash
 /// and the program's own hash check out.
 /// Inputs: the engine root, npx's folder and the version. Output: the folder, or the code.
-pub fn install(root: &Path, bin: &Path, version: &str) -> Result<PathBuf, InstallError> {
+pub fn install(engine: &EngineRoot, bin: &Path, version: &str) -> Result<PathBuf, InstallError> {
+    let root = engine.path();
     if !exact_version(version) {
         return Err(InstallError("context_mode_version_invalid"));
     }
@@ -222,14 +226,14 @@ pub fn install(root: &Path, bin: &Path, version: &str) -> Result<PathBuf, Instal
     if complete(&folder, version) {
         return Ok(folder);
     }
-    if !node_supported(root, bin)? {
+    if !node_supported(engine, bin)? {
         return Err(InstallError(NODE_TOO_OLD));
     }
     let failed = failed_marker(root, version);
     if backoff_left(&failed).is_some() {
         return Err(InstallError("context_mode_install_backoff"));
     }
-    let result = replace(root, &folder, bin, version);
+    let result = replace(engine, &folder, bin, version);
     if result.is_ok() {
         let _ = std::fs::remove_file(&failed);
     } else {
@@ -254,7 +258,13 @@ pub(super) fn staged_folder(
         .map_err(|_| unavailable)
 }
 
-fn replace(root: &Path, folder: &Path, bin: &Path, version: &str) -> Result<(), InstallError> {
+fn replace(
+    engine: &EngineRoot,
+    folder: &Path,
+    bin: &Path,
+    version: &str,
+) -> Result<(), InstallError> {
+    let root = engine.path();
     let parent = folder
         .parent()
         .ok_or(InstallError("setup_store_unavailable"))?;
@@ -266,7 +276,7 @@ fn replace(root: &Path, folder: &Path, bin: &Path, version: &str) -> Result<(), 
     let result = work.and_then(|work| {
         let filled = npm_job(&staged, &work)
             .and_then(|(job, home)| {
-                let filled = fill(root, &staged, &work, bin, version, prefix.as_ref())
+                let filled = fill(engine, &staged, &work, bin, version, prefix.as_ref())
                     .and_then(|()| checked(&staged, version).map_err(InstallError));
                 let released = os::release(&npm_profile(parent, version), &job, &home);
                 filled.and_then(|()| {
@@ -389,7 +399,8 @@ fn fixture_program(_: Option<&str>) -> bool {
 /// folder and its container ([`os::release`]) go after the run. Inputs: the engine root and
 /// npx's folder. Output: false for an older or no version, `context_mode_node_check_failed`
 /// when it did not run to an answer, `context_mode_sandbox_unavailable` with no boundary.
-fn node_supported(root: &Path, bin: &Path) -> Result<bool, InstallError> {
+fn node_supported(engine: &EngineRoot, bin: &Path) -> Result<bool, InstallError> {
+    let root = engine.path();
     let parent = root.join("setup").join("npm");
     private_folder(&parent)?;
     let checks = parent.join(NODE_CHECK_LOCK);
@@ -402,7 +413,7 @@ fn node_supported(root: &Path, bin: &Path) -> Result<bool, InstallError> {
         let _ = std::fs::remove_dir_all(&scratch);
         return Err(InstallError("setup_store_unavailable"));
     };
-    let supported = node_command(root, &scratch, bin).and_then(|command| {
+    let supported = node_command(engine, &scratch, bin).and_then(|command| {
         match run_command(command, NODE_CHECK_TIME) {
             Ok((true, output)) if !output.trim_ascii().is_empty() => Ok(supported_node(&output)),
             _ => Err(InstallError(NODE_CHECK_FAILED)),
@@ -453,10 +464,11 @@ fn end_left_checks(parent: &Path) {
 /// (RV-DS241-150), on Linux the owner's call supervisor. Inputs: the engine root, the scratch
 /// folder and npx's folder. Output: the command, or the refusal.
 fn node_command(
-    root: &Path,
+    engine: &EngineRoot,
     scratch: &Path,
     bin: &Path,
 ) -> Result<std::process::Command, InstallError> {
+    let root = engine.path();
     use kernel_sandbox::net::SandboxNetwork;
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -476,7 +488,7 @@ fn node_command(
         &folders[2],
         SandboxNetwork::Only(Vec::new()),
     )
-    .and_then(|sandbox| sandbox.guard_engine(root))
+    .and_then(|sandbox| sandbox.guard_engine(engine))
     .and_then(|sandbox| sandbox.allow_tools(&Toolchains::grant(&homes, &[Toolchain::Node])))
     .map_err(refused)?;
     let real = canonical(bin)?;
@@ -597,14 +609,15 @@ fn running(folder: &Path) -> bool {
 /// same refusals [`install`] would return at once, and a drive root of the engine root or
 /// npx's folder no app container may read ([`NODE_DRIVE_ROOT_UNREADABLE`]). Inputs: the
 /// engine root, npx's folder and the version. Output: none, or the refusal.
-fn can_install(root: &Path, bin: &Path, version: &str) -> Option<Begin> {
+fn can_install(engine: &EngineRoot, bin: &Path, version: &str) -> Option<Begin> {
+    let root = engine.path();
     if pin(version).is_none() || program_pin(version).is_none() {
         return Some(Begin::Refused("context_mode_integrity_unpinned"));
     }
     if !npm_ready(bin) || !runnable(&bin.join(NODE)) {
         return Some(Begin::Refused("context_mode_npm_missing"));
     }
-    match node_supported(root, bin) {
+    match node_supported(engine, bin) {
         Ok(true) => {}
         Ok(false) => return Some(Begin::Refused(NODE_TOO_OLD)),
         Err(error) => return Some(Begin::Refused(error.0)),
@@ -620,12 +633,13 @@ fn can_install(root: &Path, bin: &Path, version: &str) -> Option<Begin> {
 /// cannot run now. Only an install that can start is registered, so [`for_check`] reads
 /// "being set up" only while one really runs. Inputs: the engine root, npx's folder and the
 /// version. Output: how it went.
-fn begin_install(root: &Path, bin: &Path, version: &str) -> Begin {
+fn begin_install(engine: &EngineRoot, bin: &Path, version: &str) -> Begin {
+    let root = engine.path();
     let folder = install_folder(root, version);
     if running(&folder) {
         return Begin::Running;
     }
-    if let Some(refused) = can_install(root, bin, version) {
+    if let Some(refused) = can_install(engine, bin, version) {
         return refused;
     }
     {
@@ -639,12 +653,12 @@ fn begin_install(root: &Path, bin: &Path, version: &str) -> Begin {
         installing.push(folder.clone());
         assert!(installing.len() <= INSTALLS_MAX);
     }
-    let (root, bin, version) = (root.to_path_buf(), bin.to_path_buf(), version.to_owned());
+    let (engine, bin, version) = (engine.clone(), bin.to_path_buf(), version.to_owned());
     let held = folder.clone();
     let started = std::thread::Builder::new()
         .name("crazyagent-context-mode".into())
         .spawn(move || {
-            let _ = install(&root, &bin, &version);
+            let _ = install(&engine, &bin, &version);
             finish(&held);
         });
     if started.is_err() {
@@ -753,14 +767,14 @@ fn boundary_refused(bin: &Path, error: SandboxError) -> InstallError {
 /// npm's folder, the version and what npm installs. Output: Ok once checked; the caller
 /// re-checks before the rename.
 fn fill(
-    root: &Path,
+    engine: &EngineRoot,
     staged: &EngineScratch,
     work: &Path,
     bin: &Path,
     version: &str,
     source: &OsStr,
 ) -> Result<(), InstallError> {
-    let mut command = npm_command(root, staged, work, bin, version)?;
+    let mut command = npm_command(engine, staged, work, bin, version)?;
     command
         .arg("install")
         .arg("--prefix")
@@ -794,7 +808,7 @@ fn npm_profile(parent: &Path, version: &str) -> PathBuf {
 /// Inputs: the engine root, staging and work folders, npm's folder and the version. Output:
 /// the command, or the refusal.
 fn npm_command(
-    root: &Path,
+    engine: &EngineRoot,
     staged: &EngineScratch,
     work: &Path,
     bin: &Path,
@@ -819,7 +833,7 @@ fn npm_command(
         os::npm_network(),
     )
     .map(ProjectSandbox::as_job_folder)
-    .and_then(|sandbox| sandbox.guard_engine(root))
+    .and_then(|sandbox| sandbox.guard_engine(engine))
     .and_then(|sandbox| sandbox.allow_tools(&Toolchains::grant(&homes, &[Toolchain::Node])))
     .map_err(refused)?;
     let sandbox = sandbox.allow_read(&canonical(bin)?).map_err(refused)?;

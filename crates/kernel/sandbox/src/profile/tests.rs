@@ -668,7 +668,7 @@ fn a_link_swapped_in_after_the_build_still_keeps_an_engine_secret_out() {
         SandboxNetwork::Only(Vec::new()),
     )
     .unwrap()
-    .guard_engine(&runtime)
+    .guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
     .unwrap();
     assert!(sandbox.secret_paths().contains(&secret));
     let profile = root.join("agent.sb");
@@ -761,7 +761,7 @@ fn an_agent_cannot_bind_a_unix_socket_in_an_engine_record_folder() {
     }
     let sandbox = ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open)
         .unwrap()
-        .guard_engine(&runtime)
+        .guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
         .unwrap();
     let profile = root.join("agent.sb");
     sandbox.install(&profile).unwrap();

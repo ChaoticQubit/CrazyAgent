@@ -75,7 +75,9 @@ fn an_engine_folder_past_its_entry_bound_gives_a_launch_its_own_code() {
         &tmp,
         SandboxNetwork::Only(Vec::new()),
     )
-    .and_then(|sandbox| sandbox.guard_engine(&root))
+    .and_then(|sandbox| {
+        sandbox.guard_engine(&kernel_sandbox::engine_root::fixture_root(&root).unwrap())
+    })
     .map(|_| ());
     let error = refused.unwrap_err();
     assert_eq!(sandbox_code(&error), "engine_folder_full", "{error:?}");

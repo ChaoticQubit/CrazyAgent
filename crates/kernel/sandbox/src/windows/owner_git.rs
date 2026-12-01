@@ -1,4 +1,5 @@
 use super::profile::WindowsSandbox;
+use crate::engine_root::EngineRoot;
 use crate::error::{SandboxError, invalid};
 use crate::net::SandboxNetwork;
 use crate::paths::{canonical, clean_absolute};
@@ -79,7 +80,7 @@ pub fn install_root(git: &Path) -> Option<&Path> {
 /// program and the places. Output: the policy, or why not.
 pub fn policy(
     hooks: &'static ProfileHooks,
-    engine: &Path,
+    engine: &EngineRoot,
     project: &Path,
     git: &Path,
     places: &OwnerGitPlaces,
@@ -157,7 +158,7 @@ impl OwnerGit {
     /// a project or git no boundary can hold, or a missing helper.
     pub fn install(
         hooks: &'static ProfileHooks,
-        engine: &Path,
+        engine: &EngineRoot,
         folder: &Path,
         project: &Path,
         git: &Path,

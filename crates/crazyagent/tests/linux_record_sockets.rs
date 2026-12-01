@@ -107,7 +107,7 @@ fn a_linux_agent_makes_no_unix_socket_in_any_engine_record_folder() {
             network.clone(),
         )
         .unwrap()
-        .guard_engine(&runtime)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&runtime).unwrap())
         .unwrap();
         let sandbox = LinuxSandbox::detect_among(policy, Path::new(HELPER), &[]).unwrap();
         assert!(

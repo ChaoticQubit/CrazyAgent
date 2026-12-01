@@ -1,3 +1,4 @@
+use crate::engine_root::EngineRoot;
 use crate::error::SandboxError;
 use crate::policy::{AgentAccess, AgentFilesRule, AgentNetwork};
 use crate::profile::ProfileHooks;
@@ -53,7 +54,7 @@ const SHELLS_BYTES_MAX: u64 = 16 * 1024;
 /// terminal keeps free and what it may change in agent folders.
 #[derive(Debug, Clone, Copy)]
 pub struct Launch<'a> {
-    pub root: &'a Path,
+    pub root: &'a EngineRoot,
     pub project: &'a str,
     pub folder: &'a Path,
     pub cwd: &'a Path,
@@ -81,7 +82,7 @@ pub struct Launch<'a> {
 #[cfg(target_os = "macos")]
 pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Command, SandboxError> {
     use crate::error::invalid;
-    use crate::paths::{canonical, clean_absolute};
+    use crate::paths::canonical;
     use crate::profile::ProjectSandbox;
     use crate::profile::command::SANDBOX_EXEC;
     use crate::profile::env::{agent_variable_allowed, owner_terminal_env};
@@ -97,10 +98,7 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     if launch.arguments.len() > SHELL_ARGUMENTS_MAX {
         return Err(invalid("too many shell arguments"));
     }
-    let root = canonical(launch.root)?;
-    if root != launch.root || !clean_absolute(&root) {
-        return Err(invalid("the engine data root must be a canonical folder"));
-    }
+    let root = launch.root.path();
     let cwd = canonical(launch.cwd)?;
     if !cwd.starts_with(launch.folder) {
         return Err(invalid("the terminal must start inside the project folder"));
@@ -112,14 +110,14 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     for folder in [&home, &tmp] {
         private_folder(folder)?;
     }
-    (hooks.toolchain.remove_shell_startup)(&home, &root)
+    (hooks.toolchain.remove_shell_startup)(&home, root)
         .map_err(|_| invalid("the terminal home keeps a shell startup file"))?;
     let homes = ToolHomes::owner()?;
     let scratch = toolchains::make_tmp(hooks.toolchain, &home)?;
     toolchains::prepare_cargo_home(hooks.toolchain, &home, &homes)?;
     let network = crate::policy::ide_network(launch.level, launch.network);
     let (sandbox, _) = ProjectSandbox::new(hooks, launch.folder, &home, &tmp, network)?
-        .guard_engine(&root)?
+        .guard_engine(launch.root)?
         .keep_ports(launch.kept_ports)?
         .allow_tools(&Toolchains::detect(launch.folder, &homes))?
         .allow_scratch(&scratch)?

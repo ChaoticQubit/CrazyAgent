@@ -40,7 +40,7 @@ impl Shell {
         std::fs::write(&global, "").unwrap();
         let config = crate::config::resolve_config(&global, &plain.join("p")).unwrap();
         let engine = Arc::new(
-            Engine::open(&plain.join("db"), config.clone())
+            Engine::open(&plain.join("engine.db"), config.clone())
                 .await
                 .unwrap(),
         );

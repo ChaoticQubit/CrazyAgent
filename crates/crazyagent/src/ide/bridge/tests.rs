@@ -1926,33 +1926,6 @@ async fn a_settings_file_that_cannot_be_read_stops_the_terminal() {
     case.stop().await;
 }
 
-/// A level above the project's is refused.
-#[test]
-fn a_terminal_above_the_projects_level_is_refused() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Sandboxed, AgentAccess::OwnBranch),
-        Err("ide_terminal_above_project")
-    );
-}
-
-/// The engine never starts a Full access terminal, even for a Full access project.
-#[test]
-fn an_engine_terminal_is_never_full_access() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Full, AgentAccess::Full),
-        Err("ide_terminal_level_refused")
-    );
-}
-
-/// A Full access project may still open a narrower terminal.
-#[test]
-fn a_full_access_project_can_open_a_narrower_terminal() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Full, AgentAccess::Sandboxed),
-        Ok(AgentAccess::Sandboxed)
-    );
-}
-
 /// The project's level picks the pane's words, not the terminal's: a Sandboxed terminal asked
 /// for in a Full access project is not told to raise access.
 #[cfg(target_os = "macos")]
@@ -1967,7 +1940,14 @@ async fn a_full_access_projects_narrower_terminal_is_prepared_without_raising_wo
     };
     crate::sandbox::policy_store::save(&db, "alpha", &policy).unwrap();
     drop(db);
-    let pane = terminal::prepare(case.root.path(), &alpha, AgentAccess::Sandboxed, None).unwrap();
+    let pane = terminal::prepare(
+        &kernel_sandbox::engine_root::EngineRoot::of_database(&case.root.path().join("engine.db"))
+            .unwrap(),
+        &alpha,
+        AgentAccess::Sandboxed,
+        None,
+    )
+    .unwrap();
     assert!(
         pane.argv.iter().any(|argument| argument == "This terminal can't stage or commit. Use Source Control, or a Full access terminal."),
         "{:?}",
@@ -2072,3 +2052,5 @@ fn an_ide_terminal_whose_cargo_name_walk_ran_past_its_budget_stops_with_the_walk
         "ide_terminal_unavailable"
     );
 }
+
+mod terminal_level_tests;

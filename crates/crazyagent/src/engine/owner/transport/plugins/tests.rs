@@ -112,8 +112,8 @@ fn the_context_mode_check_names_why_no_shared_install_can_run_and_never_starts_n
     std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("/usr/bin/false", bin.join("npm")).unwrap();
     let check = |version: &str| {
-        boundary_check(
-            &root,
+        check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             "mcp-0123456789abcdef01234567",
             npx.to_str().unwrap(),
             &["-y".to_owned(), format!("context-mode@{version}")],
@@ -179,8 +179,8 @@ fn the_context_mode_check_on_a_node_older_than_22_5_says_so_and_never_starts_npx
     std::fs::write(bin.join("node"), "#!/bin/sh\necho v22.4.1\n").unwrap();
     std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("/usr/bin/false", bin.join("npm")).unwrap();
-    let refused = boundary_check(
-        &root,
+    let refused = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         npx.to_str().unwrap(),
         &["-y".to_owned(), "context-mode@1.0.169".to_owned()],
@@ -235,8 +235,8 @@ fn the_context_mode_check_of_an_npx_the_resolver_does_not_find_says_so_and_never
         .unwrap();
         std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let refused = boundary_check(
-        &root,
+    let refused = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         tools.join("npx").to_str().unwrap(),
         &["-y".to_owned(), "context-mode@1.0.169".to_owned()],
@@ -308,16 +308,19 @@ fn the_context_mode_check_runs_the_shared_install_agents_launch_and_never_npx() 
         args: args.clone(),
     };
     assert!(
-        crate::context_mode::for_launch(&root, approved)
-            .ok()
-            .as_ref()
-            .and_then(crate::context_mode::shared_install)
-            .is_some(),
+        crate::context_mode::for_launch(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
+            approved
+        )
+        .ok()
+        .as_ref()
+        .and_then(crate::context_mode::shared_install)
+        .is_some(),
         "the fixture's shared install is complete, so an agent launch runs it"
     );
 
-    let checked = boundary_check(
-        &root,
+    let checked = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         npx.to_str().unwrap(),
         &args,
@@ -344,8 +347,8 @@ fn a_windows_command_server_check_runs_in_its_boundary_or_says_why_not() {
         .join("engine");
     std::fs::create_dir_all(&root).unwrap();
     let check = |command: &Path| {
-        boundary_check(
-            &root,
+        check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             ID,
             command.to_str().unwrap(),
             &["--list".to_owned()],
@@ -415,8 +418,8 @@ async fn a_removed_servers_check_grants_and_container_are_taken_back() {
     std::fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
     let entries = || access_list(&folder);
     let before = entries();
-    let checked = boundary_check(
-        &root,
+    let checked = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         ID,
         server.to_str().unwrap(),
         &["--list".to_owned()],
@@ -485,8 +488,8 @@ fn a_check_container_with_no_stored_server_is_released_at_engine_start() {
         let server = folder.join("server.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
         let before = entries(&folder);
-        let checked = boundary_check(
-            &root,
+        let checked = check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             id,
             server.to_str().unwrap(),
             &["--list".to_owned()],
@@ -798,9 +801,16 @@ fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
     };
     let profile = check_profile(&checks, ID);
     let (calls, strict) = (LinuxSupervisor::On, LinuxStrict::Off);
-    let installed =
-        check_folders::check_sandbox(&root, &project, &folders, reach, &profile, calls, strict)
-            .unwrap();
+    let installed = check_folders::check_sandbox(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
+        &project,
+        &folders,
+        reach,
+        &profile,
+        calls,
+        strict,
+    )
+    .unwrap();
     let data =
         |folder: &Path| Path::new("/System/Volumes/Data").join(folder.strip_prefix("/").unwrap());
     let kept: Vec<PathBuf> = checks

@@ -262,7 +262,7 @@ fn each_job_waits_on_the_account_for_its_own_harness_and_unsupported_harnesses_f
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let claude = jobs
         .enqueue("project-c", "design_research", "claude", true)
@@ -310,7 +310,7 @@ fn research_waits_with_the_rate_limit_code_and_its_end_while_every_pool_account_
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let design = jobs
         .enqueue("project-p", "design_research", "claude", true)
@@ -369,7 +369,7 @@ fn research_on_linux_fails_once_with_the_plain_unavailable_line() {
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let id = jobs
         .enqueue("project-l", "design_research", "codex", true)
