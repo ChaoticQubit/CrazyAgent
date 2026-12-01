@@ -153,6 +153,20 @@ fn a_dialog_without_a_width_hint_fits_its_widest_line() {
 }
 
 #[test]
+fn a_dialog_without_a_width_hint_is_wide_enough_for_its_title() {
+    let dialog = Component::Dialog {
+        title: "Settings".into(),
+    };
+    let page = Page {
+        nodes: vec![node(dialog, vec![1]), text("x")],
+        root: 0,
+    };
+    let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
+    assert_eq!(drawn.width, 13);
+    assert_eq!(drawn.title, "Settings");
+}
+
+#[test]
 fn the_dropped_components_draw_their_fallback_line() {
     let icon = Component::Icon {
         name: "folder".into(),
