@@ -89,7 +89,13 @@ impl Picks {
         path: PathBuf,
     ) -> Result<PickHeld<'_>, PickRefusal> {
         let mut table = self.lock();
-        let id = table.entries.len() as u64 + 1;
+        if table.entries.len() >= PICKS_MAX {
+            return Err(PickRefusal::Full);
+        }
+        let last = table.last.entry(plugin).or_insert(0);
+        *last = last.checked_add(1).ok_or(PickRefusal::Full)?;
+        let id = *last;
+        assert!(id > 0);
         table.entries.push(Entry {
             plugin,
             id,
@@ -98,6 +104,7 @@ impl Picks {
             path,
             used: false,
         });
+        assert!(table.entries.len() <= PICKS_MAX);
         Ok(PickHeld {
             picks: self,
             plugin,
@@ -114,18 +121,17 @@ impl Picks {
         kind: PickKind,
         exchange: u64,
     ) -> Result<PathBuf, PickRefusal> {
-        let _ = (plugin, kind, exchange);
-        let table = self.lock();
-        let _ = &table.last;
-        table
+        let mut table = self.lock();
+        let entry = table
             .entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| {
-                let _ = (entry.plugin, entry.kind, entry.exchange, entry.used);
-                entry.path.clone()
-            })
-            .ok_or(PickRefusal::Refused)
+            .iter_mut()
+            .find(|entry| entry.plugin == plugin && entry.id == id)
+            .ok_or(PickRefusal::Refused)?;
+        if entry.used || entry.kind != kind || entry.exchange != exchange {
+            return Err(PickRefusal::Refused);
+        }
+        entry.used = true;
+        Ok(entry.path.clone())
     }
 
     /// The picks held now. Output: the count.
@@ -152,7 +158,16 @@ impl PickHeld<'_> {
 
 impl Drop for PickHeld<'_> {
     fn drop(&mut self) {
-        let _ = (self.picks, self.plugin);
+        let mut table = self.picks.lock();
+        let before = table.entries.len();
+        table
+            .entries
+            .retain(|entry| !(entry.plugin == self.plugin && entry.id == self.id));
+        assert_eq!(
+            table.entries.len() + 1,
+            before,
+            "a guard removes exactly its own pick"
+        );
     }
 }
 
