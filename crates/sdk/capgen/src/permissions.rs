@@ -104,10 +104,11 @@ pub(crate) fn files(
 
 /// Checks the stems the bundled plugins serve against the `.cap` files: each stem is served
 /// once, holds a capability, no capability of tier kernel, none below its provider's tier
-/// and none that emits, and every plugin-tier capability's stem is served. Inputs: the
-/// parsed files and the grants. Output: `Ok`, or `capgen_served_twice`,
+/// and no emitted Kind that with the provider's id passes the 56 bytes a stored
+/// `plugin.<id>.<Kind>` leaves, and every plugin-tier capability's stem is served. Inputs:
+/// the parsed files and the grants. Output: `Ok`, or `capgen_served_twice`,
 /// `capgen_serves_unknown`, `capgen_serves_kernel`, `capgen_provider_tier`,
-/// `capgen_served_emits` or `capgen_unserved`.
+/// `capgen_emit_kind_too_long` or `capgen_unserved`.
 fn served(files: &[(&str, File)], grants: &[Grant]) -> Result<(), CapgenError> {
     let refuse = |file: &str, code: &'static str, detail: &str| CapgenError {
         file: file.to_owned(),
@@ -147,8 +148,15 @@ fn served(files: &[(&str, File)], grants: &[Grant]) -> Result<(), CapgenError> {
                         &capability.name,
                     ));
                 }
-                if !capability.emits.is_empty() {
-                    return Err(refuse(&grant.file, "capgen_served_emits", &capability.name));
+                if let Some(event) = capability.emits.iter().find(|event| {
+                    grant.plugin.len() + event.kind.len()
+                        > kernel_plugin_host::manifest::PLUGIN_ID_KIND_BYTES_MAX
+                }) {
+                    return Err(refuse(
+                        &grant.file,
+                        "capgen_emit_kind_too_long",
+                        &event.kind,
+                    ));
                 }
             }
         }

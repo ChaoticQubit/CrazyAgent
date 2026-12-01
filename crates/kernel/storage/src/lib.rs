@@ -12,6 +12,9 @@ pub mod migrations;
 /// namespace is not secret custody: its values sit in the log, snapshots and backups, so
 /// secrets stay in the security module.
 pub mod namespace;
+/// The per-plugin emit budget: counts per clock minute, read as the minute and the last 60
+/// minutes before a plugin's events are appended.
+pub mod plugin_emits;
 /// The owner's restore of the pinned 2.4 backup, with the engine's parts as hooks, and the
 /// private record that says how the last restore stands while no engine answers.
 #[cfg(unix)]
