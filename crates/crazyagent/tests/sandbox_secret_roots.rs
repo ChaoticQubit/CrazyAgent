@@ -219,7 +219,8 @@ fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
 /// kept with them and the dated copy a restore keeps of the data it replaces, account and
 /// plugin keys included, is an engine secret like the saved account keys: no read root,
 /// worktree or project may be it or sit inside one backup or dated copy in it, in either
-/// order, and the guarded sandbox names it among its secret paths.
+/// order: a read root or worktree meets the secret wall, a project the refusal of a project
+/// in the engine folder. The guarded sandbox names it among its secret paths.
 #[test]
 fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
     let case = case();
@@ -238,17 +239,22 @@ fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
                 .unwrap()
                 .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
-        walled(
-            ProjectSandbox::new(
-                &crazyagent::sandbox::PROFILE_HOOKS,
-                root,
-                &case.home,
-                &case.tmp,
-                SandboxNetwork::Only(Vec::new()),
-            )
-            .unwrap()
-            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
-        );
+        let in_engine = ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            root,
+            &case.home,
+            &case.tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap()
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap());
+        match in_engine {
+            Err(SandboxError::Invalid(reason)) => assert_eq!(
+                reason,
+                kernel_sandbox::lines::project_in_engine_line(&case.runtime)
+            ),
+            other => panic!("expected the project in engine refusal, got {other:?}"),
+        }
     }
     assert!(guarded(&case).secret_paths().contains(&backups));
 }
