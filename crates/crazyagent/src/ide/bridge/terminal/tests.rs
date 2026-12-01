@@ -1,16 +1,18 @@
 use super::super::Grants;
-use super::claim;
+use super::{TERMINALS_MAX, claim, release};
 use crate::engine::owner::failure;
 use crate::protocol::ProjectId;
 use kernel_processes::terminal::{AgentId, Host, HostError, PaneCommand, PaneRef, TerminalStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// A terminal host that starts nothing and answers each kill with `answer`, empty for Ok,
-/// naming `pid` as every pane's process. It keeps the names it was asked to kill.
+/// naming `pid` as every pane's process. It keeps the names it was asked to kill. With a
+/// gate, its first kill says it started and then waits for the gate's release.
 struct Stub {
     answer: &'static str,
     pid: Option<u32>,
     killed: Mutex<Vec<AgentId>>,
+    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Host for Stub {
@@ -32,6 +34,11 @@ impl Host for Stub {
 
     fn kill(&self, agent: &AgentId) -> Result<(), HostError> {
         self.killed.lock().unwrap().push(agent.clone());
+        let gate = self.gate.lock().unwrap().take();
+        if let Some((started, opened)) = gate {
+            started.send(()).unwrap();
+            opened.recv().unwrap();
+        }
         if self.answer.is_empty() {
             Ok(())
         } else {
@@ -66,6 +73,7 @@ fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
         answer,
         pid: Some(gone_pid()),
         killed: Mutex::default(),
+        gate: Mutex::default(),
     });
     let host: Arc<dyn Host> = stub.clone();
     (stub, host)
@@ -165,4 +173,39 @@ async fn a_pane_an_idle_stop_could_not_end_refuses_a_later_move_hold() {
         Some(failure("ide_terminal_not_ended"))
     );
     assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1), pane(1)]);
+}
+
+#[test]
+fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
+    let grants = Grants::default();
+    let (gated, gated_host) = stub("terminal_unavailable");
+    let (started, started_seen) = mpsc::channel();
+    let (released, held) = mpsc::channel();
+    *gated.gate.lock().unwrap() = Some((started, held));
+    let (_open, host) = stub("");
+    let (alpha, beta) = (project("alpha"), project("beta"));
+    claim(&grants.terminals, &gated_host, &pane(1), &alpha).unwrap();
+    std::thread::scope(|scope| {
+        let revoking = scope.spawn(|| grants.revoke(&alpha));
+        started_seen.recv().unwrap();
+        let mut claimed = Vec::new();
+        for number in 2..=u8::try_from(TERMINALS_MAX + 1).unwrap() {
+            match claim(&grants.terminals, &host, &pane(number), &beta) {
+                Ok(()) => claimed.push(pane(number)),
+                Err(refused) => {
+                    assert_eq!(refused, failure("ide_terminals_busy"));
+                    break;
+                }
+            }
+        }
+        assert!(!claimed.is_empty());
+        released.send(()).unwrap();
+        assert_eq!(
+            revoking.join().expect("the revoke did not panic"),
+            Err(failure("ide_terminal_not_ended"))
+        );
+        assert!(grants.terminals.lock().unwrap().live.len() <= TERMINALS_MAX);
+        release(&grants.terminals, host.as_ref(), &claimed[0]);
+    });
+    claim(&grants.terminals, &host, &pane(20), &beta).unwrap();
 }
