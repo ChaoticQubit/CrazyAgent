@@ -109,14 +109,29 @@ pub fn owner<'a, 'c>(
 
 /// Starts appending in an owner request whose signed next revision is not yet in `state`:
 /// the kernel checks the fence, moves `state` from the revision before it to it and opens
-/// there. Inputs: the transaction, the next revision and the fence. Output: the appender, a
-/// fence refusal, `state_log_revision_stale` or `state_log_revision_not_newer`.
+/// there. The store fence was read in this transaction, so the store holds its row for the
+/// whole transaction and only the in-process host check runs at the start and at each
+/// apply. Inputs: the transaction, the next revision and the store fence read in it.
+/// Output: the appender, `state_log_fence_out_of_process`, `state_log_revision_stale` or
+/// `state_log_revision_not_newer`.
 pub(crate) fn owner_moving<'a, 'c>(
     tx: &'a Transaction<'c>,
     next: u64,
-    fence: Fence,
+    store: crate::worktrees::log::StoreFence<'a, 'c>,
 ) -> Result<Appender<'a, 'c>, EngineError> {
-    Ok(Appender::owner_moving(tx, next, hook(fence), known)?)
+    assert!(
+        std::ptr::eq(store.tx, tx),
+        "the store fence is read in the appending transaction"
+    );
+    let host = store.host;
+    let hosted: FenceCheck = Box::new(move |_| {
+        if fence::hosted(&host) {
+            Ok(())
+        } else {
+            Err(StorageError("state_log_fence_out_of_process".into()))
+        }
+    });
+    Ok(Appender::owner_moving(tx, next, hosted, known)?)
 }
 
 /// Starts appending in a transaction of a writer on its own connection: the kernel moves
