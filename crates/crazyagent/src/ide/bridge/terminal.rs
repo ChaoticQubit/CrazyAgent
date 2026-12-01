@@ -183,11 +183,13 @@ fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
 }
 
 /// Ends every terminal pane of a project now, as its capability is revoked, so none
-/// outlives the revoke: each is forgotten and ended before this returns, at most
-/// `TERMINALS_MAX`, and the project starts no terminal until its next grant. Every pane is
-/// tried even after one fails; a pane already gone counts as ended. Inputs: the registry
-/// and the project. Output: Ok, or `ide_terminal_not_ended` for a pane not ended or a
-/// registry that cannot be read.
+/// outlives the revoke: each is forgotten, and its pane and process group are ended and
+/// confirmed gone through the terminal host's left-pane path, at most `TERMINALS_MAX`
+/// panes, each bounded by that path's group wait, before this returns. The project starts
+/// no terminal until its next grant. Every pane is tried even after one fails; a pane
+/// already gone counts as ended. Inputs: the registry and the project. Output: Ok, or
+/// `ide_terminal_not_ended` for a pane not confirmed gone or a registry that cannot be
+/// read.
 pub(super) fn end_project(
     registry: &Mutex<Terminals>,
     project: &ProjectId,
@@ -211,9 +213,14 @@ pub(super) fn end_project(
     };
     let mut result = Ok(());
     for name in &names {
-        if let Err(problem) = ended(host.kill(name)) {
-            eprintln!("ide_terminal_not_ended code={}", problem.0);
-            result = result.and(Err(not_ended()));
+        match crate::harnesses::terminal_session::end_left_pane(host.as_ref(), name, "ide") {
+            Ok(true) => {}
+            Err(problem) if problem.0 == "terminal_agent_unknown" => {}
+            Ok(false) => result = result.and(Err(not_ended())),
+            Err(problem) => {
+                eprintln!("ide_terminal_not_ended code={}", problem.0);
+                result = result.and(Err(not_ended()));
+            }
         }
     }
     result

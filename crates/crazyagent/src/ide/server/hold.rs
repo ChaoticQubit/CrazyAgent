@@ -1,4 +1,4 @@
-use super::{Servers, finish, locked};
+use super::{Running, Servers, failure, finish, locked};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
 
@@ -57,4 +57,14 @@ impl Servers {
         self.stopped(project).await.1?;
         Ok(hold)
     }
+}
+
+/// Revokes a launch's capability off the async runtime, since ending its terminal panes
+/// waits for their process groups. Input: the launch. Output: Ok, or the revoke's failure,
+/// `ide_terminal_not_ended` also when the blocking step itself failed.
+pub(super) async fn revoke(running: &Running) -> Result<(), EngineError> {
+    let (grants, project) = (running.grants.clone(), running.project.clone());
+    tokio::task::spawn_blocking(move || grants.revoke(&project))
+        .await
+        .unwrap_or_else(|_| Err(failure("ide_terminal_not_ended")))
 }
