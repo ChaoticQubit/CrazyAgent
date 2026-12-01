@@ -493,6 +493,40 @@ async fn an_oversized_credentials_frame_is_refused_before_any_check() {
     );
 }
 
+static EMPTY_FRAME_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An owner check that counts its calls and refuses, standing in for the one whose wrong
+/// answers feed the backoff. Output: always the refusal.
+fn counted_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    _: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    EMPTY_FRAME_CHECKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Err(kernel_security::owner_proof::Refusal::Refused)
+}
+
+/// An empty credentials frame is refused as an invalid request before any owner check
+/// runs, so it never counts toward the backoff; only a real wrong password does.
+#[tokio::test]
+async fn an_empty_credentials_frame_is_refused_before_any_check() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    client.write_all(&0u32.to_be_bytes()).await.unwrap();
+    let refused = super::answer_proof(
+        &mut accepted,
+        NONCE_HEX,
+        &AdvancedAnswer::Credentials {},
+        counted_verifier,
+    )
+    .await;
+    assert_eq!(code(refused), "app_plugin_request_invalid");
+    assert_eq!(
+        EMPTY_FRAME_CHECKS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
 /// On Linux the challenge binds to the client's uid, pid and process start, so a reused
 /// pid is another peer.
 #[cfg(target_os = "linux")]
