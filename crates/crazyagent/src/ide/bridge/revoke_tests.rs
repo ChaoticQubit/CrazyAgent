@@ -1,4 +1,4 @@
-use super::tests::{Case, closing, open_terminal, output_until, request};
+use super::tests::{Case, closing, control, open_terminal, output_until, request};
 use super::{MAGIC, issue, revoke};
 use crate::protocol::ProjectId;
 use serde_json::json;
@@ -33,6 +33,51 @@ async fn no_ide_terminal_pane_of_the_project_is_alive_once_its_revoke_returns() 
     assert_eq!(
         closed,
         json!({ "kind": "closed", "reason": "ide_capability_revoked" })
+    );
+    case.stop().await;
+}
+
+/// The pid a line `pid-<digits>-end-7` in the terminal output names. Input: the output.
+/// Output: the pid.
+fn printed_pid(seen: &str) -> rustix::process::Pid {
+    let found = seen.split("pid-").find_map(|rest| {
+        let (digits, _) = rest.split_once("-end-7")?;
+        digits.parse::<i32>().ok()
+    });
+    rustix::process::Pid::from_raw(found.expect("the shell printed the child's pid")).unwrap()
+}
+
+/// A child the IDE shell left running in its pane's process group, ignoring SIGHUP, is
+/// gone by its pid once the project's revoke returns: the pane's whole group is ended, not
+/// only the pane.
+#[tokio::test]
+async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() {
+    let mut case = Case::start().await;
+    let alpha = ProjectId::new("alpha").unwrap();
+    let path = issue(&case.runtime, &alpha).unwrap();
+    let socket = case.socket(&path);
+    let ide = super::tests::packet(MAGIC, 0, &super::tests::session(&socket, &path).await);
+    let body = request(
+        "alpha",
+        json!({ "name": "ide.terminal", "args": { "cols": 80, "rows": 24, "level": "sandboxed" } }),
+    );
+    let (mut stream, _name) = open_terminal(&socket, ide, &body).await;
+    output_until(&mut stream, None).await;
+    let typed = "set +m; sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r";
+    control(
+        &mut stream,
+        &crate::terminal::TerminalRequest::Input {
+            bytes: typed.as_bytes().to_vec(),
+        },
+    )
+    .await;
+    let pid = printed_pid(&output_until(&mut stream, Some("-end-7")).await);
+    assert_eq!(rustix::process::test_kill_process(pid), Ok(()));
+    revoke(&case.runtime, &alpha).unwrap();
+    assert_eq!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH),
+        "the child outlived the revoke"
     );
     case.stop().await;
 }
