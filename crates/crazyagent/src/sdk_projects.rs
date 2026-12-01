@@ -23,7 +23,7 @@ const CALLER_REFUSED: &str = "project_rows_caller";
 /// engine asked the plugin for.
 const REQUEST_REFUSED: &str = "project_rows_request";
 
-/// The refusal of a page size outside 1 to `LIMIT_MAX`, the code the 2.4.4 page read gives.
+/// The refusal of a page size outside 1 to `LIMIT_MAX`, the code the engine page read gives.
 const LIMIT_REFUSED: &str = "owner_page_limit";
 
 /// The projects page read: rows past an id in id order, each id and body bounded in SQL so
