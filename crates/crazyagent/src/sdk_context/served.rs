@@ -110,8 +110,9 @@ impl context_rows::Provide for ServedRows<'_, '_> {
     }
 
     /// Saves the context plugin's order over a set-up project's stored settings, keeping
-    /// their transcripts and Edit with AI choices, when the version is still current.
-    /// Inputs: the caller, the project id, the order and the version read. Output: nothing,
+    /// their transcripts and Edit with AI choices, when the version is still current. The
+    /// save is recorded as the owner's, since no plugin holds `context.settings_write`; a
+    /// plugin writer must exist before any plugin is granted it. Inputs: the caller, the project id, the order and the version read. Output: nothing,
     /// a refusal for another caller, project or budget, or the save code, `stale_revision`
     /// for an older version, as a failure.
     fn save_settings(
