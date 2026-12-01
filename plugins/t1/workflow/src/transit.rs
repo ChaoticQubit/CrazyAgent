@@ -21,8 +21,13 @@ const EMIT_BATCH_EVENTS_MAX: usize = 128;
 const _: () = assert!(LIST_ITEMS_MAX + 2 <= EVENTS_MAX);
 const _: () = assert!(EVENTS_MAX <= EMIT_BATCH_EVENTS_MAX);
 
-/// The refusal for a finish that names no block the run waits on.
-const NOT_LIVE: &str = "workflow_block_not_live";
+/// The refusal for a finish that names a block of the graph the run does not wait on now,
+/// as an older announce can.
+pub const NOT_LIVE: &str = "workflow_block_not_live";
+
+/// The refusal for a finish no announce can name: no block of the graph, a fan-out block
+/// itself, a child without its item or a block that is not a child with one.
+pub const UNKNOWN: &str = "workflow_block_unknown";
 
 /// What a transition tells the world, in order, for the caller to emit in one batch. A
 /// fan-out item's announce carries its index and text; a finished child's checkpoint
@@ -141,12 +146,13 @@ pub fn start(
     Ok((if ended { None } else { Some(head) }, events))
 }
 
-/// Finishes a block of a run: refuses a block the run does not wait on, an owner question
-/// finished by a plugin and a paused run before anything steps; then merges the output,
-/// and steps on unless a fan-out still waits on other items. Inputs: the validated graph,
-/// the head, the block, the fan-out item, the outcome, the encoded output (an answer for
-/// an owner question, else a delta) and the caller. Output: the new head, none when the
-/// run ended, and the events, or `workflow_block_not_live`, `workflow_ask_owner_caller`,
+/// Finishes a block of a run: refuses a block no announce names, a block the run does not
+/// wait on, an owner question finished by a plugin and a paused run before anything
+/// steps; then merges the output, and steps on unless a fan-out still waits on other
+/// items. Inputs: the validated graph, the head, the block, the fan-out item, the outcome,
+/// the encoded output (an answer for an owner question, else a delta) and the caller.
+/// Output: the new head, none when the run ended, and the events, or
+/// `workflow_block_unknown`, `workflow_block_not_live`, `workflow_ask_owner_caller`,
 /// `workflow_run_paused`, a codec, answer or merge refusal, or `workflow_item_too_large`.
 pub fn finish(
     graph: &Graph,
@@ -158,13 +164,14 @@ pub fn finish(
     caller: Caller,
 ) -> Result<(Option<Head>, Vec<Event>), &'static str> {
     let Some(finished) = graph.blocks.get(usize::from(block)) else {
-        return Err(NOT_LIVE);
+        return Err(UNKNOWN);
     };
+    let fan_out = matches!(finished.kind, BlockKind::FanOut { .. });
+    if fan_out || is_fan_out_child(graph, block) != item.is_some() {
+        return Err(UNKNOWN);
+    }
     let joined = joined_item(graph, head, block, item);
-    let alone = item.is_none()
-        && head.join.is_none()
-        && head.live == Some(block)
-        && !is_fan_out_child(graph, block);
+    let alone = item.is_none() && head.join.is_none() && head.live == Some(block);
     if joined.is_none() && !alone {
         return Err(NOT_LIVE);
     }

@@ -21,8 +21,8 @@ pub use crate::head::{
 pub use crate::state::{Delta, State, Value, answer_delta, merge};
 pub use crate::step::{Next, Run, step};
 pub use crate::transit::{
-    Answer, Caller, EVENTS_MAX, Event, FAN_OUT_ITEM_BYTES_MAX, Outcome, decode_answer,
-    encode_answer, finish, start,
+    Answer, Caller, EVENTS_MAX, Event, FAN_OUT_ITEM_BYTES_MAX, NOT_LIVE, Outcome, UNKNOWN,
+    decode_answer, encode_answer, finish, start,
 };
 pub use sdk::LIST_ITEMS_MAX;
 
