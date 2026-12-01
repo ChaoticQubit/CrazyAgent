@@ -4,6 +4,18 @@ use super::{ENDING_POLL, Ending, Leftovers, Lineage, SETTLE, Unstopped};
 use std::time::Instant;
 
 impl Lineage {
+    /// A lineage of `leader` read from `table`, a listing command a unit row controls, in
+    /// place of the process table; every other read of the lineage stays the real one.
+    /// Inputs: the leader's process id and the listing command. Output: as for
+    /// [`Lineage::of`].
+    #[cfg(test)]
+    pub(crate) fn listed_by(
+        leader: u32,
+        table: &'static [&'static str],
+    ) -> Result<Self, super::Unstopped> {
+        Self::reading(leader, table, None)
+    }
+
     /// Ends every process the lineage knows now and waits for them, as a hold's End does
     /// but on the caller's thread: SIGTERM once, then SIGKILL on each pass once `SETTLE`
     /// has passed, each signal only through [`Lineage::pass`], which sends it to one process

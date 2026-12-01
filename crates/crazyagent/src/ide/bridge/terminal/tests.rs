@@ -1,6 +1,7 @@
 use super::super::Grants;
 use super::{TERMINALS_MAX, claim, claim_and_start, release};
 use crate::engine::owner::failure;
+use crate::harnesses::leftovers::{Lineage, Unstopped};
 use crate::protocol::ProjectId;
 use kernel_processes::terminal::{AgentId, Host, HostError, PaneCommand, PaneRef, TerminalStream};
 use std::sync::{Arc, Mutex, mpsc};
@@ -277,4 +278,99 @@ fn a_pane_started_while_its_projects_revoke_runs_refuses_the_revoke_then_is_ende
     assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1)]);
     assert!(grants.terminals.lock().unwrap().live.is_empty());
     assert_eq!(grants.revoke(&alpha), Ok(()));
+}
+
+/// The listing command the lineage reader of the unfinished-lineage row reads.
+static LISTING: Mutex<Option<&'static [&'static str]>> = Mutex::new(None);
+
+/// Reads a pane's session from [`LISTING`] in place of the process table. Input: the pane's
+/// process id. Output: the lineage, or uncertain.
+fn listed(pid: u32) -> Result<Lineage, Unstopped> {
+    let table = LISTING.lock().unwrap().expect("the row set its listing");
+    Lineage::listed_by(pid, table)
+}
+
+/// A child process of the row, killed and reaped when the row ends without reaping it.
+struct Owned(Option<std::process::Child>);
+
+impl Owned {
+    /// Waits for the child to end and reaps it. Output: none.
+    fn reap(&mut self) {
+        let mut child = self.0.take().expect("the child is reaped once");
+        child.wait().unwrap();
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn a_pane_whose_processes_were_not_confirmed_ended_refuses_every_revoke_until_they_are() {
+    let mut child = std::process::Command::new("/usr/bin/perl");
+    child.args(["-e", "use POSIX; setsid(); exec '/bin/sleep', '600'"]);
+    child.stdin(std::process::Stdio::null());
+    child.stdout(std::process::Stdio::null());
+    child.stderr(std::process::Stdio::null());
+    let mut owned = Owned(Some(
+        kernel_processes::spawn_gate::spawn(&mut child).unwrap(),
+    ));
+    let pid = owned.0.as_ref().unwrap().id();
+    let raw = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rustix::process::getsid(Some(raw)).ok() != Some(raw) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the child never led a session"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args([
+        "-ww",
+        "-o",
+        "pid=,ppid=,uid=,stat=,lstart=",
+        "-p",
+        &pid.to_string(),
+    ]);
+    ps.stdin(std::process::Stdio::null());
+    ps.stdout(std::process::Stdio::piped());
+    ps.stderr(std::process::Stdio::null());
+    let line = kernel_processes::spawn_gate::output(&mut ps)
+        .unwrap()
+        .stdout;
+    assert_eq!(String::from_utf8_lossy(&line).lines().count(), 1);
+    let folder = tempfile::tempdir().unwrap();
+    let fixture = folder.path().join("listing");
+    std::fs::write(&fixture, &line).unwrap();
+    let path: &'static str = Box::leak(fixture.to_string_lossy().into_owned().into_boxed_str());
+    let table: &'static [&'static str] = Box::leak(Box::new(["/bin/cat", path]));
+    *LISTING.lock().unwrap() = Some(table);
+    let grants = Grants::default();
+    let (stub, host) = stub("");
+    *stub.pane.lock().unwrap() = Some(pid);
+    grants.terminals.lock().unwrap().read = Some(listed);
+    let alpha = project("alpha");
+    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    owned.reap();
+    assert_eq!(
+        rustix::process::test_kill_process(raw),
+        Err(rustix::io::Errno::SRCH)
+    );
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended"))
+    );
+    std::fs::write(&fixture, "").unwrap();
+    assert_eq!(grants.revoke(&alpha), Ok(()));
+    assert!(grants.terminals.lock().unwrap().live.is_empty());
 }
