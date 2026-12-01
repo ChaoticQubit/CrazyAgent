@@ -108,6 +108,7 @@ fn as_plugin<T>(
     };
     let providers = Providers {
         editor: &Absent,
+        events: &crate::security_caps::Absent,
         net: &Absent,
         process: &Absent,
         project_rows: &Absent,
@@ -115,6 +116,7 @@ fn as_plugin<T>(
         secrets: &Absent,
         settings: &Absent,
         service: &Absent,
+        storage: &crate::security_caps::Absent,
         update: &Absent,
     };
     let result = call(&Bound::new(gateway.bind(plugin), &providers));

@@ -140,6 +140,7 @@ fn providers<'p>(
 ) -> Providers<'p> {
     Providers {
         editor: &Absent,
+        events: &Absent,
         net,
         process: &Absent,
         project_rows: &Absent,
@@ -147,6 +148,7 @@ fn providers<'p>(
         secrets,
         service,
         settings: &Absent,
+        storage: &Absent,
         update,
     }
 }
