@@ -75,6 +75,9 @@ declare const checked: unique symbol;
 /** A page that passed checkReply. Only checkReply brands one, so drawing code that takes it
  * is never handed an unchecked page. */
 export type CheckedPage = Page & { readonly [checked]: true };
+/** Type-level pin that a plain Page is not a CheckedPage: this stops compiling if the brand
+ * is ever dropped. */
+export const PAGE_IS_NOT_CHECKED: Page extends CheckedPage ? never : true = true;
 /** A reply that passed checkReply: its checked page and its kinds. */
 export type CheckedReply = { readonly page: CheckedPage; readonly kinds: readonly string[] };
 /** A checked reply, or the refusal code and the node it was found at. */

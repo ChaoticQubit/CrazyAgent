@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type ReactElement } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactElement } from "react";
 import type {
   Action, CheckedPage, Component, Node, Tone,
 } from "../../../../crates/sdk/ts/src/ui.ts";
@@ -31,8 +31,13 @@ interface Drawn {
   readonly element: ReactElement;
 }
 
-/** The host and the live input values, shared by every drawn node through one stable object. */
-interface Live { readonly host: { current: PageHost }; readonly values: Map<string, string> }
+/** The host, the live input values and the page's DOM id prefix (so a plugin id never meets
+ * the app's own ids), shared by every drawn node through one stable object. */
+interface Live {
+  readonly host: { current: PageHost };
+  readonly values: Map<string, string>;
+  readonly prefix: string;
+}
 
 const LiveContext = createContext<Live | null>(null);
 
@@ -47,7 +52,8 @@ function assert(condition: boolean, message: string): asserts condition {
 export function PageView({ page, host }: { page: CheckedPage; host: PageHost }) {
   const hostRef = useRef(host);
   hostRef.current = host;
-  const [live] = useState<Live>(() => ({ host: hostRef, values: new Map() }));
+  const prefix = useId();
+  const [live] = useState<Live>(() => ({ host: hostRef, values: new Map(), prefix }));
   const kept = useRef<readonly (Drawn | undefined)[]>([]);
   const drawn = drawPage(page, kept.current);
   kept.current = drawn;
@@ -162,8 +168,9 @@ function DrawerNode({ title, children }: { title: string; children: readonly Rea
   return <Drawer open title={title} onClose={() => live.host.current.close()}>{children}</Drawer>;
 }
 
-/** Tabs: a tab strip and the selected tab's child; the choice is an input value. Inputs: the
- * input id, the labels, the first selected index and one child per label. */
+/** Tabs: a tab strip and every tab's child, all but the selected one hidden, so inputs in
+ * other tabs keep their values; the choice is an input value. Inputs: the input id, the
+ * labels, the first selected index and one child per label. */
 function TabsNode({ id, labels, selected, children }: {
   id: string; labels: readonly string[]; selected: number; children: readonly ReactElement[];
 }) {
@@ -173,11 +180,13 @@ function TabsNode({ id, labels, selected, children }: {
   live.values.set(id, String(current));
   return <div className="ui-tabs">
     <div className="tabs" role="tablist">
-      {labels.map((label, index) => <button key={label} type="button" role="tab" className="tab"
+      {labels.map((label, index) => <button key={index} type="button" role="tab" className="tab"
         aria-selected={index === current} tabIndex={index === current ? 0 : -1}
         onClick={() => setCurrent(index)}>{label}</button>)}
     </div>
-    <div role="tabpanel">{children[current]}</div>
+    {children.map((child, index) => <div key={index} role="tabpanel" hidden={index !== current}>
+      {child}
+    </div>)}
   </div>;
 }
 
@@ -198,6 +207,14 @@ function badgeTone(tone: Tone): BadgeTone {
   return tone === "accent" ? "info" : "neutral";
 }
 
+/** The class of a text in a tone: muted text is dimmed, other tones use the app's tone
+ * colours. Input: the tone. Output: the class list. */
+function textClass(tone: Tone): string {
+  if (tone === "muted") return "ui-text ui-tone-muted";
+  const badge = badgeTone(tone);
+  return badge === "neutral" ? "ui-text" : `ui-text tone-${badge}`;
+}
+
 /** The notice tone for a page tone. Input: the tone. Output: the notice tone. */
 function noticeTone(tone: Tone): "warn" | "info" | "ok" | "danger" {
   const badge = badgeTone(tone);
@@ -209,7 +226,7 @@ function LeafNode({ component }: { component: Component }) {
   const live = useLive();
   switch (component.kind) {
     case "heading": return <h3 className="ui-heading">{component.text}</h3>;
-    case "text": return <p className={`ui-text ui-tone-${component.tone}`}>{component.text}</p>;
+    case "text": return <p className={textClass(component.tone)}>{component.text}</p>;
     case "status_chip":
       return <StatusBadge word={component.text} tone={badgeTone(component.tone)} />;
     case "notice": return <Notice tone={noticeTone(component.tone)}>{component.text}</Notice>;
@@ -237,7 +254,7 @@ function KeyListNode({ title, rows }: {
   title: string; rows: readonly { keys: string; meaning: string }[];
 }) {
   const list = <dl className="shortcuts">
-    {rows.map(({ keys, meaning }) => <div key={keys} className="shortcut">
+    {rows.map(({ keys, meaning }, index) => <div key={index} className="shortcut">
       <dt><kbd>{keys}</kbd></dt><dd>{meaning}</dd>
     </div>)}
   </dl>;
@@ -256,11 +273,13 @@ function InputNode({ component }: { component: Component }) {
     case "field": {
       live.values.set(component.id, value);
       const Input = component.multiline ? TextArea : TextField;
-      return <Input id={component.id} label={component.label} value={value} onValue={setValue} />;
+      return <Input id={`${live.prefix}-${component.id}`} label={component.label} value={value}
+        onValue={setValue} />;
     }
     case "switch":
       live.values.set(component.id, value);
-      return <Switch id={component.id} label={component.label} checked={value === "true"}
+      return <Switch id={`${live.prefix}-${component.id}`} label={component.label}
+        checked={value === "true"}
         onChecked={(on) => setValue(String(on))} />;
     case "select": case "segmented": {
       live.values.set(component.id, value);
@@ -269,7 +288,8 @@ function InputNode({ component }: { component: Component }) {
       if (component.kind === "segmented") {
         return <Segmented label={label} value={value} options={options} onValue={setValue} />;
       }
-      return <Select id={id} label={label} value={value} options={options} onValue={setValue} />;
+      const domId = `${live.prefix}-${id}`;
+      return <Select id={domId} label={label} value={value} options={options} onValue={setValue} />;
     }
     default: throw new Error(`render invariant: ${component.kind} is not an input`);
   }
