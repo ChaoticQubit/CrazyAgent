@@ -30,13 +30,18 @@ pub(crate) struct AccountKeys {
 }
 
 impl AccountKeys {
-    /// Opens the account keys of an engine root in this computer's secret store, the same
-    /// store and namespace GitHub uses. A store that cannot open leaves only the key files
-    /// readable. Input: the engine root. Output: the keys.
+    /// Opens the account keys of an engine root in this computer's secret store, under the
+    /// namespace of the root's resolved path, so a linked and a real path share one store. A
+    /// root that does not resolve, or a store that cannot open, leaves only the key files
+    /// readable and logs a code. Input: the engine root. Output: the keys.
     pub(crate) fn open(root: &Path) -> Self {
-        let namespace = crate::github::namespace(root);
+        let Ok(resolved) = std::fs::canonicalize(root) else {
+            eprintln!("account_key_root_unresolved");
+            return Self::build(root, None, &crate::github::namespace(root));
+        };
+        let namespace = crate::github::namespace(&resolved);
         let store = platform_store(&namespace);
-        Self::build(root, store, &namespace)
+        Self::build(&resolved, store, &namespace)
     }
 
     /// Builds the account keys of an engine root over a given store. Inputs: the engine
@@ -145,13 +150,20 @@ pub(crate) fn account_name(credential: &CredentialRef) -> String {
     name
 }
 
-/// Opens this computer's secret store for a namespace. Input: the namespace. Output: the
-/// store, or none when it cannot open.
+/// Opens this computer's secret store for a namespace, logging only the failure's code
+/// when it cannot open. Input: the namespace. Output: the store, or none when it cannot
+/// open.
 #[cfg(not(test))]
 fn platform_store(namespace: &str) -> Option<Arc<dyn Store>> {
     #[cfg(feature = "test-support")]
     farm_gate::check();
-    crate::credentials::platform_store(namespace).ok()
+    match crate::credentials::platform_store(namespace) {
+        Ok(store) => Some(store),
+        Err(failed) => {
+            eprintln!("{}", failed.0);
+            None
+        }
+    }
 }
 
 /// The in-memory store lib rows use for a namespace, so no lib row opens an OS store.

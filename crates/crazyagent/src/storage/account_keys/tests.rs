@@ -47,7 +47,7 @@ fn a_key_put_is_read_back_by_reference_and_never_written_to_a_file() {
     let (root, store, keys) = fresh();
     keys.put(&reference_of(), &marker()).unwrap();
     let read = keys.get(&reference_of()).unwrap().unwrap();
-    assert_eq!(read.expose(), MARKER);
+    assert!(read.expose() == MARKER, "the key put is read back");
     assert_eq!(store.items.lock().unwrap().len(), 1);
     assert!(!root.path().join(ACCOUNT_KEYS).exists());
 }
@@ -63,7 +63,10 @@ fn a_key_never_saved_reads_as_none() {
 fn a_key_left_in_its_file_is_read_while_the_store_misses_it() {
     let (root, _store, keys) = fresh();
     plant_file(root.path(), MARKER.as_bytes());
-    assert_eq!(keys.get(&reference_of()).unwrap().unwrap().expose(), MARKER);
+    assert!(
+        keys.get(&reference_of()).unwrap().unwrap().expose() == MARKER,
+        "the key left in its file is read"
+    );
 }
 
 #[cfg(unix)]
@@ -97,7 +100,10 @@ fn a_store_that_did_not_open_refuses_a_put_and_still_reads_the_key_file() {
     );
     assert!(keys.get(&reference_of()).unwrap().is_none());
     plant_file(root.path(), MARKER.as_bytes());
-    assert_eq!(keys.get(&reference_of()).unwrap().unwrap().expose(), MARKER);
+    assert!(
+        keys.get(&reference_of()).unwrap().unwrap().expose() == MARKER,
+        "the key left in its file is read"
+    );
 }
 
 #[cfg(unix)]
@@ -167,9 +173,9 @@ fn a_key_put_through_a_linked_root_is_read_and_removed_through_its_real_path() {
         .put(&reference_of(), &marker())
         .unwrap();
     let read = AccountKeys::open(&real).get(&reference_of()).unwrap();
-    assert_eq!(
-        read.map(|key| key.expose().to_owned()).as_deref(),
-        Some(MARKER)
+    assert!(
+        read.is_some_and(|key| key.expose() == MARKER),
+        "the real path reads the key put through the link"
     );
     AccountKeys::open(&real).remove(&reference_of()).unwrap();
     assert!(
