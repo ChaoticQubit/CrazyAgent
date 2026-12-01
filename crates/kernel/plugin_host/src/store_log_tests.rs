@@ -45,6 +45,11 @@ fn every() -> Vec<Event> {
         Event::Forgotten {
             plugin: "acme".into(),
         },
+        Event::CodeApproved {
+            plugin: "counter".into(),
+            sha256: SHA.into(),
+            approved_ms: 9,
+        },
     ]
 }
 
@@ -291,4 +296,91 @@ fn a_write_outside_a_capture_is_refused_and_leaves_no_row() {
     let ((), captured) = capture(&db, || record(&db, off()).unwrap());
     assert_eq!(captured.events, [off()]);
     assert_eq!(rows(&db, "app_plugin_state").len(), 1);
+}
+
+/// A code approval is written as the trust row of `code:<id>`, with no hosts, so no
+/// embedding plugin's trust lookup by name ever reads it; it is refused for a bundled
+/// code plugin, a bad id, a short hash or a time past i64.
+#[test]
+fn code_approved_writes_the_code_key_trust_row_and_refuses_bad_fields() {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    let approved = Event::CodeApproved {
+        plugin: "counter".into(),
+        sha256: SHA.into(),
+        approved_ms: 9,
+    };
+    assert_eq!(approved.kind(), "AppPluginCodeApproved");
+    let ((), captured) = capture(&db, || record(&db, approved.clone()).unwrap());
+    assert_eq!(captured.events, vec![approved]);
+    assert_eq!(
+        rows(&db, "app_plugin_trust"),
+        vec![vec![
+            text("code:counter"),
+            text(SHA),
+            text(""),
+            Value::Integer(9)
+        ]]
+    );
+    for bad in [
+        Event::CodeApproved {
+            plugin: QUIT.into(),
+            sha256: SHA.into(),
+            approved_ms: 9,
+        },
+        Event::CodeApproved {
+            plugin: "Counter".into(),
+            sha256: SHA.into(),
+            approved_ms: 9,
+        },
+        Event::CodeApproved {
+            plugin: "counter".into(),
+            sha256: SHA[1..].into(),
+            approved_ms: 9,
+        },
+        Event::CodeApproved {
+            plugin: "counter".into(),
+            sha256: SHA.into(),
+            approved_ms: u64::MAX,
+        },
+    ] {
+        assert_eq!(code(bad.body()), Some(REFUSED), "{bad:?}");
+    }
+}
+
+#[test]
+fn engine_plugin_kinds_lists_every_store_kind() {
+    for kind in KINDS {
+        assert!(
+            crate::permission::ENGINE_PLUGIN_KINDS.contains(&kind),
+            "{kind} is an engine kind"
+        );
+    }
+}
+
+/// Forgetting a leftover under a bundled code plugin's id keeps that plugin's own switch
+/// under its code key, so an owner's off stays off.
+#[test]
+fn forgetting_a_bundled_code_plugin_id_keeps_its_code_switch() {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    apply(
+        &db,
+        &Event::CodeSwitched {
+            plugin: QUIT.into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    apply(
+        &db,
+        &Event::Forgotten {
+            plugin: QUIT.into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&db, "app_plugin_state"),
+        vec![vec![text(&format!("code:{QUIT}")), Value::Integer(0)]]
+    );
 }
