@@ -80,7 +80,10 @@ fn start_watch(saved: &Path) -> Option<HomeWatch> {
     match HomeWatch::start(saved) {
         Ok(watch) => Some(watch),
         Err(e) => {
-            eprintln!("projects_home_watch_not_started cause={}", e.0);
+            eprintln!(
+                "projects_home_watch_not_started cause={}",
+                home::watch::engine_error(e).0
+            );
             None
         }
     }
@@ -216,14 +219,7 @@ pub(super) fn read(
             },
         },
         OwnerRead::FoundProjects => {
-            let folders = match (live, &saved) {
-                (Some(watch), _) => {
-                    watch.refresh();
-                    watch.folders().1
-                }
-                (None, Some(path)) => home::scan(path).unwrap_or_default(),
-                (None, None) => Vec::new(),
-            };
+            let folders = crate::sdk_fs::found_folders(&tx, live, saved.as_deref())?;
             let mut projects: Vec<FoundProject> = Vec::new();
             let mut bytes = 0usize;
             for project in home::found(saved.as_deref(), &folders, &registered(&tx)?) {

@@ -653,3 +653,26 @@ fn a_refused_emit_whose_rollback_succeeds_keeps_the_log_usable() {
     log.with(|appender| Ok(appender.append(&engine_draft())?))
         .unwrap();
 }
+
+/// Every engine gateway built in shipped code carries the emit sink, so no plugin call path
+/// reaches a gateway that drops events: each `Gateway::new(` in these files chains
+/// `.with_emits(` on the same line.
+#[test]
+fn every_prod_gateway_carries_the_emit_sink() {
+    let sources = [
+        ("sdk_fs.rs", include_str!("../sdk_fs.rs")),
+        ("sdk_projects.rs", include_str!("../sdk_projects.rs")),
+        ("sdk_slice.rs", include_str!("../sdk_slice.rs")),
+    ];
+    for (file, source) in sources {
+        let built: Vec<&str> = source
+            .lines()
+            .filter(|line| line.contains("Gateway::new("))
+            .collect();
+        assert_eq!(built.len(), 1, "{file}");
+        assert!(
+            built.iter().all(|line| line.contains(".with_emits(")),
+            "{file}"
+        );
+    }
+}
