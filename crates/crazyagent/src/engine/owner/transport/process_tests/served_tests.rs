@@ -150,17 +150,18 @@ fn save_as(
 }
 
 /// What 2.4.4 gives one team agent, without the instruction files section a bundle never
-/// holds: the engine's own launch text for the project, then the agent's text through the
-/// engine's own `with_agent`. Inputs: the root, the project and the agent. Output: the text.
+/// holds: the verbatim 2.4.4 launch text and agent join the oracle rows keep, over the
+/// engine's own reads. Inputs: the root, the project and the agent. Output: the text and
+/// the bytes of its given part.
 fn oracle(root: &Path, project: &ProjectId, agent: i64) -> (String, usize) {
+    use crate::sdk_context::oracle_tests::{home, text_2_4_4};
     let connection = read_only(root).unwrap();
     let tx = connection.unchecked_transaction().unwrap();
     let launch = crate::launch_context::agent_project(&tx, project).unwrap();
     let (own, _) = crate::storage::agent_text::read(&tx, project, agent).unwrap();
-    let mut given = crate::agent_home::text(&launch).unwrap();
-    given.text.truncate(given.text.len() - given.section_bytes);
-    let before = given.text.len();
-    (crate::agent_home::with_agent(given.text, &own), before)
+    let given = text_2_4_4(&launch).unwrap();
+    let before = given.len();
+    (home::with_agent(given, &own), before)
 }
 
 /// The stored settings and version of a project as the owner read shows them. Inputs: the
@@ -391,4 +392,47 @@ fn the_provider_host_is_context_not_the_caller() {
         )),
         Err(Refusal::NotGranted { .. } | Refusal::TierTooHigh { .. })
     ));
+}
+
+/// A text of distinct numbered lines of exactly the given bytes, the last line padded.
+/// Inputs: the line tag and the bytes. Output: the text.
+fn filled(tag: &str, bytes: usize) -> String {
+    let mut text = String::new();
+    for index in 0.. {
+        let line = format!("{tag} line {index:08}\n");
+        if text.len() + line.len() > bytes {
+            break;
+        }
+        text.push_str(&line);
+    }
+    let pad = bytes - text.len();
+    if pad > 0 {
+        text.push_str(&"x".repeat(pad - 1));
+        text.push('\n');
+    }
+    assert_eq!(text.len(), bytes);
+    text
+}
+
+/// The largest bundle: a given part just under the budget and a 64 KiB agent text still
+/// fits the SDK's list bound and equals the 2.4.4 text byte for byte.
+#[test]
+fn the_largest_bundle_fits_and_equals_2_4_4() {
+    let (_guard, root) = root();
+    let folder = root.join("project");
+    fs::create_dir_all(folder.join(".crazyagent")).unwrap();
+    let project = with_project(&root, &folder);
+    save(&root, None, &filled("app", 32_000), 0).unwrap();
+    save(&root, Some(project.clone()), &filled("project", 33_000), 0).unwrap();
+    let agent = team_agent(&root, project.as_str(), "builder", "codex");
+    let own = filled("agent", crate::agent_home::TEXT_BYTES_MAX);
+    agent_save(&root, &project, agent, &own, 0, None).unwrap();
+    let (expected, given) = oracle(&root, &project, agent);
+    assert!(given > 65_000 && given <= crazyagent_plugin_context::GIVEN_BYTES_MAX);
+    let budget = crazyagent_plugin_context::BUDGET;
+    let bundle = bundle_as(&root, READER, project.as_str(), agent as u64, budget).unwrap();
+    assert_eq!(bundle.items.concat(), expected);
+    assert_eq!(bundle.bytes as usize, expected.len());
+    assert!(bundle.items.len() <= sdk::LIST_ITEMS_MAX);
+    assert!(expected.len() > given + crate::agent_home::TEXT_BYTES_MAX - 2);
 }

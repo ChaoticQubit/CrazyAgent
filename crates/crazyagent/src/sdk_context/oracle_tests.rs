@@ -2,7 +2,7 @@ use crate::agent_home::{PROCESS_BYTES_MAX, Repeated, TEXT_BYTES_MAX};
 use crate::instruction_files::{SECTION_BYTES_MAX, Settings};
 
 /// The 2.4.4 instruction join, kept verbatim so the rows compare the context plugin with it.
-mod home {
+pub(crate) mod home {
     use crate::agent_home::Repeated;
 
     pub const TEXT_BYTES_MAX: usize = 64 * 1024;
@@ -1021,7 +1021,7 @@ fn changed_sections_match_at_the_cut() {
 
 /// The 2.4.4 launch text of a project, kept verbatim but for the two reads, which stay in
 /// the engine unchanged. Input: the project. Output: the text, or the code it fails with.
-fn text_2_4_4(project: &crate::agent_home::AgentProject) -> Result<String, String> {
+pub(crate) fn text_2_4_4(project: &crate::agent_home::AgentProject) -> Result<String, String> {
     let app = match project.mode.app() {
         true => crate::agent_home::read_app(&project.data).map_err(|problem| problem.0)?,
         false => String::new(),

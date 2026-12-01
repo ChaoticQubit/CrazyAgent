@@ -233,7 +233,7 @@ pub(crate) mod served;
 pub(crate) mod settings;
 
 #[cfg(test)]
-mod oracle_tests;
+pub(crate) mod oracle_tests;
 
 #[cfg(test)]
 mod tests;

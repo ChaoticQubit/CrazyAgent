@@ -387,3 +387,68 @@ fn a_launch_makes_one_texts_call_and_asks_no_agent() {
     assert_eq!(code(given), "plugin_call_invalid");
     assert_eq!(counts.0, 0);
 }
+
+/// A `context_rows` provider that answers the launch's texts with an agent text the launch
+/// never asked for.
+struct AgentAnswered;
+
+impl context_rows::Provide for AgentAnswered {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<u64>,
+    ) -> Result<context_rows::Texts, Refusal> {
+        Ok(context_rows::Texts {
+            app: vec!["App rule.\n".to_owned()],
+            project: Vec::new(),
+            agent: vec!["Agent rule.\n".to_owned()],
+            mode: context_rows::Mode::Both,
+            repeated: context_rows::Repeated::LeaveOut,
+        })
+    }
+
+    fn settings(&self, _: &'static str, _: String) -> Result<context_rows::StoredOrder, Refusal> {
+        unreachable!("a launch reads no settings")
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: String,
+        _: context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        unreachable!("a launch saves no settings")
+    }
+}
+
+/// The launch text refuses texts that carry an agent text, since the engine adds the
+/// agent's own text itself: `context_texts_invalid`, never a text with it joined.
+#[test]
+fn a_launch_given_an_agent_text_is_context_texts_invalid() {
+    let refusals = EngineRefusals::new();
+    let gateway = bus_gateway::Gateway::new(bundled_grants(), &refusals, &AllOn);
+    let providers = sdk_host::Providers {
+        context_rows: &AgentAnswered,
+        editor: &crate::security_caps::Absent,
+        events: &crate::security_caps::Absent,
+        fs: &crate::security_caps::Absent,
+        net: &crate::security_caps::Absent,
+        process: &crate::security_caps::Absent,
+        project_rows: &crate::security_caps::Absent,
+        sandbox: &crate::security_caps::Absent,
+        secrets: &crate::security_caps::Absent,
+        settings: &crate::security_caps::Absent,
+        service: &crate::security_caps::Absent,
+        storage: &crate::security_caps::Absent,
+        update: &crate::security_caps::Absent,
+    };
+    let host = sdk_host::Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
+    assert_eq!(
+        crazyagent_plugin_context::given(&host, "process".to_owned()),
+        Err(Refusal::Failed {
+            code: "context_texts_invalid".to_owned()
+        })
+    );
+}
