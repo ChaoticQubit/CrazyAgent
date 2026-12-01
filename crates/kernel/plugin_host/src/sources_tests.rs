@@ -6,6 +6,7 @@ use crate::manifest::FILES_MAX;
 use crate::problem::Problem;
 use crate::sources::{
     self, Bounds, CODE_BYTES_MAX, CODE_FILE_BYTES_MAX, CODE_FOLDER, approve_within, bundle_sha,
+    load_within,
 };
 use crate::store::initialize;
 use crate::store_log::{Event, capture};
@@ -395,4 +396,33 @@ fn reapprove_of_a_plugin_listing_every_file_it_may() {
         sources::load(&db, &root, "counter").unwrap().sha256,
         second.sha256
     );
+}
+
+#[test]
+fn load_refuses_copy_over_total_bound() {
+    let (root, source, db) = setup("load-total");
+    approve(&db, &root, &source)
+        .0
+        .expect("the plugin is approved");
+    let manifest_len = MANIFEST.len() as u64;
+    let within = |total: u64| {
+        load_within(
+            &db,
+            &root,
+            "counter",
+            Bounds {
+                file: 1 << 20,
+                total,
+            },
+        )
+    };
+    assert_eq!(
+        code(within(manifest_len + 8 + 3)),
+        Some("plugin_code_changed".into())
+    );
+    assert_eq!(
+        code(within(manifest_len - 1)),
+        Some("plugin_code_changed".into())
+    );
+    assert!(within(manifest_len + 8 + 4).is_ok());
 }
