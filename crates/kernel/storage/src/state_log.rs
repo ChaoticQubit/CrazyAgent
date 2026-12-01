@@ -9,6 +9,10 @@ mod appender;
 /// by default.
 pub mod compact;
 
+/// A bounded read of the Plugins aggregate's events of a given kind set after a seq, on the
+/// plugin kinds index.
+pub mod page;
+
 /// Replay of the log into projections, the compare of rebuilt tables, redaction in place and
 /// the process exit event (v2.5 L2), reading names through the engine's set.
 pub mod replay;
@@ -269,9 +273,9 @@ pub(crate) fn check_bounds(draft: &Draft<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Creates the log table inside the caller's transaction when it is absent, so it
-/// commits or rolls back with that transaction. The statement is built once and kept in
-/// the connection's statement cache, since every append runs it. Input: the connection.
+/// Creates the log table and its plugin kinds index inside the caller's transaction when
+/// they are absent, so they commit or roll back with that transaction. The table statement
+/// is built once and kept in the connection's statement cache. Input: the connection.
 /// Output: any SQLite failure.
 pub(crate) fn ensure(db: &Connection) -> Result<(), StorageError> {
     static CREATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -289,7 +293,8 @@ pub(crate) fn ensure(db: &Connection) -> Result<(), StorageError> {
     });
     db.prepare_cached(create)
         .and_then(|mut statement| statement.execute([]))
-        .map(|_| ())
+        .map_err(error)?;
+    db.execute_batch(page::PLUGIN_KINDS_INDEX_SQL)
         .map_err(error)
 }
 
