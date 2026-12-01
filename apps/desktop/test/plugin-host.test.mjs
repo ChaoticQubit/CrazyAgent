@@ -195,3 +195,31 @@ test("the host and Rust worker matchers agree on every shared case", () => {
     assert.equal(host.isPluginWorkerPath(path), worker, path);
   }
 });
+
+const RELEASE_ROW = "a release build carries none of the e2e probe or control workers";
+
+test(RELEASE_ROW, { timeout: 120_000 }, async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, readdirSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const out = mkdtempSync(join(tmpdir(), "release-dist-"));
+  try {
+    const vite = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
+    const built = spawnSync(process.execPath,
+      [vite, "build", "--configLoader", "runner", "--outDir", out, "--emptyOutDir"],
+      { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
+    assert.equal(built.status, 0, built.stderr);
+    const files = readdirSync(out, { recursive: true }).map(String);
+    assert.ok(files.some((name) => name.endsWith(".js")), "the release build wrote its scripts");
+    for (const name of files) {
+      assert.doesNotMatch(name, /control\.worker|csp-probe|probe\.plugin-worker|e2e-probes/, name);
+      if (!name.endsWith(".js") && !name.endsWith(".html")) continue;
+      const text = readFileSync(join(out, name), "utf8");
+      assert.doesNotMatch(text, /__crazyagentPluginProbes|control\.worker|csp-probe/, name);
+    }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
