@@ -19,7 +19,6 @@ use crate::project_setup::ResearchKind;
 use crate::project_setup::links::LinkedText;
 use crate::protocol::{CredentialRef, ProjectId, RequestId};
 use crate::provider_reach::ProviderReach;
-use crate::sandbox::NO_RESEARCH_ENGINE_ROOT;
 #[cfg(unix)]
 use crate::setup::AGENT_GIT_NEEDS_TOOLS;
 use kernel_processes::terminal::{AgentId, Host};
@@ -721,6 +720,16 @@ impl ResearchRunner {
                 "state directory must be canonical".into(),
             ));
         }
+        let engine = database
+            .parent()
+            .map(Path::canonicalize)
+            .transpose()?
+            .map(kernel_sandbox::paths::one_spelling);
+        if !engine.is_some_and(|engine| state.starts_with(engine)) {
+            return Err(RunError::Invalid(
+                "state directory must be inside the engine folder".into(),
+            ));
+        }
         assert!(codex.is_none_or(Path::is_absolute));
         if limits.wall_time.is_zero()
             || limits.output_bytes_max == 0
@@ -1336,8 +1345,7 @@ impl ResearchRunner {
         let mut sandbox =
             ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)?
                 .keep_ports(&kept)?;
-        let runtime = self.state.parent().ok_or(NO_RESEARCH_ENGINE_ROOT)?;
-        sandbox = sandbox.guard_engine(runtime)?;
+        sandbox = sandbox.guard_engine(self.engine_folder()?)?;
         let extra = jobs
             .read_paths(&project)
             .map_err(|_| RunError::Invalid("project read-only folders unreadable".into()))?;

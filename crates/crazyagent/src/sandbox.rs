@@ -178,10 +178,6 @@ pub(crate) const ENGINE_ROOT_MISSING: &str = "engine_root_missing";
 pub(crate) const NO_ENGINE_ROOT: &str =
     "the agent sandbox could not be set up. (engine_root_missing)";
 
-/// A research launch's refusal for [`ENGINE_ROOT_MISSING`], as its setup step's code.
-pub(crate) const NO_RESEARCH_ENGINE_ROOT: crate::research::runner::RunError =
-    crate::research::runner::RunError::Setup(ENGINE_ROOT_MISSING);
-
 /// The engine's real profile hooks, the only [`ProfileHooks`] production code passes: its
 /// access and toolchain hooks, and the engine's own folder and file names, agent home lists
 /// and checks the Seatbelt rules name.
