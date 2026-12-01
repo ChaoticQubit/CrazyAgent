@@ -626,6 +626,7 @@ async fn a_credentials_frame_with_nul_bytes_is_routed_past_the_key_check() {
     .unwrap();
     let mut framed = (PACKED.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(&PACKED);
+    let gate = super::OwnerGate::system();
     let (written, served) = tokio::join!(
         client.write_all(&framed),
         super::serve(
@@ -635,6 +636,7 @@ async fn a_credentials_frame_with_nul_bytes_is_routed_past_the_key_check() {
             &packet,
             &admission,
             &body,
+            &gate,
         )
     );
     written.unwrap();
@@ -667,13 +669,14 @@ async fn a_real_packed_wrong_password_is_refused_by_the_system_check() {
     let mut framed = zeroize::Zeroizing::new((packed.len() as u32).to_be_bytes().to_vec());
     framed.extend_from_slice(&packed);
     let nonce = super::hex(&challenge.nonce);
+    let gate = super::OwnerGate::system();
     let (written, refused) = tokio::join!(
         client.write_all(&framed),
         super::answer_proof(
             &mut accepted,
             &nonce,
             &AdvancedAnswer::Credentials {},
-            kernel_security::owner_proof::verify,
+            &gate,
         )
     );
     written.unwrap();
