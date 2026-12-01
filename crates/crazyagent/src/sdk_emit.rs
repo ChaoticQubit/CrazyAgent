@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use bus_gateway::{EMIT_BATCH_MAX, Emits};
 use kernel_storage::plugin_emits::{self, Admitted};
@@ -34,6 +34,7 @@ pub(crate) struct TxLog<'a, 'c> {
     tx: &'a Transaction<'c>,
     mode: Append,
     appender: RefCell<Option<Appender<'a, 'c>>>,
+    poisoned: Cell<bool>,
 }
 
 impl<'a, 'c> TxLog<'a, 'c> {
@@ -45,7 +46,29 @@ impl<'a, 'c> TxLog<'a, 'c> {
             tx,
             mode,
             appender: RefCell::new(None),
+            poisoned: Cell::new(false),
         }
+    }
+
+    /// Marks the transaction's log unusable after a savepoint could not be closed, or the
+    /// connection was found in autocommit, so the transaction's state is unknown: every
+    /// later emit and append refuses, and the request fails. Output: none.
+    pub(crate) fn poison(&self) {
+        self.poisoned.set(true);
+    }
+
+    /// Whether the log was poisoned. Output: the answer.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned.get()
+    }
+
+    /// Refuses a poisoned log, for a caller that must fail its request before it commits.
+    /// Output: Ok, or `plugin_emit_log_poisoned`.
+    pub(crate) fn healthy(&self) -> Result<(), EngineError> {
+        if self.is_poisoned() {
+            return Err(EngineError("plugin_emit_log_poisoned".to_owned()));
+        }
+        Ok(())
     }
 
     /// The transaction the log writes in. Output: the transaction.
@@ -74,6 +97,7 @@ impl<'a, 'c> TxLog<'a, 'c> {
         if self.mode == Append::Read {
             return Err(EngineError("state_log_read_transaction".to_owned()));
         }
+        self.healthy()?;
         let mut slot = self.appender.borrow_mut();
         if slot.is_none() {
             *slot = Some(open()?);
@@ -119,13 +143,39 @@ impl<'a, 'c> TxLog<'a, 'c> {
 pub(crate) struct EngineEmits<'l, 'a, 'c> {
     log: &'l TxLog<'a, 'c>,
     at_ms: u64,
+    close: Close,
+}
+
+/// Closes the emit's savepoint: releases it after a kept call, rolls back to it and
+/// releases it after a refused one. Inputs: the transaction and whether the call was kept.
+/// Output: Ok, or SQLite's failure, after which the transaction's state is unknown.
+type Close = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
+
+/// The savepoint close every engine sink runs. Inputs and output: as [`Close`].
+fn close_savepoint(tx: &Transaction<'_>, kept: bool) -> rusqlite::Result<()> {
+    if kept {
+        tx.execute_batch("RELEASE plugin_emit")
+    } else {
+        tx.execute_batch("ROLLBACK TO plugin_emit; RELEASE plugin_emit")
+    }
 }
 
 impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
     /// The sink of one transaction's log at one time. Inputs: the log and the time its
     /// events carry. Output: the sink.
     pub(crate) fn new(log: &'l TxLog<'a, 'c>, at_ms: u64) -> Self {
-        Self { log, at_ms }
+        Self {
+            log,
+            at_ms,
+            close: close_savepoint,
+        }
+    }
+
+    /// The same sink with another savepoint close, so a row can make the close fail.
+    /// Input: the close. Output: the sink.
+    #[cfg(test)]
+    pub(crate) fn with_close(self, close: Close) -> Self {
+        Self { close, ..self }
     }
 
     /// Counts and appends the events inside the open savepoint, then, on the plugin's first
@@ -180,23 +230,25 @@ impl Emits for EngineEmits<'_, '_, '_> {
         events: &[(&'static str, &[u8])],
     ) -> Result<(), Refusal> {
         assert!(!events.is_empty() && events.len() <= EMIT_BATCH_MAX);
-        if self.log.mode == Append::Read {
+        if self.log.mode == Append::Read || self.log.is_poisoned() {
             return Err(failed("capability_emit_log"));
         }
         let tx = self.log.tx();
+        if tx.is_autocommit() {
+            self.log.poison();
+            return Err(failed("capability_emit_log"));
+        }
         let opened_before = self.log.is_open();
         tx.execute_batch("SAVEPOINT plugin_emit")
             .map_err(|_| failed("capability_emit_log"))?;
         let appended = self.append(provider, events);
-        let closed = if appended.is_ok() {
-            tx.execute_batch("RELEASE plugin_emit")
-        } else {
-            tx.execute_batch("ROLLBACK TO plugin_emit; RELEASE plugin_emit")
-        };
+        if (self.close)(tx, appended.is_ok()).is_err() {
+            self.log.poison();
+            return Err(failed("capability_emit_log"));
+        }
         if appended.is_err() && !opened_before {
             self.log.forget();
         }
-        closed.map_err(|_| failed("capability_emit_log"))?;
         appended
     }
 }
