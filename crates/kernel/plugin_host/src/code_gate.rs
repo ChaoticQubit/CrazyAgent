@@ -77,7 +77,6 @@ pub fn set_advanced(
     if on && proof.is_none() {
         return Err(Problem::new("plugin_owner_proof_refused", None, None));
     }
-    drop(proof);
     let set_ms =
         u64::try_from(now_ms).map_err(|_| Problem::new("app_plugins_unavailable", None, None))?;
     record(db, Event::AdvancedSet { on, set_ms })
