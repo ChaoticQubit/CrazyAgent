@@ -2,7 +2,7 @@
 
 mod check;
 
-pub use check::{check, decode_reply, is_refused_control};
+pub use check::{check, decode_reply, is_bidi_control, is_refused_control};
 
 use serde::{Deserialize, Serialize};
 
