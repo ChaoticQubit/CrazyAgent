@@ -317,7 +317,7 @@ fn last_logged(db: &Connection) -> Result<Option<i64>, StorageError> {
 
 /// Whether a refusal is SQLite's answer for a store with no `state_log` table. Input: the
 /// refusal. Output: true for that answer only.
-fn log_missing(failed: &rusqlite::Error) -> bool {
+pub(crate) fn log_missing(failed: &rusqlite::Error) -> bool {
     matches!(
         failed,
         rusqlite::Error::SqliteFailure(code, Some(message))
