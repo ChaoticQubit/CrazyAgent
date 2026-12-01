@@ -74,7 +74,7 @@ pub(crate) use windows_keys::{
     remove_unkept_in, replace_key_in,
 };
 #[cfg(all(windows, test))]
-pub(crate) use windows_keys::{open_key_file, replace_key_file, store_key_file};
+pub(crate) use windows_keys::{replace_key_file, store_key_file};
 
 /// Deletes one account key file from the engine root's owner-only key folder, for the start
 /// sweep of keys a committed removal left behind. Inputs: the engine root and the key's
