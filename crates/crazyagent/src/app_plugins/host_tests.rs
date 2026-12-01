@@ -180,6 +180,7 @@ fn the_owner_read_lists_plugin_grants() {
         [
             "agent-quit",
             "context",
+            "keys-help",
             "model-access",
             "ollama",
             "openai",
