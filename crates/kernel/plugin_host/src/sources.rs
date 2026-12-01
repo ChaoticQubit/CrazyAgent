@@ -110,13 +110,17 @@ fn code_manifest(bytes: &[u8]) -> Result<Manifest, Problem> {
     Ok(manifest)
 }
 
-/// Reads one file of a held folder without following a link, at most `max` bytes. Inputs:
-/// the folder, the name, whether it must be owned and the bound. Output: the bytes,
+/// Reads one file of a held folder without following a link, at most `max` bytes. A file
+/// with another name, which may sit anywhere on the volume, is refused. Inputs: the
+/// folder, the name, whether it must be owned and the bound. Output: the bytes,
 /// `plugin_code_file_missing`, `plugin_code_file_unsafe` or `plugin_code_too_large`.
 fn read_file(folder: &Dir, name: &str, owned: bool, max: u64) -> Result<Vec<u8>, Problem> {
     let file = os::open_file(folder, OsStr::new(name), owned)
         .map_err(|()| unsafe_file())?
         .ok_or_else(|| problem("plugin_code_file_missing"))?;
+    if os::links(&file).map_err(|()| unsafe_file())? != 1 {
+        return Err(unsafe_file());
+    }
     let mut bytes = Vec::new();
     file.take(max + 1)
         .read_to_end(&mut bytes)
