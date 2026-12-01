@@ -368,9 +368,7 @@ async fn canary_child_answers_with_the_canary_password() {
         ("panicking", panicking_verifier),
     ];
     for (label, verifier) in verifiers {
-        let frame =
-            crate::engine::owner::account_profile::AccountSecret::new(CANARY.as_bytes().to_vec())
-                .unwrap();
+        let frame = kernel_security::secret::Zeroizing::new(CANARY.as_bytes().to_vec());
         let outcome = super::advanced_answer(
             &accepted,
             NONCE_HEX,
@@ -422,6 +420,172 @@ fn a_password_never_reaches_a_log_an_error_or_an_event() {
             .any(|window| window == CANARY.as_bytes()),
         "the canary reached the child's output"
     );
+}
+
+/// A Windows packed credential buffer: UTF-16 text with NULs, offsets and bytes that are
+/// not UTF-8, as CredUI returns it.
+const PACKED: [u8; 12] = [
+    0x01, 0x00, 0x00, 0x00, 0xff, 0xfe, 0x61, 0x00, 0x00, 0xd8, 0x0d, 0x0a,
+];
+
+/// A verifier that passes only the packed buffer, byte for byte. Inputs: as the owner
+/// check. Output: a proof for those bytes, refused for any other answer.
+fn packed_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    response: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    match response {
+        kernel_security::owner_proof::Response::Credentials(bytes) if *bytes == PACKED => {
+            Ok(kernel_security::owner_proof::Proof::for_rows())
+        }
+        _ => Err(kernel_security::owner_proof::Refusal::Refused),
+    }
+}
+
+/// A connected owner socket pair in a fresh folder. Output: the folder, kept alive, the
+/// client end and the engine's end.
+async fn owner_pair() -> (tempfile::TempDir, crate::ipc::Stream, crate::ipc::Stream) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("owner.sock");
+    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
+    let client = crate::ipc::owner_connect(&path).await.unwrap();
+    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
+    (folder, client, accepted)
+}
+
+/// A credentials answer's frame is read as raw bytes, so a Windows packed buffer with NULs
+/// and bytes that are not UTF-8 reaches the owner check byte for byte; the system's own
+/// check screens it.
+#[tokio::test]
+async fn a_packed_credentials_frame_reaches_the_check_byte_for_byte() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let mut framed = (PACKED.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&PACKED);
+    let (written, frame) = tokio::join!(
+        client.write_all(&framed),
+        super::receive_answer(&mut accepted)
+    );
+    written.unwrap();
+    let frame = frame.unwrap();
+    assert_eq!(*frame, PACKED);
+    let proof = super::advanced_answer(
+        &accepted,
+        NONCE_HEX,
+        &AdvancedAnswer::Credentials {},
+        Some(frame),
+        packed_verifier,
+    )
+    .await;
+    assert!(proof.is_ok(), "{proof:?}");
+}
+
+/// A credentials frame longer than the answer bound is refused on its length alone, before
+/// any of its bytes are read or checked.
+#[tokio::test]
+async fn an_oversized_credentials_frame_is_refused_before_any_check() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let size = super::ANSWER_BYTES_MAX + 1;
+    client
+        .write_all(&(size as u32).to_be_bytes())
+        .await
+        .unwrap();
+    assert_eq!(
+        code(super::receive_answer(&mut accepted).await),
+        "app_plugin_request_bounds"
+    );
+}
+
+static EMPTY_FRAME_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An owner check that counts its calls and refuses, standing in for the one whose wrong
+/// answers feed the backoff. Output: always the refusal.
+fn counted_verifier(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+    _: kernel_security::owner_proof::Response<'_>,
+) -> Result<kernel_security::owner_proof::Proof, kernel_security::owner_proof::Refusal> {
+    EMPTY_FRAME_CHECKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Err(kernel_security::owner_proof::Refusal::Refused)
+}
+
+/// An empty credentials frame is refused as an invalid request before any owner check
+/// runs, so it never counts toward the backoff; only a real wrong password does.
+#[tokio::test]
+async fn an_empty_credentials_frame_is_refused_before_any_check() {
+    use tokio::io::AsyncWriteExt;
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let empty = 0u32.to_be_bytes();
+    let (written, refused) = tokio::join!(
+        client.write_all(&empty),
+        super::answer_proof(
+            &mut accepted,
+            NONCE_HEX,
+            &AdvancedAnswer::Credentials {},
+            counted_verifier,
+        )
+    );
+    written.unwrap();
+    assert_eq!(code(refused), "app_plugin_request_invalid");
+    assert_eq!(
+        EMPTY_FRAME_CHECKS.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+/// A peer that announces an oversized credentials frame, keeps writing and never reads
+/// cannot hold the engine: the request is refused within the frame wait and the reply wait,
+/// and once the engine lets the stream go the peer's writes fail.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_never_reads_an_oversized_answer_cannot_hold_the_engine() {
+    use super::super::usage_tests::{Usage, small_buffers};
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+    let usage = Usage::start_waiting(1_000).await;
+    let runtime = usage.runtime();
+    let packet = usage.packet();
+    let admission = runtime.authority.authenticate(&packet).unwrap();
+    let (mut server, mut client) = small_buffers();
+    let body = serde_json::to_vec(&super::Envelope {
+        app_plugins: Action::SetAdvanced {
+            on: true,
+            nonce: Some(NONCE_HEX.into()),
+            answer: Some(AdvancedAnswer::Credentials {}),
+        },
+        secret_present: true,
+    })
+    .unwrap();
+    let writer = tokio::spawn(async move {
+        let size = (super::ANSWER_BYTES_MAX + 1) as u32;
+        client.write_all(&size.to_be_bytes()).await.unwrap();
+        let chunk = [0x41_u8; 1024];
+        while client.write_all(&chunk).await.is_ok() {}
+    });
+    let bound = Duration::from_secs(5) + runtime.engine.timeout + Duration::from_secs(2);
+    let served = tokio::time::timeout(
+        bound,
+        super::serve(
+            &mut server,
+            &runtime.engine,
+            &runtime.authority,
+            &packet,
+            &admission,
+            &body,
+        ),
+    )
+    .await;
+    assert!(served.is_ok(), "serve returns while the peer writes on");
+    drop(server);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .is_ok(),
+        "the peer's writes fail once the engine lets the stream go"
+    );
+    usage.stop().await;
 }
 
 /// On Linux the challenge binds to the client's uid, pid and process start, so a reused

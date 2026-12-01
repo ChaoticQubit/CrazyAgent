@@ -8,6 +8,16 @@ use serde::{Deserialize, Serialize};
 
 const REQUEST_BYTES_MAX: usize = crate::protocol::FRAME_BYTES_MAX;
 const KEY_BYTES_MAX: usize = 8192;
+
+/// The longest credentials answer the engine reads: a whole Windows packed buffer, and on
+/// macOS at least the longest password the directory check takes.
+const ANSWER_BYTES_MAX: usize = 8192;
+
+#[cfg(windows)]
+const _: () = assert!(ANSWER_BYTES_MAX == crazyagent_win_sandbox::PACKED_BYTES_MAX);
+
+#[cfg(target_os = "macos")]
+const _: () = assert!(ANSWER_BYTES_MAX >= crazyagent_macos_fs::od_password::PASSWORD_BYTES_MAX);
 const NAME_BYTES_MAX: usize = 64;
 const ACCOUNT_BYTES_MAX: usize = 128;
 const FOLDER_BYTES_MAX: usize = 4096;
@@ -492,7 +502,14 @@ async fn handle(
             expires_in_ms,
         });
     }
-    let mut key = if key_present {
+    let credentials = matches!(
+        &action,
+        Action::SetAdvanced {
+            answer: Some(AdvancedAnswer::Credentials {}),
+            ..
+        }
+    );
+    let key = if key_present && !credentials {
         Some(receive_key(stream).await?)
     } else {
         None
@@ -502,19 +519,7 @@ async fn handle(
             on: true,
             nonce: Some(nonce),
             answer: Some(answer),
-        } => Some({
-            if matches!(answer, AdvancedAnswer::Credentials {}) {
-                signed_peer(stream)?;
-            }
-            advanced_answer(
-                stream,
-                nonce,
-                answer,
-                key.take(),
-                kernel_security::owner_proof::verify,
-            )
-            .await?
-        }),
+        } => Some(answer_proof(stream, nonce, answer, kernel_security::owner_proof::verify).await?),
         _ => None,
     };
     let barrier = engine.owner_egress.write().await;
@@ -732,6 +737,27 @@ async fn bounded<T: Send + 'static>(
     }
 }
 
+/// Reads a credentials answer's frame, then checks the answer: an empty, cut short or
+/// oversized frame is refused before the signed client gate and before any check, so it
+/// never counts as a wrong password. Inputs: the connection, the nonce, the answer and the
+/// check. Output: the proof, or the refusal's code.
+async fn answer_proof(
+    stream: &mut Stream,
+    nonce: &str,
+    answer: &AdvancedAnswer,
+    verify: Verifier,
+) -> Result<kernel_security::owner_proof::Proof, EngineError> {
+    let frame = match answer {
+        AdvancedAnswer::Credentials {} => {
+            let frame = receive_answer(stream).await?;
+            signed_peer(stream)?;
+            Some(frame)
+        }
+        AdvancedAnswer::Polkit {} | AdvancedAnswer::Cancelled {} => None,
+    };
+    advanced_answer(stream, nonce, answer, frame, verify).await
+}
+
 /// Takes a client's answer to its challenge, off the storage worker and before any owner
 /// write waits on it. A cancel frees the slot and refuses; polkit and a typed password are
 /// checked off the runtime within [`OWNER_CHECK_WAIT`]. The password is zeroed when the
@@ -741,7 +767,7 @@ async fn advanced_answer(
     stream: &Stream,
     nonce: &str,
     answer: &AdvancedAnswer,
-    frame: Option<AccountSecret>,
+    frame: Option<zeroize::Zeroizing<Vec<u8>>>,
     verify: Verifier,
 ) -> Result<kernel_security::owner_proof::Proof, EngineError> {
     use kernel_security::owner_proof::{self, NONCE_BYTES, Response};
@@ -760,7 +786,7 @@ async fn advanced_answer(
         }
     };
     bounded(OWNER_CHECK_WAIT, move || {
-        let mut password = password.map(|frame| zeroize::Zeroizing::new(frame.into_bytes()));
+        let mut password = password;
         let response = match password.as_mut() {
             Some(bytes) => Response::Credentials(bytes.as_mut_slice()),
             None => Response::Polkit,
@@ -841,6 +867,27 @@ fn signed_peer(stream: &Stream) -> Result<(), EngineError> {
 #[cfg(not(target_os = "macos"))]
 fn signed_peer(_: &Stream) -> Result<(), EngineError> {
     Ok(())
+}
+
+/// Reads a credentials answer's frame as raw bytes into memory zeroed on drop, so a packed
+/// buffer with NULs and bytes that are not UTF-8 reaches the system's check unchanged.
+/// Input: the connection. Output: the bytes, `app_plugin_request_bounds` when the frame is
+/// over [`ANSWER_BYTES_MAX`] or cut short, or `app_plugin_request_invalid` when empty.
+async fn receive_answer(stream: &mut Stream) -> Result<zeroize::Zeroizing<Vec<u8>>, EngineError> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let bytes = zeroize::Zeroizing::new(
+            crate::engine::secret_frame::read_secret_frame(stream, ANSWER_BYTES_MAX)
+                .await
+                .ok_or_else(|| failure("app_plugin_request_bounds"))?,
+        );
+        if bytes.is_empty() {
+            return Err(failure("app_plugin_request_invalid"));
+        }
+        assert!(bytes.len() <= ANSWER_BYTES_MAX);
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| failure("app_plugin_request_bounds"))?
 }
 
 async fn receive_key(stream: &mut Stream) -> Result<AccountSecret, EngineError> {
