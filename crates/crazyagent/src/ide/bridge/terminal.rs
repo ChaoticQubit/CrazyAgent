@@ -32,12 +32,14 @@ const REQUESTS_QUEUED: usize = 16;
 const _: () = assert!(TERMINALS_MAX + super::SUBSCRIBERS_MAX < super::CONNECTIONS_MAX);
 
 /// The Sandboxed IDE terminals one owner server runs, each a pane of the engine's terminal
-/// host named `ide-<16 hex digits>`, and whether the panes an earlier engine left were
-/// ended, which happens once, before the first new one starts.
+/// host named `ide-<16 hex digits>` with the project it serves, the host they run on, and
+/// whether the panes an earlier engine left were ended, which happens once, before the
+/// first new one starts.
 #[derive(Default)]
 pub(super) struct Terminals {
     swept: bool,
-    live: Vec<AgentId>,
+    live: Vec<(AgentId, ProjectId)>,
+    host: Option<Arc<dyn Host>>,
 }
 
 /// Serves one Sandboxed IDE terminal: starts the owner's shell under the project's agent
@@ -110,7 +112,7 @@ async fn open(
     let (started_host, started_registry) = (host.clone(), registry.clone());
     let started = tokio::task::spawn_blocking(move || {
         let command = prepare(&root, &project, level, settings.as_ref())?;
-        claim(&started_registry, started_host.as_ref(), &name)?;
+        claim(&started_registry, &started_host, &name, &project)?;
         let viewer = start(started_host.as_ref(), &name, &command, size);
         if viewer.is_err() {
             release(&started_registry, started_host.as_ref(), &name);
@@ -132,16 +134,24 @@ fn pane_name() -> Result<AgentId, EngineError> {
     Ok(name)
 }
 
-/// Records a new terminal, at most `TERMINALS_MAX` at once; the first claim of an owner
-/// server first ends every `ide-` pane an earlier engine left. Inputs: the registry, the
-/// host and the new pane's name. Output: Ok, or `ide_terminals_busy` or the host's code.
-fn claim(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) -> Result<(), EngineError> {
+/// Records a new terminal of a project, at most `TERMINALS_MAX` at once; the first claim
+/// of an owner server first ends every `ide-` pane an earlier engine left. Inputs: the
+/// registry, the host, the new pane's name and its project. Output: Ok, or
+/// `ide_terminals_busy` or the host's code.
+fn claim(
+    registry: &Mutex<Terminals>,
+    host: &Arc<dyn Host>,
+    name: &AgentId,
+    project: &ProjectId,
+) -> Result<(), EngineError> {
     let mut terminals = registry
         .lock()
         .map_err(|_| failure("ide_terminal_unavailable"))?;
     if !terminals.swept {
         for agent in host.alive()? {
-            if agent.as_str().starts_with(PREFIX) && !terminals.live.contains(&agent) {
+            if agent.as_str().starts_with(PREFIX)
+                && !terminals.live.iter().any(|(live, _)| *live == agent)
+            {
                 ended(host.kill(&agent))?;
             }
         }
@@ -150,8 +160,9 @@ fn claim(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) -> Result
     if terminals.live.len() >= TERMINALS_MAX {
         return Err(failure("ide_terminals_busy"));
     }
-    assert!(!terminals.live.contains(name));
-    terminals.live.push(name.clone());
+    assert!(!terminals.live.iter().any(|(live, _)| live == name));
+    terminals.live.push((name.clone(), project.clone()));
+    terminals.host = Some(host.clone());
     assert!(terminals.live.len() <= TERMINALS_MAX);
     Ok(())
 }
@@ -160,9 +171,37 @@ fn claim(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) -> Result
 /// registry, the host and the pane's name.
 fn release(registry: &Mutex<Terminals>, host: &dyn Host, name: &AgentId) {
     if let Ok(mut terminals) = registry.lock() {
-        terminals.live.retain(|live| live != name);
+        terminals.live.retain(|(live, _)| live != name);
     }
     let _ = ended(host.kill(name));
+}
+
+/// Ends every terminal pane of a project now, as its capability is revoked, so none
+/// outlives the revoke: each is forgotten and killed before this returns, at most
+/// `TERMINALS_MAX` kills. Inputs: the registry and the project.
+pub(super) fn end_project(registry: &Mutex<Terminals>, project: &ProjectId) {
+    let (names, host) = {
+        let Ok(mut terminals) = registry.lock() else {
+            return;
+        };
+        let names: Vec<AgentId> = terminals
+            .live
+            .iter()
+            .filter(|(_, owner)| owner == project)
+            .map(|(name, _)| name.clone())
+            .collect();
+        terminals.live.retain(|(_, owner)| owner != project);
+        (names, terminals.host.clone())
+    };
+    assert!(names.len() <= TERMINALS_MAX);
+    let Some(host) = host else {
+        return;
+    };
+    for name in &names {
+        if let Err(problem) = ended(host.kill(name)) {
+            eprintln!("ide_terminal_not_ended code={}", problem.0);
+        }
+    }
 }
 
 /// Treats a pane that is already gone as ended. Input: the host's answer. Output: Ok, or
