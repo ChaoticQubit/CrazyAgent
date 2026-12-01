@@ -1,7 +1,8 @@
 use crate::codec::{decode_delta, decode_graph, encode_state};
 use crate::graph::Graph;
 use crate::head::{
-    Head, PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity, pause_encoded,
+    EndReason, Head, PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity,
+    pause_encoded,
 };
 use crate::transit::{self, Caller, Event, NOT_LIVE, UNKNOWN};
 use alloc::format;
@@ -309,6 +310,12 @@ fn commit(
     let announced = events
         .iter()
         .any(|event| matches!(event, Event::BlockStarted { .. }));
+    let reason = events.iter().find_map(|event| match event {
+        Event::RunEnded { reason } => {
+            Some(EndReason::of_code(reason).expect("transit ends a run with a known reason"))
+        }
+        _ => None,
+    });
     let batch = emitted(graph, run, &before.project, before.gaps, events);
     let sent = match workflow::emit_batch(host, &batch) {
         Ok(()) => true,
@@ -330,11 +337,12 @@ fn commit(
         }
         None if sent => end(host, run),
         None => {
+            let reason = reason.expect("a step that ends a run emits its end");
             let mut head = before.clone();
             head.gaps = gaps(before);
             head.live = None;
             head.join = None;
-            head.pending = Some(Pending::End);
+            head.pending = Some(Pending::End(reason));
             storage::put(host, run_key(run), encode_head(&head).map_err(rejected)?)
         }
     }
@@ -397,7 +405,9 @@ fn resume_one(host: &dyn sdk::Host, run: u64) -> Result<bool, Refusal> {
     };
     let events = match pending {
         Pending::Announce => transit::announces(&loaded.graph, &head).map_err(failed)?,
-        Pending::End => alloc::vec![Event::RunEnded { reason: "end" }],
+        Pending::End(reason) => alloc::vec![Event::RunEnded {
+            reason: reason.code()
+        }],
     };
     let batch = emitted(&loaded.graph, run, &head.project, head.gaps, events);
     match workflow::emit_batch(host, &batch) {
@@ -410,14 +420,15 @@ fn resume_one(host: &dyn sdk::Host, run: u64) -> Result<bool, Refusal> {
             head.pending = None;
             storage::put(host, run_key(run), encode_head(&head).map_err(rejected)?)?;
         }
-        Pending::End => end(host, run)?,
+        Pending::End(_) => end(host, run)?,
     }
     Ok(true)
 }
 
-/// Reads one run as the owner sees it. Inputs: the host bound to the workflow plugin and
-/// the run. Output: the view, `workflow_run_unknown`, `workflow_graph_changed` for a run
-/// whose graph is gone or changed, a codec refusal, or the bus refusal.
+/// Reads one run as the owner sees it. A run whose graph is gone or changed is read from
+/// its header alone: no block, no state, paused for the changed graph, its gaps kept.
+/// Inputs: the host bound to the workflow plugin and the run. Output: the view,
+/// `workflow_run_unknown`, a codec refusal, or the bus refusal.
 pub fn status(host: &dyn sdk::Host, run: u64) -> Result<RunView, Refusal> {
     let Some(bytes) = storage::get(host, run_key(run))? else {
         return Err(rejected("workflow_run_unknown"));
@@ -425,7 +436,20 @@ pub fn status(host: &dyn sdk::Host, run: u64) -> Result<RunView, Refusal> {
     let identity = head_identity(&bytes).map_err(failed)?;
     let loaded = load(host, &identity.workflow)?;
     let Some(loaded) = loaded.filter(|loaded| loaded.hash == identity.graph_hash) else {
-        return Err(rejected(GRAPH_CHANGED));
+        return Ok(RunView {
+            run,
+            project: identity.project,
+            workflow: identity.workflow,
+            block: None,
+            step: identity.step,
+            state: Vec::new(),
+            paused: Some(
+                identity
+                    .paused
+                    .unwrap_or_else(|| String::from(GRAPH_CHANGED)),
+            ),
+            gaps: identity.gaps,
+        });
     };
     let head = decode_head(&loaded.graph, &bytes).map_err(failed)?;
     let block = head

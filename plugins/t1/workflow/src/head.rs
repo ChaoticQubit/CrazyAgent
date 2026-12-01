@@ -43,7 +43,35 @@ const _: () = assert!(JOIN_ITEMS_MAX as u32 <= u64::BITS);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pending {
     Announce,
+    End(EndReason),
+}
+
+/// Why a run ended, kept in a head whose end the emit budget delayed so the resent end
+/// names the same reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
     End,
+    StepLimit,
+    NoEdge,
+}
+
+impl EndReason {
+    /// The reason as `WorkflowRunEnded` carries it. Output: the code.
+    pub fn code(self) -> &'static str {
+        match self {
+            EndReason::End => "end",
+            EndReason::StepLimit => "workflow_step_limit",
+            EndReason::NoEdge => "workflow_no_edge",
+        }
+    }
+
+    /// The reason a code names. Input: the code. Output: the reason, or none for a code
+    /// no run ends with.
+    pub fn of_code(code: &str) -> Option<EndReason> {
+        [EndReason::End, EndReason::StepLimit, EndReason::NoEdge]
+            .into_iter()
+            .find(|reason| reason.code() == code)
+    }
 }
 
 /// A run's head record: where it is, what it waits on, the checkpoints the emit budget
@@ -164,12 +192,15 @@ pub fn decode_head(graph: &Graph, bytes: &[u8]) -> Result<Head, &'static str> {
     Ok(head)
 }
 
-/// What a head says about itself without its graph: the workflow it follows, the hash of
-/// the graph it was started on, its dropped checkpoints and why it is paused.
+/// What a head says about itself without its graph: its project, the workflow it follows,
+/// the hash of the graph it was started on, its step count, its dropped checkpoints and
+/// why it is paused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
+    pub project: String,
     pub workflow: String,
     pub graph_hash: [u8; 32],
+    pub step: u32,
     pub gaps: u32,
     pub paused: Option<String>,
 }
@@ -182,8 +213,10 @@ pub fn head_identity(bytes: &[u8]) -> Result<Identity, &'static str> {
     }
     let header = read_header(&mut Reader::new(bytes))?;
     Ok(Identity {
+        project: header.project,
         workflow: header.workflow,
         graph_hash: header.graph_hash,
+        step: header.step,
         gaps: header.gaps,
         paused: header.paused,
     })
@@ -255,7 +288,9 @@ fn put_header(out: &mut Vec<u8>, header: &Header) {
     out.push(match header.pending {
         None => 0,
         Some(Pending::Announce) => 1,
-        Some(Pending::End) => 2,
+        Some(Pending::End(EndReason::End)) => 2,
+        Some(Pending::End(EndReason::StepLimit)) => 3,
+        Some(Pending::End(EndReason::NoEdge)) => 4,
     });
     assert_eq!(out.len() - before, header_len(header));
     assert!(out.len() - before <= HEADER_LEN_MAX);
@@ -307,7 +342,9 @@ fn read_header(reader: &mut Reader<'_>) -> Result<Header, &'static str> {
     let pending = match reader.u8()? {
         0 => None,
         1 => Some(Pending::Announce),
-        2 => Some(Pending::End),
+        2 => Some(Pending::End(EndReason::End)),
+        3 => Some(Pending::End(EndReason::StepLimit)),
+        4 => Some(Pending::End(EndReason::NoEdge)),
         _ => return Err("workflow_codec_tag"),
     };
     Ok(Header {
