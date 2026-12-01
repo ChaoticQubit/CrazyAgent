@@ -211,6 +211,7 @@ fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
     let (alpha, beta) = (project("alpha"), project("beta"));
     claimed(&grants.terminals, &gated_host, &pane(1), &alpha);
     std::thread::scope(|scope| {
+        let released = released;
         let revoking = scope.spawn(|| grants.revoke(&alpha));
         started_seen.recv().unwrap();
         let mut claimed = Vec::new();
@@ -266,6 +267,7 @@ fn a_pane_started_while_its_projects_revoke_runs_refuses_the_revoke_then_is_ende
         env: Vec::new(),
     };
     std::thread::scope(|scope| {
+        let released = released;
         let opening = scope.spawn(|| {
             claim_and_start(
                 &grants.terminals,
