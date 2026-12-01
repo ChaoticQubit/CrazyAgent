@@ -1,5 +1,5 @@
 use super::super::Grants;
-use super::{TERMINALS_MAX, claim, claim_and_start, release};
+use super::{TERMINALS_MAX, Terminals, claim, claim_and_start, release, started};
 use crate::engine::owner::failure;
 use crate::harnesses::leftovers::{Lineage, Unstopped};
 use crate::protocol::ProjectId;
@@ -97,6 +97,13 @@ fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
     (stub, host)
 }
 
+/// Records a started pane of a project, as an open whose start returned does. Inputs: the
+/// registry, the host, the pane's name and its project.
+fn claimed(registry: &Mutex<Terminals>, host: &Arc<dyn Host>, name: &AgentId, project: &ProjectId) {
+    claim(registry, host, name, project).unwrap();
+    started(registry, name, project).unwrap();
+}
+
 fn pane(number: u8) -> AgentId {
     AgentId::new(&format!("ide-{number:016x}")).unwrap()
 }
@@ -110,8 +117,8 @@ fn a_pane_the_host_cannot_end_refuses_the_revoke_after_trying_every_pane() {
     let grants = Grants::default();
     let (stub, host) = stub("terminal_unavailable");
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
-    claim(&grants.terminals, &host, &pane(2), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
+    claimed(&grants.terminals, &host, &pane(2), &alpha);
     assert_eq!(
         grants.revoke(&alpha),
         Err(failure("ide_terminal_not_ended"))
@@ -124,7 +131,7 @@ fn a_pane_already_gone_counts_as_ended() {
     let grants = Grants::default();
     let (stub, host) = stub("terminal_agent_unknown");
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     assert_eq!(grants.revoke(&alpha), Ok(()));
     assert_eq!(*stub.killed.lock().unwrap(), vec![pane(1)]);
 }
@@ -134,7 +141,7 @@ fn a_poisoned_terminal_registry_refuses_the_revoke() {
     let grants = Grants::default();
     let (_stub, host) = stub("");
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     let poisoned = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -155,16 +162,16 @@ fn a_terminal_claimed_after_its_projects_revoke_is_refused_until_a_new_grant() {
     let grants = Grants::default();
     let (_stub, host) = stub("");
     let (alpha, beta) = (project("alpha"), project("beta"));
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     assert_eq!(grants.revoke(&alpha), Ok(()));
     assert_eq!(
         claim(&grants.terminals, &host, &pane(2), &alpha),
         Err(failure("ide_capability_revoked"))
     );
-    claim(&grants.terminals, &host, &pane(3), &beta).unwrap();
+    claimed(&grants.terminals, &host, &pane(3), &beta);
     let root = tempfile::tempdir().unwrap();
     grants.issue(root.path(), &alpha).unwrap();
-    claim(&grants.terminals, &host, &pane(4), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(4), &alpha);
 }
 
 #[tokio::test]
@@ -172,7 +179,7 @@ async fn a_pane_an_idle_stop_could_not_end_refuses_a_later_move_hold() {
     let grants = Arc::new(Grants::default());
     let (stub, host) = stub("terminal_unavailable");
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     assert_eq!(
         grants.revoke(&alpha),
         Err(failure("ide_terminal_not_ended"))
@@ -202,14 +209,17 @@ fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
     *gated.gate.lock().unwrap() = Some((started, held));
     let (_open, host) = stub("");
     let (alpha, beta) = (project("alpha"), project("beta"));
-    claim(&grants.terminals, &gated_host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &gated_host, &pane(1), &alpha);
     std::thread::scope(|scope| {
         let revoking = scope.spawn(|| grants.revoke(&alpha));
         started_seen.recv().unwrap();
         let mut claimed = Vec::new();
         for number in 2..=u8::try_from(TERMINALS_MAX + 1).unwrap() {
             match claim(&grants.terminals, &host, &pane(number), &beta) {
-                Ok(()) => claimed.push(pane(number)),
+                Ok(()) => {
+                    started(&grants.terminals, &pane(number), &beta).unwrap();
+                    claimed.push(pane(number));
+                }
                 Err(refused) => {
                     assert_eq!(refused, failure("ide_terminals_busy"));
                     break;
@@ -225,7 +235,7 @@ fn slots_another_project_fills_while_a_revoke_waits_leave_the_registry_whole() {
         assert!(grants.terminals.lock().unwrap().live.len() <= TERMINALS_MAX);
         release(&grants.terminals, host.as_ref(), &claimed[0]);
     });
-    claim(&grants.terminals, &host, &pane(20), &beta).unwrap();
+    claimed(&grants.terminals, &host, &pane(20), &beta);
 }
 
 #[test]
@@ -233,7 +243,7 @@ fn a_pane_its_viewer_could_not_end_on_close_is_tried_again_by_the_revoke() {
     let grants = Grants::default();
     let (stub, host) = stub("terminal_unavailable");
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     release(&grants.terminals, host.as_ref(), &pane(1));
     assert_eq!(
         grants.revoke(&alpha),
@@ -356,7 +366,7 @@ fn a_pane_whose_processes_were_not_confirmed_ended_refuses_every_revoke_until_th
     *stub.pane.lock().unwrap() = Some(pid);
     grants.terminals.lock().unwrap().read = Some(listed);
     let alpha = project("alpha");
-    claim(&grants.terminals, &host, &pane(1), &alpha).unwrap();
+    claimed(&grants.terminals, &host, &pane(1), &alpha);
     assert_eq!(
         grants.revoke(&alpha),
         Err(failure("ide_terminal_not_ended"))
