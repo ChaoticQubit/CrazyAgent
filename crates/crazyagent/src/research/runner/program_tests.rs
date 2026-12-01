@@ -140,3 +140,23 @@ fn an_unusable_system_folder_is_the_named_refusal_never_a_panic() {
         Ok("C:/Windows/system32/crazyagent-none")
     );
 }
+
+/// A state folder outside the engine database's folder is refused when the runner is built,
+/// before any run makes an agent folder there, so read-only and launched runs share one
+/// engine root, the database's folder.
+#[cfg(unix)]
+#[test]
+fn a_state_folder_outside_the_database_folder_is_refused_at_build() {
+    use super::{ResearchLimits, ResearchRunner, RunError};
+    use std::os::unix::fs::PermissionsExt;
+    let root = super::tests::engine_root();
+    let state = root.base.join("elsewhere");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let built = ResearchRunner::without_codex(&root.database, &state, ResearchLimits::default());
+    assert!(matches!(built, Err(RunError::Invalid(_))));
+    assert!(
+        ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
+            .is_ok()
+    );
+}
