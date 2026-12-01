@@ -105,3 +105,10 @@ test("a c1 control is refused", () => {
   }
   assert.equal(verdict(reply([text("\u00a0caf\u00e9")])), "ok");
 });
+
+test("a direction control is refused", () => {
+  for (const control of ["\u202egnp.exe", "a\u200fb", "\u2066x\u2069", "\u061c"]) {
+    assert.equal(verdict(reply([text(control)])), "ui_text_bidi", JSON.stringify(control));
+  }
+  assert.equal(verdict(reply([text("\u0645\u0631 \u05e9\u05dc")])), "ok");
+});

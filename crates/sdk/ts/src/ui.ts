@@ -259,6 +259,9 @@ function isId(value: string): boolean {
   return value.length > 0 && value.length <= ID_BYTES_MAX && /^[A-Za-z0-9_.:-]+$/.test(value);
 }
 
+/** Direction controls: the Arabic letter mark, the two direction marks, embeddings,
+ * overrides and isolates, which could reorder what the owner reads. */
+const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 /** C0 other than a line feed, DEL and C1: controls a terminal could act on. */
 const REFUSED_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u;
 
@@ -267,6 +270,7 @@ const REFUSED_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u;
 function text(value: string, at: number): void {
   if (utf8Bytes(value) > TEXT_BYTES_MAX) refuse("ui_text_too_long", at);
   if (REFUSED_CONTROL.test(value)) refuse("ui_text_control", at);
+  if (BIDI_CONTROL.test(value)) refuse("ui_text_bidi", at);
 }
 
 /** Refuses a TUI-only width hint of 0 or more than WIDTH_CELLS_MAX cells. Inputs: the width,
