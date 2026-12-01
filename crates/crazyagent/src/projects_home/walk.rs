@@ -157,12 +157,24 @@ pub(super) fn copy_into(
         name: &staging,
     };
     let into = destination.folder.folder();
+    #[cfg(all(test, unix))]
+    let seam = super::copy_at::SEAM.with(std::cell::Cell::get);
+    #[cfg(not(all(test, unix)))]
+    let seam: Option<()> = None;
     let result = copy_entries(source, stage, skip, bounds, tally)
         .and_then(|()| match how {
+            #[cfg(all(test, unix))]
+            Copying::Exact if seam == Some(super::copy_at::Seam::FailCheck) => {
+                Err(refused("home_copy_unverified"))
+            }
             Copying::Exact => verify_within(source, stage, bounds, tally, &left.borrow()),
             Copying::Standalone => Ok(Verified::default()),
         })
         .and_then(|verified| {
+            #[cfg(all(test, unix))]
+            if seam == Some(super::copy_at::Seam::StopBeforePlace) {
+                return Err(refused("home_copy_failed"));
+            }
             if matches!(into.holds(destination.name), Ok(Held::Folder | Held::Other)) {
                 return Err(refused("home_destination_exists"));
             }
@@ -173,10 +185,50 @@ pub(super) fn copy_into(
                 })
                 .map_err(|e| failed_step("place", &e, "home_copy_failed"))
         });
-    if result.is_err() && into.holds(&staging).is_ok_and(|held| held == Held::Folder) {
+    let stopped = result.is_err() && stopped_before_place(seam);
+    if result.is_err() && !stopped && into.holds(&staging).is_ok_and(|held| held == Held::Folder) {
         let _ = remove_tree(destination.folder, &staging);
     }
     result
+}
+
+/// Whether a test stopped this copy before its place, leaving its staging folder for a
+/// sweep. Input: the seam read when the copy began. Output: the answer, false outside
+/// tests.
+#[cfg(all(test, unix))]
+fn stopped_before_place(seam: Option<super::copy_at::Seam>) -> bool {
+    seam == Some(super::copy_at::Seam::StopBeforePlace)
+}
+
+/// Whether a test stopped this copy before its place: never outside tests. Input: no
+/// seam. Output: false.
+#[cfg(not(all(test, unix)))]
+fn stopped_before_place(seam: Option<()>) -> bool {
+    seam.is_some()
+}
+
+/// Moves `source` to `destination` by a checked copy: the copy lands beside the new name,
+/// is checked and placed, then each source entry still as the check saw it is removed.
+/// Inputs: both spots. Output: Ok, or the code, `home_move_source_left` when part of the
+/// source stayed.
+pub(super) fn move_by_copy(source: Spot<'_>, destination: Spot<'_>) -> Result<(), EngineError> {
+    let bounds = super::intake::COPY_BOUNDS;
+    let left = std::cell::RefCell::new(Vec::new());
+    let skip = |_: &Path, _: bool| false;
+    let copied = copy_into(
+        source,
+        destination,
+        Copying::Exact,
+        bounds,
+        &Tally::default(),
+        &skip,
+        &left,
+    )?;
+    source
+        .open()
+        .and_then(|root| make_writable_but(&root, &copied.left))
+        .map_err(|_| source_left(1))?;
+    remove_verified(source, destination, &copied.verified, bounds, &copied.left)
 }
 
 /// Copies the folder `source` to the new folder `target`, every entry read and written
