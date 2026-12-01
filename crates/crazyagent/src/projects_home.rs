@@ -13,7 +13,7 @@ pub mod reinstall;
 pub(crate) mod setup_mark;
 #[cfg(test)]
 mod spelling_tests;
-mod watch;
+pub(crate) mod watch;
 
 pub use intake::{
     AddPlan, COPY_BOUNDS, CopyBounds, FORCED_COPY_BOUNDS, Measured, MovePlan, OldSource, Placed,

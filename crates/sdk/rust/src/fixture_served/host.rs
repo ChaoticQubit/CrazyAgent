@@ -18,6 +18,10 @@ pub trait Host {
     /// nothing, or the refusal.
     fn note_emit_note_written(&self, body: &note::NoteWritten) -> Result<(), Refusal>;
 
+    /// Emits a batch of note.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn note_emit_batch(&self, events: &[note::Emitted]) -> Result<(), Refusal>;
+
     /// Calls note.clear (note.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn note_clear(&self) -> Result<(), Refusal>;
 
