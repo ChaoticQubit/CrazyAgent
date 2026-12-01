@@ -196,10 +196,18 @@ function isUint(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
-/** Whether a value is an array whose every item passes a test. Inputs: the value and the
- * test. Output: the answer. */
+/** Whether a value is an array with no missing entry whose every item passes a test.
+ * `every` visits only present entries, so a count of the visits below the length is a hole.
+ * Inputs: the value and the test. Output: the answer. */
 function isArrayOf(value: unknown, item: (each: unknown) => boolean): value is unknown[] {
-  return Array.isArray(value) && value.every(item);
+  if (!Array.isArray(value)) return false;
+  let visited = 0;
+  const passed = value.every((each) => {
+    visited += 1;
+    return item(each);
+  });
+  invariant(visited <= value.length, "every visits at most the length");
+  return passed && visited === value.length;
 }
 
 /** Whether a value has the shape of an action. Input: the value. Output: the answer. */
