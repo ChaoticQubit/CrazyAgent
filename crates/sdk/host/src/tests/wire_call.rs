@@ -157,6 +157,43 @@ fn a_wire_output_that_cannot_be_written_as_json_is_invalid_not_too_large() {
     );
 }
 
+/// Every capability name the `.cap` files declare. Output: the names, at least one.
+fn declared() -> Vec<String> {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../caps");
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&folder).expect("the caps folder reads") {
+        let path = entry.expect("a caps entry reads").path();
+        if path.extension().is_none_or(|extension| extension != "cap") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a cap file reads");
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("capability ") {
+                let name = rest.split('(').next().expect("a capability line names it");
+                names.push(name.trim().to_owned());
+            }
+        }
+    }
+    assert!(!names.is_empty());
+    names
+}
+
+#[test]
+fn every_capability_the_wire_runs_has_its_facts_and_an_unknown_name_has_neither() {
+    let names = declared();
+    for name in &names {
+        let facts = sdk::generated::envelope::capability(name);
+        assert_eq!(facts.map(|facts| facts.name), Some(name.as_str()), "{name}");
+        let (result, _, _) = wired("reader", name, b"{}");
+        assert_ne!(result, Err(coded(true, "capability_unknown")), "{name}");
+    }
+    for name in ["settings.nope", "", "settings", "SETTINGS.SAVE_QUIT"] {
+        assert_eq!(sdk::generated::envelope::capability(name), None, "{name:?}");
+        let (result, _, _) = wired("reader", name, b"{}");
+        assert_eq!(result, Err(coded(true, "capability_unknown")), "{name:?}");
+    }
+}
+
 #[test]
 fn an_unknown_capability_on_the_wire_is_refused_not_a_panic() {
     for name in [
