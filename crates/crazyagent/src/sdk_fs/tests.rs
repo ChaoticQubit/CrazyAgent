@@ -254,6 +254,15 @@ impl fs::Provide for Moving<'_> {
         }
         fs::Provide::watch_home(&self.inner, caller, after, limit)
     }
+
+    fn move_project(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<fs::Moved, Refusal> {
+        panic!("the fs provider was asked to move by {caller}");
+    }
 }
 
 /// Reads through the plugin with a provider whose generation moves `bumps` times between

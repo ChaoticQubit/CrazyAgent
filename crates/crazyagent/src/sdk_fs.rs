@@ -196,6 +196,15 @@ impl fs::Provide for FsCaps<'_> {
             readable,
         })
     }
+
+    /// Refuses every move: the watch provider serves only `fs.watch_home`, and a project
+    /// move goes through the move provider the engine builds for its pending move. Output:
+    /// `fs_scope`.
+    fn move_project(&self, _: &'static str, _: String, _: String) -> Result<fs::Moved, Refusal> {
+        Err(Refusal::Rejected {
+            code: "fs_scope".to_owned(),
+        })
+    }
 }
 
 /// Reads the saved home's top-level folders through the bundled projects plugin, the
