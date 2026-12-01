@@ -116,6 +116,7 @@ fn a_manifest_permission_list_is_read() {
             essential: true,
             capabilities: Vec::new(),
             code: None,
+            ui: None,
         })
     );
     assert_eq!(
