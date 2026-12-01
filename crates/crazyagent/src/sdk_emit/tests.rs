@@ -274,7 +274,8 @@ fn an_emit_off_the_owner_path_appends_with_the_own_writer_fence() {
 }
 
 #[test]
-fn an_own_path_emit_of_an_engine_kind_or_over_budget_is_refused_before_any_append() {
+fn an_off_owner_path_emit_through_own_refuses_an_engine_kind_and_an_over_budget_emit_before_any_append()
+ {
     let mut db = store();
     spent(&db, 600);
     let before = counted(&db);
@@ -295,7 +296,7 @@ fn an_own_path_emit_of_an_engine_kind_or_over_budget_is_refused_before_any_appen
 }
 
 #[test]
-fn a_batch_is_appended_in_order_and_counted_once_for_all_its_events() {
+fn a_batch_that_fits_the_budget_appends_all_in_order() {
     let mut db = store();
     let tx = db.transaction().unwrap();
     let log = TxLog::new(&tx, Append::Request { next: 1 });
@@ -510,4 +511,57 @@ fn an_emit_in_a_read_transaction_is_refused_before_any_statement() {
     tx.commit().unwrap();
     assert!(logged(&db).is_empty());
     assert_eq!(counted(&db), before);
+}
+
+/// The rows of the three app plugin tables and of `plugin_records`, as counts. Input: the
+/// connection. Output: the four counts.
+fn plugin_tables(db: &Connection) -> [i64; 4] {
+    [
+        "app_plugin_secrets",
+        "app_plugin_state",
+        "app_plugin_trust",
+        "plugin_records",
+    ]
+    .map(|table| {
+        db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    })
+}
+
+#[test]
+fn an_unknown_plugin_kind_replays_as_opaque_and_leaves_plugin_records_and_app_plugin_tables_unchanged()
+ {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let log = TxLog::new(&tx, Append::Request { next: 1 });
+    assert_eq!(
+        call(&log, &WRITE, |caller| caller
+            .emit("NoteWritten", b"{\"opaque\":1}")),
+        Ok(())
+    );
+    drop(log);
+    tx.commit().unwrap();
+    let before = plugin_tables(&db);
+
+    let tx = db.transaction().unwrap();
+    crate::app_plugins::log::rebuild(&tx).unwrap();
+    let mut seen = Vec::new();
+    let last = crate::state_log::replay(&tx, Aggregate::Plugins, 0, |logged| {
+        seen.push((logged.kind.clone(), logged.body.clone()));
+        Ok(kernel_storage::namespace::apply(&tx, logged)?)
+    })
+    .unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(last, 1);
+    assert_eq!(
+        seen,
+        [(
+            "plugin.note-p.NoteWritten".to_owned(),
+            b"{\"opaque\":1}".to_vec()
+        )]
+    );
+    assert_eq!(plugin_tables(&db), before);
 }
