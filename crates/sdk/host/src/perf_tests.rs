@@ -117,6 +117,10 @@ impl fs::Provide for Noop {
     fn move_project(&self, _: &'static str, _: String, _: String) -> Result<fs::Moved, Refusal> {
         unreachable!("no perf row calls an fs capability")
     }
+
+    fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+        unreachable!("no perf row calls an fs capability")
+    }
 }
 
 impl project_rows::Provide for Noop {

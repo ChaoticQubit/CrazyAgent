@@ -4,6 +4,8 @@ use crate::projects_home::{
     AddMode, AddOverride, AddPlan, DeletePlan, HomeEffect, MovePlan, Moved, OldSource, Placed,
     ProjectMove, Tally, folder_size,
 };
+use crate::sdk_projects::PROJECTS_PLUGIN;
+use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SIZE_MARGIN: Duration = Duration::from_millis(250);
@@ -180,11 +182,11 @@ impl Work {
         }
     }
 
-    /// Runs the disk work. Input: the tally an add, a project move, a delete or a New Project
-    /// reports into and obeys.
+    /// Runs the disk work. Inputs: the tally an add, a project move, a delete or a New
+    /// Project reports into and obeys, and the pick's id a home move runs with.
     /// Output: the step to record and, for a project move, what it leaves for after the
     /// record.
-    fn run(self, tally: &Tally) -> (Step, After) {
+    fn run(self, tally: &Tally, pick: Option<u64>) -> (Step, After) {
         let step = match self {
             Self::Add(plan) => {
                 let source = plan.source().to_path_buf();
@@ -194,7 +196,10 @@ impl Work {
                         .map_err(|e| e.0),
                 )
             }
-            Self::Move(plan) => Step::Record(plan.run().map(|()| None).map_err(|e| e.0)),
+            Self::Move(plan) => {
+                let pick = pick.expect("a served home move runs with its pick");
+                Step::Record(plan.run_by_plugin(pick).map(|()| None).map_err(|e| e.0))
+            }
             Self::MoveProject(plan) => {
                 let source = plan.source().to_path_buf();
                 return match plan.run(tally).map(Moved::into_parts) {
@@ -507,19 +512,42 @@ pub(super) async fn serve(
                     if let Some(code) = refused {
                         (Ok(Step::Record(Err(code))), deadline, false)
                     } else {
-                        if let Some(landing) = work.landing() {
-                            tally.land_at(landing);
+                        let minted = match &work {
+                            Work::Move(plan) => PICKS
+                                .mint(
+                                    PROJECTS_PLUGIN,
+                                    PickKind::HomeTarget,
+                                    exchange,
+                                    plan.destination().to_path_buf(),
+                                )
+                                .map(Some),
+                            _ => Ok(None),
+                        };
+                        match minted {
+                            Err(refusal) => (
+                                Ok(Step::Record(Err(refusal.code().to_owned()))),
+                                deadline,
+                                false,
+                            ),
+                            Ok(held) => {
+                                if let Some(landing) = work.landing() {
+                                    tally.land_at(landing);
+                                }
+                                let interrupted = work.interrupted();
+                                let tallied = Arc::clone(&tally);
+                                let pick = held.as_ref().map(PickHeld::id);
+                                let step =
+                                    tokio::task::spawn_blocking(move || work.run(&tallied, pick))
+                                        .await
+                                        .map_err(|_| failure(interrupted))
+                                        .map(|(step, left)| {
+                                            after = left;
+                                            step
+                                        });
+                                drop(held);
+                                (step, Instant::now() + engine.timeout, true)
+                            }
                         }
-                        let interrupted = work.interrupted();
-                        let tallied = Arc::clone(&tally);
-                        let step = tokio::task::spawn_blocking(move || work.run(&tallied))
-                            .await
-                            .map_err(|_| failure(interrupted))
-                            .map(|(step, left)| {
-                                after = left;
-                                step
-                            });
-                        (step, Instant::now() + engine.timeout, true)
                     }
                 }
                 Ok(Err(code)) => (Ok(Step::Record(Err(code))), deadline, false),

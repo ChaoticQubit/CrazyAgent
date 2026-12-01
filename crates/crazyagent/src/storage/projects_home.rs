@@ -1244,7 +1244,7 @@ pub(super) fn move_plan(
     if let Some(code) = agent_work_inside(&tx, &saved)? {
         return Err(error(code));
     }
-    let plan = home::plan_move(&saved, Path::new(picked), &engine_root(path)?)?;
+    let plan = home::plan_move(&saved, Path::new(picked), &engine_root(path)?)?.on(path);
     tx.execute(
         "INSERT INTO projects_home_move VALUES (1, ?1, ?2, ?3, ?4, ?5)",
         params![

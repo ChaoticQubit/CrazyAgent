@@ -36,6 +36,7 @@ export const CAPABILITIES: readonly Capability[] = [
   events.READ,
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
+  fs.MOVE_HOME,
   net.REQUEST,
   process.INSTALL,
   project_rows.PAGE,
