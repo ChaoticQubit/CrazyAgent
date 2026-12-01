@@ -4,6 +4,9 @@ use crazyagent_cap::{Capability, Enum, File, Handle, Tier, Type, TypeRef};
 
 use crate::{CAP_FILES_MAX, CapgenError};
 
+#[path = "emit.rs"]
+mod emit;
+
 /// The longest line rustfmt keeps on one line; a longer list is written one entry per line.
 const LINE_MAX: usize = 100;
 
@@ -52,6 +55,11 @@ pub(crate) fn files(files: &[(&str, File)]) -> Result<Vec<(String, String)>, Cap
                 return Err(refuse(stem, "capgen_name_collision", call.method));
             }
             calls.push(call);
+        }
+    }
+    for name in emit::methods(&calls) {
+        if !methods.insert(name.clone()) {
+            return Err(refuse("", "capgen_name_collision", name));
         }
     }
     let mut out = vec![
@@ -206,8 +214,9 @@ impl<'f> Call<'f> {
     }
 }
 
-/// Refuses every name of a file that generated Rust cannot carry, and enum variants whose
-/// Rust names come out equal. Inputs: the stem and the file. Output: nothing or the refusal.
+/// Refuses every name of a file that generated Rust cannot carry, event kinds and their
+/// field names included on every tier, and enum variants whose Rust names come out equal.
+/// Inputs: the stem and the file. Output: nothing or the refusal.
 fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
     reserved(stem, stem)?;
     for item in &file.enums {
@@ -235,6 +244,12 @@ fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
         for input in &capability.inputs {
             reserved(stem, &input.name)?;
         }
+        for event in &capability.emits {
+            reserved(stem, &event.kind)?;
+            for field in &event.fields {
+                reserved(stem, &field.name)?;
+            }
+        }
     }
     let kernel = file
         .capabilities
@@ -244,7 +259,7 @@ fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
     if kernel != 0 && kernel != file.capabilities.len() {
         return Err(refuse(stem, "capgen_stem_mixed_tiers", stem.to_owned()));
     }
-    Ok(())
+    emit::check(stem, file)
 }
 
 /// Whether a file's capabilities are served by a plugin: it holds some, none of tier
@@ -417,11 +432,13 @@ pub(crate) fn binding(
         served_items(&mut text, &calls, &served, root);
     }
     text.push_str(&format!("impl {} for Bound<'_, '_> {{\n", root.host));
+    let mut emits = BTreeSet::new();
     for (index, call) in calls.iter().enumerate() {
         if index > 0 {
             text.push('\n');
         }
         bound_method(&mut text, call, served.contains(&call.stem), root);
+        emit::bound_methods(&mut text, call, root, &mut emits);
     }
     text.push_str("}\n");
     Ok(vec![("mod.rs".to_owned(), text)])
@@ -612,17 +629,17 @@ fn host(files: &[&(&str, File)], calls: &[Call<'_>]) -> String {
         .iter()
         .map(|(stem, _)| *stem)
         .filter(|stem| {
-            calls
-                .iter()
-                .filter(|call| call.stem == *stem)
-                .flat_map(|call| {
-                    call.capability
-                        .inputs
-                        .iter()
-                        .map(|input| &input.ty)
-                        .chain(call.capability.output.as_ref())
-                })
-                .any(names_local)
+            let own = || calls.iter().filter(|call| call.stem == *stem);
+            own().any(|call| emit::emits(call.capability))
+                || own()
+                    .flat_map(|call| {
+                        call.capability
+                            .inputs
+                            .iter()
+                            .map(|input| &input.ty)
+                            .chain(call.capability.output.as_ref())
+                    })
+                    .any(names_local)
         })
         .collect();
     match used.as_slice() {
@@ -669,6 +686,7 @@ fn host_trait(text: &mut String, calls: &[(&Call<'_>, Option<&str>)]) {
         return;
     }
     text.push_str("pub trait Host {\n");
+    let mut emits = BTreeSet::new();
     for (index, (call, module)) in calls.iter().enumerate() {
         if index > 0 {
             text.push('\n');
@@ -690,6 +708,7 @@ fn host_trait(text: &mut String, calls: &[(&Call<'_>, Option<&str>)]) {
             output(call.capability, *module)
         );
         text.push_str(&list(1, &format!("fn {}(", call.method), &params, &tail));
+        emit::host_methods(text, call, *module, &mut emits);
     }
     text.push_str("}\n");
 }
@@ -726,6 +745,7 @@ fn module(
         }
     }
     let serde = !file.enums.is_empty()
+        || emit::writes_bodies(calls)
         || file
             .types
             .iter()
@@ -748,6 +768,8 @@ fn module(
     for item in &file.types {
         record(&mut text, stem, item, &kinds);
     }
+    let mut taken: BTreeSet<String> = calls.iter().map(|call| call.function.clone()).collect();
+    emit::bodies(&mut text, stem, calls, &kinds, &mut taken)?;
     for call in calls {
         facts(&mut text, stem, call);
     }
@@ -756,7 +778,6 @@ fn module(
     } else if !calls.is_empty() {
         provide(&mut text, stem, calls);
     }
-    let mut taken: BTreeSet<String> = calls.iter().map(|call| call.function.clone()).collect();
     let mut fits = BTreeSet::new();
     for call in calls {
         checks(&mut text, stem, call, &kinds, &mut fits, &mut taken)?;
@@ -768,6 +789,7 @@ fn module(
     for call in calls {
         function(&mut text, stem, call);
     }
+    emit::functions(&mut text, stem, calls, &mut taken)?;
     if text.starts_with('\n') {
         text.remove(0);
     }
@@ -1243,6 +1265,13 @@ fn facts(text: &mut String, stem: &str, call: &Call<'_>) {
     text.push_str(&format!("    name: \"{}\",\n", call.capability.name));
     text.push_str(&format!("    tier: Tier::{tier},\n"));
     text.push_str(&format!("    needs: \"{}\",\n", call.capability.needs));
+    let kinds: Vec<String> = call
+        .capability
+        .emits
+        .iter()
+        .map(|event| format!("\"{}\"", event.kind))
+        .collect();
+    text.push_str(&format!("    emits: &[{}],\n", kinds.join(", ")));
     text.push_str("};\n");
 }
 
