@@ -62,18 +62,21 @@ test("the keys help plugin draws the shortcuts dialog markup with Cmd and with C
   }
 });
 
-test("the keys page renders with the engine down", async () => {
+test("the keys page renders with the engine down", { timeout: 5000 }, async () => {
   const shown = [];
+  let settle;
+  const settled = new Promise((resolve) => { settle = resolve; });
   const handle = host.openPlugin({
     title: "Keyboard shortcuts", url: URL_OK, start: () => inProcess(keysHelp),
     timers: { set: () => 0, clear() {} }, dev: false, modifier: "Ctrl",
-    show: (state) => shown.push(state),
+    show: (state) => {
+      shown.push(state);
+      if (state.kind !== "loading") settle(state);
+    },
   }, []);
-  for (let turn = 0; turn < 100 && shown.at(-1)?.kind !== "drawn"; turn += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  const last = shown.at(-1);
-  assert.equal(last?.kind, "drawn", JSON.stringify(last));
+  const last = await settled;
+  assert.equal(shown.at(-1), last);
+  assert.equal(last.kind, "drawn", JSON.stringify(last));
   assert.equal(drawn(last.reply.page), before("other"));
   handle.close();
 });
