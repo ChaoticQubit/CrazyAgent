@@ -48,9 +48,10 @@ fn printed_pid(seen: &str) -> rustix::process::Pid {
 }
 
 /// Starts a child in a Sandboxed IDE terminal of project alpha with `typed`, which must
-/// print `pid-<pid>-end-7`, revokes the project and asserts the child is gone by its pid
-/// once the revoke returns. Input: the typed line.
-async fn child_gone_after_revoke(typed: &str) {
+/// print `pid-<pid>-end-7`, checks the child is in the pane's process group or not as
+/// `in_pane_group` says, revokes the project and asserts the child is gone by its pid once
+/// the revoke returns. Inputs: the typed line and where the child must be.
+async fn child_gone_after_revoke(typed: &str, in_pane_group: bool) {
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
     let path = issue(&case.runtime, &alpha).unwrap();
@@ -60,7 +61,7 @@ async fn child_gone_after_revoke(typed: &str) {
         "alpha",
         json!({ "name": "ide.terminal", "args": { "cols": 80, "rows": 24, "level": "sandboxed" } }),
     );
-    let (mut stream, _name) = open_terminal(&socket, ide, &body).await;
+    let (mut stream, name) = open_terminal(&socket, ide, &body).await;
     output_until(&mut stream, None).await;
     control(
         &mut stream,
@@ -71,6 +72,17 @@ async fn child_gone_after_revoke(typed: &str) {
     .await;
     let pid = printed_pid(&output_until(&mut stream, Some("-end-7")).await);
     assert_eq!(rustix::process::test_kill_process(pid), Ok(()));
+    let host = case.runtime.terminal().unwrap();
+    let pane = host
+        .pane_pid(&name)
+        .unwrap()
+        .expect("the pane has a process");
+    let pane = rustix::process::Pid::from_raw(i32::try_from(pane).unwrap()).unwrap();
+    assert_eq!(
+        rustix::process::getpgid(Some(pid)).unwrap()
+            == rustix::process::getpgid(Some(pane)).unwrap(),
+        in_pane_group
+    );
     revoke(&case.runtime, &alpha).unwrap();
     assert_eq!(
         rustix::process::test_kill_process(pid),
@@ -87,6 +99,7 @@ async fn child_gone_after_revoke(typed: &str) {
 async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() {
     child_gone_after_revoke(
         "set +m; sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r",
+        true,
     )
     .await;
 }
@@ -95,6 +108,9 @@ async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() 
 /// own, ignoring SIGHUP, is gone by its pid once the project's revoke returns.
 #[tokio::test]
 async fn a_background_job_in_its_own_group_is_gone_once_its_projects_revoke_returns() {
-    child_gone_after_revoke("sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r")
-        .await;
+    child_gone_after_revoke(
+        "sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r",
+        false,
+    )
+    .await;
 }
