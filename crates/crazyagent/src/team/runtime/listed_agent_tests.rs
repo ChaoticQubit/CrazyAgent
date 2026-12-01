@@ -528,3 +528,6 @@ fn a_team_agent_of_a_listed_harness_hides_and_records_the_saved_hidden_folders()
         vec![kernel_sandbox::hidden_paths::digest(&secrets)]
     );
 }
+
+#[path = "moved_profile_tests.rs"]
+mod moved_profile_tests;
