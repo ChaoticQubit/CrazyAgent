@@ -1,7 +1,7 @@
 use crate::StorageError;
 use crate::migrations::{
     BACKUPS, CHECKED, CopyCheck, DATABASE, DIGEST_HEX_BYTES, PINNED_DAYS, Texts, V24_VERSION_MAX,
-    backup_time, backups_folder, backups_in, check_copy, error, file_digest, fill, mark_checked,
+    backup_time, backups_folder, backups_in, check_copy, error, file_digest, fill, mark_kept,
     pinned, private_file, schema, stamp, stamp_time,
 };
 use crate::upgrade::{restore, version};
@@ -268,7 +268,7 @@ fn keep_replaced(
         .map_err(restore_failed)?;
     let made = fill(db, &target, texts)
         .and_then(|()| check_copy(db, &target.join(DATABASE)))
-        .and_then(|()| mark_checked(folder, &target));
+        .and_then(|()| mark_kept(folder, &target));
     if let Err(cause) = made {
         let _ = std::fs::remove_dir_all(&target);
         return Err(restore_failed(cause.0));

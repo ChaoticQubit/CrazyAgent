@@ -280,6 +280,35 @@ fn a_kept_copy_with_no_checked_marker_is_refused_before_any_write() {
     );
 }
 
+/// A kept copy whose `checked` marker reached disk torn, empty or holding another digest, is
+/// refused before any write, and the recovery offers no put back.
+#[test]
+fn a_kept_copy_with_a_torn_checked_marker_is_refused_before_any_write() {
+    let other = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(b"other bytes")
+    );
+    assert_eq!(other.len(), crate::migrations::DIGEST_HEX_BYTES);
+    for torn in [String::new(), other] {
+        let (root, path, kept) = broken(true);
+        std::fs::write(kept.join(CHECKED), &torn).unwrap();
+        let before = untouched(root.path(), &path);
+        let copy_before = std::fs::read(kept.join(DATABASE)).unwrap();
+
+        let refused = put_back(&path).unwrap_err().0;
+
+        assert!(refused.starts_with(PUTBACK_COPY_FAILED), "{refused}");
+        assert_eq!(untouched(root.path(), &path), before);
+        assert_eq!(std::fs::read(kept.join(DATABASE)).unwrap(), copy_before);
+        assert_eq!(
+            recovery(&path).unwrap(),
+            Some(Recovery::Stuck {
+                code: PUTBACK_COPY_FAILED.into()
+            })
+        );
+    }
+}
+
 #[test]
 fn a_record_without_a_name_or_naming_a_missing_copy_offers_no_put_back() {
     let (root, path, _kept) = broken(false);
