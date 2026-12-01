@@ -712,8 +712,9 @@ impl Grants {
         }
     }
 
-    /// Revokes a project's capability: its token stops working, its subscriptions end and
-    /// its file is removed while it is still the file the engine wrote. Revoking a project
+    /// Revokes a project's capability: its token stops working, its subscriptions and
+    /// terminals end, its file is removed while it is still the file the engine wrote, and
+    /// then its Sandboxed terminal panes are killed before this returns. Revoking a project
     /// without one is Ok. Input: the project. Output: Ok, or the cleanup failure.
     pub(crate) fn revoke(&self, project: &ProjectId) -> Result<(), EngineError> {
         let grant = {
@@ -721,9 +722,12 @@ impl Grants {
             let index = live.iter().position(|grant| &grant.project == project);
             index.map(|index| live.swap_remove(index))
         };
-        grant.map_or(Ok(()), |grant| {
+        let removed = grant.map_or(Ok(()), |grant| {
             remove_capability(&grant.file, grant.identity)
-        })
+        });
+        #[cfg(unix)]
+        terminal::end_project(&self.terminals, project);
+        removed
     }
 
     /// Revokes every capability, as the owner server does when it stops, trying every
