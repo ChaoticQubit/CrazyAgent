@@ -232,6 +232,35 @@ export function testModules(file, lines) {
 }
 
 /**
+ * The module paths a Rust file declares for every build, as a top-level `mod name;` under no
+ * test-only cfg: beside the file by Rust's rules, or where its `#[path]` names, from the
+ * file's folder. Inputs: the file's path and lines. Output: each module's path without
+ * extension; a file a test-only `mod` names is still built when one of these names it.
+ */
+export function buildModules(file, lines) {
+  assert.ok(file.endsWith(".rs"), `${file} is no Rust file`);
+  const base = path.posix.basename(file);
+  const roots = ["mod.rs", "lib.rs", "main.rs"];
+  const folder = roots.includes(base) ? path.posix.dirname(file) : file.slice(0, -".rs".length);
+  const mask = inlineTestLines(lines);
+  const modules = [];
+  lines.forEach((line, index) => {
+    const declared = /^\S/.test(line) ? MOD.exec(line) : null;
+    if (declared === null || mask[index]) {
+      return;
+    }
+    let first = index;
+    while (first > 0 && /^#\[/.test(lines[first - 1])) {
+      first -= 1;
+    }
+    const named = lines.slice(first, index).map((a) => PATH_ATTRIBUTE.exec(a)).find(Boolean);
+    const place = named === undefined ? path.posix.join(folder, declared[1]) : null;
+    modules.push(place ?? path.posix.join(path.posix.dirname(file), named[1]).slice(0, -3));
+  });
+  return modules;
+}
+
+/**
  * Marks the lines of each Rust item under a test-only `#[cfg(...)]` (`testOnly`), from the
  * attribute to the item's end (`itemEnd`). Input: the lines.
  * Output: one flag per line, true for test code.
