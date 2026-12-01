@@ -314,3 +314,33 @@ fn a_folder_with_a_backslash_is_left_out_and_the_rest_lists() {
     let found = through(&FsCaps::new(Some(&watch), Some(&home))).unwrap();
     assert_eq!(found, vec!["good".to_owned()]);
 }
+
+/// The home-folders gateway carries the engine's emit sink in read mode, and the bundled
+/// projects plugin emits nothing on base: a found-folders read logs no event and counts no
+/// emit budget.
+#[test]
+fn a_found_folders_read_through_the_plugin_logs_nothing() {
+    let (_temp, home) = home_with(&["alpha"]);
+    let mut db = engine_store();
+    let tx = db.transaction().unwrap();
+    let found = found_with(
+        projects::found_folders,
+        bundled_grants(),
+        &AllOn,
+        &EngineRefusals::new(),
+        &tx,
+        &FsCaps::new(None, Some(&home)),
+    )
+    .unwrap();
+    assert_eq!(found, ["alpha"]);
+    tx.commit().unwrap();
+    let logged: i64 = db
+        .query_row("SELECT count(*) FROM state_log", [], |row| row.get(0))
+        .unwrap();
+    let counted: i64 = db
+        .query_row("SELECT count(*) FROM plugin_emit_minutes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!((logged, counted), (0, 0));
+}
