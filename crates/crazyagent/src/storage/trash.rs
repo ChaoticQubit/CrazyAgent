@@ -218,7 +218,7 @@ fn reference(name: &str) -> Result<crate::protocol::CredentialRef, EngineError> 
 /// file left, or only the file for a name that is no credential reference. Inputs: the
 /// engine root, the account keys opened on first use and the noted name. Output: Ok once it
 /// is gone, or the removal's refusal.
-fn remove_account_key(
+pub(super) fn remove_account_key(
     root: &Path,
     keys: &OnceCell<AccountKeys>,
     name: &str,

@@ -118,6 +118,36 @@ impl AccountKeys {
         Ok(())
     }
 
+    /// Writes one key the store holds back as its owner-only key file for a 2.4 engine, which
+    /// reads keys only from files; the item stays. A file already there or a missing item is
+    /// left alone, and a file reading back other bytes is deleted. Input: the reference.
+    /// Output: whether a file was written, `credential_store_unavailable`,
+    /// `account_key_write_back_mismatch`, or the store's or the key file's failure.
+    #[cfg(unix)]
+    pub(crate) fn write_back(&self, credential: &CredentialRef) -> Result<bool, EngineError> {
+        let store = self.store()?;
+        if super::accounts::read_key_file(&self.root, credential)?.is_some() {
+            return Ok(false);
+        }
+        let key = match store.get(&self.item(credential)?) {
+            Ok(key) => key,
+            Err(missing) if missing.0 == "credential_missing" => return Ok(false),
+            Err(failed) => return Err(failed.into()),
+        };
+        if key.expose().len() > ACCOUNT_KEY_BYTES_MAX {
+            return Err(failure("account_key_too_large"));
+        }
+        let folder = super::accounts::ACCOUNT_KEYS;
+        let bytes = key.expose().as_bytes().to_vec();
+        super::accounts::replace_key_in(&self.root, folder, credential, bytes)?;
+        let written = super::accounts::read_key_file(&self.root, credential)?;
+        if !written.is_some_and(|written| same_key(&key, &written)) {
+            super::accounts::remove_key_file(&self.root, credential.as_str())?;
+            return Err(failure("account_key_write_back_mismatch"));
+        }
+        Ok(true)
+    }
+
     /// Moves every key file of the engine root into the store, one way. Output: what moved,
     /// what stayed, and the code lines it logged.
     #[cfg(test)]
