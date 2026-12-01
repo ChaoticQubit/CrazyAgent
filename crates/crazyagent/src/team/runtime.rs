@@ -36,9 +36,9 @@ use crate::research::runner::{
     CLAUDE_MODEL_HOSTS, CODEX_MODEL_HOSTS, ResearchAccount, RunError, add_worktree_at,
     confined_unavailable, endpoint_model_host, ensure_repository, model_remote,
 };
-use crate::sandbox::NO_ENGINE_ROOT;
 use crate::terminal::PANES_PER_PROJECT_MAX;
 use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::model_proxy::{ModelHost, ModelProxy};
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
@@ -894,6 +894,7 @@ pub type TerminalProbe = Box<dyn Fn() -> Option<Arc<dyn Host>> + Send>;
 pub struct TeamRuntime {
     connection: Connection,
     root: PathBuf,
+    engine: EngineRoot,
     state: PathBuf,
     executables: BTreeMap<&'static str, PathBuf>,
     lookup: Option<crate::paths::HarnessLookup>,
@@ -1248,6 +1249,7 @@ impl TeamRuntime {
         Ok(Self {
             connection,
             root,
+            engine: EngineRoot::of_database(database).map_err(error)?,
             state: state.to_path_buf(),
             executables,
             lookup: None,
@@ -8376,7 +8378,6 @@ impl TeamRuntime {
         lead: i64,
     ) -> Result<(ProjectSandbox, PathBuf), &'static str> {
         let refused = "lead_sandbox_unavailable";
-        let engine = self.state.parent().ok_or(refused)?;
         let root = repository.canonicalize().map_err(|_| refused)?;
         let sandbox = ProjectSandbox::new(
             &crate::sandbox::PROFILE_HOOKS,
@@ -8385,7 +8386,7 @@ impl TeamRuntime {
             &self.agent_folder(lead).join("tmp"),
             SandboxNetwork::Only(Vec::new()),
         )
-        .and_then(|sandbox| sandbox.guard_engine(engine))
+        .and_then(|sandbox| sandbox.guard_engine(&self.engine))
         .map_err(|_| refused)?;
         if git_dir == crate::agent_git::git_dir(worktree) {
             return Ok((sandbox, agent_profile(&self.state, lead)));
@@ -9344,8 +9345,7 @@ impl TeamRuntime {
             ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)
                 .and_then(|sandbox| sandbox.keep_ports(&kept))
                 .map_err(sandboxed)?;
-        let runtime = self.state.parent().ok_or(NO_ENGINE_ROOT)?;
-        sandbox = sandbox.guard_engine(runtime).map_err(sandboxed)?;
+        sandbox = sandbox.guard_engine(&self.engine).map_err(sandboxed)?;
         let extra =
             crate::sandbox::access_store::read::load(&self.connection, stored.project_id.as_str())
                 .map_err(|_| {

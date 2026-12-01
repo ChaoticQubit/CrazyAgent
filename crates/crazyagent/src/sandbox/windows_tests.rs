@@ -53,7 +53,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         OwnerGit::install(
             &crate::sandbox::PROFILE_HOOKS,
-            &made.root,
+            &kernel_sandbox::engine_root::fixture_root(&made.root).unwrap(),
             &made.folder,
             project,
             &made.git,

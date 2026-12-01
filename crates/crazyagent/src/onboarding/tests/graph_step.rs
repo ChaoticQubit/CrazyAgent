@@ -166,6 +166,7 @@ fn graph_with_the_engine_root(
         &graphify,
         &repo,
         &state,
+        &kernel_sandbox::engine_root::fixture_root(state.parent().unwrap()).unwrap(),
         "onboard-g-engine",
         &[],
         std::time::Duration::from_secs(60),
@@ -203,4 +204,13 @@ fn a_graph_update_with_the_engine_root_beside_the_repo_installs_its_profile() {
     let (ending, written) = graph_with_the_engine_root(false);
     assert!(ending.is_ok(), "{ending:?}");
     assert!(written);
+}
+
+#[test]
+fn only_linux_refuses_the_graph_build_with_a_plain_line() {
+    assert_eq!(
+        graph::unavailable("linux"),
+        Some("Graph build is not available on Linux in this version.")
+    );
+    assert_eq!(graph::unavailable("macos"), None);
 }

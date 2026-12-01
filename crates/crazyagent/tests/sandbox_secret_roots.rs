@@ -50,7 +50,9 @@ fn sandbox(case: &Case) -> ProjectSandbox {
 }
 
 fn guarded(case: &Case) -> ProjectSandbox {
-    sandbox(case).guard_engine(&case.runtime).unwrap()
+    sandbox(case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap()
 }
 
 fn owner_home() -> PathBuf {
@@ -120,13 +122,13 @@ fn a_root_that_holds_engine_secrets_is_refused_in_either_order() {
         sandbox(&case)
             .allow_read(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         sandbox(&case)
             .allow_worktree(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         ProjectSandbox::new(
@@ -137,7 +139,7 @@ fn a_root_that_holds_engine_secrets_is_refused_in_either_order() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -153,7 +155,7 @@ fn a_root_inside_an_engine_secret_is_refused_in_either_order() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(
@@ -165,7 +167,7 @@ fn a_root_inside_an_engine_secret_is_refused_in_either_order() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -185,7 +187,7 @@ fn the_native_profiles_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&profiles));
@@ -207,7 +209,7 @@ fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&keys));
@@ -234,7 +236,7 @@ fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
         walled(
             ProjectSandbox::new(
@@ -245,7 +247,7 @@ fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
                 SandboxNetwork::Only(Vec::new()),
             )
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&backups));
@@ -268,7 +270,7 @@ fn the_configured_sdk_homes_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(guarded(&case).allow_read(&case.runtime));
@@ -281,7 +283,7 @@ fn the_configured_sdk_homes_folder_is_an_engine_secret_no_root_may_cover() {
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     assert!(guarded(&case).secret_paths().contains(&homes));
 }
@@ -314,7 +316,7 @@ fn unrelated_roots_and_look_alike_names_still_pass() {
         .unwrap()
         .allow_worktree(&worktree)
         .unwrap()
-        .guard_engine(&case.runtime)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
         .unwrap();
     assert_eq!(regrouped.read_roots(), [sibling].as_slice());
     let secrets = regrouped.secret_paths();

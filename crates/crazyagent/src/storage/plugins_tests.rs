@@ -1,6 +1,9 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "plugins_tests/launch_rows.rs"]
+mod launch_rows;
+
 fn database() -> (tempfile::TempDir, Connection) {
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -138,22 +141,6 @@ fn launch_plugins_carry_secret_values_only_for_approved_servers() {
     assert_eq!(
         kept.err().map(|problem| problem.0),
         Some("server_secret_not_found".into())
-    );
-}
-
-#[test]
-fn launching_for_an_unknown_project_is_refused() {
-    let (dir, mut connection) = database();
-    let unknown = execute(
-        &mut connection,
-        dir.path(),
-        Command::Launch {
-            project: ProjectId::new("ghost").unwrap(),
-        },
-    );
-    assert_eq!(
-        unknown.err().map(|problem| problem.0),
-        Some("plugin_project_unknown".into())
     );
 }
 

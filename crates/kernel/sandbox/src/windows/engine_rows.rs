@@ -858,7 +858,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &made.engine,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             project,
             &made.git,
@@ -962,7 +962,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         let owner = OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &made.engine,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             &made.project,
             &verbatim,
@@ -1002,7 +1002,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &made.engine,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             &made.project,
             &loose,
@@ -1028,7 +1028,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &made.project,
+            &crate::engine_root::fixture_root(&made.project).unwrap(),
             &made.folder,
             &made.project,
             &made.git,
@@ -1057,7 +1057,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &engine,
+            &crate::engine_root::fixture_root(&engine).unwrap(),
             &made.folder,
             &made.project,
             &made.git,
@@ -1099,7 +1099,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
-            &made.engine,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             folder,
             project,
             git,
@@ -1143,7 +1143,7 @@ mod owner_git_rows {
             let helper = std::env::current_exe().unwrap();
             let owner = OwnerGit::install(
                 &crate::test_hooks::STAND_IN,
-                &made.engine,
+                &crate::engine_root::fixture_root(&made.engine).unwrap(),
                 &made.folder,
                 &project,
                 &git,

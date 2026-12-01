@@ -1336,7 +1336,7 @@ fn a_guarded_launch_grants_no_write_in_any_engine_record_folder() {
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(&runtime)
+    .guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
     .unwrap();
     let grants = Grants::of(&sandbox).unwrap();
     assert!(!grants.write.is_empty());

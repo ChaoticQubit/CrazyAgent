@@ -133,15 +133,16 @@ fn read_roots(graphify: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
 /// its own home and temp dirs; without git's answer no graph is built, and nothing is made or
 /// removed before every check passes. A graph without the current [`KEPT_OUT_MARK`] is
 /// removed first, so it is rebuilt from nothing, and a built graph is marked. Takes the
-/// graphify executable, the project folder, the engine state folder, a unique run name,
-/// the hidden folders, the time limit and `stop`, polled while it runs. Returns how it
-/// ended; its process group is stopped on every path.
+/// graphify executable, the project folder, the engine state folder, the engine root, a
+/// unique run name, the hidden folders, the time limit and `stop`, polled while it runs.
+/// Returns how it ended; its process group is stopped on every path.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     graphify: &Path,
     repo: &Path,
     state: &Path,
+    engine: &kernel_sandbox::engine_root::EngineRoot,
     name: &str,
     hidden: &[std::path::PathBuf],
     limit: Duration,
@@ -208,9 +209,6 @@ pub(crate) fn update(
     private_directory(&home)?;
     let tmp = agent.join("tmp");
     private_directory(&tmp)?;
-    let engine = state
-        .parent()
-        .ok_or_else(|| RunError::Invalid("the engine state folder has no engine root".into()))?;
     let mut sandbox = ProjectSandbox::new(
         &crate::sandbox::PROFILE_HOOKS,
         &out,

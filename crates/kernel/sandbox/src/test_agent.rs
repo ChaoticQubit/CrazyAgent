@@ -66,7 +66,7 @@ impl TestAgent {
         .unwrap();
         let sandbox = ProjectSandbox::new(hooks, &project, &home, &tmp, network)
             .unwrap()
-            .guard_engine(&runtime)
+            .guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
             .unwrap();
         let profile = profiles.join("agent-1.sb");
         sandbox.install(&profile).unwrap();

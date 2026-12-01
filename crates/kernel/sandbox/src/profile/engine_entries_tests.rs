@@ -126,7 +126,7 @@ fn agent_folders(root: &Path) -> (PathBuf, PathBuf) {
 fn guarded_code(project: &Path, home: &Path, tmp: &Path, root: &Path) -> Option<&'static str> {
     let network = super::SandboxNetwork::Only(Vec::new());
     super::ProjectSandbox::new(&STAND_IN, project, home, tmp, network)
-        .and_then(|sandbox| sandbox.guard_engine(root))
+        .and_then(|sandbox| sandbox.guard_engine(&crate::engine_root::fixture_root(root).unwrap()))
         .err()
         .map(|error| crate::lines::invalid_code(&error))
 }
@@ -190,7 +190,9 @@ fn an_engine_scratch_passes_its_own_guard_and_the_same_folder_as_a_plain_root_do
     .unwrap();
     let network = super::SandboxNetwork::Only(Vec::new());
     let guarded = super::ProjectSandbox::in_engine_scratch(&STAND_IN, &made, &home, &tmp, network)
-        .and_then(|sandbox| sandbox.guard_engine(&root));
+        .and_then(|sandbox| {
+            sandbox.guard_engine(&crate::engine_root::fixture_root(&root).unwrap())
+        });
     assert!(guarded.is_ok(), "{:?}", guarded.err());
     assert_eq!(
         guarded_code(made.path(), &home, &tmp, &root),
@@ -212,8 +214,10 @@ fn an_engine_scratch_guarded_against_another_engine_folder_is_refused() {
         .unwrap();
     let network = super::SandboxNetwork::Only(Vec::new());
     let refused = super::ProjectSandbox::in_engine_scratch(&STAND_IN, &made, &home, &tmp, network)
-        .and_then(|sandbox| sandbox.guard_engine(&runtime))
-        .and_then(|sandbox| sandbox.guard_engine_around(&outer, &runtime))
+        .and_then(|sandbox| {
+            sandbox
+                .guard_engine_around(&crate::engine_root::fixture_root(&outer).unwrap(), &runtime)
+        })
         .err()
         .map(|error| crate::lines::invalid_code(&error));
     assert_eq!(refused, Some("project_in_engine_folder"));
@@ -228,7 +232,7 @@ fn guarded_beside(root: &Path) -> (PathBuf, super::ProjectSandbox) {
     fs::create_dir(&project).unwrap();
     let network = super::SandboxNetwork::Only(Vec::new());
     let sandbox = super::ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network)
-        .and_then(|sandbox| sandbox.guard_engine(root))
+        .and_then(|sandbox| sandbox.guard_engine(&crate::engine_root::fixture_root(root).unwrap()))
         .unwrap();
     (project, sandbox)
 }
@@ -280,4 +284,38 @@ fn a_project_check_with_no_held_engine_walk_fails_closed() {
     assert!(kept.sits_in_engine(&outside, &root, &[]).unwrap());
     let elsewhere = vec![outside.join("not-in-the-engine")];
     assert!(kept.sits_in_engine(&outside, &root, &elsewhere).unwrap());
+}
+
+/// The around guard refuses, never panics, unless its runtime folder is canonical and one
+/// folder directly in the engine root: a folder beside the root, one two folders down and
+/// one named through a link in the root are each refused; the plain one passes.
+#[test]
+fn an_around_guard_refuses_a_runtime_folder_not_directly_in_its_engine_root() {
+    let (scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let engine = crate::engine_root::EngineRoot::of_database(&root.join("engine.db")).unwrap();
+    let project = scratch.path().canonicalize().unwrap().join("project");
+    let runtime = root.join("runtime");
+    let deep = runtime.join("deep");
+    let beside = root.parent().unwrap().join("beside");
+    for folder in [&project, &deep, &beside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let linked = root.join("linked");
+    std::os::unix::fs::symlink(&runtime, &linked).unwrap();
+    let around = |runtime: &Path| {
+        let network = super::SandboxNetwork::Only(Vec::new());
+        super::ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, network)
+            .and_then(|sandbox| sandbox.guard_engine_around(&engine, runtime))
+            .map(|_| ())
+    };
+    for refused in [&beside, &deep, &linked] {
+        let outcome = around(refused);
+        assert!(
+            matches!(&outcome, Err(SandboxError::Invalid(line))
+                if line == "engine root must be the existing folder around the runtime"),
+            "{refused:?}: {outcome:?}"
+        );
+    }
+    assert!(around(&runtime).is_ok(), "{:?}", around(&runtime));
 }
