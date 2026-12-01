@@ -92,6 +92,9 @@ fn start_watch(saved: &Path) -> Option<HomeWatch> {
 #[cfg(all(test, windows))]
 mod engine_root_windows_tests;
 
+#[cfg(all(test, unix))]
+mod settle_tests;
+
 /// The engine root, the folder that holds the engine database, resolved and in the one
 /// spelling every folder it is compared with is given (rv-sec2 #717 C1), so a containment
 /// check never sees two spellings of one folder. Input: the database path. Output: the root.
@@ -1672,16 +1675,7 @@ fn settle(
     }
     tx.execute("DELETE FROM projects_home_move WHERE singleton=1", [])
         .map_err(error)?;
-    let arrived: Vec<&OsStr> = pending
-        .folders
-        .iter()
-        .map(OsStr::new)
-        .filter(|name| {
-            std::fs::symlink_metadata(pending.target.join(name))
-                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-                && std::fs::symlink_metadata(pending.origin.join(name)).is_err()
-        })
-        .collect();
+    let arrived = home::copy_at::arrived(&pending.origin, &pending.target, &pending.folders);
     let outcome = if arrived.len() == pending.folders.len() {
         switch_home(tx, path, text(&pending.target)?)?
     } else {
