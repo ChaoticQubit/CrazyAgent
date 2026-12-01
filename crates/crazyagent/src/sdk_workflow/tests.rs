@@ -102,7 +102,7 @@ fn a_block_named_start_or_end_is_refused() {
     for reserved in ["start", "end"] {
         let text = FIX.replace("\nland = {", &format!("\n{reserved} = {{"));
         assert_ne!(text, FIX);
-        assert_eq!(refused(&text), "workflow_name_duplicate", "{reserved}");
+        assert_eq!(refused(&text), "workflow_name_reserved", "{reserved}");
     }
 }
 
