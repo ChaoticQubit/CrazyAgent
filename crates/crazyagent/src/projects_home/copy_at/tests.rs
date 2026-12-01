@@ -174,6 +174,29 @@ fn a_rollback_never_removes_a_folder_of_the_same_name_in_the_swapped_in_folder()
 
 #[cfg(unix)]
 #[test]
+#[ignore = "needs passwordless sudo to give the folder to another user; farm ubuntu runs it"]
+fn a_new_home_another_user_owns_is_refused_when_it_is_held() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row gives a folder to another user through sudo, so it runs only on a hosted farm runner"
+    );
+    let case = Case::new();
+    assert!(case.next.starts_with(&case.root) && case.next != case.root);
+    let set = kernel_processes::spawn_gate::status(
+        std::process::Command::new("sudo")
+            .args(["-n", "chown", "65534"])
+            .arg(&case.next),
+    )
+    .unwrap();
+    assert!(set.success());
+    assert_eq!(hold(&case.next).unwrap_err().0, "fs_owner");
+    assert!(names(&case.next).is_empty());
+    assert!(case.untouched());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_where_the_new_home_should_be_is_refused_when_it_is_held() {
     let case = Case::new();
     let elsewhere = case.root.join("elsewhere");
