@@ -12,21 +12,24 @@ mod owner_git_rows {
     struct Made {
         _temp: tempfile::TempDir,
         root: PathBuf,
+        engine: PathBuf,
         project: PathBuf,
         folder: PathBuf,
         git: PathBuf,
         grants: PathBuf,
     }
 
-    /// A project, an owner-git folder, a grants folder and a stand-in for Git for Windows'
-    /// `cmd\git.exe` beside its `mingw64\bin\git.exe`, all in one temp folder. Output: the folders.
+    /// A project, an engine folder beside it holding the owner-git and grants folders, and a
+    /// stand-in for Git for Windows' `cmd\git.exe` beside its `mingw64\bin\git.exe`, all in
+    /// one temp folder. Output: the folders.
     fn made() -> Made {
         let temp = tempfile::tempdir().unwrap();
         let root = canonical(temp.path()).unwrap();
-        let (project, folder) = (root.join("project"), root.join(OWNER_GIT_FOLDER));
+        let engine = root.join("engine");
+        let (project, folder) = (root.join("project"), engine.join(OWNER_GIT_FOLDER));
         let (git, grants) = (
             root.join("Git").join("cmd").join("git.exe"),
-            root.join(GRANTS_FOLDER),
+            engine.join(GRANTS_FOLDER),
         );
         let platform = root.join("Git").join("mingw64").join("bin").join("git.exe");
         for made in [
@@ -42,6 +45,7 @@ mod owner_git_rows {
         Made {
             _temp: temp,
             root,
+            engine,
             project,
             folder,
             git,
@@ -53,7 +57,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         OwnerGit::install(
             &crate::sandbox::PROFILE_HOOKS,
-            &kernel_sandbox::engine_root::fixture_root(&made.root).unwrap(),
+            &kernel_sandbox::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             project,
             &made.git,
