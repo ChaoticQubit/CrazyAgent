@@ -221,3 +221,144 @@ fn from_table_refuses_each_served_stem_fault() {
         assert_eq!(Grants::from_table(grants, &table).map(|_| ()), Err(code));
     }
 }
+
+/// A table where stem `note` has a t3 capability that emits and a t1 one that does not,
+/// and stem `quiet` holds one t3 capability that emits nothing. Output: the table.
+fn events_table() -> [Permission; 3] {
+    [
+        Permission {
+            name: "note.write",
+            tier: permission::Tier::T3,
+            needs: "note.call",
+            emits: &["NoteWritten"],
+        },
+        Permission {
+            name: "note.read",
+            tier: permission::Tier::T1,
+            needs: "note.read",
+            emits: &[],
+        },
+        Permission {
+            name: "quiet.ping",
+            tier: permission::Tier::T3,
+            needs: "quiet.call",
+            emits: &[],
+        },
+    ]
+}
+
+/// A bundled grant of permissions to a plugin serving nothing. Inputs: the id, the tier
+/// and the permissions. Output: the grant.
+fn holding(
+    plugin: &'static str,
+    tier: permission::Tier,
+    permissions: &'static [&'static str],
+) -> BundledGrant {
+    BundledGrant {
+        plugin,
+        tier,
+        permissions,
+        essential: false,
+        capabilities: &[],
+    }
+}
+
+#[test]
+fn own_stem_kinds_need_only_events_read() {
+    let table = events_table();
+    let built = Grants::from_table(
+        &[
+            serving("p", permission::Tier::T1, &["note"]),
+            serving("q", permission::Tier::T1, &["quiet"]),
+        ],
+        &table,
+    )
+    .expect("the table builds");
+    assert_eq!(built.event_stems("p"), ["note"]);
+    assert_eq!(built.event_stems("q"), ["quiet"]);
+}
+
+#[test]
+fn another_stems_kinds_need_its_dot_events() {
+    let table = events_table();
+    let t1 = permission::Tier::T1;
+    let t3 = permission::Tier::T3;
+    let without = Grants::from_table(
+        &[
+            serving("p", t1, &["note"]),
+            holding("r", t3, &["note.call"]),
+        ],
+        &table,
+    )
+    .expect("the table builds");
+    assert!(without.event_stems("r").is_empty());
+    let with = Grants::from_table(
+        &[
+            serving("p", t1, &["note"]),
+            holding("r", t3, &["note.events"]),
+        ],
+        &table,
+    )
+    .expect("the table builds");
+    assert_eq!(with.event_stems("r"), ["note"]);
+}
+
+#[test]
+fn event_stems_lists_served_stems_and_granted_events_stems_only() {
+    let table = events_table();
+    let t1 = permission::Tier::T1;
+    let t3 = permission::Tier::T3;
+    let built = Grants::from_table(
+        &[
+            serving("p", t1, &["note"]),
+            serving("q", t1, &["quiet"]),
+            holding("r", t3, &["note.events", "note.call", "quiet.call"]),
+        ],
+        &table,
+    )
+    .expect("the table builds");
+    assert_eq!(built.event_stems("r"), ["note"]);
+    assert!(built.event_stems("ghost").is_empty());
+}
+
+#[test]
+fn a_stem_with_a_t3_emitter_and_a_t1_non_emitter_refuses_a_t1_plugin_its_events_grants_tier_too_high()
+ {
+    let table = events_table();
+    let t1 = permission::Tier::T1;
+    let t3 = permission::Tier::T3;
+    let refused = [
+        serving("p", t1, &["note"]),
+        holding("r", t1, &["note.events"]),
+    ];
+    assert_eq!(
+        Grants::from_table(&refused, &table).map(|_| ()),
+        Err("grants_tier_too_high")
+    );
+    let held = [
+        serving("p", t1, &["note"]),
+        holding("r", t3, &["note.events"]),
+    ];
+    assert_eq!(
+        Grants::from_table(&held, &table).map(|built| built.event_stems("r")),
+        Ok(vec!["note"])
+    );
+}
+
+#[test]
+fn an_events_permission_for_an_unserved_or_silent_stem_is_refused() {
+    let table = events_table();
+    let t1 = permission::Tier::T1;
+    for wanted in [&["quiet.events"][..], &["ghost.events"][..]] {
+        let grants = [
+            serving("p", t1, &["note"]),
+            serving("q", t1, &["quiet"]),
+            holding("r", t1, wanted),
+        ];
+        assert_eq!(
+            Grants::from_table(&grants, &table).map(|_| ()),
+            Err("grants_events_unknown_stem"),
+            "{wanted:?}"
+        );
+    }
+}
