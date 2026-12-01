@@ -15,10 +15,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const HELD: Duration = Duration::from_secs(2);
 
 /// A real engine with its owner server running under a private temporary root.
-struct Case {
+pub(super) struct Case {
     root: tempfile::TempDir,
     engine: Arc<Engine>,
-    runtime: OwnerRuntimeHandle,
+    pub(super) runtime: OwnerRuntimeHandle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     server: Option<tokio::task::JoinHandle<Result<(), EngineError>>>,
 }
@@ -27,7 +27,7 @@ impl Case {
     /// Opens the engine and binds its owner server in an `o00000000` generation folder,
     /// so the temporary root plays the engine root that holds `ide/`. Projects `alpha` and
     /// `beta` are set up with folders under `projects/`.
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let root = tempfile::Builder::new()
             .prefix("ca-ide-")
             .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -72,7 +72,7 @@ impl Case {
     }
 
     /// The owner socket the IDE server is told to use, read from its launch environment.
-    fn socket(&self, capability: &Path) -> PathBuf {
+    pub(super) fn socket(&self, capability: &Path) -> PathBuf {
         let env = launch_env(&self.runtime, capability).unwrap();
         assert_eq!(env.len(), 2);
         assert_eq!(env[0].0.as_os_str(), OsStr::new(CAPABILITY_ENV));
@@ -82,7 +82,7 @@ impl Case {
     }
 
     /// Stops the owner server and the engine and waits for both.
-    async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         self.stop.take().unwrap().send(()).unwrap();
         self.server.take().unwrap().await.unwrap().unwrap();
         self.engine.close().await.unwrap();
@@ -136,7 +136,7 @@ pub(in crate::ide::bridge) async fn session(socket: &Path, path: &Path) -> [u8; 
 }
 
 /// An IDE request body for one project and one call.
-fn request(project: &str, call: serde_json::Value) -> Vec<u8> {
+pub(super) fn request(project: &str, call: serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&json!({ "project": project, "call": call })).unwrap()
 }
 
@@ -1659,7 +1659,7 @@ async fn control(stream: &mut Stream, request: &crate::terminal::TerminalRequest
 /// Reads terminal output until it holds `wanted`, or with no `wanted` until the shell
 /// printed anything that is not blank, within 20 seconds. Returns everything read.
 #[cfg(target_os = "macos")]
-async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
+pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
     let mut seen = Vec::new();
     let read = async {
         loop {
@@ -1685,7 +1685,7 @@ async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
 
 /// Skips output frames until the terminal's final frame, within 20 seconds.
 #[cfg(target_os = "macos")]
-async fn closing(stream: &mut Stream) -> serde_json::Value {
+pub(super) async fn closing(stream: &mut Stream) -> serde_json::Value {
     let read = async {
         loop {
             let frame = read_value(stream).await.expect("no closing frame");
@@ -1701,8 +1701,8 @@ async fn closing(stream: &mut Stream) -> serde_json::Value {
 
 /// Opens a Sandboxed terminal and reads its `ok`. Returns the stream and the pane's name.
 #[cfg(target_os = "macos")]
-async fn open_terminal(socket: &Path, packet: [u8; 37], body: &[u8]) -> (Stream, AgentId) {
-    let mut stream = send(socket, packet, body).await;
+pub(super) async fn open_terminal(at: &Path, key: [u8; 37], body: &[u8]) -> (Stream, AgentId) {
+    let mut stream = send(at, key, body).await;
     let opened = read_value(&mut stream).await.unwrap();
     assert_eq!(opened["kind"], "ok", "{opened}");
     let name = AgentId::new(opened["data"]["terminal"].as_str().unwrap()).unwrap();
