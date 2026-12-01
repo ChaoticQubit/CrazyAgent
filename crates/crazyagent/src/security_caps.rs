@@ -1,7 +1,9 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, events, fs, project_rows, sandbox, service, storage, update};
+use sdk::generated::{
+    editor, events, fs, message_rows, project_rows, sandbox, service, storage, update,
+};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -236,6 +238,97 @@ impl fs::Provide for Absent {
         _: Option<String>,
         _: u16,
     ) -> Result<fs::HomeFolders, Refusal> {
+        Err(absent())
+    }
+}
+
+impl message_rows::Provide for Absent {
+    fn send(&self, _: &'static str, _: message_rows::NewMessage, _: u64) -> Result<u64, Refusal> {
+        Err(absent())
+    }
+
+    fn reply(
+        &self,
+        _: &'static str,
+        _: message_rows::Party,
+        _: u64,
+        _: String,
+        _: u64,
+    ) -> Result<u64, Refusal> {
+        Err(absent())
+    }
+
+    fn withdraw(&self, _: &'static str, _: u64, _: u64) -> Result<bool, Refusal> {
+        Err(absent())
+    }
+
+    fn pending(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        Err(absent())
+    }
+
+    fn unread(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        Err(absent())
+    }
+
+    fn unseen(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        Err(absent())
+    }
+
+    fn outbox(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        Err(absent())
+    }
+
+    fn mark(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: message_rows::Receipt,
+        _: u64,
+    ) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn message(&self, _: &'static str, _: u64) -> Result<message_rows::Message, Refusal> {
+        Err(absent())
+    }
+
+    fn requeue_dead(&self, _: &'static str, _: u64, _: u64) -> Result<u32, Refusal> {
+        Err(absent())
+    }
+
+    fn delivered_into(&self, _: &'static str, _: Vec<u64>, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn requeue_aborted(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u64,
+        _: String,
+        _: u64,
+    ) -> Result<(), Refusal> {
         Err(absent())
     }
 }

@@ -184,6 +184,7 @@ fn the_quit_gateway_never_opens_the_store() {
         fs: &Absent,
         net: &Absent,
         process: &Absent,
+        message_rows: &Absent,
         project_rows: &Absent,
         sandbox: &Absent,
         secrets: &Absent,

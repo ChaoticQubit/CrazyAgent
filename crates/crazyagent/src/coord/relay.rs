@@ -1284,7 +1284,7 @@ fn read_receipts(
     }
     for (id, (agent, turn)) in &turns {
         if !tails.shown.contains(id) && tails.aborted.contains(turn) {
-            super::messages::requeue_aborted(db, *id, *agent, turn, now)?;
+            super::requeue_aborted(db, *id, *agent, turn, now)?;
         }
     }
     Ok(())
