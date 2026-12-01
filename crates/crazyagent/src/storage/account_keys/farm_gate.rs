@@ -42,8 +42,15 @@ pub fn open_keys(root: &std::path::Path) {
 
 /// Whether the secret store of an engine root holds exactly the expected key for one
 /// credential reference, read once through the real open path, gate first. Inputs: the
-/// engine root, the reference and the expected key bytes. Output: the answer, or none
-/// when the store did not open or the read failed.
-pub fn stored_equals(_root: &Path, _credential: &CredentialRef, _expected: &[u8]) -> Option<bool> {
-    None
+/// engine root, the reference and the expected key bytes. Output: the answer, false when
+/// the store holds no key for it, none when the store did not open or the read failed.
+pub fn stored_equals(root: &Path, credential: &CredentialRef, expected: &[u8]) -> Option<bool> {
+    check();
+    let keys = super::AccountKeys::open(root);
+    let store = keys.store.as_ref()?;
+    match store.get(&keys.item(credential).ok()?) {
+        Ok(found) => Some(found.expose().as_bytes() == expected),
+        Err(missing) if missing.0 == "credential_missing" => Some(false),
+        Err(_) => None,
+    }
 }
