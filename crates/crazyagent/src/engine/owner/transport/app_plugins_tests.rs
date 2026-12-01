@@ -274,21 +274,22 @@ fn bad_advanced_requests_are_refused_before_anything_runs() {
 }
 
 /// A client that is not the signed release app, as this test binary is not, is refused
-/// the challenge on macOS, so a dev build cannot turn Advanced on.
+/// the challenge on macOS by the system gate, through the whole request path, so a dev
+/// build cannot turn Advanced on.
 #[cfg(target_os = "macos")]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dev_build_peer_is_refused_the_challenge() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("owner.sock");
-    let listener = crate::ipc::owner_listener(&path, 1).unwrap();
-    let client = crate::ipc::owner_connect(&path).await.unwrap();
-    let accepted = crate::ipc::owner_accept(&listener).await.unwrap();
-    assert_eq!(
-        code(super::signed_peer(&accepted)),
-        "plugin_owner_proof_unsigned_client"
-    );
+    let usage = super::super::usage_tests::Usage::start().await;
+    let refused = served(
+        &usage,
+        &super::OwnerGate::system(),
+        Action::AdvancedChallenge {},
+        None,
+    )
+    .await;
+    assert_eq!(code(refused), "plugin_owner_proof_unsigned_client");
     assert!(APP_PLUGINS_CODES.contains(&"plugin_owner_proof_unsigned_client"));
-    drop(client);
+    usage.stop().await;
 }
 
 /// A check that outlasts its wait is refused as a timeout at once, without waiting for
@@ -669,4 +670,257 @@ async fn a_revocation_waits_for_an_app_plugin_change_in_flight() {
         "the revoked client is refused"
     );
     owner.stop().await;
+}
+
+/// The nonce every fake challenge hands out, as hex on the wire.
+const GATE_NONCE: [u8; kernel_security::owner_proof::NONCE_BYTES] =
+    [0x22; kernel_security::owner_proof::NONCE_BYTES];
+
+/// A peer gate that admits this unsigned test binary. Output: Ok.
+fn any_peer(_: &crate::ipc::Stream) -> Result<(), crate::engine::EngineError> {
+    Ok(())
+}
+
+/// A challenge that opens no slot and always hands out [`GATE_NONCE`]. Output: the
+/// challenge.
+fn fixed_challenge(
+    _: kernel_security::owner_proof::Peer,
+) -> Result<kernel_security::owner_proof::Challenge, kernel_security::owner_proof::Refusal> {
+    Ok(kernel_security::owner_proof::Challenge {
+        nonce: GATE_NONCE,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    })
+}
+
+/// A cancel with no slot behind it. Output: Ok.
+fn no_cancel(
+    _: kernel_security::owner_proof::Peer,
+    _: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+) -> Result<(), kernel_security::owner_proof::Refusal> {
+    Ok(())
+}
+
+static CANCELLED_NONCE: std::sync::Mutex<Option<[u8; kernel_security::owner_proof::NONCE_BYTES]>> =
+    std::sync::Mutex::new(None);
+
+/// A cancel that records the nonce it was given. Output: Ok.
+fn recorded_cancel(
+    _: kernel_security::owner_proof::Peer,
+    nonce: &[u8; kernel_security::owner_proof::NONCE_BYTES],
+) -> Result<(), kernel_security::owner_proof::Refusal> {
+    *CANCELLED_NONCE.lock().unwrap() = Some(*nonce);
+    Ok(())
+}
+
+/// Sends one App plugins request over an owner socket pair exactly as the owner client
+/// does, and serves it the way the transport does: the handshake and the request frame are
+/// read first, then `serve` runs with the given gate. Inputs: the engine, the gate, the
+/// action and the answer frame. Output: the reply, or the refusal's code.
+#[cfg(unix)]
+async fn served(
+    usage: &super::super::usage_tests::Usage,
+    gate: &super::OwnerGate,
+    action: Action,
+    frame: Option<zeroize::Zeroizing<Vec<u8>>>,
+) -> Result<super::Reply, crate::engine::EngineError> {
+    use tokio::io::AsyncReadExt;
+    let runtime = usage.runtime();
+    let packet = usage.packet();
+    let admission = runtime.authority.authenticate(&packet).unwrap();
+    let (_folder, mut client, mut accepted) = owner_pair().await;
+    let engine_side = async {
+        let mut handshake = [0u8; 37];
+        accepted.read_exact(&mut handshake).await.unwrap();
+        let request = crate::engine::read_frame(&mut accepted).await.unwrap();
+        super::serve(
+            &mut accepted,
+            &runtime.engine,
+            &runtime.authority,
+            &handshake,
+            &admission,
+            &request[4..],
+            gate,
+        )
+        .await
+    };
+    let (reply, served) = tokio::join!(
+        super::exchange_on(&mut client, &packet, action, frame),
+        engine_side
+    );
+    served.unwrap();
+    reply
+}
+
+/// The page a reply carries. Input: the reply. Output: the page.
+#[cfg(unix)]
+fn page_of(reply: Result<super::Reply, crate::engine::EngineError>) -> super::AppPluginsPage {
+    match reply.unwrap() {
+        super::Reply::Plugins { page } => *page,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The client asks for a challenge, answers it with the owner's credentials and, once the
+/// check passes, the page shows Advanced on; turning it off needs no prompt.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_round_trip_turns_advanced_on_and_off_needs_no_prompt() {
+    let usage = super::super::usage_tests::Usage::start().await;
+    let pass = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, right_verifier);
+    assert!(!page_of(served(&usage, &pass, Action::List {}, None).await).advanced);
+    let challenge = served(&usage, &pass, Action::AdvancedChallenge {}, None)
+        .await
+        .unwrap();
+    let super::Reply::Challenge { nonce, .. } = challenge else {
+        panic!("{challenge:?}")
+    };
+    assert_eq!(
+        nonce,
+        "22".repeat(kernel_security::owner_proof::NONCE_BYTES)
+    );
+    let (action, frame) = super::answer_request(
+        nonce,
+        super::OwnerAnswer::Credentials(zeroize::Zeroizing::new(b"owner-row".to_vec())),
+    );
+    assert!(page_of(served(&usage, &pass, action, frame).await).advanced);
+    let off = Action::SetAdvanced {
+        on: false,
+        nonce: None,
+        answer: None,
+    };
+    let none = super::OwnerGate::system();
+    assert!(!page_of(served(&usage, &none, off, None).await).advanced);
+    usage.stop().await;
+}
+
+/// Credentials the check refuses come back as the refusal, and Advanced stays off.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_credentials_leave_advanced_off() {
+    let usage = super::super::usage_tests::Usage::start().await;
+    let refuse = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, wrong_verifier);
+    let (action, frame) = super::answer_request(
+        "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+        super::OwnerAnswer::Credentials(zeroize::Zeroizing::new(b"owner-row".to_vec())),
+    );
+    assert_eq!(
+        code(served(&usage, &refuse, action, frame).await),
+        "plugin_owner_proof_refused"
+    );
+    assert!(!page_of(served(&usage, &refuse, Action::List {}, None).await).advanced);
+    usage.stop().await;
+}
+
+/// A cancelled prompt cancels its own challenge, by its nonce, and is refused.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_answer_cancels_its_own_challenge() {
+    let usage = super::super::usage_tests::Usage::start().await;
+    let gate = super::OwnerGate::fake(any_peer, fixed_challenge, recorded_cancel, right_verifier);
+    let (action, frame) = super::answer_request(
+        "22".repeat(kernel_security::owner_proof::NONCE_BYTES),
+        super::OwnerAnswer::Cancelled,
+    );
+    assert!(frame.is_none());
+    assert_eq!(
+        code(served(&usage, &gate, action, frame).await),
+        "plugin_owner_proof_refused"
+    );
+    assert_eq!(*CANCELLED_NONCE.lock().unwrap(), Some(GATE_NONCE));
+    usage.stop().await;
+}
+
+/// A polkit answer carries no frame, and the engine takes it without one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_polkit_answer_sends_no_frame() {
+    let usage = super::super::usage_tests::Usage::start().await;
+    let pass = super::OwnerGate::fake(any_peer, fixed_challenge, no_cancel, right_verifier);
+    let nonce = "22".repeat(kernel_security::owner_proof::NONCE_BYTES);
+    let (action, frame) = super::answer_request(nonce.clone(), super::OwnerAnswer::Polkit);
+    assert!(frame.is_none());
+    assert_eq!(
+        action,
+        Action::SetAdvanced {
+            on: true,
+            nonce: Some(nonce),
+            answer: Some(AdvancedAnswer::Polkit {}),
+        }
+    );
+    assert!(page_of(served(&usage, &pass, action, frame).await).advanced);
+    usage.stop().await;
+}
+
+/// Turning Advanced on with no answer is refused before any check.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn advanced_on_with_no_answer_is_refused() {
+    let usage = super::super::usage_tests::Usage::start().await;
+    let on = Action::SetAdvanced {
+        on: true,
+        nonce: None,
+        answer: None,
+    };
+    assert_eq!(
+        code(served(&usage, &super::OwnerGate::system(), on, None).await),
+        "app_plugin_request_invalid"
+    );
+    usage.stop().await;
+}
+
+/// Outside tests the owner gate is built only by its system constructor, the fake one is
+/// test code alone, and the transport passes the system gate to App plugins requests.
+#[test]
+fn outside_tests_only_the_system_gate_is_built_and_the_transport_passes_it() {
+    let sources = crate::security_caps::tests::crate_sources();
+    let outside = |pattern: &str| -> Vec<&std::path::PathBuf> {
+        sources
+            .iter()
+            .filter(|(_, test, text)| !*test && text.contains(pattern))
+            .map(|(path, _, _)| path)
+            .collect()
+    };
+    assert!(outside("OwnerGate::fake(").is_empty());
+    let system = outside("OwnerGate::system()");
+    assert_eq!(system.len(), 1, "{system:?}");
+    assert!(
+        system[0].ends_with(
+            std::path::Path::new("engine")
+                .join("owner")
+                .join("transport.rs")
+        ),
+        "{system:?}"
+    );
+    let (_, _, transport) = sources
+        .iter()
+        .find(|(path, test, _)| {
+            !*test
+                && path.ends_with(
+                    std::path::Path::new("engine")
+                        .join("owner")
+                        .join("transport.rs"),
+                )
+        })
+        .unwrap();
+    assert_eq!(transport.matches("OwnerGate::system()").count(), 1);
+    assert_eq!(transport.matches("app_plugins::serve(").count(), 1);
+    let (_, _, gate) = sources
+        .iter()
+        .find(|(path, test, _)| {
+            !*test
+                && path.ends_with(
+                    std::path::Path::new("engine")
+                        .join("owner")
+                        .join("transport")
+                        .join("app_plugins.rs"),
+                )
+        })
+        .unwrap();
+    assert_eq!(gate.matches("fn fake(").count(), 1);
+    assert!(gate.contains("#[cfg(test)]\n    pub(super) const fn fake("));
+    assert!(
+        sources
+            .iter()
+            .any(|(_, test, text)| *test && text.contains("OwnerGate::fake("))
+    );
 }

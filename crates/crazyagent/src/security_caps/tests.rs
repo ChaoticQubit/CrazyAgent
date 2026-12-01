@@ -250,7 +250,7 @@ fn a_net_refusal_keeps_its_code_and_kind() {
 /// The source files under `crates/crazyagent/src`, each with whether it is a test file:
 /// named `tests.rs`, ending `_tests.rs`, or under a `tests` folder. Output: path, flag and
 /// text per file.
-fn crate_sources() -> Vec<(std::path::PathBuf, bool, String)> {
+pub(crate) fn crate_sources() -> Vec<(std::path::PathBuf, bool, String)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pending = vec![root.clone()];
     let mut found = Vec::new();
