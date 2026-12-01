@@ -98,7 +98,7 @@ async fn child_gone_after_revoke(typed: &str, in_pane_group: bool) {
 #[tokio::test]
 async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() {
     child_gone_after_revoke(
-        "set +m; sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r",
+        "set +m; sh -c 'trap \"\" HUP; echo pid-$$-end-$((3+4)); exec sleep 600' &\r",
         true,
     )
     .await;
@@ -109,7 +109,7 @@ async fn a_child_that_ignores_hangup_is_gone_once_its_projects_revoke_returns() 
 #[tokio::test]
 async fn a_background_job_in_its_own_group_is_gone_once_its_projects_revoke_returns() {
     child_gone_after_revoke(
-        "sh -c 'trap \"\" HUP; exec sleep 600' & echo pid-$!-end-$((3+4))\r",
+        "sh -c 'trap \"\" HUP; echo pid-$$-end-$((3+4)); exec sleep 600' &\r",
         false,
     )
     .await;
