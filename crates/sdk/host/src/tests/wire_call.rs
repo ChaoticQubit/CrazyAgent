@@ -24,7 +24,19 @@ fn wired(
         RecordingRefusals::default(),
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
-    let providers = Providers {
+    let providers = settings_only(&provider);
+    let result = call_wire(
+        &Bound::new(gateway.bind(plugin), &providers),
+        capability,
+        input,
+    );
+    (result, provider, refusals)
+}
+
+/// The providers of these rows: the given settings provider, every other one unused.
+/// Input: the settings provider. Output: the providers.
+fn settings_only(settings: &CountingProvider) -> Providers<'_> {
+    Providers {
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -33,17 +45,11 @@ fn wired(
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
-        settings: &provider,
+        settings,
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
-    };
-    let result = call_wire(
-        &Bound::new(gateway.bind(plugin), &providers),
-        capability,
-        input,
-    );
-    (result, provider, refusals)
+    }
 }
 
 /// A refusal with a code. Inputs: whether it is a rejection, and the code. Output: it.
@@ -82,12 +88,35 @@ fn a_wire_call_refusal_is_the_typed_call_refusal_unchanged() {
 }
 
 #[test]
-fn a_plugin_named_in_the_wire_input_is_refused_before_any_call() {
-    let named = br#"{"plugin":"agent-quit","settings":{"on_quit":"stop","left_running":"never","hours":12}}"#;
-    let (result, provider, refusals) = wired("reader", "settings.save_quit", named);
-    assert_eq!(result, Err(coded(true, "capability_input_invalid")));
+fn a_plugin_caller_or_host_named_in_the_wire_input_is_refused_before_any_call() {
+    for field in ["plugin", "caller", "host"] {
+        let body = std::str::from_utf8(SAVE_QUIT).expect("the input is UTF-8");
+        let named = format!(r#"{{"{field}":"agent-quit",{}"#, &body[1..]);
+        let (result, provider, refusals) = wired("reader", "settings.save_quit", named.as_bytes());
+        assert_eq!(
+            result,
+            Err(coded(true, "capability_input_invalid")),
+            "{field}"
+        );
+        assert_eq!(provider.calls.get(), 0, "{field}");
+        assert!(refusals.seen.borrow().is_empty(), "{field}");
+    }
+}
+
+#[test]
+fn a_kernel_capability_named_on_the_wire_gets_the_typed_call_refusal() {
+    let (result, provider, refusals) = wired("reader", "service.uninstall", b"{}");
+    let typed = {
+        let (grants, refusals) = (grants(), RecordingRefusals::default());
+        let gateway = Gateway::new(&grants, &refusals, &AllOn);
+        let settings = CountingProvider::answering(Ok(()));
+        let providers = settings_only(&settings);
+        sdk::Host::service_uninstall(&Bound::new(gateway.bind("reader"), &providers))
+    };
+    assert!(typed.is_err(), "a plugin without service.write is refused");
+    assert_eq!(result.map(|_| ()), typed);
     assert_eq!(provider.calls.get(), 0);
-    assert!(refusals.seen.borrow().is_empty());
+    assert_eq!(refusals.seen.borrow().len(), 1);
 }
 
 #[test]
@@ -117,6 +146,15 @@ fn a_wire_output_over_the_frame_bound_fails_and_a_refusal_passes_unchanged() {
     assert!(call_output(Ok(small)).is_ok_and(|bytes| bytes.len() <= CALL_BYTES_MAX));
     let refused: Result<(), Refusal> = Err(coded(true, "settings_locked"));
     assert_eq!(call_output(refused), Err(coded(true, "settings_locked")));
+}
+
+#[test]
+fn a_wire_output_that_cannot_be_written_as_json_is_invalid_not_too_large() {
+    let keyed: std::collections::BTreeMap<Vec<u8>, u8> = [(vec![1_u8], 1_u8)].into();
+    assert_eq!(
+        call_output(Ok(keyed)),
+        Err(coded(false, "capability_output_invalid"))
+    );
 }
 
 #[test]
