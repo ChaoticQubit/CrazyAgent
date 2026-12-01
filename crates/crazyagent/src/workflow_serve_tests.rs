@@ -768,3 +768,63 @@ fn runs_lists_live_runs_with_their_gaps_in_id_order() {
     let refused = request(&mut db, &workflow::RUNS, |host| serve::runs(host, None, 65));
     assert_eq!(refused, Err(rejected("workflow_page_limit")));
 }
+
+/// A team run whose step after the master the emit budget refused, so it owes the
+/// announce of its next block. Input: the store. Output: the run.
+fn pending_run(db: &mut Connection) -> u64 {
+    let team = graph("team");
+    let run = start(db, "team", &Delta { sets: Vec::new() }).unwrap();
+    budget_spent(db);
+    let output = encode_delta(&Delta {
+        sets: vec![
+            (field(&team, "done"), Value::Bool(true)),
+            (field(&team, "ask_before_merge"), Value::Bool(true)),
+        ],
+    });
+    done(db, run, "master", None, Outcome::Done, output).unwrap();
+    budget_free(db);
+    assert_eq!(
+        head(db, &team, run).unwrap().pending,
+        Some(Pending::Announce)
+    );
+    run
+}
+
+#[test]
+fn the_drive_entry_resumes_a_pending_run_as_the_engine() {
+    let mut db = store();
+    let team = graph("team");
+    let run = pending_run(&mut db);
+    let grants = Grants::from_table(&BUNDLED_GRANTS, &PERMISSIONS).unwrap();
+    let still = crate::sdk_workflow::resume_entry(&mut db, &grants, &AllOn, AT);
+    assert_eq!(still, Ok(0));
+    assert_eq!(head(&db, &team, run).unwrap().pending, None);
+    let (kind, body) = events(&db).pop().unwrap();
+    assert_eq!(kind, "WorkflowBlockStarted");
+    assert_eq!(body["block"], "approve");
+}
+
+#[test]
+fn a_poisoned_tx_log_fails_the_entry_and_commits_nothing() {
+    let mut db = store();
+    let team = graph("team");
+    let run = pending_run(&mut db);
+    let records_before = records(&db);
+    let kinds_before = kinds(&db);
+    let grants = Grants::from_table(&BUNDLED_GRANTS, &PERMISSIONS).unwrap();
+    {
+        let tx = db.transaction().unwrap();
+        let log = TxLog::new(&tx, Append::Own);
+        log.poison();
+        let resumed = crate::sdk_workflow::resume_in(&tx, &log, &grants, &AllOn, AT);
+        assert!(resumed.is_err());
+        let checked = crate::sdk_workflow::commit_checked(&log).map_err(|error| error.0);
+        assert_eq!(checked, Err("plugin_emit_log_poisoned".to_owned()));
+    }
+    assert_eq!(records(&db), records_before);
+    assert_eq!(kinds(&db), kinds_before);
+    assert_eq!(
+        head(&db, &team, run).unwrap().pending,
+        Some(Pending::Announce)
+    );
+}
