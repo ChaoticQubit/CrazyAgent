@@ -9,6 +9,7 @@ const USE: Capability = Capability {
     name: "test.use",
     tier: Tier::T1,
     needs: "test.use",
+    emits: &[],
 };
 
 /// The refusal sink of the caller rows: keeps each refused plugin and capability.
