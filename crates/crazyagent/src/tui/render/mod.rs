@@ -19,9 +19,9 @@ const MODAL_WIDTH_MIN: u16 = 5;
 
 /// Draws a checked page whose root is a dialog as the TUI's modal box. Inputs: a page that
 /// passed `ui::check` (only it builds a [`CheckedPage`]), the theme and the glyph set.
-/// Output: the modal (its width from the root's TUI width hint, else the widest body line
-/// plus the box's four border cells, never under [`MODAL_WIDTH_MIN`]), or None when the
-/// root is not a dialog.
+/// Output: the modal (its width from the root's TUI width hint, else the wider of the widest
+/// body line plus the box's four border cells and the title plus its five header cells, never
+/// under [`MODAL_WIDTH_MIN`]), or None when the root is not a dialog.
 pub(in crate::tui) fn modal(
     checked: &CheckedPage,
     theme: &Theme,
@@ -34,15 +34,20 @@ pub(in crate::tui) fn modal(
         return None;
     };
     let body = column(page, &root.children, 0, 2, theme, glyphs);
+    let title = one_line(title);
     let widest = body.iter().map(Line::width).max().unwrap_or(0);
-    let fallback = u16::try_from(widest + 4).unwrap_or(u16::MAX);
+    let cells = (widest + 4).max(width(&title) + 5);
+    let fallback = u16::try_from(cells)
+        .unwrap_or(u16::MAX)
+        .min(WIDTH_CELLS_MAX);
     let drawn = Modal {
         width: root.width.unwrap_or(fallback).max(MODAL_WIDTH_MIN),
-        title: one_line(title),
+        title,
         body,
         top: None,
     };
     assert!(drawn.width >= MODAL_WIDTH_MIN);
+    assert!(root.width.is_some() || drawn.width <= WIDTH_CELLS_MAX);
     Some(drawn)
 }
 
