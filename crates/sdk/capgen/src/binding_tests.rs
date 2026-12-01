@@ -51,7 +51,7 @@ fn host_mod_rs_equals_capgen_output() {
 }
 
 /// The stems the prod binding serves through a plugin, not through a kernel provider.
-const SERVED: [&str; 3] = ["context", "model", "projects"];
+const SERVED: [&str; 4] = ["context", "model", "projects", "workflow"];
 
 #[test]
 fn the_host_binding_is_generated_for_every_capability() {
@@ -219,13 +219,13 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
     let prod: String = binding_from_caps()[0].1.split_whitespace().collect();
     assert!(
         prod.contains(
-            "pubstructServed<'p>{pubcontext:&'pdyncontext::Serve,pubmodel:&'pdynmodel::Serve,pubprojects:&'pdynprojects::Serve,}"
+            "pubstructServed<'p>{pubcontext:&'pdyncontext::Serve,pubmodel:&'pdynmodel::Serve,pubprojects:&'pdynprojects::Serve,pubworkflow:&'pdynworkflow::Serve,}"
         ),
         "{prod}"
     );
     assert!(
         prod.contains(
-            "pubconstNONE:Served<'static>=Served{context:&Unserved,model:&Unserved,projects:&Unserved,};"
+            "pubconstNONE:Served<'static>=Served{context:&Unserved,model:&Unserved,projects:&Unserved,workflow:&Unserved,};"
         )
     );
     for capability in ["ACCOUNTS", "PICK", "USAGE"] {
