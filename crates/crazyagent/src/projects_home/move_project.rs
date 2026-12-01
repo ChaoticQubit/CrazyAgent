@@ -613,6 +613,8 @@ fn busy(
 /// `destination` or inside it, so moving another project there would rewrite onto its
 /// stored rows. A folder that holds the destination does not count. Inputs: the
 /// destination and the project. Output: the answer.
+#[cfg(all(test, unix))]
+mod fs_move_tests;
 #[cfg(all(test, windows))]
 mod spelling_windows_tests;
 
