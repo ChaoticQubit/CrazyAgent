@@ -1656,9 +1656,8 @@ pub(super) async fn control(stream: &mut Stream, request: &crate::terminal::Term
     stream.write_all(&frame).await.unwrap();
 }
 
-/// Reads terminal output until it holds `wanted`, or with no `wanted` until the shell
-/// printed anything that is not blank, within 20 seconds; past that it fails with what the
-/// terminal showed. Returns everything read.
+/// Reads terminal output until it holds `wanted`, or with no `wanted` anything not blank,
+/// within 20 seconds, else fails with what the terminal showed. Returns everything read.
 #[cfg(target_os = "macos")]
 pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
     let mut seen = Vec::new();
@@ -1679,12 +1678,12 @@ pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> S
         }
     };
     let waited = tokio::time::timeout(Duration::from_secs(20), read).await;
-    let shown = String::from_utf8_lossy(&seen).into_owned();
     assert!(
         waited.is_ok(),
-        "the wanted output {wanted:?} never came; the terminal showed: {shown:?}"
+        "{wanted:?} never came: {:?}",
+        String::from_utf8_lossy(&seen)
     );
-    shown
+    String::from_utf8_lossy(&seen).into_owned()
 }
 
 /// Skips output frames until the terminal's final frame, within 20 seconds.
