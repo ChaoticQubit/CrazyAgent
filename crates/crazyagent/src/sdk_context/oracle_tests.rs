@@ -1046,6 +1046,8 @@ pub(crate) fn text_2_4_4(project: &crate::agent_home::AgentProject) -> Result<St
 #[test]
 fn given_matches_the_2_4_4_text_for_every_mode_and_repeated() {
     use crate::instruction_files::Mode;
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     let folder = root.path().join("project");

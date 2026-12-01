@@ -8,7 +8,9 @@ use std::sync::Barrier;
 /// Makes a temporary engine folder whose `engine.db` is in WAL, written in it and run by an
 /// engine host, as a running engine leaves it: macOS SQLite refuses a rollback-journal writer
 /// while a reader holds a read and readers on a WAL file never written in WAL, and settings
-/// saves are logged only behind a running host. Output: the folder's guard and canonical path.
+/// saves are logged only behind a running host. The plugin store is created and the engine's
+/// plugin off set loaded from it, as every engine open does. Output: the folder's guard and
+/// canonical path.
 fn root() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
@@ -21,6 +23,7 @@ fn root() -> (tempfile::TempDir, PathBuf) {
         .execute_batch("CREATE TABLE written_in_wal(x); DROP TABLE written_in_wal;")
         .unwrap();
     crate::ide::log::seed(&database);
+    crate::app_plugins::initialize(&database).unwrap();
     (directory, root)
 }
 
