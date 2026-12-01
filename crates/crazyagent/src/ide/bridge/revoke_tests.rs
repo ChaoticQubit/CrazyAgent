@@ -114,3 +114,10 @@ async fn a_background_job_in_its_own_group_is_gone_once_its_projects_revoke_retu
     )
     .await;
 }
+
+/// An IDE shell that ignores SIGTERM, as an interactive shell does, is gone by its pid once
+/// its project's revoke returns, and the revoke confirms it.
+#[tokio::test]
+async fn a_shell_that_ignores_terminate_is_gone_once_its_projects_revoke_returns() {
+    child_gone_after_revoke("trap \"\" TERM; echo pid-$$-end-$((3+4))\r", true).await;
+}
