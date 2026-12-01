@@ -6,6 +6,13 @@ use std::time::Duration;
 #[path = "context_mode_off_tests.rs"]
 mod context_mode_off_tests;
 
+/// Loads the engine's plugin off set from an empty plugin store, as every engine open does,
+/// so a launch's call to the context plugin reads it as on. Output: none.
+pub(super) fn plugin_switches_loaded() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
+}
+
 fn stored(folder: &Path) -> StoredSetup {
     StoredSetup {
         project_id: ProjectId::new("bounds").unwrap(),
@@ -1732,6 +1739,7 @@ fn every_master_and_sub_agent_with_the_team_server_is_told_to_ask_through_ask() 
 #[cfg(unix)]
 #[test]
 fn a_launch_clears_its_home_caches_when_its_context_names_a_wider_level() {
+    plugin_switches_loaded();
     use kernel_sandbox::policy::AgentAccess;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
@@ -1791,6 +1799,7 @@ fn a_launch_clears_its_home_caches_when_its_context_names_a_wider_level() {
 
 #[test]
 fn each_launch_writes_the_owner_instructions_into_its_harness_file_in_order() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -2536,6 +2545,7 @@ fn codex_servers(home: &Path) -> toml::Table {
 
 #[test]
 fn switched_off_tools_reach_claude_as_denied_names_and_codex_as_disabled_tools() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let plugins = || LaunchPlugins {
@@ -2604,6 +2614,7 @@ fn switched_off_tools_reach_claude_as_denied_names_and_codex_as_disabled_tools()
 /// tool and the shell running the engine's `codex-edit` hook on its mailbox.
 #[test]
 fn every_claude_launch_gets_the_message_relay_plugin_and_codex_gets_the_edit_guard_hook() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let engine = root.join("bin").join("crazyagent");
@@ -2677,6 +2688,7 @@ fn every_claude_launch_gets_the_message_relay_plugin_and_codex_gets_the_edit_gua
 
 #[test]
 fn a_native_lead_gives_its_teammates_its_instructions_and_the_lead_graph() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let worktree = root.join("lead-worktree");
@@ -2721,6 +2733,7 @@ fn a_native_lead_gives_its_teammates_its_instructions_and_the_lead_graph() {
 /// default that would reset the effort (r1); tools off, App-spawned or Claude Code get none.
 #[test]
 fn a_native_codex_lead_turns_codex_sub_agents_on_with_their_own_instructions_and_cap() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let lead = private_home(&root, "codex-lead");
@@ -2804,6 +2817,7 @@ fn tools_section(text: &str) -> &str {
 /// not short and fixed through context-mode, and to check the skills and use any that applies.
 #[test]
 fn every_tools_on_launch_delivers_the_tool_rules_as_firm_rules() {
+    plugin_switches_loaded();
     const LOOSE: [&str; 6] = [
         "may pass 20 lines",
         "that fits",
@@ -2897,6 +2911,7 @@ fn every_tools_on_launch_delivers_the_tool_rules_as_firm_rules() {
 /// nothing with tools off, for a harness without either, or with nothing to name.
 #[test]
 fn the_task_start_reminder_names_the_select_string_and_skills_per_harness_and_nothing_else() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let skill = |name: &str| EffectiveSkill {
@@ -3026,6 +3041,7 @@ fn the_task_start_reminder_names_the_select_string_and_skills_per_harness_and_no
 
 #[test]
 fn a_tools_on_launch_is_told_when_to_use_context_mode_graphify_and_its_skills() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let source = root.join("skill-store").join("brainstorming");
@@ -3263,6 +3279,7 @@ fn the_skills_index_gives_each_skill_its_description_and_path_and_says_check_it_
 
 #[test]
 fn a_claude_launch_with_tools_on_writes_only_the_hooks_given_each_rerooted_in_its_own_copy() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -4180,6 +4197,7 @@ fn an_agent_runs_ctx_execute_of_the_engine_install_in_its_sandbox() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_agent_cannot_change_its_launch_getconf() {
+    plugin_switches_loaded();
     use kernel_sandbox::net::SandboxNetwork;
     use kernel_sandbox::profile::ProjectSandbox;
     use kernel_sandbox::toolchains;
@@ -4241,6 +4259,7 @@ exit 0"#;
 #[cfg(target_os = "macos")]
 #[test]
 fn each_launch_getconf_answers_its_agent_temp_folder_first_on_the_path() {
+    plugin_switches_loaded();
     use kernel_sandbox::toolchains;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
@@ -4765,6 +4784,7 @@ fn a_real_codex_resumed_after_an_instruction_change_is_given_the_new_text() {
 
 #[test]
 fn a_launch_whose_context_mode_was_dropped_on_an_old_node_says_why_in_its_tools_section() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let line = "- context-mode is off for this launch: it needs Node.js 22.5 or newer, and this machine's Node.js is older. Use the shell instead, and tell the owner in your report to update Node.js.\n";
@@ -4929,72 +4949,6 @@ fn a_context_file_written_under_a_narrow_umask_is_private() {
     );
 }
 
-const REAL_CODEX_HOME: &str = "CRAZYAGENT_TEST_REAL_CODEX_HOME";
-
-/// Writes a Codex launch's `config.toml`, MCP secrets included, into the 0700 home named by
-/// `REAL_CODEX_HOME` and keeps it, so a job can run the installed Codex on it (SECRET-CLAUDE-
-/// CONFIG). Input: the home; without the variable the row does nothing.
-#[test]
-#[ignore]
-fn a_codex_launch_config_kept_for_a_real_codex() {
-    let Some(home) = std::env::var_os(REAL_CODEX_HOME) else {
-        return;
-    };
-    let secret = |name: &str, value: &str| LaunchSecret {
-        name: name.into(),
-        value: crate::plugins::SecretValue::new(value.as_bytes().to_vec()),
-    };
-    let context = AgentContext {
-        plugins: LaunchPlugins {
-            skills: Vec::new(),
-            servers: vec![
-                LaunchServer {
-                    name: "tools".into(),
-                    engine: false,
-                    spec: ServerSpec::Stdio {
-                        command: "/usr/bin/true".into(),
-                        args: vec!["--stdio".into()],
-                    },
-                    secrets: vec![
-                        secret("API_TOKEN", r#"say "hi" \ bye"#),
-                        secret("OTHER", "plain"),
-                    ],
-                },
-                LaunchServer {
-                    name: "remote.docs".into(),
-                    engine: false,
-                    spec: ServerSpec::Http {
-                        url: "https://mcp.example.invalid/mcp".into(),
-                    },
-                    secrets: vec![secret("Authorization", r"Bearer a\b")],
-                },
-            ],
-            context_mode_off: None,
-            batch_files: Vec::new(),
-            commands_not_found: Vec::new(),
-            left_out: Vec::new(),
-        },
-        instructions: "# Project context from CrazyAgent\n".into(),
-        process: None,
-        transcripts: true,
-        off_tools: Vec::new(),
-        native_team: None,
-        native_threads: None,
-        relay: None,
-        model_proxy: None,
-        freeze_record: None,
-        terminal_display: TerminalDisplay::Classic,
-        catch_up_main: true,
-        handover: None,
-        tool_home: None,
-    };
-    context
-        .install("codex", Path::new(&home), true)
-        .unwrap()
-        .keep();
-    assert!(Path::new(&home).join("config.toml").is_file());
-}
-
 #[path = "batch_files_tests.rs"]
 mod batch_files_tests;
 
@@ -5013,3 +4967,6 @@ mod context_mode_server;
 #[cfg(unix)]
 #[path = "tests/home_lock.rs"]
 mod home_lock;
+
+#[path = "tests/real_codex.rs"]
+mod real_codex;
