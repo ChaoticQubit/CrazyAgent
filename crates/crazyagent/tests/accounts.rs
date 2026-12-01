@@ -197,6 +197,7 @@ async fn serve_after(listener: &TcpListener, delay: Duration, status: &str, body
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn every_add_path_lists_plain_statuses_and_supports_rename_and_remove() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -441,6 +442,7 @@ async fn every_add_path_lists_plain_statuses_and_supports_rename_and_remove() {
 /// not a provider. Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 /// A real 401 needs an approved provider profile and is not covered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_header() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -581,6 +583,7 @@ async fn received(listener: &TcpListener) -> Vec<Vec<u8>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_saved_key_never_goes_out_over_plain_http_to_another_host() {
     let mut fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -686,6 +689,7 @@ fn reject_sign_in(fixture: &Fixture, id: &CredentialRef) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_rejected_key_shows_in_the_list_until_the_owner_replaces_it() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -725,6 +729,7 @@ async fn a_rejected_key_shows_in_the_list_until_the_owner_replaces_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -776,6 +781,7 @@ async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
 /// so this checks the key replacement and what the engine sends, not a provider.
 /// Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -887,6 +893,7 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
 /// so this checks the engine's deadline handling; a slow real provider cannot be arranged.
 /// Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_an_account_check_slower_than_the_owner_wait_still_answers() {
     let fixture = Fixture::start_with(1000).await;
     let client = fixture.client().await;

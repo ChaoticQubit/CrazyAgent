@@ -768,11 +768,15 @@ impl OwnerRuntimeHandle {
         let session_id = &prepared.session.session_id;
         let home = listed_home(&slot, session_id, harness, &connection.id)?;
         let key = match &connection.auth {
-            ModelAuthentication::ApiKey { credential_ref } => Some(
-                crate::storage::account_keys::AccountKeys::open(&root)
-                    .get(credential_ref)?
-                    .ok_or_else(|| failure("account_key_missing"))?,
-            ),
+            ModelAuthentication::ApiKey { credential_ref } => {
+                let at = root.clone();
+                let credential = credential_ref.clone();
+                let key = crate::storage::account_keys::blocking(move || {
+                    crate::storage::account_keys::AccountKeys::open(&at).get(&credential)
+                })
+                .await??;
+                Some(key.ok_or_else(|| failure("account_key_missing"))?)
+            }
             _ => None,
         };
         let (handover, relay) = hand_over(harness, connection, key)?;

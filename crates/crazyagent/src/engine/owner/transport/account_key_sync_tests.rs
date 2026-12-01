@@ -39,10 +39,22 @@ fn plant_file(base: &Path, key: &str) {
 fn a_stored_key_is_read_back_from_the_secret_store_and_leaves_no_key_file() {
     let (_temp, base, root) = owner_root();
     let credential = CredentialRef::new(NAME).unwrap();
-    assert!(read_key(&root, &credential).unwrap().is_none());
-    store_key(&root, &credential, secret("sk-ant-stored")).unwrap();
     assert!(
-        read_key(&root, &credential).unwrap().unwrap() == b"sk-ant-stored",
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .is_none()
+    );
+    store_key(
+        root.engine_root().unwrap(),
+        &credential,
+        secret("sk-ant-stored"),
+    )
+    .unwrap();
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-stored",
         "the stored key is read back"
     );
     assert!(!base.join(ACCOUNT_KEYS).exists());
@@ -54,12 +66,23 @@ fn a_replaced_key_wins_over_a_2_4_4_key_file_and_removes_it() {
     let credential = CredentialRef::new(NAME).unwrap();
     plant_file(&base, "sk-ant-old");
     assert!(
-        read_key(&root, &credential).unwrap().unwrap() == b"sk-ant-old",
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-old",
         "the 2.4.4 key file is read"
     );
-    replace_key(&root, &credential, secret("sk-ant-new")).unwrap();
+    replace_key(
+        root.engine_root().unwrap(),
+        &credential,
+        secret("sk-ant-new"),
+    )
+    .unwrap();
     assert!(
-        read_key(&root, &credential).unwrap().unwrap() == b"sk-ant-new",
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-new",
         "the replaced key is read back"
     );
     assert!(!base.join(ACCOUNT_KEYS).join(NAME).exists());
@@ -71,14 +94,20 @@ fn a_key_over_the_store_bound_is_refused_at_add_and_replace() {
     let credential = CredentialRef::new(NAME).unwrap();
     let long = "k".repeat(crate::storage::account_keys::ACCOUNT_KEY_BYTES_MAX + 1);
     assert_eq!(
-        store_key(&root, &credential, secret(&long)).unwrap_err().0,
-        "account_key_too_large"
-    );
-    assert_eq!(
-        replace_key(&root, &credential, secret(&long))
+        store_key(root.engine_root().unwrap(), &credential, secret(&long))
             .unwrap_err()
             .0,
         "account_key_too_large"
     );
-    assert!(read_key(&root, &credential).unwrap().is_none());
+    assert_eq!(
+        replace_key(root.engine_root().unwrap(), &credential, secret(&long))
+            .unwrap_err()
+            .0,
+        "account_key_too_large"
+    );
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .is_none()
+    );
 }

@@ -198,3 +198,37 @@ fn a_root_that_does_not_resolve_opens_no_store_refuses_a_put_and_reads_no_key() 
     );
     assert!(keys.get(&reference_of()).unwrap().is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_did_not_open_removes_the_key_file_and_refuses_the_remove() {
+    let root = tempfile::tempdir().unwrap();
+    plant_file(root.path(), MARKER.as_bytes());
+    let keys = AccountKeys::without_store(root.path(), NAMESPACE);
+    assert_eq!(
+        keys.remove(&reference_of()).unwrap_err().0,
+        "credential_store_unavailable"
+    );
+    assert!(!root.path().join(ACCOUNT_KEYS).join(NAME).exists());
+}
+
+#[test]
+fn store_work_runs_off_the_async_worker() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let worker = std::thread::current().id();
+    let ran_on = runtime
+        .block_on(super::blocking(|| std::thread::current().id()))
+        .unwrap();
+    assert_ne!(ran_on, worker);
+}
+
+#[test]
+#[should_panic(expected = "store work panicked")]
+fn a_panic_in_store_work_goes_on_as_that_panic() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let _: Result<(), _> = runtime.block_on(super::blocking(|| panic!("store work panicked")));
+}
