@@ -298,6 +298,10 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "too many wrong passwords. Wait a few minutes, then try again.",
     ),
     (
+        "plugin_owner_proof_account_refused",
+        "this account cannot sign in on this computer, so Advanced stays off.",
+    ),
+    (
         "plugin_code_file_unsafe",
         "a file of this code plugin is a link, not a plain file, or sits outside the plugin folder.",
     ),

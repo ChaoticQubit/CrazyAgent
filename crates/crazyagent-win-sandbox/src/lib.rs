@@ -22,6 +22,8 @@ pub mod request;
 pub mod snapshot;
 #[cfg(windows)]
 mod win;
+#[cfg(all(windows, feature = "test-principals"))]
+pub use win::owner_check::pack_for_rows;
 #[cfg(windows)]
 pub use win::owner_check::{OwnerCheck, PACKED_BYTES_MAX, check_packed, prompt_packed};
 #[cfg(windows)]

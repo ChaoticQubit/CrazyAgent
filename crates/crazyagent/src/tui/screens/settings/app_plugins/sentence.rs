@@ -87,6 +87,9 @@ pub(in crate::tui) fn sentence(code: &str) -> String {
         "plugin_owner_proof_backoff" => {
             "Too many wrong passwords. Wait a few minutes, then try again."
         }
+        "plugin_owner_proof_account_refused" => {
+            "This account cannot sign in on this computer, so Advanced stays off."
+        }
         _ => return coded("CrazyAgent couldn't do that.", code),
     };
     known.to_owned()

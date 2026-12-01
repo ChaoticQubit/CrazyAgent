@@ -69,6 +69,7 @@ pub const APP_PLUGINS_CODES: &[&str] = &[
     "owner_socket_unsafe",
     "peer_owner_mismatch",
     "plugin_code_unloadable",
+    "plugin_owner_proof_account_refused",
     "plugin_owner_proof_backoff",
     "plugin_owner_proof_busy",
     "plugin_owner_proof_refused",
