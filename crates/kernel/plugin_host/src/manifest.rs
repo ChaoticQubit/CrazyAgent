@@ -298,6 +298,11 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
             })
         })
         .ok_or_else(|| invalid("permissions"))?;
+    let code = if code {
+        Some(code_files(&table, text, &tier, &permissions)?)
+    } else {
+        None
+    };
     let net = match (
         table.get(NET_KEY),
         permissions.iter().any(|name| name == NET_PERMISSION),
@@ -342,11 +347,6 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
             .ok_or_else(|| invalid(CAPABILITIES_KEY))?,
     };
     assert!(capabilities.len() <= CAPABILITIES_MAX);
-    let code = if code {
-        Some(code_files(&table, text, &tier, &permissions)?)
-    } else {
-        None
-    };
     Ok(Manifest {
         plugin,
         tier,
@@ -362,7 +362,7 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
 
 /// Checks a code plugin's part of its `plugin.toml`: a `t2` or `t3` tier, every permission
 /// one the code ceiling and the generated table allow, a file list of 1 to [`FILES_MAX`]
-/// distinct safe paths, and a `.wasm` module that is one of them. Inputs: the table, the
+/// safe paths where no two name one file or a file and its folder, and a `.wasm` module that is one of them. Inputs: the table, the
 /// text, the tier word and the read permissions. Output: the code part, or the refusal with
 /// the line of its key.
 fn code_files(
@@ -396,7 +396,7 @@ fn code_files(
                 is_code_path(path)
                     && !list[..index]
                         .iter()
-                        .any(|earlier| earlier.eq_ignore_ascii_case(path))
+                        .any(|earlier| paths_collide(earlier, path))
             })
         })
         .ok_or_else(|| refused("plugin_manifest_invalid", "files"))?;
@@ -432,6 +432,19 @@ pub(crate) fn code_permissions(
         }
     }
     Ok(())
+}
+
+/// Whether two listed paths name one file, or a file and a folder holding the other, on a
+/// case-insensitive folder. Inputs: the two paths. Output: the answer.
+fn paths_collide(one: &str, other: &str) -> bool {
+    let (short, long) = if one.len() <= other.len() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    long.get(..short.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(short))
+        && (long.len() == short.len() || long.as_bytes()[short.len()] == b'/')
 }
 
 /// Whether a listed code file path is safe on every platform: at most [`PATH_BYTES_MAX`]

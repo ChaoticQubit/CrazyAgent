@@ -38,11 +38,13 @@ fn load_code_refuses_every_source_while_off() {
 }
 
 #[test]
-#[should_panic(expected = "only a code plugin reaches the code gate")]
-fn load_code_asserts_a_code_manifest() {
+fn load_code_refuses_a_manifest_with_no_code() {
     let setting = manifest::parse(
         "plugin = \"agent-quit\"\ntier = \"t2\"\nkind = \"setting\"\nversion = 1\npermissions = []\n",
     )
     .expect("the setting reads");
-    let _ = code_gate::load_code(&setting, CodeSource::Folder);
+    assert_eq!(
+        code_gate::load_code(&setting, CodeSource::Folder).expect_err("no code to load"),
+        Problem::new("plugin_manifest_invalid", None, Some("kind"))
+    );
 }
