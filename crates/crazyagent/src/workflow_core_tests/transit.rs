@@ -40,25 +40,33 @@ fn done(
     finish(g, head, block, item, Outcome::Done, output, Caller::Engine)
 }
 
-/// A graph whose only path goes through a fan-out that steps on to the end.
+/// A graph whose only path goes through a fan-out that steps on to the end, after a
+/// master block or straight from the start.
 fn straight_fan_out_graph(start_at_fan_out: bool) -> Graph {
+    let spawns = vec![field("spawns", Kind::List, Merge::Replace)];
+    if start_at_fan_out {
+        let fan_out = Block {
+            name: "leads".into(),
+            kind: BlockKind::FanOut { over: 0, block: 1 },
+        };
+        return graph(
+            spawns,
+            vec![fan_out, agent("lead", "lead")],
+            vec![edge(START, 0, When::Always), edge(0, END, When::Always)],
+        );
+    }
     let fan_out = Block {
         name: "leads".into(),
         kind: BlockKind::FanOut { over: 0, block: 2 },
     };
-    let edges = if start_at_fan_out {
-        vec![edge(START, 1, When::Always), edge(1, END, When::Always)]
-    } else {
+    graph(
+        spawns,
+        vec![agent("master", "master"), fan_out, agent("lead", "lead")],
         vec![
             edge(START, 0, When::Always),
             edge(0, 1, When::Always),
             edge(1, END, When::Always),
-        ]
-    };
-    graph(
-        vec![field("spawns", Kind::List, Merge::Replace)],
-        vec![agent("master", "master"), fan_out, agent("lead", "lead")],
-        edges,
+        ],
     )
 }
 
@@ -314,6 +322,20 @@ fn a_repeated_fan_out_item_is_refused() {
 fn an_empty_fan_out_steps_on_at_once() {
     let g = straight_fan_out_graph(false);
     assert_eq!(validate(&g), Ok(()));
+    let at_start = straight_fan_out_graph(true);
+    assert_eq!(validate(&at_start), Ok(()));
+    let (head, events) = start(&at_start, HASH, "proj".into(), &no_input()).unwrap();
+    assert_eq!(head.live, None);
+    assert_eq!(head.join, None);
+    assert_eq!(
+        events,
+        vec![
+            Event::RunStarted {
+                workflow: "test".into()
+            },
+            Event::RunEnded { reason: "end" },
+        ]
+    );
     let head = started(&g);
     let (next, events) = done(&g, &head, 0, None, &spawns(&[])).unwrap();
     assert_eq!(next, None);
@@ -384,6 +406,7 @@ fn one_call_returns_at_most_66_events() {
     let item = "x".repeat(100);
     let items: Vec<&str> = (0..LIST_ITEMS_MAX).map(|_| item.as_str()).collect();
     let g = straight_fan_out_graph(true);
+    assert_eq!(validate(&g), Ok(()));
     let input = Delta {
         sets: vec![(
             0,
@@ -404,4 +427,29 @@ fn one_call_returns_at_most_66_events() {
         done(&g, &head, 0, None, &spawns(&[&long])).err(),
         Some("workflow_item_too_large")
     );
+}
+
+#[test]
+fn a_failed_or_refused_block_merges_nothing() {
+    let g = check_loop_graph();
+    let head = started(&g);
+    let passed = encode_delta(&Delta {
+        sets: vec![(PASSED, Value::Bool(true))],
+    });
+    for outcome in [Outcome::Failed, Outcome::Refused] {
+        let (next, events) =
+            finish(&g, &head, IMPLEMENT, None, outcome, &passed, Caller::Plugin).unwrap();
+        let next = next.unwrap();
+        assert_eq!(next.state, head.state);
+        assert_eq!(next.live, Some(CHECK));
+        assert_eq!(
+            events[0],
+            Event::Stepped {
+                step: 1,
+                block: IMPLEMENT,
+                outcome,
+                delta: nothing()
+            }
+        );
+    }
 }
