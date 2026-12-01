@@ -507,6 +507,33 @@ function readAllowlist(root) {
 }
 
 /**
+ * Tells test code from production by module ancestry: a file is test code when a test-only
+ * `mod` holding it is deeper than every `mod` for every build holding it, and such a `mod`
+ * counts only when the file declaring it is production itself, so a test-only module's own
+ * children stay test code. Inputs: the test-only module paths and the built ones with the
+ * file declaring each. Output: the answer for a file, memoized.
+ */
+function testCodeOf(tests, built) {
+  const memo = new Map();
+  const testCode = (file) => {
+    if (memo.has(file)) {
+      return memo.get(file);
+    }
+    memo.set(file, false);
+    const inside = (module) => file === `${module}.rs` || file.startsWith(`${module}/`);
+    const deepest = (modules) => Math.max(-1, ...modules.filter(inside).map((m) => m.length));
+    const reached = built
+      .filter(({ module, from }) => from !== file && inside(module) && !testCode(from))
+      .map(({ module }) => module);
+    const answer = deepest(tests) > deepest(reached);
+    assert.ok(typeof answer === "boolean");
+    memo.set(file, answer);
+    return answer;
+  };
+  return testCode;
+}
+
+/**
  * Scans every tracked, regular Rust file of a repository and checks its install calls against
  * the allowlist; a file a test-only `mod` declares, and every file in that module's folder, is
  * test code whole unless a `mod` for every build names it or a deeper module holding it.
@@ -533,13 +560,12 @@ export function run(root) {
   const [tests, built] = [[], []];
   for (const [file, text] of texts) {
     tests.push(...testModules(file, text.split("\n")));
-    built.push(...buildModules(file, text.split("\n")));
+    built.push(...buildModules(file, text.split("\n")).map((module) => ({ module, from: file })));
   }
+  const testCode = testCodeOf(tests, built);
   const found = new Map();
   for (const [file, text] of texts) {
-    const inside = (module) => file === `${module}.rs` || file.startsWith(`${module}/`);
-    const deepest = (modules) => Math.max(-1, ...modules.filter(inside).map((m) => m.length));
-    const result = scan(file, text, deepest(tests) > deepest(built));
+    const result = scan(file, text, testCode(file));
     if (result.guarded.size > 0 || result.sites.length > 0) {
       found.set(file, result);
     }
