@@ -1,8 +1,9 @@
+#![cfg(target_os = "macos")]
+
 use super::*;
 
 /// The project's level picks the pane's words, not the terminal's: a Sandboxed terminal asked
 /// for in a Full access project is not told to raise access.
-#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_full_access_projects_narrower_terminal_is_prepared_without_raising_words() {
     let mut case = Case::start().await;
@@ -32,7 +33,6 @@ async fn a_full_access_projects_narrower_terminal_is_prepared_without_raising_wo
 
 /// A project recorded with its folder inside the engine root, a shape the projects home
 /// never records, gets no IDE terminal: the engine guard refuses the pane before it starts.
-#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_project_folder_inside_the_engine_root_gets_no_terminal() {
     let mut case = Case::start().await;
