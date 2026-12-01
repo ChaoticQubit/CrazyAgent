@@ -282,17 +282,32 @@ function InputNode({ component }: { component: Component }) {
         checked={value === "true"}
         onChecked={(on) => setValue(String(on))} />;
     case "select": case "segmented": {
-      live.values.set(component.id, value);
+      const shown = offeredValue(component, value);
+      live.values.set(component.id, shown);
       const options = component.choices.map((choice) => ({ ...choice }));
       const { id, label } = component;
       if (component.kind === "segmented") {
-        return <Segmented label={label} value={value} options={options} onValue={setValue} />;
+        return <Segmented label={label} value={shown} options={options} onValue={setValue} />;
       }
       const domId = `${live.prefix}-${id}`;
-      return <Select id={domId} label={label} value={value} options={options} onValue={setValue} />;
+      return <Select id={domId} label={label} value={shown} options={options} onValue={setValue} />;
     }
     default: throw new Error(`render invariant: ${component.kind} is not an input`);
   }
+}
+
+/** The value a select or segmented input shows and sends: the owner's pick while the current
+ * choices still offer it, else the selected choice, so no action names a value a redraw took
+ * away. Inputs: the component and the held value. Output: a value of one current choice. */
+export function offeredValue(
+  component: Extract<Component, { kind: "select" | "segmented" }>,
+  value: string,
+): string {
+  assert(component.choices.length > 0, "a choice input offers a choice");
+  const offered = component.choices.some((choice) => choice.value === value);
+  const shown = offered ? value : firstValue(component);
+  assert(component.choices.some((choice) => choice.value === shown), "a current choice");
+  return shown;
 }
 
 /** The value an input starts with. Input: the component. Output: the value as text. */
