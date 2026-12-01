@@ -630,6 +630,7 @@ fn sweep_replaced_profiles(
     }
     let mut failed = None;
     let mut settled = 0;
+    let keys = std::cell::OnceCell::new();
     for (kind, name, saved) in &unkept {
         let gone = if *saved {
             let home = *kind == super::trash::GENERATED_HOME;
@@ -639,7 +640,7 @@ fn sweep_replaced_profiles(
                     crate::engine::bootstrap::move_aside(root, copy, &reference, home)
                 })
         } else {
-            super::trash::delete(root, kind, name)
+            super::trash::delete(root, &keys, kind, name)
         };
         match gone {
             Ok(()) => settled += 1,

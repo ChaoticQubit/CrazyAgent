@@ -161,6 +161,7 @@ async fn serve_models(listener: &TcpListener) -> String {
 /// with an invented model list, so this checks accounts and keys across a restart, not a
 /// provider. Real model list: accounts.rs an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_real_engine_binary_keeps_accounts_and_keys_across_restart() {
     let root = tempfile::Builder::new()
         .prefix("ca-bacct-")

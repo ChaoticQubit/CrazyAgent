@@ -847,7 +847,9 @@ pub(super) fn settle_removed(
         .path()
         .and_then(|path| std::path::Path::new(path).parent())
         .ok_or_else(|| error("account_file_root_unknown"))
-        .and_then(|root| super::trash::settle(db, root, catalog, kind, name));
+        .and_then(|root| {
+            super::trash::settle(db, root, catalog, &std::cell::OnceCell::new(), kind, name)
+        });
     if let Err(problem) = settled {
         eprintln!("file_trash_not_removed kind={kind} cause={}", problem.0);
     }

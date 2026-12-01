@@ -4,6 +4,7 @@ use crate::config::{ModelAuthentication, ModelConnection, ModelEndpoint};
 use crate::engine::owner::AccountSecret;
 use crate::engine::owner::native_auth::NativeAuthPhase;
 use crate::protocol::{CredentialRef, encode_frame};
+use crate::storage::account_keys::{AccountKeys, blocking};
 use crate::storage::accounts::{Command, Listed, ResultValue};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -344,9 +345,11 @@ async fn handle(
                 _ => None,
             };
             if let (Some(credential), Some(key)) = (&credential, key) {
-                store_key(root, credential, key)?;
+                let at = root.engine_root()?.to_path_buf();
+                let credential = credential.clone();
+                blocking(move || store_key(&at, &credential, key)).await??;
             }
-            let keys = authority.clone();
+            let at = root.engine_root().map(Path::to_path_buf);
             let added = engine
                 .settled_job(
                     |reply| {
@@ -357,8 +360,10 @@ async fn handle(
                         )
                     },
                     move |result| {
-                        if let (Err(_), Some(credential)) = (result, &credential) {
-                            let _ = remove_key(&keys.root, credential);
+                        if let (Err(_), Some(credential), Ok(at)) = (result, credential, at) {
+                            drop(tokio::task::spawn_blocking(move || {
+                                remove_key(&at, &credential)
+                            }));
                         }
                         Ok(())
                     },
@@ -400,7 +405,9 @@ async fn handle(
                 kernel_security::secret::wipe(&mut key.into_bytes());
                 return Err(failure("account_key_not_allowed"));
             };
-            replace_key(root, credential_ref, key)?;
+            let at = root.engine_root()?.to_path_buf();
+            let credential = credential_ref.clone();
+            blocking(move || replace_key(&at, &credential, key)).await??;
             let listed = match key_replaced(engine, admission, id, credential_ref.clone()).await {
                 Ok(ResultValue::Account(current)) => current,
                 Err(gone) if gone.0 == "account_not_found" => return Err(gone),
@@ -508,14 +515,6 @@ fn unknown() -> EngineError {
     failure("accounts_outcome_unknown")
 }
 
-/// The account keys of the engine root around an owner root. Input: the owner root.
-/// Output: the keys, or the root's refusal.
-fn account_keys(root: &Root) -> Result<crate::storage::account_keys::AccountKeys, EngineError> {
-    Ok(crate::storage::account_keys::AccountKeys::open(
-        root.engine_root()?,
-    ))
-}
-
 /// Turns an entered account key into a store secret, zeroing it either way. Input: the
 /// key. Output: the secret, `account_key_too_large` past the store's bound, or
 /// `account_secret_invalid` for bytes the store refuses.
@@ -531,37 +530,36 @@ fn store_secret(key: AccountSecret) -> Result<kernel_security::secret::SecretStr
     })
 }
 
-/// Saves a new account's key in the engine's secret store. Inputs: owner root, credential
+/// Saves a new account's key in the engine's secret store. Inputs: engine root, credential
 /// reference and the key, which is zeroed after the put. Output: Ok, or the refusal.
 fn store_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
     key: AccountSecret,
 ) -> Result<(), EngineError> {
     let secret = store_secret(key)?;
-    account_keys(root)?.put(credential, &secret)
+    AccountKeys::open(root).put(credential, &secret)
 }
 
 /// Swaps the saved key of one credential for a new one in the secret store, then removes a
-/// key file 2.4.4 left for it, so the old key is kept nowhere. Inputs: owner root,
+/// key file 2.4.4 left for it, so the old key is kept nowhere. Inputs: engine root,
 /// credential reference and the new key, zeroed after the put. Output: Ok, or the refusal;
 /// after a refusal the old key stays, or the new key is in place and a retry puts it again.
 pub(super) fn replace_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
     key: AccountSecret,
 ) -> Result<(), EngineError> {
     let secret = store_secret(key)?;
-    let keys = account_keys(root)?;
-    keys.put(credential, &secret)?;
-    crate::storage::accounts::remove_key_file(root.engine_root()?, credential.as_str())
+    AccountKeys::open(root).put(credential, &secret)?;
+    crate::storage::accounts::remove_key_file(root, credential.as_str())
 }
 
 /// Reads the saved key of one credential, from the secret store or a key file 2.4.4 left.
-/// Inputs: owner root and credential reference. Output: the key's bytes, none when no key
+/// Inputs: engine root and credential reference. Output: the key's bytes, none when no key
 /// was saved, or the refusal.
-fn read_key(root: &Root, credential: &CredentialRef) -> Result<Option<Vec<u8>>, EngineError> {
-    let Some(key) = account_keys(root)?.get(credential)? else {
+fn read_key(root: &Path, credential: &CredentialRef) -> Result<Option<Vec<u8>>, EngineError> {
+    let Some(key) = AccountKeys::open(root).get(credential)? else {
         return Ok(None);
     };
     let bytes = key.expose().as_bytes().to_vec();
@@ -570,10 +568,10 @@ fn read_key(root: &Root, credential: &CredentialRef) -> Result<Option<Vec<u8>>, 
 }
 
 /// Reads the key saved for one account so the engine can hand it to a harness writer over
-/// a pipe. Input: owner root and the account's credential reference. Output: the key, or
+/// a pipe. Input: engine root and the account's credential reference. Output: the key, or
 /// none when the account has no saved key.
 pub(super) fn saved_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
 ) -> Result<Option<AccountSecret>, EngineError> {
     let Some(bytes) = read_key(root, credential)? else {
@@ -585,10 +583,34 @@ pub(super) fn saved_key(
 }
 
 /// Removes the saved key of one credential from the secret store and any key file left.
-/// Inputs: owner root and credential reference. Output: Ok when the key is gone, including
+/// Inputs: engine root and credential reference. Output: Ok when the key is gone, including
 /// when it was never saved, or the refusal.
-fn remove_key(root: &Root, credential: &CredentialRef) -> Result<(), EngineError> {
-    account_keys(root)?.remove(credential)
+fn remove_key(root: &Path, credential: &CredentialRef) -> Result<(), EngineError> {
+    AccountKeys::open(root).remove(credential)
+}
+
+/// Tells which of the given credentials have a saved key, opening the secret store once off
+/// the async worker, and not at all for none. Inputs: owner root and the references. Output:
+/// those with a saved key, or the root's or the store's refusal.
+async fn saved_keys(
+    root: &Root,
+    credentials: Vec<CredentialRef>,
+) -> Result<Vec<CredentialRef>, EngineError> {
+    if credentials.is_empty() {
+        return Ok(credentials);
+    }
+    let at = root.engine_root()?.to_path_buf();
+    blocking(move || {
+        let keys = AccountKeys::open(&at);
+        let mut saved = Vec::with_capacity(credentials.len());
+        for credential in credentials {
+            if keys.get(&credential)?.is_some() {
+                saved.push(credential);
+            }
+        }
+        Ok(saved)
+    })
+    .await?
 }
 
 fn http_url(connection: &ModelConnection) -> Option<url::Url> {
@@ -614,10 +636,10 @@ fn entered_url(listed: &Listed) -> bool {
 /// Reads an account's status before any URL probe. A sign-in an earlier engine run proved
 /// reads as signing in while this run's engine-start re-proof still has it to check, so the
 /// Accounts page keeps reading until it settles; one the re-proof skipped or already ended
-/// reads as not signed in (SIGNOUT-AFTER-RESTART). Inputs: the engine root, the listed
-/// account and whether that re-proof still has it to check. Output: the status.
-fn base_status(root: &Root, listed: &Listed, pending: bool) -> Result<AccountStatus, EngineError> {
-    Ok(match &listed.connection.auth {
+/// reads as not signed in (SIGNOUT-AFTER-RESTART). Inputs: the listed account, whether that
+/// re-proof still has it to check and whether its API key is saved. Output: the status.
+fn base_status(listed: &Listed, pending: bool, key_saved: bool) -> AccountStatus {
+    match &listed.connection.auth {
         ModelAuthentication::NativeManaged { .. } | ModelAuthentication::Oauth { .. } => {
             match listed.sign_in {
                 Some(NativeAuthPhase::AuthenticatedObserved) if listed.launchable => {
@@ -636,16 +658,13 @@ fn base_status(root: &Root, listed: &Listed, pending: bool) -> Result<AccountSta
                 _ => AccountStatus::NotSignedIn,
             }
         }
-        ModelAuthentication::ApiKey { credential_ref } => {
-            if !listed.rejected && account_keys(root)?.get(credential_ref)?.is_some() {
-                AccountStatus::KeySaved
-            } else {
-                AccountStatus::NotSignedIn
-            }
+        ModelAuthentication::ApiKey { .. } if !listed.rejected && key_saved => {
+            AccountStatus::KeySaved
         }
+        ModelAuthentication::ApiKey { .. } => AccountStatus::NotSignedIn,
         ModelAuthentication::None {} if listed.rejected => AccountStatus::NotSignedIn,
         ModelAuthentication::None {} => AccountStatus::SignedIn,
-    })
+    }
 }
 
 fn view(listed: &Listed, status: AccountStatus) -> AccountView {
@@ -706,12 +725,25 @@ fn sign_out_reason(code: &str) -> &'static str {
 }
 
 async fn views(authority: &Authority, items: Vec<Listed>) -> Result<Vec<AccountView>, EngineError> {
-    let root = &authority.root;
+    let keyed = items
+        .iter()
+        .filter_map(|listed| match &listed.connection.auth {
+            ModelAuthentication::ApiKey { credential_ref } if !listed.rejected => {
+                Some(credential_ref.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let saved = saved_keys(&authority.root, keyed).await?;
     let mut probes: BTreeMap<String, Option<bool>> = BTreeMap::new();
     let mut bases = Vec::with_capacity(items.len());
     for listed in &items {
         let pending = authority.reproof_pending(&listed.connection.id);
-        let base = base_status(root, listed, pending)?;
+        let key_saved = matches!(
+            &listed.connection.auth,
+            ModelAuthentication::ApiKey { credential_ref } if saved.contains(credential_ref)
+        );
+        let base = base_status(listed, pending, key_saved);
         if base != AccountStatus::NotSignedIn
             && entered_url(listed)
             && let Some(url) = http_url(&listed.connection)
@@ -762,19 +794,24 @@ async fn check(
     authority: &Authority,
     listed: Listed,
 ) -> Result<(AccountView, Vec<String>), EngineError> {
-    let root = &authority.root;
     let pending = authority.reproof_pending(&listed.connection.id);
-    let base = base_status(root, &listed, pending)?;
+    let key = match &listed.connection.auth {
+        ModelAuthentication::ApiKey { credential_ref } => {
+            let at = authority.root.engine_root()?.to_path_buf();
+            let credential = credential_ref.clone();
+            blocking(move || {
+                read_key(&at, &credential)
+                    .map(|key| key.map(kernel_security::secret::Zeroizing::new))
+            })
+            .await??
+        }
+        _ => None,
+    };
+    let base = base_status(&listed, pending, key.is_some());
     let Some(url) = http_url(&listed.connection) else {
         return Ok((view(&listed, base), Vec::new()));
     };
     crate::accounts::account_url(url.as_str())?;
-    let key = match &listed.connection.auth {
-        ModelAuthentication::ApiKey { credential_ref } => {
-            read_key(root, credential_ref)?.map(kernel_security::secret::Zeroizing::new)
-        }
-        _ => None,
-    };
     if url.scheme() != "http" {
         let status = if probe::reachable(&url, CHECK_PROBE).await {
             base

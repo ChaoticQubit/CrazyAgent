@@ -107,14 +107,14 @@ impl AccountKeys {
         super::accounts::read_key_file(&self.root, credential)
     }
 
-    /// Removes one account key from the store and its key file when one is left. Input:
+    /// Removes one account key's file when one is left, then its store item. A store that
+    /// did not open still loses the file but refuses, so the caller keeps its note. Input:
     /// the credential reference. Output: Ok when both are gone, including when either was
-    /// never there, or the first failure.
+    /// never there, or the first failure, `credential_store_unavailable` without a store.
     pub(crate) fn remove(&self, credential: &CredentialRef) -> Result<(), EngineError> {
-        if let Some(store) = &self.store {
-            store.delete(&self.item(credential)?)?;
-        }
-        super::accounts::remove_key_file(&self.root, credential.as_str())
+        super::accounts::remove_key_file(&self.root, credential.as_str())?;
+        self.store()?.delete(&self.item(credential)?)?;
+        Ok(())
     }
 
     /// The store item of one credential reference. Input: the reference. Output: the
@@ -131,6 +131,20 @@ impl AccountKeys {
         self.store
             .as_ref()
             .ok_or_else(|| failure("credential_store_unavailable"))
+    }
+}
+
+/// Runs secret store work on the blocking pool, so a store that waits, on an unlock prompt
+/// or a slow keyring, never holds an async worker and the caller's timer still fires. A panic
+/// in the work goes on as that panic. Input: the work. Output: its result, or
+/// `account_key_task_failed` when the runtime stops before it runs.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, EngineError> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => Ok(done),
+        Err(failed) if failed.is_panic() => std::panic::resume_unwind(failed.into_panic()),
+        Err(_) => Err(failure("account_key_task_failed")),
     }
 }
 
