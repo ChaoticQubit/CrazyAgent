@@ -2,10 +2,12 @@ use ::ui::{
     CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, KvRow, Page,
     TableRow, Tone, WIDTH_CELLS_MAX,
 };
-use ratatui::text::Line;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 
 use super::glyphs::Glyphs;
-use super::text::{cells, join, pad, styled, width, wrap};
+use super::markdown::{self, Role as MdRole};
+use super::text::{cells, cut, join, pad, styled, width, wrap};
 use super::theme::{Role, Theme};
 use super::widgets::{buttons, checkbox, radio};
 use crate::modal::Modal;
@@ -153,6 +155,7 @@ fn leaf_lines(
         } => key_list(title, rows, *key_width, theme, glyphs),
         Component::Table { columns, rows } => table(columns, rows, budget, theme, glyphs),
         Component::Kv { rows } => kv(rows, budget, theme, glyphs),
+        Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Icon { .. } => Vec::new(),
         Component::DesktopOnly { .. } => vec![styled(DESKTOP_ONLY_LINE, Role::Muted, theme)],
         Component::Button { label, .. } => vec![buttons(&[&one_line(label)], None, theme)],
@@ -230,6 +233,47 @@ fn text_lines(text: &str, role: Option<Role>, theme: &Theme) -> Vec<Line<'static
         .collect();
     assert!(out.len() == text.matches('\n').count() + 1);
     out
+}
+
+/// The narrowest budget the Markdown parser wraps to; a narrower body cuts its lines.
+const MARKDOWN_CELLS_MIN: usize = 8;
+
+/// Draws a Markdown document with the shared parser: headings and bold in the heading style,
+/// code and quotes muted, links in the accent, the rest plain. A body narrower than the
+/// parser's minimum gets each line cut. Inputs: the checked text, the budget in cells, the
+/// theme and the glyphs. Output: lines no wider than the budget.
+fn markdown_lines(text: &str, budget: usize, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'static>> {
+    let parsed = markdown::render(text, budget.max(MARKDOWN_CELLS_MIN));
+    let drawn: Vec<Line<'static>> = if budget < MARKDOWN_CELLS_MIN {
+        parsed
+            .iter()
+            .map(|line| Line::raw(cut(&markdown::line_text(line), budget, glyphs.ellipsis)))
+            .collect()
+    } else {
+        parsed
+            .iter()
+            .map(|line| markdown_line(line, theme))
+            .collect()
+    };
+    assert!(drawn.iter().all(|line| line.width() <= budget));
+    drawn
+}
+
+/// Styles one parsed Markdown line. Inputs: the line and the theme. Output: the line.
+fn markdown_line(line: &markdown::MdLine, theme: &Theme) -> Line<'static> {
+    let spans: Vec<Span<'static>> = line
+        .iter()
+        .map(|(piece, role)| {
+            let style = match role {
+                MdRole::Plain | MdRole::Italic => Style::default(),
+                MdRole::Heading | MdRole::Bold => theme.style(Role::Heading),
+                MdRole::Code | MdRole::Muted => theme.style(Role::Muted),
+                MdRole::Link => theme.style(Role::Accent),
+            };
+            Span::styled(piece.clone(), style)
+        })
+        .collect();
+    Line::from(spans)
 }
 
 /// A text for a one-line slot (a title, label, key or heading): line feeds become spaces.

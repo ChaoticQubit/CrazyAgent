@@ -1,6 +1,6 @@
 use crate::glyphs::Glyphs;
 use crate::text::{cut, join, pad, width};
-use crate::theme::Theme;
+use crate::theme::{Role, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -28,7 +28,9 @@ pub struct Modal {
 
 impl Modal {
     /// Dims the body rows of the frame, then draws the bordered box centered, its title cut to
-    /// the header's room so both corners stay. Inputs: buffer, full frame area, theme and glyphs. Output: the box area
+    /// the header's room so both corners stay. A box taller than the area keeps its bottom
+    /// border and ends its body in an ellipsis line, so the owner sees that text is hidden.
+    /// Inputs: buffer, full frame area, theme and glyphs. Output: the box area
     /// inside the border, for placing a cursor.
     pub fn draw(&self, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) -> Rect {
         let dim = Style::reset().patch(theme.backdrop);
@@ -69,6 +71,22 @@ impl Modal {
             ),
             theme.accent,
         )));
+        let rows_max = usize::from(area.height);
+        if lines.len() > rows_max && rows_max >= 3 {
+            let bottom = lines.pop().expect("the box ends in its bottom border");
+            lines.truncate(rows_max - 2);
+            lines.push(join([
+                Line::from(Span::styled(format!("{} ", glyphs.vline), theme.accent)),
+                pad(
+                    Line::from(Span::styled(glyphs.ellipsis, theme.style(Role::Muted))),
+                    inner,
+                    glyphs,
+                ),
+                Line::from(Span::styled(format!(" {}", glyphs.vline), theme.accent)),
+            ]));
+            lines.push(bottom);
+            assert_eq!(lines.len(), rows_max);
+        }
         let height = (lines.len() as u16).min(area.height);
         let x = area.x + (area.width - box_width) / 2;
         let y = area.y

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { ConfirmDialog } from "../ui/overlay";
 import { displayText } from "../screens/conversation";
 
@@ -40,6 +40,41 @@ export function safeHref(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The most bytes a plugin link may hold, the host's own bound (`LINK_BYTES_MAX`). */
+const PLUGIN_LINK_BYTES_MAX = 2_048;
+
+/** Accepts a link from a plugin's Markdown only when it is https with a host and no user name
+ * or password, within PLUGIN_LINK_BYTES_MAX bytes and without spaces or control characters.
+ * Input: the link target. Output: the same target, or null. */
+export function pluginHref(url: string): string | null {
+  if (!url || new TextEncoder().encode(url).length > PLUGIN_LINK_BYTES_MAX) return null;
+  if (/[\u0000- \u007f-\u009f]/u.test(url) || !/^https:\/\/[^/]/iu.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    const bare = parsed.protocol === "https:" && parsed.hostname !== "";
+    return bare && parsed.username === "" && parsed.password === "" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One link in a plugin's Markdown: an anchor that hands its target to `open` only on a click
+ * and never navigates, when pluginHref accepts it; else its text, with the host it would open
+ * when the text names another one, and nothing to click. Inputs: the target, the visible
+ * text, the opener, and optionally the drawn children and a React key. Output: the element. */
+export function pluginLink(href: string, text: string, open: (href: string) => void,
+  children?: ReactNode, key?: number): ReactElement {
+  const shown = children ?? displayText(text);
+  const allowed = pluginHref(href);
+  if (allowed === null) {
+    const host = linkTargetHost(text, href);
+    return <span key={key} className="markdown-link-text">{shown}
+      {host && <span className="pj-small pj-muted"> ({displayText(host)})</span>}</span>;
+  }
+  return <a key={key} href={allowed} title={allowed} rel="noopener noreferrer"
+    onClick={(event) => { event.preventDefault(); open(allowed); }}>{shown}</a>;
 }
 
 /** Names the target host when a link's visible text names any host other than the target's,
@@ -449,15 +484,17 @@ export function headings(blocks: Block[]): string[] {
   return blocks.flatMap((block) => block.kind === "heading" && block.text ? [block.text] : []);
 }
 
-function renderInline(nodes: Inline[], open: (href: string, text: string) => void): ReactNode[] {
+/** Draws one link: its target, visible text, drawn children and React key in; element out. */
+type DrawLink = (href: string, text: string, children: ReactNode[], key: number) => ReactNode;
+
+function renderInline(nodes: Inline[], link: DrawLink): ReactNode[] {
   return nodes.map((node, key) => {
     switch (node.kind) {
       case "text": return displayText(node.text);
       case "code": return <code key={key}>{displayText(node.text)}</code>;
-      case "strong": return <strong key={key}>{renderInline(node.children, open)}</strong>;
-      case "em": return <em key={key}>{renderInline(node.children, open)}</em>;
-      case "link": return <a key={key} href={node.href} title={node.href} target="_blank" rel="noopener noreferrer"
-        onClick={(event) => { event.preventDefault(); open(node.href, inlineText(node.children)); }}>{renderInline(node.children, open)}</a>;
+      case "strong": return <strong key={key}>{renderInline(node.children, link)}</strong>;
+      case "em": return <em key={key}>{renderInline(node.children, link)}</em>;
+      case "link": return link(node.href, inlineText(node.children), renderInline(node.children, link), key);
     }
   });
 }
@@ -482,25 +519,31 @@ function CodeBlock({ lang, text, action }: { lang: string; text: string; action?
 
 /** Renders untrusted Markdown as React elements; raw HTML stays visible text. Every link shows
  * its target on hover, and one whose URL text names another host asks before it opens, in the
- * report and in its optional Sources list alike.
+ * report and in its optional Sources list alike. A plugin's Markdown links only through
+ * pluginLink, so only an https link opens.
  * Inputs: the source, a link handler, an optional per-heading action, an optional action shown
- * after each line of a shell block, and whether to list the report's links as Sources.
- * Output: the rendered report. */
-export function MarkdownView({ source, onOpenLink, headingAction, codeAction, sources = false }: {
+ * after each line of a shell block, whether to list the report's links as Sources, and
+ * whether the source came from a plugin. Output: the rendered report. */
+export function MarkdownView({ source, onOpenLink, headingAction, codeAction, sources = false, plugin = false }: {
   source: string;
   onOpenLink: (href: string) => void;
   headingAction?: (heading: string) => ReactNode;
   codeAction?: (line: string, language: string) => ReactNode;
   sources?: boolean;
+  plugin?: boolean;
 }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   const listed = useMemo(() => sources ? markdownLinks(blocks) : [], [sources, blocks]);
   const [asking, setAsking] = useState<{ href: string; text: string; host: string } | null>(null);
-  const follow = (href: string, text: string) => {
+  const ask = (href: string, text: string) => {
     const host = linkTargetHost(text, href);
     if (host) setAsking({ href, text, host });
     else onOpenLink(href);
   };
+  const follow: DrawLink = plugin
+    ? (href, text, children, key) => pluginLink(href, text, (allowed) => ask(allowed, text), children, key)
+    : (href, text, children, key) => <a key={key} href={href} title={href} target="_blank" rel="noopener noreferrer"
+      onClick={(event) => { event.preventDefault(); ask(href, text); }}>{children}</a>;
   return <>{asking && <ConfirmDialog open title={`Open ${asking.host}?`} confirmLabel="Open"
     onConfirm={() => { setAsking(null); onOpenLink(asking.href); }} onCancel={() => setAsking(null)}>
     The link text shows {displayText(asking.text.trim())}, but it opens {displayText(asking.href)}.
@@ -523,7 +566,7 @@ export function MarkdownView({ source, onOpenLink, headingAction, codeAction, so
         <tbody>{block.rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{renderInline(cell, follow)}</td>)}</tr>)}</tbody>
       </table></div>;
     }
-  })}</div>{listed.length > 0 && <section className="pj-sources" aria-labelledby="pj-sources"><h3 id="pj-sources">Sources</h3>
-    <ol>{listed.map((link) => <li key={link.href}><a href={link.href} target="_blank" rel="noopener noreferrer" onClick={(event) => { event.preventDefault(); follow(link.href, link.text); }}>{displayText(link.text)}</a>
+  })}</div>{!plugin && listed.length > 0 && <section className="pj-sources" aria-labelledby="pj-sources"><h3 id="pj-sources">Sources</h3>
+    <ol>{listed.map((link) => <li key={link.href}><a href={link.href} target="_blank" rel="noopener noreferrer" onClick={(event) => { event.preventDefault(); ask(link.href, link.text); }}>{displayText(link.text)}</a>
       {link.text !== link.href && <span className="pj-small pj-muted pj-mono"> {displayText(link.href)}</span>}</li>)}</ol></section>}</>;
 }

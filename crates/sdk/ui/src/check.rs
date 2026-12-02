@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use crate::{
     ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
-    ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput,
-    RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow,
-    UiRefusal, WIDTH_CELLS_MAX,
+    ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page,
+    REPLY_BYTES_MAX, RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX,
+    TEXT_BYTES_MAX, TableRow, UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -117,6 +117,7 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         | Component::Dialog { title: text }
         | Component::Drawer { title: text }
         | Component::DesktopOnly { title: text, .. } => check_text(text, at),
+        Component::Markdown { text } => check_text_within(text, at, MARKDOWN_BYTES_MAX),
         Component::Icon { name } => check_id(name, at),
         Component::Button { label, action, key } => {
             check_text(label, at)?;
@@ -307,13 +308,19 @@ fn check_width(width: Option<u16>, at: u16) -> Result<(), UiRefusal> {
     Ok(())
 }
 
-/// Checks one text value, which the TUI writes into terminal cells. Inputs: the text and its
-/// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes,
-/// `ui_text_control` for any control character other than a line feed, or `ui_text_bidi`
-/// for a direction control.
+/// Checks one text value, which the TUI writes into terminal cells, against
+/// [`TEXT_BYTES_MAX`]. Inputs: the text and its node index. Output: as [`check_text_within`].
 fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
+    check_text_within(text, at, TEXT_BYTES_MAX)
+}
+
+/// Checks one text value against a byte bound. Inputs: the text, its node index and the
+/// bound. Output: nothing, `ui_text_too_long` past the bound, `ui_text_control` for any
+/// control character other than a line feed, or `ui_text_bidi` for a direction control.
+fn check_text_within(text: &str, at: u16, bytes_max: usize) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
-    if text.len() > TEXT_BYTES_MAX {
+    assert!(bytes_max == TEXT_BYTES_MAX || bytes_max == MARKDOWN_BYTES_MAX);
+    if text.len() > bytes_max {
         return Err(refuse("ui_text_too_long", Some(at)));
     }
     if text.chars().any(is_refused_control) {

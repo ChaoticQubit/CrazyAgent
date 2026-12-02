@@ -4,7 +4,7 @@ mod check;
 mod plain;
 
 pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
-pub use plain::{hidden_char, hidden_text, visible_text, without_hidden};
+pub use plain::{hidden_char, hidden_text, plain_text, visible_text, without_hidden};
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,8 @@ pub const TABLE_COLUMNS_MAX: usize = 8;
 pub const SPLIT_RATIO_MIN: u8 = 10;
 /// The largest share, in percent, a split gives its first child.
 pub const SPLIT_RATIO_MAX: u8 = 90;
+/// The most UTF-8 bytes one Markdown document may hold.
+pub const MARKDOWN_BYTES_MAX: usize = 1_048_576;
 
 const _: () = assert!(NODES_MAX <= u16::MAX as usize);
 const _: () = assert!(DEPTH_MAX <= NODES_MAX);
@@ -43,6 +45,8 @@ const _: () =
     assert!(SPLIT_RATIO_MIN > 0 && SPLIT_RATIO_MIN < SPLIT_RATIO_MAX && SPLIT_RATIO_MAX < 100);
 const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
+const _: () = assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
+const _: () = assert!(MARKDOWN_BYTES_MAX < REPLY_BYTES_MAX / 2);
 
 /// Which client asks a plugin for a page; a plugin may return different trees to each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,7 +237,9 @@ pub enum Feature {
 /// is a TUI-only hint for its key column in cells; None means the longest key plus two. A
 /// split holds exactly two children and gives the first `ratio` percent of the room. A form
 /// draws its children and a submit button labelled `label`; its submit action names every
-/// input under it in drawing order, so a press sends each value with the action.
+/// input under it in drawing order, so a press sends each value with the action. A
+/// Markdown leaf holds up to [`MARKDOWN_BYTES_MAX`] bytes of checked text; clients draw its
+/// blocks and never raw HTML or images.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -340,6 +346,9 @@ pub enum Component {
         id: String,
         label: String,
         submit: Action,
+    },
+    Markdown {
+        text: String,
     },
     OwnerConfirmation {},
 }

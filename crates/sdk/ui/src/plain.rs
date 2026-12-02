@@ -1,3 +1,50 @@
+use crate::{is_bidi_control, is_refused_control};
+
+/// The columns between two tab stops in [`plain_text`].
+const TAB_COLUMNS: usize = 4;
+
+/// The one escape every plugin text goes through before a client draws it. Each control other
+/// than a newline or tab, and each direction control, becomes U+FFFD; every other character a
+/// reviewer cannot see is shown as its [`visible_text`] escape; then each tab becomes spaces to
+/// the next 4-column stop, counted in code points since the last newline. Input: raw text.
+/// Output: text that passes the text rule apart from its byte bound.
+pub fn plain_text(raw: &str) -> String {
+    let replaced: String = raw
+        .chars()
+        .map(|c| {
+            if (c != '\t' && is_refused_control(c)) || is_bidi_control(c) {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let visible = visible_text(&replaced);
+    let mut out = String::with_capacity(visible.len());
+    let mut column = 0_usize;
+    for c in visible.chars() {
+        match c {
+            '\n' => {
+                out.push('\n');
+                column = 0;
+            }
+            '\t' => {
+                let spaces = TAB_COLUMNS - column % TAB_COLUMNS;
+                out.push_str(&" ".repeat(spaces));
+                column += spaces;
+            }
+            other => {
+                out.push(other);
+                column += 1;
+            }
+        }
+    }
+    assert!(!out.chars().any(is_refused_control));
+    assert!(!out.chars().any(is_bidi_control));
+    assert!(!hidden_text(&out));
+    out
+}
+
 /// Finds characters a reviewer cannot see or that reorder what they see: controls other
 /// than line breaks and tabs, bidi marks, zero-width, tag and other default-ignorable code
 /// points, and line or paragraph separators. One emoji selector or joiner inside an emoji
