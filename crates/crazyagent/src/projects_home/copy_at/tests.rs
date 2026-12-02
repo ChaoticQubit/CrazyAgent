@@ -79,51 +79,6 @@ fn with_seam<T>(seam: Seam, body: impl FnOnce() -> T) -> T {
     body()
 }
 
-#[cfg(unix)]
-#[test]
-fn a_new_home_swapped_after_it_was_held_gets_nothing_and_the_held_folder_gets_every_folder() {
-    let case = Case::new();
-    let from = hold(&case.home).unwrap();
-    let to = hold(&case.next).unwrap();
-    let held = case.root.join("held");
-    std::fs::rename(&case.next, &held).unwrap();
-    std::fs::create_dir(&case.next).unwrap();
-    move_folders(&from, &to, &Case::folders(), &Tally::default()).unwrap();
-    assert!(
-        names(&case.next).is_empty(),
-        "the swapped-in folder got nothing"
-    );
-    assert_eq!(
-        names(&held),
-        FOLDERS.to_vec(),
-        "the held folder got every folder"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_new_home_swapped_after_it_was_held_gets_nothing_from_a_copy_either() {
-    let case = Case::new();
-    let from = hold(&case.home).unwrap();
-    let to = hold(&case.next).unwrap();
-    let held = case.root.join("held");
-    std::fs::rename(&case.next, &held).unwrap();
-    std::fs::create_dir(&case.next).unwrap();
-    with_seam(Seam::Copy, || {
-        move_folders(&from, &to, &Case::folders(), &Tally::default())
-    })
-    .unwrap();
-    assert!(
-        names(&case.next).is_empty(),
-        "the swapped-in folder got nothing"
-    );
-    assert_eq!(
-        names(&held),
-        FOLDERS.to_vec(),
-        "the held folder got every copied folder"
-    );
-}
-
 /// Moves the case's folders into its new home after that home was renamed away and an
 /// empty folder put at its path, with the seam set when one is given. Input: the case and
 /// the seam. Output: the move's code.
