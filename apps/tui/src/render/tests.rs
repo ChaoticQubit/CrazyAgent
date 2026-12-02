@@ -222,7 +222,7 @@ fn a_node_drawn_below_the_depth_limit_panics() {
 
 #[test]
 fn only_a_checked_page_reaches_the_modal_and_a_control_character_is_never_checked() {
-    let entry: fn(&CheckedPage, &Theme, &Glyphs) -> Option<Modal> = modal;
+    let entry: fn(&CheckedPage, &Theme, &Glyphs, u16) -> Option<Modal> = modal;
     let dialog = Component::Dialog {
         title: "Keys".into(),
     };
@@ -236,7 +236,7 @@ fn only_a_checked_page_reaches_the_modal_and_a_control_character_is_never_checke
         nodes: vec![text("plain")],
         root: 0,
     };
-    assert!(entry(&checked(page), &plain(), &UNICODE).is_none());
+    assert!(entry(&checked(page), &plain(), &UNICODE, WIDTH_CELLS_MAX).is_none());
 }
 
 #[test]

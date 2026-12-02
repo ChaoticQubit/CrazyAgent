@@ -1309,7 +1309,7 @@ impl Shell {
                     .draw(frame.buffer_mut(), area, &theme, glyphs);
             }
             Some(Overlay::Plugin(view)) => {
-                let modal = render::modal(&view.page, &theme, glyphs)
+                let modal = render::modal(&view.page, &theme, glyphs, area.width)
                     .expect("a plugin view only holds pages with a dialog root");
                 modal.draw(frame.buffer_mut(), area, &theme, glyphs);
             }
