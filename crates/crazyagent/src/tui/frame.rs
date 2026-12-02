@@ -1,6 +1,6 @@
 use super::brand;
 use super::glyphs::{Glyphs, Section};
-use super::text::{join, pad, row, width};
+use super::text::{cut, join, pad, row, width};
 use super::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -455,8 +455,8 @@ pub struct Modal {
 }
 
 impl Modal {
-    /// Dims the body rows of the frame, then draws the bordered box centered.
-    /// Inputs: buffer, full frame area, theme and glyphs. Output: the box area
+    /// Dims the body rows of the frame, then draws the bordered box centered, its title cut to
+    /// the header's room so both corners stay. Inputs: buffer, full frame area, theme and glyphs. Output: the box area
     /// inside the border, for placing a cursor.
     pub fn draw(&self, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) -> Rect {
         let dim = Style::reset().patch(theme.backdrop);
@@ -467,13 +467,15 @@ impl Modal {
         }
         let box_width = self.width.min(area.width);
         let inner = box_width as usize - 4;
-        let title_room = box_width as usize - 5 - width(&self.title).min(box_width as usize - 5);
+        let title = cut(&self.title, box_width as usize - 5, glyphs.ellipsis);
+        assert!(width(&title) <= box_width as usize - 5);
+        let title_room = box_width as usize - 5 - width(&title);
         let mut lines = vec![Line::from(vec![
             Span::styled(
                 format!("{}{} ", glyphs.top_left, glyphs.hline),
                 theme.accent,
             ),
-            Span::styled(self.title.clone(), theme.heading),
+            Span::styled(title, theme.heading),
             Span::styled(
                 format!(" {}{}", glyphs.hline.repeat(title_room), glyphs.top_right),
                 theme.accent,
@@ -742,6 +744,30 @@ mod tests {
 
     fn cells(buffer: &Buffer) -> String {
         buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn a_modal_title_wider_than_its_box_is_cut_and_both_corners_stay() {
+        let area = Rect::new(0, 0, 40, 10);
+        let mut buffer = Buffer::empty(area);
+        let modal = Modal {
+            width: 12,
+            title: "Settings and more".into(),
+            body: vec![Line::raw("x")],
+            top: None,
+        };
+        modal.draw(&mut buffer, area, &theme(), &UNICODE);
+        let rows: Vec<String> = (0..area.height)
+            .map(|y| (0..area.width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let header = rows
+            .iter()
+            .find(|row| row.contains(UNICODE.top_left))
+            .expect("the box has a header");
+        let drawn = header.trim();
+        assert!(drawn.ends_with(UNICODE.top_right), "{drawn:?}");
+        assert!(drawn.contains(" Settin… "), "{drawn:?}");
+        assert_eq!(width(drawn), 12, "{drawn:?}");
     }
 
     #[test]
