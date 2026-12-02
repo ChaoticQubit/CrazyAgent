@@ -538,9 +538,10 @@ pub(super) fn prepare(
     Ok(command)
 }
 
-/// Starts a pane command in a new pane, sized and attached; a pane that cannot be sized or
-/// attached is ended. Inputs: the host, the pane's name, the command and the size.
-/// Output: the viewer, or the host's code.
+/// Starts a pane command in a new pane, sized and attached. A pane that cannot be sized or
+/// attached is left running for the caller's release, which reads its session before it
+/// ends it. Inputs: the host, the pane's name, the command and the size. Output: the
+/// viewer, or the host's code.
 fn start(
     host: &dyn Host,
     name: &AgentId,
@@ -548,13 +549,9 @@ fn start(
     (cols, rows): (u16, u16),
 ) -> Result<TerminalStream, EngineError> {
     host.spawn(name, command)?;
-    let attached = host
+    Ok(host
         .resize(name, cols, rows)
-        .and_then(|()| host.attach(name));
-    if attached.is_err() {
-        let _ = ended(host.kill(name));
-    }
-    Ok(attached?)
+        .and_then(|()| host.attach(name))?)
 }
 
 /// Sends `ok` with the pane's name and size, then its scrollback and screen. Inputs: the
