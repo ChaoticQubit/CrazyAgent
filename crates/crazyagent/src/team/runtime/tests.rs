@@ -9903,6 +9903,7 @@ fn master_call(
         agents: &fixture.base,
         events: None,
         host: None,
+        comms: crate::app_plugins::switches(),
     };
     assert_eq!(
         super::super::master::serve_calls(
@@ -22982,6 +22983,7 @@ fn a_native_teammate_s_calls_are_its_own_and_it_starts_or_stops_no_agent() {
         agents: &agents_folder,
         events: None,
         host: Some(host.as_ref()),
+        comms: crate::app_plugins::switches(),
     };
     let host_ref = host.as_ref();
     let mut served = 0;
@@ -23149,6 +23151,7 @@ fn a_call_file_carrying_the_lead_s_pane_with_no_kernel_stamp_is_refused() {
         agents: &agents_folder,
         events: None,
         host: Some(host.as_ref()),
+        comms: crate::app_plugins::switches(),
     };
     let host_ref = host.as_ref();
     let served = super::super::history::serve_agent_calls(
@@ -23293,6 +23296,7 @@ fn a_named_call_whose_file_changed_after_naming_is_refused() {
         agents: &agents_folder,
         events: None,
         host: Some(host.as_ref()),
+        comms: crate::app_plugins::switches(),
     };
     let host_ref = host.as_ref();
     let served = super::super::history::serve_agent_calls(
@@ -23844,6 +23848,7 @@ fn a_worker_at_the_depth_and_a_switched_off_tool_are_left_out_and_refused_if_pla
         agents: &agents_folder,
         events: None,
         host: None,
+        comms: crate::app_plugins::switches(),
     };
     let label = super::super::events::label(&f.connection, worker).unwrap();
     let mut served = 0;
@@ -27164,6 +27169,7 @@ fn lead_spawns(fixture: &Fixture, lead: i64, task: &str) -> String {
         agents: &folder,
         events: None,
         host: None,
+        comms: crate::app_plugins::switches(),
     };
     let (text, refused) = super::super::master::answer_sub(
         &mut connection,

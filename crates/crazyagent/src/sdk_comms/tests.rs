@@ -1037,3 +1037,238 @@ fn the_provider_refuses_a_turn_over_64_bytes_or_not_printable() {
         "message_rows_turn_invalid"
     );
 }
+
+/// A comms list entry that returns no messages without calling its host. Inputs: as the
+/// plugin's unread. Output: an empty list.
+#[cfg(unix)]
+fn lists_without_its_host(
+    _: &dyn sdk::Host,
+    _: u64,
+    _: u16,
+) -> Result<Vec<message_rows::Message>, Refusal> {
+    Ok(Vec::new())
+}
+
+/// A database holding one prompt from the owner to a sub-agent and one note the sub-agent
+/// sent. Output: the database, the sub-agent and the prompt's id.
+#[cfg(unix)]
+fn one_prompt() -> (Connection, AgentId, MessageId) {
+    let connection = db();
+    let sub = agent(&connection, "sub", None);
+    let other = agent(&connection, "other", None);
+    let id = send(
+        &connection,
+        note(
+            Party::Owner,
+            Party::Agent(sub),
+            MessageKind::Prompt,
+            "Write the docs.",
+        ),
+        NOW,
+    )
+    .unwrap();
+    send(
+        &connection,
+        note(
+            Party::Agent(sub),
+            Party::Agent(other),
+            MessageKind::Note,
+            "Docs are mine.",
+        ),
+        NOW,
+    )
+    .unwrap();
+    (connection, sub, id)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_reads_through_comms_equal_the_direct_reads() {
+    let (connection, sub, id) = one_prompt();
+    let grants = comms_grants();
+    let sink = EngineRefusals::new();
+    assert_eq!(
+        unread_with(
+            message_rows::unread,
+            &grants,
+            &AllOn,
+            &sink,
+            &connection,
+            sub,
+            20
+        )
+        .unwrap(),
+        unread(&connection, sub, 20).unwrap()
+    );
+    assert_eq!(
+        outbox_with(
+            message_rows::outbox,
+            &grants,
+            &AllOn,
+            &sink,
+            &connection,
+            sub,
+            10
+        )
+        .unwrap(),
+        outbox(&connection, sub, 10).unwrap()
+    );
+    assert_eq!(
+        message_with(
+            message_rows::message,
+            &grants,
+            &AllOn,
+            &sink,
+            &connection,
+            id
+        )
+        .unwrap(),
+        super::message(&connection, id).unwrap()
+    );
+    mark_with(
+        message_rows::mark,
+        &grants,
+        &AllOn,
+        &sink,
+        &connection,
+        id,
+        Receipt::Read,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        super::message(&connection, id).unwrap().receipt,
+        Receipt::Read
+    );
+    assert_eq!(sink.count(COMMS_PLUGIN), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switched_off_comms_refuses_every_read_and_marks_nothing() {
+    let (connection, sub, id) = one_prompt();
+    let grants = comms_grants();
+    let sink = EngineRefusals::new();
+    let refused = "plugin_call_refused";
+    assert_eq!(
+        unread_with(
+            message_rows::unread,
+            &grants,
+            &CommsOff,
+            &sink,
+            &connection,
+            sub,
+            20
+        )
+        .unwrap_err()
+        .0,
+        refused
+    );
+    assert_eq!(
+        outbox_with(
+            message_rows::outbox,
+            &grants,
+            &CommsOff,
+            &sink,
+            &connection,
+            sub,
+            10
+        )
+        .unwrap_err()
+        .0,
+        refused
+    );
+    assert_eq!(
+        message_with(
+            message_rows::message,
+            &grants,
+            &CommsOff,
+            &sink,
+            &connection,
+            id
+        )
+        .unwrap_err()
+        .0,
+        refused
+    );
+    assert_eq!(
+        mark_with(
+            message_rows::mark,
+            &grants,
+            &CommsOff,
+            &sink,
+            &connection,
+            id,
+            Receipt::Read,
+            NOW,
+        )
+        .unwrap_err()
+        .0,
+        refused
+    );
+    assert_eq!(
+        super::message(&connection, id).unwrap().receipt,
+        Receipt::Sent
+    );
+    assert_eq!(sink.count(COMMS_PLUGIN), 4);
+    assert_eq!(sink.pending_len(), 0, "a plugin turned off is never queued");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_entry_that_skips_its_host_call_is_plugin_call_invalid() {
+    let (connection, sub, _) = one_prompt();
+    assert_eq!(
+        unread_with(
+            lists_without_its_host,
+            &comms_grants(),
+            &AllOn,
+            &EngineRefusals::new(),
+            &connection,
+            sub,
+            20,
+        )
+        .unwrap_err()
+        .0,
+        "plugin_call_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_full_first_refusal_set_still_refuses_a_work_site_read() {
+    let (connection, sub, _) = one_prompt();
+    let refusals = EngineRefusals::new();
+    let refusal = Refusal::NotGranted {
+        capability: sdk::settings::SAVE_QUIT.name,
+        needs: sdk::settings::SAVE_QUIT.needs,
+    };
+    for index in 0..crate::sdk_slice::REFUSALS_PENDING_MAX {
+        let plugin: &'static str = Box::leak(format!("filler-{index}").into_boxed_str());
+        bus_gateway::Refusals::refused(&refusals, plugin, &sdk::settings::SAVE_QUIT, &refusal);
+    }
+    assert_eq!(
+        refusals.pending_len(),
+        crate::sdk_slice::REFUSALS_PENDING_MAX
+    );
+    let ungranted = Grants::from_table(&[], &PERMISSIONS).unwrap();
+    assert_eq!(
+        unread_with(
+            message_rows::unread,
+            &ungranted,
+            &AllOn,
+            &refusals,
+            &connection,
+            sub,
+            20
+        )
+        .unwrap_err()
+        .0,
+        "plugin_call_refused"
+    );
+    assert_eq!(refusals.count(COMMS_PLUGIN), 1);
+    assert_eq!(
+        refusals.pending_len(),
+        crate::sdk_slice::REFUSALS_PENDING_MAX
+    );
+}

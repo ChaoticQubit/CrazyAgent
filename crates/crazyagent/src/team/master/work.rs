@@ -1398,6 +1398,19 @@ pub fn wait_sentence(
     )))
 }
 
+/// The reason an agent reads when a comms call is refused for the plugin, not for the
+/// message: the plugin list never loaded, the owner turned comms off, or the plugin
+/// failed its call. Inputs: the refusal and why comms reads as off. Output: the reason,
+/// none for any other refusal.
+#[cfg(test)]
+pub(super) fn comms_cause(
+    problem: &EngineError,
+    off: crate::app_plugins::Off,
+) -> Option<&'static str> {
+    let _ = (problem, off);
+    None
+}
+
 /// Turns a coordination refusal into the sentence the agent reads, while a store failure
 /// stays a failure. Takes what was not done and the error. Returns the refusal.
 fn refused(what: &str, problem: EngineError) -> Result<(String, bool), EngineError> {
