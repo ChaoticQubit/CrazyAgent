@@ -271,6 +271,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &["settings.write"],
         essential: true,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "context",
@@ -278,6 +279,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &["context_rows.read", "context_rows.write"],
         essential: true,
         capabilities: &["context"],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "keys-help",
@@ -285,6 +287,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "model-access",
@@ -292,6 +295,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &["model_rows.read"],
         essential: true,
         capabilities: &["model"],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "projects",
@@ -299,6 +303,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &["fs.watch", "project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "workflow",
@@ -306,5 +311,6 @@ pub const BUNDLED_GRANTS: [BundledGrant; 6] = [
         permissions: &["storage.read", "storage.write", "workflow_graphs.read"],
         essential: true,
         capabilities: &["workflow"],
+        subscribes: &[],
     },
 ];

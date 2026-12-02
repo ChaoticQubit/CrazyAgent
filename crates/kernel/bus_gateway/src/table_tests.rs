@@ -24,6 +24,7 @@ fn grant(tier: permission::Tier, permissions: &'static [&'static str]) -> [Bundl
         permissions,
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     }]
 }
 
@@ -59,6 +60,7 @@ fn serving(
         permissions: &[],
         essential: false,
         capabilities,
+        subscribes: &[],
     }
 }
 
@@ -260,6 +262,7 @@ fn holding(
         permissions,
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     }
 }
 
@@ -388,4 +391,95 @@ fn reads_events_agrees_with_event_stems() {
     }
     assert!(built.reads_events("p", "note") && built.reads_events("r", "note"));
     assert!(!built.reads_events("q", "note"));
+}
+
+/// A bundled grant of permissions and subscriptions to a plugin serving nothing. Inputs:
+/// the id, the permissions and the subscriptions. Output: the grant, tier t3.
+fn subscribing(
+    plugin: &'static str,
+    permissions: &'static [&'static str],
+    subscribes: &'static [&'static str],
+) -> BundledGrant {
+    BundledGrant {
+        subscribes,
+        ..holding(plugin, permission::Tier::T3, permissions)
+    }
+}
+
+#[test]
+fn a_subscription_outside_the_grants_is_refused_at_load() {
+    let table = events_table();
+    let provider = serving("p", permission::Tier::T1, &["note", "quiet"]);
+    let granted = [
+        provider,
+        subscribing("r", &["note.events"], &["note.NoteWritten"]),
+    ];
+    assert!(Grants::from_table(&granted, &table).is_ok());
+    let own = [BundledGrant {
+        subscribes: &["note.NoteWritten"],
+        ..provider
+    }];
+    assert!(Grants::from_table(&own, &table).is_ok());
+    let cases: [(&[BundledGrant], &str); 4] = [
+        (
+            &[
+                provider,
+                subscribing("r", &["note.call"], &["note.NoteWritten"]),
+            ],
+            "subscribes_stem_not_granted",
+        ),
+        (
+            &[provider, subscribing("r", &[], &["note.NoteWritten"])],
+            "subscribes_stem_not_granted",
+        ),
+        (
+            &[
+                provider,
+                subscribing("r", &["note.events"], &["note.NoteRead"]),
+            ],
+            "subscribes_kind_not_emitted",
+        ),
+        (
+            &[BundledGrant {
+                subscribes: &["quiet.Ping"],
+                ..provider
+            }],
+            "subscribes_kind_not_emitted",
+        ),
+    ];
+    for (grants, code) in cases {
+        assert_eq!(
+            Grants::from_table(grants, &table).map(|_| ()),
+            Err(code),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_whose_two_stems_emit_one_kind_is_refused_at_load() {
+    let table = [
+        Permission {
+            name: "note.write",
+            tier: permission::Tier::T1,
+            needs: "note.call",
+            emits: &["NoteWritten"],
+        },
+        Permission {
+            name: "memo.write",
+            tier: permission::Tier::T1,
+            needs: "memo.call",
+            emits: &["NoteWritten"],
+        },
+    ];
+    let apart = [
+        serving("p", permission::Tier::T1, &["note"]),
+        serving("q", permission::Tier::T1, &["memo"]),
+    ];
+    assert!(Grants::from_table(&apart, &table).is_ok());
+    let both = [serving("p", permission::Tier::T1, &["note", "memo"])];
+    assert_eq!(
+        Grants::from_table(&both, &table).map(|_| ()),
+        Err("grants_kind_two_stems")
+    );
 }

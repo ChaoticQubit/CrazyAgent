@@ -163,6 +163,7 @@ const SERVED_GRANTS: [BundledGrant; 2] = [
         permissions: &["projects.read"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: "projects",
@@ -170,6 +171,7 @@ const SERVED_GRANTS: [BundledGrant; 2] = [
         permissions: &["project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     },
 ];
 
