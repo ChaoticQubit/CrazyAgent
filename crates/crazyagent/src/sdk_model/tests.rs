@@ -41,6 +41,7 @@ const TABLE: [BundledGrant; 4] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: READER,
@@ -48,6 +49,7 @@ const TABLE: [BundledGrant; 4] = [
         permissions: &["model.read", "model.pick"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: PICKER,
@@ -55,6 +57,7 @@ const TABLE: [BundledGrant; 4] = [
         permissions: &["model.pick"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: MODEL_ACCESS_PLUGIN,
@@ -62,6 +65,7 @@ const TABLE: [BundledGrant; 4] = [
         permissions: &["model_rows.read"],
         essential: true,
         capabilities: &["model"],
+        subscribes: &[],
     },
 ];
 

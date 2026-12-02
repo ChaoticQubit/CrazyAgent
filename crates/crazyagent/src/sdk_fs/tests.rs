@@ -94,6 +94,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         permissions: &["project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     }];
     let grants = Grants::from_table(&UNGRANTED, &PERMISSIONS).unwrap();
     let (_temp, home) = home_with(&["alpha"]);

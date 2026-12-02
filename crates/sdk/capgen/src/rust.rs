@@ -802,6 +802,7 @@ fn module(
         function(&mut text, stem, call);
     }
     emit::functions(&mut text, stem, calls, &mut taken)?;
+    emit::subscriber(&mut text, stem, calls, &mut taken)?;
     if text.starts_with('\n') {
         text.remove(0);
     }

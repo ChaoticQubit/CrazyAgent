@@ -146,3 +146,112 @@ fn typed_emit_from_the_calling_plugin_is_refused() {
     );
     assert!(kept.emitted.borrow().is_empty());
 }
+
+/// A subscriber that keeps one line per call: the method, the seq and what it got.
+#[derive(Default)]
+struct Got {
+    calls: RefCell<Vec<String>>,
+}
+
+impl note::Subscriber for Got {
+    fn on_note_written(
+        &self,
+        _: &dyn Host,
+        seq: u64,
+        event: &note::NoteWritten,
+    ) -> Result<(), Refusal> {
+        self.calls
+            .borrow_mut()
+            .push(format!("written {seq} {}", event.text));
+        Ok(())
+    }
+
+    fn on_note_cleared(
+        &self,
+        _: &dyn Host,
+        seq: u64,
+        event: &note::NoteCleared,
+    ) -> Result<(), Refusal> {
+        self.calls
+            .borrow_mut()
+            .push(format!("cleared {seq} {}", event.at));
+        Ok(())
+    }
+
+    fn on_pruned(&self, _: &dyn Host, seq: u64, kind: &str) -> Result<(), Refusal> {
+        self.calls.borrow_mut().push(format!("pruned {seq} {kind}"));
+        Ok(())
+    }
+}
+
+/// A failed refusal with a code. Input: the code. Output: the refusal.
+fn failed(code: &str) -> Refusal {
+    Refusal::Failed { code: code.into() }
+}
+
+#[test]
+fn the_generated_subscriber_decodes_the_body_with_the_event_decoder() {
+    let grants = grants();
+    let kept = Kept::default();
+    let gateway = Gateway::new(&grants, &Dropped, &AllOn).with_emits(&kept);
+    let providers = Providers { clock: &NoClock };
+    let served = Served {
+        note: &NotePlugin,
+        ..Served::NONE
+    };
+    let host = Bound::serving(gateway.bind(CALLER), &providers, &served);
+    assert_eq!(note::write(&host, "hi".to_owned()), Ok(()));
+    let (_, kind, written) = kept.emitted.take().remove(0);
+    let cleared = sdk::event_body(&note::NoteCleared { at: u64::MAX });
+    let got = Got::default();
+    assert_eq!(note::deliver(&got, &host, 3, kind, Some(&written)), Ok(()));
+    assert_eq!(
+        note::deliver(&got, &host, 4, "NoteCleared", Some(&cleared)),
+        Ok(())
+    );
+    assert_eq!(
+        got.calls.take(),
+        ["written 3 hi".to_owned(), format!("cleared 4 {}", u64::MAX)]
+    );
+    for (kind, body) in [
+        ("NoteWritten", &b"{}"[..]),
+        ("NoteWritten", &b"{\"text\":\"hi\",\"extra\":1}"[..]),
+        ("NoteWritten", &b"not json"[..]),
+        ("NoteCleared", &written[..]),
+    ] {
+        assert_eq!(
+            note::deliver(&got, &host, 5, kind, Some(body)),
+            Err(failed("subscriber_body_undecodable")),
+            "{kind} {}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    for kind in ["NoteRead", "", "plugin.note-plugin.NoteWritten"] {
+        assert_eq!(
+            note::deliver(&got, &host, 6, kind, Some(&written)),
+            Err(failed("subscriber_kind_unknown")),
+            "{kind}"
+        );
+    }
+    assert!(got.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_pruned_record_reaches_on_pruned_without_a_body() {
+    let grants = grants();
+    let gateway = Gateway::new(&grants, &Dropped, &AllOn);
+    let providers = Providers { clock: &NoClock };
+    let host = Bound::serving(gateway.bind(CALLER), &providers, &Served::NONE);
+    let got = Got::default();
+    assert_eq!(note::deliver(&got, &host, 7, "NoteWritten", None), Ok(()));
+    assert_eq!(note::deliver(&got, &host, 8, "NoteCleared", None), Ok(()));
+    assert_eq!(
+        got.calls.take(),
+        ["pruned 7 NoteWritten", "pruned 8 NoteCleared"]
+    );
+    assert_eq!(
+        note::deliver(&got, &host, 9, "NoteRead", None),
+        Err(failed("subscriber_kind_unknown"))
+    );
+    assert!(got.calls.borrow().is_empty());
+}
