@@ -134,7 +134,6 @@ fn harness(base: &Path, script: &[u8]) -> PathBuf {
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     executable
 }
-
 fn database() -> (tempfile::TempDir, Connection) {
     let directory = tempfile::tempdir().unwrap();
     let connection = Connection::open(directory.path().join("engine.db")).unwrap();
