@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use sdk::settings::{self, LeftRunning, OnQuit, QuitSettings};
-use sdk::{Capability, Refusal, Tier};
+use sdk::{Access, Capability, Refusal, Tier};
 
 use super::*;
 
@@ -52,12 +52,14 @@ fn a_t1_plugin_may_not_call_a_t2_capability() {
         name: "test.t2_only",
         tier: Tier::T2,
         needs: "test.use",
+        access: Access::Read,
         emits: &[],
     };
     const T1_SAME: Capability = Capability {
         name: "test.t1_same",
         tier: Tier::T1,
         needs: "test.use",
+        access: Access::Read,
         emits: &[],
     };
     let (grants, refusals) = (grants(), RecordingRefusals::default());
@@ -135,6 +137,7 @@ const BOUNDED: Capability = Capability {
     name: "test.bounded",
     tier: Tier::T1,
     needs: "test.use",
+    access: Access::Read,
     emits: &[],
 };
 
@@ -360,6 +363,7 @@ fn an_off_plugin_is_refused_with_plugin_off_before_its_grant_check() {
         name: "test.use",
         tier: Tier::T1,
         needs: "test.use",
+        access: Access::Read,
         emits: &[],
     };
     let (grants, refusals) = (grants(), RecordingRefusals::default());

@@ -144,7 +144,7 @@ fn a_call_taking_a_foreign_handle_binds_its_inputs_as_one_tuple() {
     let flat = flat_binding(&[
         (
             "net",
-            "type Ring { keys: list<secrets.Secret> }\ncapability net.send(keys: list<secrets.Secret>, ring: Ring, s: secrets.Secret) -> unit tier: kernel needs: net.send",
+            "type Ring { keys: list<secrets.Secret> }\ncapability net.send(keys: list<secrets.Secret>, ring: Ring, s: secrets.Secret) -> unit tier: kernel needs: net.send access: read",
         ),
         ("secrets", "handle Secret"),
     ]);
@@ -165,7 +165,7 @@ fn a_call_taking_a_foreign_handle_binds_its_inputs_as_one_tuple() {
 fn a_call_without_inputs_binds_the_unit_value() {
     let flat = flat_binding(&[(
         "clock",
-        "capability clock.now() -> u64 tier: kernel needs: clock.read",
+        "capability clock.now() -> u64 tier: kernel needs: clock.read access: read",
     )]);
     assert!(flat.contains(
         "fnclock_now(&self)->Result<u64,Refusal>{self.caller.call(&clock::NOW,(),|_|clock::check_now_input(),|_|self.providers.clock.now(self.caller.plugin()),clock::check_now_output,)}"
@@ -211,7 +211,7 @@ fn the_fixture_binding_equals_capgen_output() {
 fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem() {
     let kernel_only = flat_binding(&[(
         "clock",
-        "capability clock.now() -> u64 tier: kernel needs: clock.read",
+        "capability clock.now() -> u64 tier: kernel needs: clock.read access: read",
     )]);
     for absent in ["Served", "Unserved", "fnserving(", "served:", "::Serve"] {
         assert!(!kernel_only.contains(absent), "{absent}");
@@ -292,7 +292,7 @@ fn a_binding_with_no_kernel_stem_is_refused() {
         "echo",
         crazyagent_cap::parse_as(
             "echo",
-            "capability echo.ping() -> unit tier: t1 needs: echo.call",
+            "capability echo.ping() -> unit tier: t1 needs: echo.call access: read",
         )
         .expect("parses"),
     )];

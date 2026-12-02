@@ -131,8 +131,8 @@ fn a_rust_reserved_name_is_refused() {
         "enum Mode { gen }",
         "enum Result { a }",
         "type Serialize { a: u16 }",
-        "capability s.match() -> unit tier: t1 needs: s.w",
-        "capability s.a(async: u16) -> unit tier: t1 needs: s.w",
+        "capability s.match() -> unit tier: t1 needs: s.w access: read",
+        "capability s.a(async: u16) -> unit tier: t1 needs: s.w access: read",
     ] {
         assert_eq!(
             refused(&[("s", source)]),
@@ -154,8 +154,14 @@ fn a_rust_reserved_name_is_refused() {
 fn two_capabilities_mapping_to_one_method_are_refused() {
     assert_eq!(
         refused(&[
-            ("a", "capability a.b_c() -> unit tier: t1 needs: a.w"),
-            ("a_b", "capability a_b.c() -> unit tier: t1 needs: a.w"),
+            (
+                "a",
+                "capability a.b_c() -> unit tier: t1 needs: a.w access: read"
+            ),
+            (
+                "a_b",
+                "capability a_b.c() -> unit tier: t1 needs: a.w access: read"
+            ),
         ]),
         "capgen_name_collision"
     );
@@ -166,7 +172,7 @@ fn a_capability_outside_its_file_is_refused() {
     assert_eq!(
         refused(&[(
             "settings",
-            "capability other.save() -> unit tier: t1 needs: a.w"
+            "capability other.save() -> unit tier: t1 needs: a.w access: read"
         )]),
         "capgen_name_outside_file"
     );
@@ -177,9 +183,9 @@ fn mod_rs_lists_every_capability_once_in_file_order() {
     let files = rust(&parsed(&[
         (
             "beta",
-            "capability beta.two() -> unit tier: t2 needs: beta.w\ncapability beta.three() -> unit tier: t1 needs: beta.w",
+            "capability beta.two() -> unit tier: t2 needs: beta.w access: read\ncapability beta.three() -> unit tier: t1 needs: beta.w access: read",
         ),
-        ("alpha", "capability alpha.one() -> unit tier: t1 needs: alpha.r"),
+        ("alpha", "capability alpha.one() -> unit tier: t1 needs: alpha.r access: read"),
     ]))
     .expect("generates");
     let module = &files
@@ -214,17 +220,17 @@ fn the_capability_list_takes_the_layout_rustfmt_gives_it() {
     assert_eq!(
         capabilities_item(
             "settings",
-            "capability settings.save_quit() -> unit tier: t1 needs: settings.write\n\
-             capability settings.save_tabs() -> unit tier: t1 needs: settings.write\n\
-             capability settings.save_home() -> unit tier: t1 needs: settings.write",
+            "capability settings.save_quit() -> unit tier: t1 needs: settings.write access: read\n\
+             capability settings.save_tabs() -> unit tier: t1 needs: settings.write access: read\n\
+             capability settings.save_home() -> unit tier: t1 needs: settings.write access: read",
         ),
         "pub const CAPABILITIES: [crate::Capability; 3] = [\n    settings::SAVE_QUIT,\n    settings::SAVE_TABS,\n    settings::SAVE_HOME,\n];\n"
     );
     assert_eq!(
         capabilities_item(
             "processes",
-            "capability processes.spawn_and_wait_for() -> unit tier: t1 needs: processes.run\n\
-             capability processes.output_of_command() -> unit tier: t1 needs: processes.run",
+            "capability processes.spawn_and_wait_for() -> unit tier: t1 needs: processes.run access: read\n\
+             capability processes.output_of_command() -> unit tier: t1 needs: processes.run access: read",
         ),
         "pub const CAPABILITIES: [crate::Capability; 2] =\n    [processes::SPAWN_AND_WAIT_FOR, processes::OUTPUT_OF_COMMAND];\n"
     );
@@ -402,7 +408,7 @@ fn caller_is_a_reserved_input_name() {
     assert_eq!(
         refused(&[(
             "s",
-            "capability s.a(caller: u16) -> unit tier: t1 needs: s.w"
+            "capability s.a(caller: u16) -> unit tier: t1 needs: s.w access: read"
         )]),
         "capgen_reserved_name"
     );
@@ -411,7 +417,7 @@ fn caller_is_a_reserved_input_name() {
 #[test]
 fn a_bounded_type_named_twice_is_written_once() {
     let source = "type Zeta { t: text }\ntype Alpha { zeta: Zeta, more: list<Zeta> }\n\
-                  capability s.a(alpha: Alpha) -> Zeta tier: t1 needs: s.w";
+                  capability s.a(alpha: Alpha) -> Zeta tier: t1 needs: s.w access: read";
     let module =
         crate::rust::test_module("s", &crazyagent_cap::parse_as("s", source).expect("parses"))
             .expect("generates");
@@ -424,21 +430,21 @@ fn a_capability_named_like_a_generated_check_is_refused() {
     assert_eq!(
         refused(&[(
             "s",
-            "type R { b: bytes }\ncapability s.fits_r() -> R tier: t1 needs: s.w"
+            "type R { b: bytes }\ncapability s.fits_r() -> R tier: t1 needs: s.w access: read"
         )]),
         "capgen_name_collision"
     );
     assert_eq!(
         refused(&[(
             "s",
-            "capability s.a(x: text) -> unit tier: t1 needs: s.w\ncapability s.check_a_input() -> unit tier: t1 needs: s.w"
+            "capability s.a(x: text) -> unit tier: t1 needs: s.w access: read\ncapability s.check_a_input() -> unit tier: t1 needs: s.w access: read"
         )]),
         "capgen_name_collision"
     );
     assert_eq!(
         refused(&[(
             "s",
-            "capability s.a(x: u16) -> unit tier: t1 needs: s.w\ncapability s.check_a_output() -> unit tier: t1 needs: s.w"
+            "capability s.a(x: u16) -> unit tier: t1 needs: s.w access: read\ncapability s.check_a_output() -> unit tier: t1 needs: s.w access: read"
         )]),
         "capgen_name_collision"
     );
@@ -465,7 +471,7 @@ fn chain(leaf: &str) -> (String, String) {
     }
     let top = format!("T{}", crazyagent_cap::RECORD_DEPTH_MAX - 1);
     source.push_str(&format!(
-        "capability s.a(t: {top}) -> unit tier: t1 needs: s.w"
+        "capability s.a(t: {top}) -> unit tier: t1 needs: s.w access: read"
     ));
     (source, top)
 }
@@ -571,7 +577,7 @@ fn a_foreign_handle_in_an_event_is_refused() {
         refused(&[
             (
                 "net",
-                "capability net.a() -> unit tier: t1 needs: net.w emits: E { s: secrets.Secret }"
+                "capability net.a() -> unit tier: t1 needs: net.w access: write emits: E { s: secrets.Secret }"
             ),
             secrets,
         ]),
@@ -581,7 +587,7 @@ fn a_foreign_handle_in_an_event_is_refused() {
         refused(&[
             (
                 "net",
-                "type W { s: option<secrets.Secret> }\ncapability net.a() -> unit tier: t1 needs: net.w emits: E { w: list<W> }"
+                "type W { s: option<secrets.Secret> }\ncapability net.a() -> unit tier: t1 needs: net.w access: write emits: E { w: list<W> }"
             ),
             secrets,
         ]),
@@ -590,7 +596,7 @@ fn a_foreign_handle_in_an_event_is_refused() {
     generated(&[
         (
             "net",
-            "capability net.a() -> unit tier: t1 needs: net.w emits: E { m: secrets.Mode }",
+            "capability net.a() -> unit tier: t1 needs: net.w access: write emits: E { m: secrets.Mode }",
         ),
         secrets,
     ]);
@@ -657,7 +663,7 @@ fn a_two_file_fixture_shares_one_handle_type() {
     let host = generated(&[
         (
             "net",
-            "capability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send",
+            "capability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send access: read",
         ),
         ("secrets", "handle Secret"),
     ]);
@@ -683,7 +689,7 @@ fn a_call_taking_a_foreign_handle_writes_its_checks_and_traits() {
     let files = generated(&[
         (
             "net",
-            "type Ring { keys: list<secrets.Secret> }\ncapability net.send(keys: list<secrets.Secret>, ring: Ring, s: secrets.Secret) -> unit tier: t1 needs: net.send",
+            "type Ring { keys: list<secrets.Secret> }\ncapability net.send(keys: list<secrets.Secret>, ring: Ring, s: secrets.Secret) -> unit tier: t1 needs: net.send access: read",
         ),
         ("secrets", "handle Secret"),
     ]);
@@ -887,8 +893,8 @@ fn an_empty_rustfmt_output_is_a_refusal() {
 
 #[test]
 fn a_test_module_refuses_two_names_with_one_rust_form() {
-    let source = "capability s.a_b() -> unit tier: t1 needs: s.x\n\
-                  capability s.a.b() -> unit tier: t1 needs: s.x";
+    let source = "capability s.a_b() -> unit tier: t1 needs: s.x access: read\n\
+                  capability s.a.b() -> unit tier: t1 needs: s.x access: read";
     let file = crazyagent_cap::parse_as("s", source).expect("parses");
     let refused = crate::rust::test_module("s", &file).unwrap_err();
     assert_eq!(refused.code, "capgen_name_collision");
@@ -976,8 +982,8 @@ fn module_of(files: &[(String, String)], stem: &str) -> String {
 fn a_plugin_tier_stem_writes_serve_with_the_host_first_and_no_caller() {
     let files = rust(&parsed(&[(
         "echo",
-        "capability echo.ping(n: u32) -> u32 tier: t1 needs: echo.call\n\
-         capability echo.loud(n: u32) -> u32 tier: t2 needs: echo.call",
+        "capability echo.ping(n: u32) -> u32 tier: t1 needs: echo.call access: read\n\
+         capability echo.loud(n: u32) -> u32 tier: t2 needs: echo.call access: read",
     )]))
     .expect("generates");
     let echo = module_of(&files, "echo");
@@ -1001,7 +1007,7 @@ fn a_plugin_tier_stem_writes_serve_with_the_host_first_and_no_caller() {
 fn a_kernel_stem_still_writes_provide_with_the_caller_first() {
     let files = rust(&parsed(&[(
         "clock",
-        "capability clock.now() -> u64 tier: kernel needs: clock.read",
+        "capability clock.now() -> u64 tier: kernel needs: clock.read access: read",
     )]))
     .expect("generates");
     let clock = module_of(&files, "clock");
@@ -1015,8 +1021,8 @@ fn a_kernel_stem_still_writes_provide_with_the_caller_first() {
 
 #[test]
 fn capgen_stem_mixed_tiers() {
-    let mixed = "capability mix.low() -> unit tier: t1 needs: mix.call\n\
-                 capability mix.core() -> unit tier: kernel needs: mix.call";
+    let mixed = "capability mix.low() -> unit tier: t1 needs: mix.call access: read\n\
+                 capability mix.core() -> unit tier: kernel needs: mix.call access: read";
     assert_eq!(refused(&[("mix", mixed)]), "capgen_stem_mixed_tiers");
     let file = crazyagent_cap::parse_as("mix", mixed).expect("parses");
     assert_eq!(
@@ -1060,7 +1066,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
     assert_eq!(
         refused(&[(
             "s",
-            "capability s.a() -> unit\n  tier: t1\n  needs: s.w\n  emits: Emitted { at: u64 }\n"
+            "capability s.a() -> unit\n  tier: t1\n  needs: s.w\n  access: write\n  emits: Emitted { at: u64 }\n"
         )]),
         "capgen_name_collision"
     );

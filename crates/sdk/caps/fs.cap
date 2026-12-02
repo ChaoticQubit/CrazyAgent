@@ -2,3 +2,4 @@ type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: b
 capability fs.watch_home(after: option<text>, limit: u16) -> HomeFolders
   tier: kernel
   needs: fs.watch
+  access: read

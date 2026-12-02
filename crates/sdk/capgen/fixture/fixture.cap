@@ -9,19 +9,25 @@ type Envelope { reply: Reply, tags: list<text>, extra: option<Header>, grid: lis
 capability fixture.send(request: Request) -> Reply
   tier: t2
   needs: fixture.net
+  access: write
   emits: FixtureSent { status: u16, url: text }
 capability fixture.reveal(secret: Secret) -> option<text>
   tier: t1
   needs: fixture.secret
+  access: read
 capability fixture.pair(pair: Pair, keyed: Keyed) -> unit
   tier: t1
   needs: fixture.secret
+  access: write
 capability fixture.count(flags: list<bool>) -> u32
   tier: t1
   needs: fixture.count
+  access: read
 capability fixture.wrap(envelope: Envelope) -> unit
   tier: t1
   needs: fixture.count
+  access: write
 capability fixture.shadow(fits_reply: Reply, fits_header: list<Header>) -> unit
   tier: t1
   needs: fixture.count
+  access: write

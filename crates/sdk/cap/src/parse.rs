@@ -2,7 +2,7 @@ use kernel_common::names::{is_dotted, is_snake};
 
 use crate::lex::{Kind, Token};
 use crate::{
-    Capability, Enum, Event, FIELDS_MAX, Field, File, Handle, ITEMS_MAX, NAME_BYTES_MAX,
+    Access, Capability, Enum, Event, FIELDS_MAX, Field, File, Handle, ITEMS_MAX, NAME_BYTES_MAX,
     ParseError, TYPE_DEPTH_MAX, Tier, Type, TypeRef,
 };
 
@@ -36,7 +36,7 @@ impl Spot {
 
 /// The positions the checks need: every declared item name in source order, every use of
 /// a named type, per declared type the named types its fields use, the named types event
-/// bodies use, and every event kind.
+/// bodies use, every event kind, and per capability its access word.
 #[derive(Debug, Default)]
 pub(crate) struct Spots {
     pub(crate) declared: Vec<Spot>,
@@ -44,6 +44,7 @@ pub(crate) struct Spots {
     pub(crate) fields_of_type: Vec<Vec<Spot>>,
     pub(crate) emitted: Vec<Spot>,
     pub(crate) kinds: Vec<Spot>,
+    pub(crate) accesses: Vec<Spot>,
 }
 
 /// The three name shapes of the grammar.
@@ -102,6 +103,7 @@ pub(crate) fn file<'s>(stem: &'s str, tokens: Vec<Token<'s>>) -> Result<(File, S
     );
     assert_eq!(parser.spots.declared.len(), items);
     assert_eq!(parser.spots.fields_of_type.len(), file.types.len());
+    assert_eq!(parser.spots.accesses.len(), file.capabilities.len());
     Ok((file, parser.spots))
 }
 
@@ -309,7 +311,8 @@ impl<'s> Parser<'s> {
     }
 
     /// Consumes a capability after `capability`: its dotted name, inputs, output, tier,
-    /// permission and events. Output: the capability or the first refusal.
+    /// permission, access and events. Output: the capability, or the first refusal, among
+    /// them `cap_missing_access` and `cap_unknown_access`.
     fn capability(&mut self) -> Result<Capability, ParseError> {
         let name = self.declare(Shape::Dotted)?;
         self.expect(Kind::OpenParen)?;
@@ -335,6 +338,14 @@ impl<'s> Parser<'s> {
         };
         self.keyword("needs", "cap_missing_needs")?;
         let needs = self.name(Shape::Dotted)?.text.to_owned();
+        self.keyword("access", "cap_missing_access")?;
+        let access_token = self.expect(Kind::Word)?;
+        let access = match access_token.text {
+            "read" => Access::Read,
+            "write" => Access::Write,
+            _ => return Err(access_token.refuse("cap_unknown_access")),
+        };
+        self.spots.accesses.push(Spot::of(&access_token));
         let mut emits: Vec<(Token<'s>, Event)> = Vec::new();
         while self.peek().kind == Kind::Word && self.peek().text == "emits" {
             if emits.len() == FIELDS_MAX {
@@ -364,6 +375,7 @@ impl<'s> Parser<'s> {
             output,
             tier,
             needs,
+            access,
             emits: emits.into_iter().map(|(_, event)| event).collect(),
         })
     }

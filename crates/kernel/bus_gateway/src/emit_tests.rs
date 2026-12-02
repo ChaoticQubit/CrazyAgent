@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use kernel_plugin_host::permission::{self, ENGINE_PLUGIN_KINDS, Permission};
-use sdk::{Capability, EMIT_BODY_BYTES_MAX, Refusal, Tier};
+use sdk::{Access, Capability, EMIT_BODY_BYTES_MAX, Refusal, Tier};
 
 use super::*;
 
@@ -10,6 +10,7 @@ const WRITE: Capability = Capability {
     name: "note.write",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["NoteWritten"],
 };
 
@@ -18,6 +19,7 @@ const CLEAR: Capability = Capability {
     name: "note.clear",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["NoteCleared"],
 };
 
@@ -26,6 +28,7 @@ const PEEK: Capability = Capability {
     name: "note.peek",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Read,
     emits: &[],
 };
 
@@ -34,6 +37,7 @@ const TICK: Capability = Capability {
     name: "tick.count",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["TickCounted"],
 };
 
@@ -43,6 +47,7 @@ const FORGED: Capability = Capability {
     name: "note.forge",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &ENGINE_PLUGIN_KINDS,
 };
 
@@ -52,6 +57,7 @@ const FORGED_AND_WRITE: Capability = Capability {
     name: "note.forge",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["NoteWritten", "RecordPut"],
 };
 
