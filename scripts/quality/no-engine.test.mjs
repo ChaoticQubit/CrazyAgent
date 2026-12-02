@@ -215,3 +215,17 @@ test("CI runs the check and its script test on Linux after the Rust fetch", asyn
   }
   assert(at("run: make no-engine-check") < at("run: make lint"), "the check runs before the lint");
 });
+
+test("an allowlist entry outside the fixed names fails even at the same size", async () => {
+  const { ALLOW_NAMES } = await import("./no-engine.mjs");
+  assert.deepEqual(ALLOW_NAMES, ["crazyagent", "crazyagent-desktop"]);
+  assert.ok(Object.isFrozen(ALLOW_NAMES));
+  const swapped = ["crazyagent", "crazyagent-win-sandbox"];
+  assert.equal(swapped.length, ALLOW_MAX);
+  const problems = ratchet(swapped, SHIPPED, swapped);
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /^crazyagent-win-sandbox: in scripts\/quality\/no-engine-allow\.json but not one of ALLOW_NAMES \(crazyagent, crazyagent-desktop\); the allowlist only shrinks$/,
+  );
+});
