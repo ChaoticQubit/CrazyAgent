@@ -121,6 +121,9 @@ mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the engine's executor, with its output redacted and bounded.
 mod sdk_install;
+/// The `model_rows.*` reads: registered accounts, the account choice and one account's
+/// usage, read from stored state in the caller's transaction for the model access plugin.
+mod sdk_model;
 /// The capability SDK slice: the owner's quit save runs through the generated SDK, the bus
 /// gateway's grant check and the bundled agent-quit plugin.
 pub mod sdk_processes;

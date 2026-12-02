@@ -137,6 +137,41 @@ impl sdk::generated::fs::Provide for UnusedFs {
     }
 }
 
+/// The model rows provider of rows that never reach it.
+struct UnusedModelRows;
+
+/// The one `UnusedModelRows` the rows pass.
+const UNUSED_MODEL_ROWS: UnusedModelRows = UnusedModelRows;
+
+impl sdk::generated::model_rows::Provide for UnusedModelRows {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
+    }
+}
+
 /// The projects read provider of rows that never reach it.
 struct UnusedProjectRows;
 
@@ -297,6 +332,7 @@ fn a_granted_call_reaches_the_provider_once() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -329,6 +365,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -367,6 +404,7 @@ fn an_unknown_plugin_is_refused() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -408,6 +446,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -439,6 +478,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -470,6 +510,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -506,6 +547,7 @@ fn each_secrets_call_needs_its_own_grant() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -542,6 +584,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -581,6 +624,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -707,6 +751,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -751,6 +796,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,

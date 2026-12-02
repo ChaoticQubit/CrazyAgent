@@ -3473,22 +3473,7 @@ impl TeamRuntime {
     /// project holds itself after a limit its own agents reported (SECAUDIT-RATELIMIT-FORGE).
     /// Takes the project. Returns the connections.
     fn paused(&self, project: &ProjectId) -> Result<BTreeSet<CredentialRef>, EngineError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT connection FROM team_paused_accounts WHERE until_ms > ?1
-                 UNION SELECT connection FROM team_project_pauses
-                 WHERE project = ?2 AND until_ms > ?1",
-            )
-            .map_err(error)?;
-        let paused = statement
-            .query_map(params![now_ms(), project.as_str()], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(error)?
-            .filter_map(|row| row.ok().and_then(|c| CredentialRef::new(c).ok()))
-            .collect();
-        Ok(paused)
+        crate::scheduling::paused_accounts(&self.connection, project, now_ms())
     }
 
     fn step(&mut self, project: &ProjectId, access: &ModelAccess) -> Result<(), EngineError> {
