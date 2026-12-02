@@ -142,6 +142,7 @@ fn write_verbs() -> Vec<Verb> {
         },
         Verb::PrivateInfo,
         Verb::PrivateWrite,
+        Verb::OwnerInfo,
         Verb::CheckAttr {
             tree: OID.to_owned(),
         },
@@ -794,6 +795,7 @@ fn every_write_verb_builds_its_exact_words() {
         (false, owned(&["read-tree", "--end-of-options", OID])),
         (false, owned(&["update-index", "-z", "--index-info"])),
         (false, owned(&["write-tree"])),
+        (false, owned(&["update-index", "-z", "--index-info"])),
         (
             false,
             owned(&[
@@ -977,13 +979,19 @@ fn the_merge_tree_reader_reads_the_tree_and_conflicts_and_refuses_the_rest() {
     let clean = format!("{OID}\0");
     let read = merged(clean.as_bytes(), 0).unwrap();
     assert_eq!(read.tree, OID);
+    assert!(!read.conflict);
     assert!(read.conflicts.is_empty());
+    let pathless = merged(clean.as_bytes(), 1).unwrap();
+    assert_eq!(pathless.tree, OID);
+    assert!(pathless.conflict);
+    assert!(pathless.conflicts.is_empty());
     let wide = format!("{OID256}\0");
     assert_eq!(merged(wide.as_bytes(), 0).unwrap().tree, OID256);
 
     let conflicted = format!("{OID}\0src/a.rs\0a b/\u{e9}\0\0");
     let read = merged(conflicted.as_bytes(), 1).unwrap();
     assert_eq!(read.tree, OID);
+    assert!(read.conflict);
     assert_eq!(
         read.conflicts,
         vec![&b"src/a.rs"[..], "a b/\u{e9}".as_bytes()]
@@ -992,7 +1000,6 @@ fn the_merge_tree_reader_reads_the_tree_and_conflicts_and_refuses_the_rest() {
     let refused = [
         (String::new(), 0),
         (String::new(), 1),
-        (format!("{OID}\0"), 1),
         (format!("{OID}\0x\0"), 0),
         (format!("{OID}\0x\0"), 2),
         (format!("{OID}\0"), -1),
@@ -1051,7 +1058,7 @@ fn no_write_verb_forces_resets_or_cleans() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 17);
+    assert_eq!(checked, 18);
 }
 
 #[test]
