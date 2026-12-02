@@ -1,0 +1,564 @@
+use super::*;
+use crate::poll_support::poll_until;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Names the mode a re-entered test binary runs as the child of an exec row.
+const CHILD: &str = "CRAZYAGENT_EXEC_CHILD";
+
+/// The full name of the ignored row the child runs as.
+const HELPER: &str = "exec::tests::child_process";
+
+/// What the child writes first, after the test harness's own header, so a row reads the
+/// child's bytes from the end of it.
+const MARK: &[u8] = b"<exec-child>\n";
+
+/// What the `say` child writes after the mark, before it exits 3.
+const SAID: &[u8] = b"one\ntwo\nthree\n";
+
+/// The longest a row waits for a child to start, write and end.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// The test binary this row runs in, by its full path. Output: the path.
+fn me() -> PathBuf {
+    std::env::current_exe().unwrap()
+}
+
+/// A command that re-enters this test binary as the child of an exec row. Input: the mode,
+/// such as `say` or `flood:4096`. Output: the command, with no stdio set.
+fn child(mode: &str) -> Command {
+    let mut command = Command::new(me());
+    command
+        .args([
+            "--exact",
+            HELPER,
+            "--ignored",
+            "--test-threads",
+            "1",
+            "--nocapture",
+        ])
+        .env(CHILD, mode);
+    command
+}
+
+/// Starts a child of `mode` for `owner` where confinement is not required. Inputs: the
+/// table, the owner and the mode. Output: the run.
+fn started(runs: &Runs, owner: Owner, mode: &str) -> RunId {
+    runs.start(owner, &mut child(mode), &me(), false)
+        .unwrap_or_else(|code| panic!("start {mode}: {code}"))
+}
+
+/// Reads a run from 0 until it ends, following `next` and waiting while nothing is new.
+/// Inputs: the table, the owner and the run. Output: every byte read in order, and the last
+/// read, which says ended.
+fn drained(runs: &Runs, owner: Owner, run: RunId) -> (Vec<u8>, Output) {
+    let mut all = Vec::new();
+    let mut from = 0;
+    let mut last = None;
+    let ended = poll_until(Instant::now() + WAIT, || {
+        loop {
+            let read = runs.read(owner, run, from).unwrap();
+            assert!(read.data.len() <= READ_BYTES_MAX);
+            assert_eq!(read.next, from + read.dropped + read.data.len() as u64);
+            from = read.next;
+            all.extend_from_slice(&read.data);
+            let ended = read.ended;
+            let empty = read.data.is_empty();
+            last = Some(read);
+            if ended {
+                return true;
+            }
+            if empty {
+                return false;
+            }
+        }
+    });
+    assert!(ended, "the run did not end within {WAIT:?}");
+    (all, last.unwrap())
+}
+
+/// Waits until a run's output holds `text`. Inputs: the table, the owner, the run and the
+/// text. Output: every byte read so far.
+fn waited_for(runs: &Runs, owner: Owner, run: RunId, text: &[u8]) -> Vec<u8> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    let seen = poll_until(Instant::now() + WAIT, || {
+        let read = runs.read(owner, run, from).unwrap();
+        from = read.next;
+        all.extend_from_slice(&read.data);
+        all.windows(text.len()).any(|window| window == text)
+    });
+    assert!(
+        seen,
+        "the run never wrote {:?}",
+        String::from_utf8_lossy(text)
+    );
+    all
+}
+
+/// Where the child's own bytes start: just past the mark. Input: the output from 0.
+/// Output: the offset.
+fn after_mark(all: &[u8]) -> usize {
+    all.windows(MARK.len())
+        .position(|window| window == MARK)
+        .expect("the child wrote its mark")
+        + MARK.len()
+}
+
+/// The byte a `flood` child writes at offset `at` of its flood. Input: the offset.
+/// Output: the byte.
+fn flood_byte(at: usize) -> u8 {
+    (at % 251) as u8
+}
+
+/// Whether the file at `path` can be locked now, that is, no live process holds it.
+/// Input: the path, which must exist. Output: true once it is free.
+fn lock_free(path: &Path) -> bool {
+    let file = std::fs::File::open(path).unwrap();
+    file.try_lock().is_ok()
+}
+
+/// Whether a live process holds the file at `path` locked. Input: the path, which may not
+/// exist yet. Output: true while some process holds it.
+fn lock_held(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| file.try_lock().is_err())
+}
+
+/// The process numbers a `group` or `leave` child named on its `pids` line. Input: the
+/// output read. Output: the child's and the grandchild's numbers.
+#[cfg(unix)]
+fn named_pids(all: &[u8]) -> Vec<rustix::process::Pid> {
+    let text = String::from_utf8_lossy(all);
+    let pids: Vec<rustix::process::Pid> = text
+        .lines()
+        .find_map(|line| line.strip_prefix("pids "))
+        .expect("the child named its pids")
+        .split(' ')
+        .map(|pid| rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    pids
+}
+
+/// Waits until no process has the number `pid`. Input: the number. Output: none; panics
+/// when it is still there after `WAIT`.
+#[cfg(unix)]
+fn gone(pid: rustix::process::Pid) {
+    assert!(
+        poll_until(Instant::now() + WAIT, || {
+            rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+        }),
+        "process {pid:?} is still there"
+    );
+}
+
+/// A child writes a known sequence and exits 3: reading until `ended` gives the bytes in
+/// order, `next` equals their length and the exit code is 3.
+#[test]
+fn a_pipe_run_reads_its_output_and_exit_code_in_order() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "say");
+    let (all, last) = drained(&runs, owner, run);
+    assert_eq!(&all[after_mark(&all)..], SAID);
+    assert_eq!(last.next, all.len() as u64);
+    assert_eq!(last.dropped, 0);
+    assert!(last.ended);
+    assert_eq!(last.exit_code, Some(3));
+}
+
+/// A read from a position inside the output returns only the bytes after it.
+#[test]
+fn a_read_from_a_position_returns_only_what_follows_it() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "say");
+    let (all, _) = drained(&runs, owner, run);
+    let from = after_mark(&all) + b"one\n".len();
+    let read = runs.read(owner, run, from as u64).unwrap();
+    assert_eq!(read.data, b"two\nthree\n");
+    assert_eq!(read.next, all.len() as u64);
+    assert_eq!(read.dropped, 0);
+    assert!(read.ended);
+    assert_eq!(
+        runs.read(owner, run, all.len() as u64 + 1).unwrap_err(),
+        POSITION_INVALID
+    );
+}
+
+/// A child writes past the kept bound: a read from 0 counts the lost bytes exactly and
+/// resumes at the oldest kept byte, which is the flood byte at that offset.
+#[test]
+fn output_past_the_kept_bound_is_counted_as_dropped_and_reading_resumes_at_the_oldest_kept_byte() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let probe = started(&runs, owner, "say");
+    let (said, _) = drained(&runs, owner, probe);
+    let head = after_mark(&said);
+    let flood = KEPT_BYTES_MAX + 4096;
+    let run = started(&runs, owner, &format!("flood:{flood}"));
+    let (_, last) = drained(&runs, owner, run);
+    let total = (head + flood) as u64;
+    assert_eq!(last.next, total);
+    let read = runs.read(owner, run, 0).unwrap();
+    let dropped = total - KEPT_BYTES_MAX as u64;
+    assert_eq!(read.dropped, dropped);
+    assert_eq!(read.data.len(), READ_BYTES_MAX);
+    assert_eq!(read.next, dropped + READ_BYTES_MAX as u64);
+    let first = dropped as usize - head;
+    for (at, byte) in read.data.iter().enumerate() {
+        assert_eq!(*byte, flood_byte(first + at), "kept byte {at}");
+    }
+}
+
+/// One read returns at most the read bound, and the next read goes on from where it ended.
+#[test]
+fn a_read_returns_at_most_the_read_bound() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, &format!("flood:{}", READ_BYTES_MAX * 3));
+    let (all, last) = drained(&runs, owner, run);
+    assert_eq!(last.next, all.len() as u64);
+    let first = runs.read(owner, run, 0).unwrap();
+    assert_eq!(first.data.len(), READ_BYTES_MAX);
+    assert_eq!(first.next, READ_BYTES_MAX as u64);
+    assert!(!first.ended);
+    let second = runs.read(owner, run, first.next).unwrap();
+    assert_eq!(second.data.len(), READ_BYTES_MAX);
+    assert_eq!(&second.data[..], &all[READ_BYTES_MAX..READ_BYTES_MAX * 2]);
+}
+
+/// Bytes written reach the child's input, and an empty write ends that input, so a child
+/// that echoes its input until the end exits 0.
+#[test]
+fn a_write_reaches_the_run_input_and_an_empty_write_ends_it() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "echo");
+    runs.write(owner, run, b"ping\n").unwrap();
+    runs.write(owner, run, b"").unwrap();
+    assert_eq!(runs.write(owner, run, b"late").unwrap_err(), INPUT_CLOSED);
+    let (all, last) = drained(&runs, owner, run);
+    assert_eq!(&all[after_mark(&all)..], b"ping\n");
+    assert_eq!(last.exit_code, Some(0));
+}
+
+/// The child starts a grandchild that holds a file lock. Stopping the run ends both, the
+/// lock comes free, on Unix both process numbers are gone, and the id is then unknown.
+#[test]
+fn stop_ends_the_whole_group_and_the_run_is_then_unknown() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = folder.path().join("held");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, &format!("group:{}", held.display()));
+    let all = waited_for(&runs, owner, run, b"held\n");
+    assert!(!lock_free(&held), "the grandchild holds its lock");
+    let started_at = Instant::now();
+    runs.stop(owner, run).unwrap();
+    assert!(started_at.elapsed() < Duration::from_secs(1));
+    assert!(
+        poll_until(Instant::now() + WAIT, || lock_free(&held)),
+        "the grandchild outlived the stop"
+    );
+    #[cfg(unix)]
+    named_pids(&all).into_iter().for_each(gone);
+    #[cfg(not(unix))]
+    drop(all);
+    assert_eq!(runs.read(owner, run, 0).unwrap_err(), RUN_UNKNOWN);
+    assert_eq!(runs.write(owner, run, b"x").unwrap_err(), RUN_UNKNOWN);
+    assert_eq!(runs.stop(owner, run).unwrap_err(), RUN_UNKNOWN);
+}
+
+/// A pipe run has no terminal, so a resize is refused as not a terminal.
+#[test]
+fn resize_of_a_pipe_run_is_refused_as_not_a_terminal() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "say");
+    assert_eq!(runs.resize(owner, run, 24, 80).unwrap_err(), NOT_TERMINAL);
+    drained(&runs, owner, run);
+    assert_eq!(runs.resize(owner, run, 24, 80).unwrap_err(), NOT_TERMINAL);
+}
+
+/// Where confinement is required, a command whose program is not the launcher is refused
+/// and nothing starts: the marker its child would write stays absent. The launcher itself
+/// as the program starts and writes it.
+#[test]
+fn an_unconfined_command_is_refused_where_confinement_is_required_and_nothing_spawns() {
+    let folder = tempfile::tempdir().unwrap();
+    let marker = folder.path().join("marker");
+    let launcher = folder.path().join("launcher");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    #[cfg(target_os = "macos")]
+    let before = crate::spawn_gate::spawned();
+    let mut command = child(&format!("marker:{}", marker.display()));
+    assert_eq!(
+        runs.start(owner, &mut command, &launcher, true)
+            .unwrap_err(),
+        NOT_CONFINED
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(crate::spawn_gate::spawned(), before);
+    let run = runs.start(owner, &mut command, &me(), true).unwrap();
+    #[cfg(target_os = "macos")]
+    assert_eq!(crate::spawn_gate::spawned(), before + 1);
+    let (_, last) = drained(&runs, owner, run);
+    assert_eq!(last.exit_code, Some(0));
+    assert!(marker.exists(), "the confined start ran its child");
+    let mut refused = child(&format!("marker:{}", folder.path().join("never").display()));
+    assert_eq!(
+        runs.start(owner, &mut refused, &launcher, true)
+            .unwrap_err(),
+        NOT_CONFINED
+    );
+    assert!(!folder.path().join("never").exists());
+}
+
+/// Every call on another owner's run answers exactly as a call on an id that never was,
+/// and the run stays its owner's.
+#[test]
+fn another_owner_cannot_read_write_or_stop_a_run() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let other = Owner(2);
+    let run = started(&runs, owner, "hold");
+    let never = RunId(u64::MAX);
+    assert_eq!(runs.read(other, run, 0), runs.read(other, never, 0));
+    assert_eq!(runs.read(other, run, 0).unwrap_err(), RUN_UNKNOWN);
+    assert_eq!(runs.write(other, run, b"x"), runs.write(other, never, b"x"));
+    assert_eq!(runs.write(other, run, b"x").unwrap_err(), RUN_UNKNOWN);
+    assert_eq!(
+        runs.resize(other, run, 24, 80),
+        runs.resize(other, never, 24, 80)
+    );
+    assert_eq!(runs.resize(other, run, 24, 80).unwrap_err(), RUN_UNKNOWN);
+    assert_eq!(runs.stop(other, run), runs.stop(other, never));
+    assert_eq!(runs.stop(other, run).unwrap_err(), RUN_UNKNOWN);
+    waited_for(&runs, owner, run, b"held\n");
+    runs.stop(owner, run).unwrap();
+}
+
+/// An owner at its bound with an ended run evicts only its own oldest ended run. A table
+/// full of other owners' ended runs refuses a newcomer and evicts none of them.
+#[test]
+fn a_full_owner_evicts_only_its_own_oldest_ended_run_and_never_another_owners() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let other = Owner(2);
+    let kept = started(&runs, other, "hold");
+    let mine: Vec<RunId> = (0..RUNS_PER_OWNER_MAX)
+        .map(|_| {
+            let run = started(&runs, owner, "say");
+            drained(&runs, owner, run);
+            run
+        })
+        .collect();
+    let newest = started(&runs, owner, "say");
+    assert_eq!(runs.read(owner, mine[0], 0).unwrap_err(), RUN_UNKNOWN);
+    for run in &mine[1..] {
+        assert!(runs.read(owner, *run, 0).is_ok());
+    }
+    assert!(runs.read(other, kept, 0).is_ok());
+    drained(&runs, owner, newest);
+    runs.stop(other, kept).unwrap();
+    let owners: Vec<Owner> = (10..10 + (RUNS_MAX / RUNS_PER_OWNER_MAX) as u64 - 1)
+        .map(Owner)
+        .collect();
+    let filled: Vec<(Owner, RunId)> = owners
+        .iter()
+        .flat_map(|owner| (0..RUNS_PER_OWNER_MAX).map(move |_| *owner))
+        .map(|owner| {
+            let run = started(&runs, owner, "say");
+            drained(&runs, owner, run);
+            (owner, run)
+        })
+        .collect();
+    assert_eq!(
+        runs.start(Owner(99), &mut child("say"), &me(), false)
+            .unwrap_err(),
+        RUNS_FULL
+    );
+    for (owner, run) in filled {
+        assert!(runs.read(owner, run, 0).is_ok());
+    }
+}
+
+/// An owner holding its bound of live runs is refused, and so is a newcomer while the
+/// table holds its bound of live runs; neither refusal starts a process.
+#[test]
+fn start_is_refused_when_the_owner_or_the_table_holds_only_live_runs() {
+    let runs = Runs::default();
+    let owners: Vec<Owner> = (1..=(RUNS_MAX / RUNS_PER_OWNER_MAX) as u64)
+        .map(Owner)
+        .collect();
+    let live: Vec<(Owner, RunId)> = owners
+        .iter()
+        .flat_map(|owner| (0..RUNS_PER_OWNER_MAX).map(move |_| *owner))
+        .map(|owner| (owner, started(&runs, owner, "hold")))
+        .collect();
+    assert_eq!(live.len(), RUNS_MAX);
+    #[cfg(target_os = "macos")]
+    let before = crate::spawn_gate::spawned();
+    assert_eq!(
+        runs.start(owners[0], &mut child("say"), &me(), false)
+            .unwrap_err(),
+        RUNS_FULL
+    );
+    assert_eq!(
+        runs.start(Owner(99), &mut child("say"), &me(), false)
+            .unwrap_err(),
+        RUNS_FULL
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(crate::spawn_gate::spawned(), before);
+    for (owner, run) in live {
+        runs.stop(owner, run).unwrap();
+    }
+}
+
+/// Once the child has exited, a write is refused as ended.
+#[test]
+fn a_write_after_the_exit_is_refused_as_ended() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "say");
+    drained(&runs, owner, run);
+    assert_eq!(runs.write(owner, run, b"x").unwrap_err(), RUN_ENDED);
+}
+
+/// A child that never reads its input fills the queue: every call returns within a second
+/// and the write that no longer fits is refused whole as input full. A write over the write
+/// bound is refused as too large and queues nothing: an echo child then echoes only what
+/// came after it.
+#[test]
+fn a_child_that_never_reads_input_fills_the_queue_and_the_write_is_refused_without_blocking() {
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, "hold");
+    waited_for(&runs, owner, run, b"held\n");
+    let chunk = vec![b'x'; WRITE_BYTES_MAX];
+    let mut refused = None;
+    for _ in 0..64 {
+        let at = Instant::now();
+        let wrote = runs.write(owner, run, &chunk);
+        assert!(at.elapsed() < Duration::from_secs(1));
+        if let Err(code) = wrote {
+            refused = Some(code);
+            break;
+        }
+    }
+    assert_eq!(refused, Some(INPUT_FULL));
+    let at = Instant::now();
+    assert!(runs.read(owner, run, 0).is_ok());
+    runs.stop(owner, run).unwrap();
+    assert!(at.elapsed() < Duration::from_secs(1));
+    let echo = started(&runs, owner, "echo");
+    assert_eq!(
+        runs.write(owner, echo, &vec![b'x'; WRITE_BYTES_MAX + 1])
+            .unwrap_err(),
+        WRITE_TOO_LARGE
+    );
+    runs.write(owner, echo, b"ok").unwrap();
+    runs.write(owner, echo, b"").unwrap();
+    let (all, _) = drained(&runs, owner, echo);
+    assert_eq!(&all[after_mark(&all)..], b"ok");
+}
+
+/// The child starts a grandchild that holds a file lock, then exits with no stop. Once the
+/// run reads ended, the grandchild has ended too: its lock is free and, on Unix, neither
+/// process number is there.
+#[test]
+fn a_leftover_in_the_group_ends_when_the_leader_exits() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = folder.path().join("held");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let run = started(&runs, owner, &format!("leave:{}", held.display()));
+    let (all, last) = drained(&runs, owner, run);
+    assert!(last.ended);
+    assert_eq!(last.exit_code, Some(0));
+    assert!(
+        poll_until(Instant::now() + WAIT, || lock_free(&held)),
+        "the grandchild outlived its leader"
+    );
+    #[cfg(unix)]
+    named_pids(&all).into_iter().for_each(gone);
+    #[cfg(not(unix))]
+    drop(all);
+}
+
+/// The child process of the exec rows: re-entered from this test binary with its mode in
+/// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
+/// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
+/// `leave:LOCK` and `marker:PATH`.
+#[test]
+#[ignore = "run only by the exec rows as their child process"]
+fn child_process() {
+    let Ok(mode) = std::env::var(CHILD) else {
+        return;
+    };
+    let (kind, arg) = mode.split_once(':').unwrap_or((mode.as_str(), ""));
+    let mut out = std::io::stdout().lock();
+    out.write_all(MARK).unwrap();
+    out.flush().unwrap();
+    match kind {
+        "say" => {
+            out.write_all(SAID).unwrap();
+            out.flush().unwrap();
+            std::process::exit(3);
+        }
+        "flood" => {
+            let bytes: usize = arg.parse().unwrap();
+            let flood: Vec<u8> = (0..bytes).map(flood_byte).collect();
+            out.write_all(&flood).unwrap();
+            out.flush().unwrap();
+            std::process::exit(0);
+        }
+        "echo" => {
+            let mut input = Vec::new();
+            std::io::stdin().lock().read_to_end(&mut input).unwrap();
+            out.write_all(&input).unwrap();
+            out.flush().unwrap();
+            std::process::exit(0);
+        }
+        "hold" => {
+            let _lock = (!arg.is_empty()).then(|| {
+                let file = std::fs::File::create(arg).unwrap();
+                file.lock().unwrap();
+                file
+            });
+            out.write_all(b"held\n").unwrap();
+            out.flush().unwrap();
+            drop(out);
+            loop {
+                std::thread::park();
+            }
+        }
+        "group" => {
+            let grandchild = crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
+            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            out.flush().unwrap();
+            drop(out);
+            loop {
+                std::thread::park();
+            }
+        }
+        "leave" => {
+            let grandchild = crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
+            let path = Path::new(arg);
+            assert!(poll_until(Instant::now() + WAIT, || lock_held(path)));
+            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            out.flush().unwrap();
+            std::process::exit(0);
+        }
+        "marker" => {
+            std::fs::write(arg, b"ran").unwrap();
+            std::process::exit(0);
+        }
+        other => panic!("unknown exec child mode {other}"),
+    }
+}
