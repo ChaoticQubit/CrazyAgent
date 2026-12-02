@@ -930,6 +930,7 @@ impl Storage {
                             crate::plugin_sessions::answer_plugin_session(
                                 &mut connection,
                                 &mut plugin_sessions,
+                                crate::sdk_slice::bundled_grants(),
                                 crate::sdk_slice::engine_refusals(),
                                 &admission,
                                 action,
