@@ -4,10 +4,10 @@ use crate::config::{
     AccountPool, ModelAccess, ModelAuthentication, ModelConnection, ModelEndpoint, ModelReference,
 };
 use crate::engine::owner::Admission;
-use crate::generated_served::served::served;
 use crate::protocol::CredentialRef;
-use crate::sdk_slice::EngineRefusals;
 use bus_gateway::{AllOn, Gateway, Grants};
+use host::gateway::HostRefusals;
+use host::generated_served::served::served;
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::{Connection, Transaction};
@@ -259,26 +259,26 @@ fn call<T>(
     run: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
     let grants = Grants::from_table(&TABLE, &PERMISSIONS).expect("the test grants build");
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
         model_rows: rows,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let served = served();
     let host = Bound::serving(gateway.bind(caller), &providers, &served);
@@ -297,7 +297,7 @@ fn the_serving_host_refuses_a_bundled_plugin_without_model_read() {
     assert!(BUNDLED_GRANTS.iter().any(
         |grant| grant.plugin == "agent-quit" && !grant.permissions.contains(&"model.read")
     ));
-    let sink = crate::sdk_slice::EngineRefusals::new();
+    let sink = host::gateway::HostRefusals::new();
     let inner = RowsProvider::new(&tx, &catalog, &owner, root.path(), NOW_MS);
     let provider = Counted::new(&inner);
     let refused = super::serving_with(&tx, &provider, &sink, "agent-quit", |host| {

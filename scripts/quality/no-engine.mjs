@@ -83,6 +83,24 @@ export function shippedPackages(metadata, names) {
 }
 
 /**
+ * Selects the shipped packages and all workspace members under apps/.
+ * Inputs: Cargo metadata and the shipped executable names.
+ * Output: sorted package names and the existing shipping diagnostics.
+ */
+export function checkedPackages(metadata, names) {
+  const shipped = shippedPackages(metadata, names);
+  const members = new Set(metadata.workspace_members);
+  const packages = new Set(shipped.packages);
+  for (const item of metadata.packages) {
+    const manifest = path.relative(metadata.workspace_root, item.manifest_path);
+    if (members.has(item.id) && manifest.startsWith(`apps${path.sep}`)) {
+      packages.add(item.name);
+    }
+  }
+  return { packages: [...packages].sort(), problems: shipped.problems };
+}
+
+/**
  * Splits a listing into lines, without a carriage return a Windows cargo leaves.
  * Input: the text. Output: the non-blank lines, in order.
  */
@@ -202,9 +220,9 @@ export function check(shipped, listings, allow, strict) {
 }
 
 /**
- * Checks the workspace at `root`: derives the shipped packages, lists each one's dependencies
+ * Checks the workspace at `root`: derives the checked packages, lists each one's dependencies
  * and holds the violators to the allowlist. Inputs: the root and strict mode. Output: the
- * shipped packages, the violators, the allowlist read and the problems.
+ * checked packages, the violators, the allowlist read and the problems.
  */
 export function run(root, strict) {
   const metadata = JSON.parse(
@@ -215,7 +233,7 @@ export function run(root, strict) {
       timeout: CARGO_TIMEOUT_MS,
     }),
   );
-  const { packages: shipped, problems } = shippedPackages(metadata, shippedNames());
+  const { packages: checked, problems } = checkedPackages(metadata, shippedNames());
   let allow = null;
   try {
     allow = JSON.parse(readFileSync(path.join(root, ALLOWLIST), "utf8"));
@@ -223,17 +241,17 @@ export function run(root, strict) {
     problems.push(`${ALLOWLIST}: unreadable: ${failure.message}`);
   }
   if (problems.length > 0) {
-    return { shipped, violators: [], allow, problems };
+    return { checked, violators: [], allow, problems };
   }
   const desktop = metadata.packages.find((item) => item.manifest_path === path.join(metadata.workspace_root, DESKTOP_MANIFEST));
-  assert(shipped.length > 0 && shipped.includes(desktop.name));
-  const listings = new Map(shipped.map((name) => [name, tree(root, name)]));
-  return { shipped, allow, ...check(shipped, listings, allow, strict) };
+  assert(checked.length > 0 && checked.includes(desktop.name));
+  const listings = new Map(checked.map((name) => [name, tree(root, name)]));
+  return { checked, allow, ...check(checked, listings, allow, strict) };
 }
 
 /**
  * The command: checks the repository holding this script; `--strict` reads the allowlist as
- * empty, the acceptance check that no shipped package reaches the engine. Prints the checked
+ * empty, the acceptance check that no checked package reaches the engine. Prints the checked
  * packages and violators, each problem to stderr, and exits 1 on any problem, 2 on bad usage.
  */
 function main() {
@@ -245,8 +263,8 @@ function main() {
   const strict = args.length === 1;
   const here = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(here, "..", "..");
-  const { shipped, violators, allow, problems } = run(root, strict);
-  process.stdout.write(`checked ${shipped.length} shipped package(s): ${shipped.join(", ")}${strict ? " (strict: allowlist read as empty)" : ""}\n`);
+  const { checked, violators, allow, problems } = run(root, strict);
+  process.stdout.write(`checked ${checked.length} package(s): ${checked.join(", ")}${strict ? " (strict: allowlist read as empty)" : ""}\n`);
   for (const name of violators) {
     const listed = !strict && Array.isArray(allow) && allow.includes(name);
     process.stdout.write(`${name} reaches the engine ${ENGINE}: ${listed ? "allowlisted" : "not allowlisted"}\n`);
@@ -258,7 +276,7 @@ function main() {
     process.stderr.write(`${problems.length} no-engine problem(s) (${ALLOWLIST})\n`);
     process.exit(1);
   }
-  process.stdout.write(`no shipped package reaches the engine ${ENGINE} outside the allowlist\n`);
+  process.stdout.write(`no checked package reaches the engine ${ENGINE} outside the allowlist\n`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

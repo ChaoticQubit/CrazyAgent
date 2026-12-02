@@ -1,13 +1,13 @@
-use std::cell::{Cell, RefCell};
-
 use crate::agent_home::{AgentHomeError, AgentProject, GIVEN_BYTES_MAX, Given, Repeated};
 use crate::instruction_files::Mode;
-use crate::sdk_slice::{CallRecord, EngineRefusals};
+use crate::sdk_slice::CallRecord;
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_context::{CHUNKS_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, chunks};
+use host::gateway::HostRefusals;
 use sdk::Refusal;
 use sdk::generated::context_rows::{self, Order, StoredOrder, Texts};
 use sdk_host::{Bound, Providers};
+use std::cell::{Cell, RefCell};
 
 /// The bundled plugin that builds the launch instructions, the one caller
 /// `context_rows.texts` answers.
@@ -38,9 +38,9 @@ pub(crate) fn given(project: &AgentProject) -> Result<Given, AgentHomeError> {
     let provider = TextsProvider::new(project);
     given_with(
         crazyagent_plugin_context::given,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         &provider,
     )
 }
@@ -55,7 +55,7 @@ pub(crate) fn given_with(
     entry: GivenEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &TextsProvider<'_>,
 ) -> Result<Given, AgentHomeError> {
     let record = CallRecord {
@@ -65,21 +65,21 @@ pub(crate) fn given_with(
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
         context_rows: provider,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
     let result = entry(&host, provider.project.id.as_str().to_owned());

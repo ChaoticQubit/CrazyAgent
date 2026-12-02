@@ -20,8 +20,8 @@ use crate::protocol::Outcome;
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
 use crate::sdk_processes::{ServiceProvider, UpdateProvider};
 use crate::sdk_sandbox::SandboxProvider;
-use crate::security_caps::{Absent, NetCaps, SecretsCaps};
 use crate::settings_log::tests::moved;
+use host::security_caps::{Absent, NetCaps, SecretsCaps};
 
 const PLUGIN: &str = "perf";
 const LEAF: &str = "perf";
@@ -139,7 +139,7 @@ fn providers<'p>(
     update: &'p dyn update::Provide,
 ) -> Providers<'p> {
     Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &Absent,
         events: &Absent,
         fs: &Absent,

@@ -1,10 +1,10 @@
 use super::{FsCaps, found_with};
 use crate::engine::EngineError;
-use crate::projects_home::HomeWatch;
-use crate::sdk_projects::PROJECTS_PLUGIN;
-use crate::sdk_slice::{CallRecord, EngineRefusals, bundled_grants};
+use crate::sdk_slice::CallRecord;
+use crate::{projects_home::HomeWatch, sdk_projects::PROJECTS_PLUGIN};
 use bus_gateway::{AllOn, Gateway, Grants};
 use crazyagent_plugin_projects as projects;
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::Connection;
@@ -45,7 +45,7 @@ fn through(provider: &FsCaps<'_>) -> Result<Vec<String>, EngineError> {
         projects::found_folders,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &tx,
         provider,
     )
@@ -99,7 +99,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let grants = Grants::from_table(&UNGRANTED, &PERMISSIONS).unwrap();
     let (_temp, home) = home_with(&["alpha"]);
     let provider = FsCaps::new(None, Some(&home));
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let record = CallRecord {
         sink: &refusals,
         refused: Cell::new(false),
@@ -109,22 +109,22 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let tx = db.transaction().unwrap();
     let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
         fs: &provider,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     assert!(matches!(
@@ -172,7 +172,7 @@ fn a_plugin_folder_name_outside_the_home_is_invalid() {
             escaping,
             bundled_grants(),
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             &tx,
             &FsCaps::new(None, Some(&home)),
         ),
@@ -200,7 +200,7 @@ fn a_drive_relative_folder_name_is_invalid_on_windows() {
             drive_relative,
             bundled_grants(),
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             &tx,
             &FsCaps::new(None, Some(&home)),
         ),
@@ -298,7 +298,7 @@ fn moving_read(bumps: u32) -> (Result<Vec<String>, EngineError>, u32) {
         projects::found_folders,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &tx,
         &provider,
     );
@@ -347,7 +347,7 @@ fn a_found_folders_read_through_the_plugin_logs_nothing() {
         projects::found_folders,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &tx,
         &FsCaps::new(None, Some(&home)),
     )

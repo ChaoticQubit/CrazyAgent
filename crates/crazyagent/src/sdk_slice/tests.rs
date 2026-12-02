@@ -1,16 +1,16 @@
+use super::{Entry, save_quit_with};
+use crate::protocol::{Command, Outcome};
+use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
+use crate::settings_log::tests::{moved, store};
 use bus_gateway::{AllOn, Grants, Refusals};
 use crazyagent_cap as cap;
 use crazyagent_plugin_agent_quit as agent_quit;
 use crazyagent_plugin_check as plugin_check;
-use sdk::settings::QuitSettings as SdkQuit;
-use sdk::{Refusal, Tier};
-
-use super::{EngineRefusals, Entry, REFUSALS_PENDING_MAX, bundled_grants, save_quit_with};
-use crate::protocol::{Command, Outcome};
-use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
-use crate::settings_log::tests::{moved, store};
+use host::gateway::{HostRefusals, REFUSALS_PENDING_MAX, bundled_grants};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use rusqlite::Connection;
+use sdk::settings::QuitSettings as SdkQuit;
+use sdk::{Refusal, Tier};
 
 /// The agent-quit plugin's id, from the engine's own table.
 const QUIT: &str = BUNDLED_GRANTS[0].plugin;
@@ -100,7 +100,7 @@ fn quit_row(db: &Connection) -> bool {
 
 /// Saves stop, never, 12 through the slice with a grant table and a fresh sink, and asserts
 /// the save is refused and moves nothing. Inputs: the grants and the sink. Output: none.
-fn refused_moves_nothing(grants: &Grants, refusals: &EngineRefusals) {
+fn refused_moves_nothing(grants: &Grants, refusals: &HostRefusals) {
     let mut db = store();
     let tx = db.transaction().unwrap();
     let before = moved(&tx);
@@ -126,7 +126,7 @@ fn refused_moves_nothing(grants: &Grants, refusals: &EngineRefusals) {
 #[test]
 fn the_quit_save_without_its_grant_is_refused_and_moves_nothing() {
     let grants = Grants::new(&[(QUIT, Tier::T2, &[])]).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     refused_moves_nothing(&grants, &refusals);
     assert_eq!(refusals.count(QUIT), 1);
 }
@@ -134,7 +134,7 @@ fn the_quit_save_without_its_grant_is_refused_and_moves_nothing() {
 #[test]
 fn the_quit_save_of_an_unknown_plugin_is_refused_and_moves_nothing() {
     let grants = Grants::new(&[]).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     refused_moves_nothing(&grants, &refusals);
     assert_eq!(refusals.count(QUIT), 1);
 }
@@ -145,7 +145,7 @@ fn the_granted_quit_save_through_the_slice_logs_the_same_event() {
     let tx = db.transaction().unwrap();
     let before = moved(&tx);
     let revision = u64::try_from(before.0).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     assert_eq!(
         save_quit_with(
             agent_quit::save,
@@ -203,7 +203,7 @@ fn the_sdk_and_engine_quit_bodies_are_equal() {
 
 #[test]
 fn a_full_first_refusal_set_still_refuses_and_logs() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let refusal = Refusal::NotGranted {
         capability: sdk::settings::SAVE_QUIT.name,
         needs: sdk::settings::SAVE_QUIT.needs,
@@ -306,7 +306,7 @@ fn the_engine_depends_on_plugins_only_from_the_plugins_folder() {
 /// grants, rolls the request back as the engine does on an error, and returns the result
 /// code. Inputs: the entry, the grants and the sink. Output: the engine error code, or
 /// "applied"; asserts the store moved and logged nothing after the rollback.
-fn shape(entry: Entry, grants: &Grants, refusals: &EngineRefusals) -> String {
+fn shape(entry: Entry, grants: &Grants, refusals: &HostRefusals) -> String {
     let mut db = store();
     let before = moved(&db);
     let revision = u64::try_from(before.0).unwrap();
@@ -337,7 +337,7 @@ fn shape(entry: Entry, grants: &Grants, refusals: &EngineRefusals) -> String {
 
 #[test]
 fn ok_without_a_host_call_is_invalid_and_moves_nothing() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let code = shape(|_, _| Ok(()), bundled_grants(), &refusals);
     assert_eq!(code, "plugin_call_invalid");
 }
@@ -356,7 +356,7 @@ fn two_host_calls_are_invalid_and_move_nothing() {
         },
     ];
     for entry in entries {
-        let refusals = EngineRefusals::new();
+        let refusals = HostRefusals::new();
         assert_eq!(
             shape(entry, bundled_grants(), &refusals),
             "plugin_call_invalid"
@@ -379,7 +379,7 @@ fn a_made_up_rejected_or_failed_is_invalid() {
         },
     ];
     for entry in entries {
-        let refusals = EngineRefusals::new();
+        let refusals = HostRefusals::new();
         assert_eq!(
             shape(entry, bundled_grants(), &refusals),
             "plugin_call_invalid"
@@ -389,7 +389,7 @@ fn a_made_up_rejected_or_failed_is_invalid() {
 
 #[test]
 fn a_made_up_not_granted_without_a_gateway_refusal_is_invalid() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let entry: Entry = |_, _| {
         Err(Refusal::NotGranted {
             capability: sdk::settings::SAVE_QUIT.name,
@@ -427,7 +427,7 @@ fn a_gateway_refusal_is_refused_whatever_the_plugin_returns() {
         },
     ];
     for entry in entries {
-        let refusals = EngineRefusals::new();
+        let refusals = HostRefusals::new();
         assert_eq!(shape(entry, &grants, &refusals), "plugin_call_refused");
         assert!(refusals.count(QUIT) >= 1);
     }
@@ -465,7 +465,7 @@ fn the_quit_save_of_an_off_plugin_is_refused_and_queues_no_missing_permission() 
     let tx = db.transaction().unwrap();
     let before = moved(&tx);
     let revision = u64::try_from(before.0).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let result = save_quit_with(
         agent_quit::save,
         bundled_grants(),
@@ -541,7 +541,7 @@ fn compiled_per_save<T>(
 
 #[test]
 fn a_later_quit_save_compiles_no_sql() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let counts = compiled_per_save(
         |_| (),
         |tx, revision, ()| {
@@ -637,7 +637,7 @@ fn repeats(statements: &[String]) -> Vec<&String> {
 
 #[test]
 fn a_steady_quit_save_runs_six_statements_and_no_repeat() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let statements = third_save_statements(
         |_| (),
         |tx, revision, ()| {

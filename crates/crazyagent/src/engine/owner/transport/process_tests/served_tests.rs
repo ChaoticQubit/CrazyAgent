@@ -2,8 +2,8 @@ use super::*;
 use crate::instruction_files::{EditDelivery, Mode};
 use crate::sdk_context::CONTEXT_PLUGIN;
 use crate::sdk_context::served::ServedRows;
-use crate::sdk_slice::EngineRefusals;
 use bus_gateway::{AllOn, Gateway, Grants};
+use host::gateway::HostRefusals;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{BundledGrant, Tier as GrantTier};
 use rusqlite::{Transaction, TransactionBehavior};
@@ -93,28 +93,28 @@ fn served_as<T>(
     call: impl FnOnce(&dyn sdk::Host) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let grants = Grants::from_table(&TABLE, &PERMISSIONS).expect("the test grants build");
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let rows = ServedRows::new(tx);
     let providers = Providers {
         context_rows: &rows,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
-    let served = crate::generated_served::served::served();
+    let served = host::generated_served::served::served();
     let host = Bound::serving(gateway.bind(caller), &providers, &served);
     call(&host)
 }

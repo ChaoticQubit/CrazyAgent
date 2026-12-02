@@ -40,13 +40,13 @@ pub(crate) type Executor = fn(&Recipe) -> Result<Ran, &'static str>;
 /// The `process.install` provider: it maps a plugin's recipe onto the kernel recipe,
 /// validates it, hands it to the engine's executor, and redacts and bounds the output.
 /// With no executor registered every call is refused.
-pub(crate) struct InstallCaps {
+pub struct InstallCaps {
     executor: Option<Executor>,
 }
 
 impl InstallCaps {
     /// The provider the engine registers: no executor, so every call fails closed.
-    pub(crate) const UNREGISTERED: InstallCaps = InstallCaps { executor: None };
+    pub const UNREGISTERED: InstallCaps = InstallCaps { executor: None };
 
     /// A provider over one executor. Input: the executor. Output: the provider.
     #[cfg(test)]

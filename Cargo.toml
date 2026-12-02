@@ -27,6 +27,7 @@ members = [
     "plugins/t1/projects",
     "plugins/t1/workflow",
     "plugins/t2/agent-quit",
+    "apps/host",
     "apps/desktop/src-tauri",
     "apps/tui",
 ]

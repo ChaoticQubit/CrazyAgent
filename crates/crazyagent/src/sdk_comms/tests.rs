@@ -627,7 +627,7 @@ fn the_by_id_statements_search_the_primary_key() {
 /// The absent provider refuses every message store call with `cap_provider_absent`.
 #[test]
 fn absent_provider_refuses_every_message_rows_call() {
-    use crate::security_caps::Absent;
+    use host::security_caps::Absent;
     use sdk::Refusal;
     use sdk::generated::message_rows::{
         self as rows, MessageKind as Kind, Party as Who, PartyKind, Provide,
@@ -770,7 +770,7 @@ fn a_switched_off_comms_refuses_a_send_and_stores_nothing() {
         message_rows::send,
         &comms_grants(),
         &CommsOff,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &connection,
         note(
             Party::Owner,
@@ -799,7 +799,7 @@ fn a_switched_off_comms_refuses_an_owner_answer_and_leaves_the_question_open() {
         message_rows::reply,
         &comms_grants(),
         &CommsOff,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &connection,
         Party::Owner,
         id,
@@ -828,7 +828,7 @@ fn a_switched_off_comms_refuses_a_withdraw_and_leaves_the_question_open() {
         message_rows::withdraw,
         &comms_grants(),
         &CommsOff,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &connection,
         id,
         NOW,
@@ -850,7 +850,7 @@ fn an_entry_that_skips_its_host_call_is_plugin_call_invalid_and_stores_nothing()
         skips_its_host,
         &comms_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &connection,
         note(
             Party::Owner,
@@ -883,7 +883,7 @@ fn a_send_through_comms_stores_the_same_row_as_the_direct_send() {
         message_rows::send,
         &comms_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &through,
         sent,
         NOW,
@@ -906,7 +906,7 @@ fn a_send_at_a_time_before_1970_is_an_engine_bug() {
         message_rows::send,
         &comms_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &connection,
         note(
             Party::Owner,
@@ -1086,7 +1086,7 @@ fn one_prompt() -> (Connection, AgentId, MessageId) {
 fn the_reads_through_comms_equal_the_direct_reads() {
     let (connection, sub, id) = one_prompt();
     let grants = comms_grants();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     assert_eq!(
         unread_with(
             message_rows::unread,
@@ -1150,7 +1150,7 @@ fn the_reads_through_comms_equal_the_direct_reads() {
 fn a_switched_off_comms_refuses_every_read_and_marks_nothing() {
     let (connection, sub, id) = one_prompt();
     let grants = comms_grants();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     let refused = "plugin_call_refused";
     assert_eq!(
         unread_with(
@@ -1227,7 +1227,7 @@ fn a_read_entry_that_skips_its_host_call_is_plugin_call_invalid() {
             lists_without_its_host,
             &comms_grants(),
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             &connection,
             sub,
             20,
@@ -1242,7 +1242,7 @@ fn a_read_entry_that_skips_its_host_call_is_plugin_call_invalid() {
 #[test]
 fn a_full_first_refusal_set_still_refuses_a_work_site_read() {
     let (connection, sub, _) = one_prompt();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let refusal = Refusal::NotGranted {
         capability: sdk::settings::SAVE_QUIT.name,
         needs: sdk::settings::SAVE_QUIT.needs,

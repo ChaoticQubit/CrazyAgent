@@ -29,7 +29,7 @@ const USAGE: &str = "usage: capgen --write|--check|--write-ts|--check-ts|--write
 /// `--check-host` the SDK host crate's binding and `--write-test-host`/`--check-test-host`
 /// its test binding over the SDK's `fixture_served` modules, from `<caps dir>` into
 /// `<generated dir>`; `--write-permissions`/`--check-permissions` plugin_host's permission
-/// table and `--write-served`/`--check-served` the engine's served wiring, from
+/// table and `--write-served`/`--check-served` the host's served wiring, from
 /// `<caps dir>` and `<plugins dir>`; `--test-module <cap file> <out
 /// file>` writes one test module. Input: the command line. Output: 0 when written or
 /// equal, 1 with each differing path on drift, 2 on a refusal.
@@ -80,7 +80,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Writes or compares plugin_host's `permissions.rs`, or the engine's `served.rs`. Inputs:
+/// Writes or compares plugin_host's `permissions.rs`, or the host's `served.rs`. Inputs:
 /// a permissions or served mode, the caps folder, the plugins folder and the generated
 /// folder.
 /// Output: as [`write`] or [`check`], or 2 on a refusal.

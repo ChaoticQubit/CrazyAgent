@@ -394,13 +394,7 @@ pub(crate) fn serving<T>(
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
     let provider = RowsProvider::new(tx, access, admission, root, now_ms);
-    serving_with(
-        tx,
-        &provider,
-        crate::sdk_slice::engine_refusals(),
-        caller,
-        call,
-    )
+    serving_with(tx, &provider, host::gateway::host_refusals(), caller, call)
 }
 
 /// The bus behind `serving`, reached outside the tests only through it: the shipped
@@ -411,35 +405,35 @@ pub(crate) fn serving<T>(
 fn serving_with<T>(
     tx: &Transaction<'_>,
     rows: &dyn model_rows::Provide,
-    refusals: &crate::sdk_slice::EngineRefusals,
+    refusals: &host::gateway::HostRefusals,
     caller: &'static str,
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> T {
     let gateway = bus_gateway::Gateway::new(
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         refusals,
         crate::app_plugins::switches(),
     );
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = sdk_host::generated::Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
         model_rows: rows,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
-    let served = crate::generated_served::served::served();
+    let served = host::generated_served::served::served();
     let host = sdk_host::generated::Bound::serving(gateway.bind(caller), &providers, &served);
     call(&host)
 }

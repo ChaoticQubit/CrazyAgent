@@ -2,9 +2,9 @@ use super::{Kept, ListEntry, PAGE_JSON_MAX, PROJECTS_PLUGIN, RowsProvider, page_
 use crate::engine::EngineError;
 use crate::engine::owner::OwnerSummary;
 use crate::protocol::{ProjectId, ProjectSpec, RequestId, StoredProject};
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 use bus_gateway::{AllOn, Switches};
 use crazyagent_plugin_projects as projects;
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -232,7 +232,7 @@ fn through(
     db: &mut Connection,
     entry: ListEntry,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     after: &str,
     limit: u16,
 ) -> Result<Kept, EngineError> {
@@ -271,7 +271,7 @@ fn page_through_the_plugin_equals_the_direct_rows() {
             &mut db,
             projects::list,
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             after,
             2,
         )
@@ -280,14 +280,7 @@ fn page_through_the_plugin_equals_the_direct_rows() {
         assert_eq!(served.page, direct.page, "after {after:?}");
     }
     assert_eq!(
-        code(through(
-            &mut db,
-            twice,
-            &AllOn,
-            &EngineRefusals::new(),
-            "",
-            2
-        )),
+        code(through(&mut db, twice, &AllOn, &HostRefusals::new(), "", 2)),
         "plugin_call_invalid"
     );
 }
@@ -306,7 +299,7 @@ fn page_refuses_a_bad_limit_with_the_2_4_4_code() {
                 &mut db,
                 projects::list,
                 &AllOn,
-                &EngineRefusals::new(),
+                &HostRefusals::new(),
                 "",
                 limit
             )),
@@ -322,7 +315,7 @@ fn page_refuses_a_bad_limit_with_the_2_4_4_code() {
 fn a_turned_off_projects_plugin_refuses_the_page_and_queues_nothing() {
     let mut db = engine_store();
     put(&db, "alpha", &body("alpha", "Alpha", 0));
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     assert_eq!(
         code(through(
             &mut db,
@@ -372,7 +365,7 @@ fn a_plugin_that_reads_another_page_is_invalid() {
                 &mut db,
                 entry,
                 &AllOn,
-                &EngineRefusals::new(),
+                &HostRefusals::new(),
                 "",
                 32
             )),
@@ -578,7 +571,7 @@ fn the_engine_gateways_carry_the_engine_sink_and_append_nothing_on_base() {
         projects::list,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &tx,
         "",
         10,
@@ -603,7 +596,7 @@ fn the_engine_gateways_carry_the_engine_sink_and_append_nothing_on_base() {
         crazyagent_plugin_agent_quit::save,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &tx,
         u64::try_from(revision).unwrap(),
         &settings,
