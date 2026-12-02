@@ -20,5 +20,5 @@
     Harbor embeddings                                             Not approved  
       harbor, version 1. Added by you.                                          
       Reaches api.harbor.invalid                                                
-      Review this plugin before it runs.                                        
+                                                                                
  y Turn off  Tab Stop runs instead  Esc Keep on                          ? Help 
