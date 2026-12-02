@@ -1,4 +1,4 @@
-use super::super::group::GROUP_LINGERS;
+use super::super::group::{GROUP_LINGERS, LEADER_LINGERS};
 use super::*;
 
 /// A project's IDE stays refused until the last Delete everything holding it ends, and the
@@ -146,4 +146,36 @@ async fn a_server_group_that_outlives_its_kill_wait_refuses_the_hold_until_it_is
         servers.hold_for_delete(&id).await.is_ok(),
         "the group is gone, so the next hold is granted"
     );
+}
+
+/// A leader that outlives the kill wait and exits later is reaped by the next stop, whose
+/// hold is then granted.
+#[tokio::test]
+async fn a_lingering_leader_that_exits_later_is_reaped_and_the_next_hold_is_granted() {
+    let data = scratch();
+    let servers = servers_in(data.path(), IDLE_LIMIT);
+    let id = project("leader-lingers");
+    let slot = servers.slot(&id).unwrap();
+    let launch = lingering(&id, data.path());
+    let leader = launch.group;
+    *locked(&slot.state) = Some(launch);
+    LEADER_LINGERS.with(|cell| cell.set(true));
+    let held = servers
+        .hold_for_delete(&id)
+        .await
+        .err()
+        .map(|error| error.0);
+    LEADER_LINGERS.with(|cell| cell.set(false));
+    assert_eq!(held.as_deref(), Some("ide_server_not_ended"));
+    let next = servers.hold_for_delete(&id).await;
+    eprintln!(
+        "next hold: {:?}",
+        next.as_ref().err().map(|error| error.0.as_str())
+    );
+    assert_eq!(
+        rustix::process::waitpid(Some(leader), rustix::process::WaitOptions::NOHANG).err(),
+        Some(rustix::io::Errno::CHILD),
+        "the engine reaped the leader it kept"
+    );
+    assert!(next.is_ok(), "the leader is reaped and its group gone");
 }

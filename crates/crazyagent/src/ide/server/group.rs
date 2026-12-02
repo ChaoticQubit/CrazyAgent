@@ -47,6 +47,10 @@ async fn end_group(child: &mut Child, group: Pid) -> bool {
 }
 
 fn ended(child: &mut Child, group: Pid) -> bool {
+    #[cfg(test)]
+    if LEADER_LINGERS.with(std::cell::Cell::get) {
+        return false;
+    }
     !matches!(child.try_wait(), Ok(None)) && !group_present(group)
 }
 
@@ -55,6 +59,9 @@ thread_local! {
     /// Whether every process group reads as still present on this thread, for a row whose
     /// server group must outlive the kill wait.
     pub(crate) static GROUP_LINGERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether every launch's leader reads as not yet ended on this thread, for a row whose
+    /// leader must outlive the kill wait without being reaped in it.
+    pub(crate) static LEADER_LINGERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(super) fn group_present(group: Pid) -> bool {
