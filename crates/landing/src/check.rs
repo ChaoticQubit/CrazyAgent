@@ -73,11 +73,13 @@ fn fields(stdout: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
 /// Reads an `ls-files -s -z -- <paths>` output for the asked paths: each record
 /// `<mode> <oid> <stage>\t<path>`, NUL-ended. A path not asked for is skipped; an asked
 /// path with a stage other than 0, or listed twice, is refused; an asked path with no
-/// record is a staged deletion. Inputs: the output and the asked paths. Output: the
-/// entries and deletions, or [`LISTING_INVALID`], [`TOO_LARGE`] or
+/// record is a staged deletion. Inputs: the output and at most [`STAGED_PATHS_MAX`] asked
+/// paths. Output: the entries and deletions, or [`LISTING_INVALID`], [`TOO_LARGE`] or
 /// [`STAGED_UNSUPPORTED`].
 pub fn staged<'a>(stdout: &'a [u8], asked: &'a [String]) -> Result<Staged<'a>, &'static str> {
-    assert!(asked.len() <= STAGED_PATHS_MAX);
+    if asked.len() > STAGED_PATHS_MAX {
+        return Err(TOO_LARGE);
+    }
     let mut entries: Vec<StagedEntry<'a>> = Vec::new();
     for record in fields(stdout)? {
         let tab = record
