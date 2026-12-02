@@ -82,11 +82,14 @@ fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
     }
 }
 
-/// The pinned versions and hashes are the reviewed values, so a pin change shows in review.
+/// The pinned versions and hashes are the reviewed values, and the two CLIs install their
+/// exact npm package at npm's latest, so a pin change shows in review.
 #[test]
 fn the_pins_are_the_reviewed_versions() {
     assert_eq!(UV_VERSION, "0.13.5");
     assert_eq!(NODE_VERSION, "26.13.1");
+    assert_eq!(CLAUDE_CODE_VERSION, "");
+    assert_eq!(CODEX_VERSION, "");
     assert_eq!(
         UV_SHA256,
         [
@@ -142,6 +145,21 @@ fn the_pins_are_the_reviewed_versions() {
             panic!("node on {target}");
         };
         assert_eq!(version, NODE_VERSION);
+        for (installer, package) in [
+            (Installer::ClaudeCode, "@anthropic-ai/claude-code"),
+            (Installer::Codex, "@openai/codex"),
+        ] {
+            let Ok(InstallRecipe::NpmGlobal {
+                package: named,
+                version,
+                ..
+            }) = recipe(installer, Verb::Install, target)
+            else {
+                panic!("{installer:?} on {target}");
+            };
+            assert_eq!(named, package);
+            assert_eq!(version, "");
+        }
     }
 }
 
