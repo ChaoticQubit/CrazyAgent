@@ -144,6 +144,7 @@ pub(crate) fn found_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: provider,
