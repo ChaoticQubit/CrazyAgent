@@ -141,6 +141,7 @@ fn database() -> (tempfile::TempDir, Connection) {
     initialize(&connection).unwrap();
     crate::project_setup::initialize(&connection).unwrap();
     crate::coord::ensure(&connection).unwrap();
+    crate::app_plugins::initialize(&connection).unwrap();
     (directory, connection)
 }
 
