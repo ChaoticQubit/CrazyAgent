@@ -125,6 +125,33 @@ fn wire(id: &str, revision: u64, command: Command) -> WireRequest {
     }
 }
 
+/// Sends one wire request the way the engine's contract asks a client to: while the reply
+/// is outcome_unknown_retry_same_identity or a not-submitted code, the same request goes
+/// again and storage replays a recorded mutation's reply. Gives up after 30 s.
+/// Inputs: the client and the request. Output: the last reply.
+async fn settled(client: &Client, request: WireRequest) -> WireReply {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = client.request(request.clone()).await;
+        let again = match &reply {
+            Ok(WireReply {
+                outcome: Outcome::Rejected { code },
+                ..
+            }) => matches!(
+                code.as_str(),
+                "outcome_unknown_retry_same_identity"
+                    | "storage_busy_not_submitted"
+                    | "storage_starting_not_submitted"
+            ),
+            Err(EngineError(code)) => code == "outcome_unknown_retry_same_identity",
+            Ok(_) => false,
+        };
+        if !again || Instant::now() >= until {
+            return reply.unwrap();
+        }
+    }
+}
+
 fn owner_request(id: &str, revision: u64, operation: OwnerOperation) -> OwnerRequest {
     OwnerRequest {
         protocol_version: PROTOCOL_VERSION,
@@ -1201,12 +1228,12 @@ async fn engine_owned_attempt_is_consumed_and_denied_by_real_runner() {
             item_id: binding.task_id.clone(),
             reservation_cursor: reservation.cursor.clone(),
         };
-        let allocated = client.request(wire("delivery-allocate", revision, Command::AllocateWorktree {
+        let allocated = settled(&client, wire("delivery-allocate", revision, Command::AllocateWorktree {
             task_id: scope.task_id.clone(),
             repository: repository.to_str().unwrap().into(),
             owner_session: binding.session_id.clone(),
             native_descendant: None,
-        })).await.unwrap();
+        })).await;
         assert_eq!(allocated.outcome, Outcome::Applied);
         revision = allocated.revision.value();
         let leases = client.request(wire("delivery-lease-read", 0, Command::WorktreeLeases { task_id: scope.task_id.clone() })).await.unwrap();
