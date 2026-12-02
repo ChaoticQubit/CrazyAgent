@@ -1,3 +1,6 @@
+use super::home;
+use crate::StorageError;
+use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -110,6 +113,22 @@ impl Picks {
             plugin,
             id,
         })
+    }
+
+    pub fn mint_home_target(
+        &self,
+        db: &Connection,
+        exchange: u64,
+    ) -> Result<PickHeld<'_>, StorageError> {
+        let not_pending = || StorageError("home_move_not_pending".into());
+        if !db.is_autocommit() {
+            return Err(not_pending());
+        }
+        let pending = home::pending(db)?
+            .filter(|pending| pending.exchange == exchange)
+            .ok_or_else(not_pending)?;
+        self.mint("projects", PickKind::HomeTarget, exchange, pending.target)
+            .map_err(|refusal| StorageError(refusal.code().into()))
     }
 
     /// Takes a pick for one plugin call. Inputs: the calling plugin, the id, the kind and
