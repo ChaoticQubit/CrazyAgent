@@ -729,13 +729,14 @@ fn child_process() {
             use std::os::unix::process::CommandExt;
             let mut hold = child("hold");
             hold.process_group(0);
-            let grandchild = crate::spawn_gate::spawn(&mut hold).unwrap();
+            let mut grandchild = crate::spawn_gate::spawn(&mut hold).unwrap();
             writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
             out.flush().unwrap();
             drop(out);
             if poll_until(Instant::now() + WAIT, || Path::new(arg).exists()) {
                 std::process::exit(0);
             }
+            let _ = grandchild.wait();
             loop {
                 std::thread::park();
             }
