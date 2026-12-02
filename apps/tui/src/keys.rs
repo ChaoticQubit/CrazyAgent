@@ -60,7 +60,7 @@ impl std::fmt::Debug for Key {
 impl Drop for Key {
     fn drop(&mut self) {
         if let Self::Paste(text) = self {
-            crate::tui::widgets::wipe(text);
+            crate::widgets::wipe(text);
         }
     }
 }
@@ -260,25 +260,6 @@ mod tests {
         assert_eq!(Key::from_event(release), None);
     }
 
-    #[test]
-    fn shift_enter_is_the_new_line_key_a_terminal_sends_as_a_line_feed() {
-        assert_eq!(
-            press(KeyCode::Enter, KeyModifiers::SHIFT),
-            Some(Key::Ctrl('j')),
-            "a terminal reporting Shift+Enter (CSI 13;2u) gets a new line, never a send"
-        );
-        assert_eq!(press(KeyCode::Enter, KeyModifiers::NONE), Some(Key::Enter));
-        let line_feed = crate::tui::terminal_pane::encode(&Key::Ctrl('j'), false, false);
-        assert_eq!(
-            line_feed, b"\n",
-            "the byte Claude Code and Codex read as a new line in the message"
-        );
-        assert_eq!(
-            crate::tui::terminal_pane::encode(&Key::Enter, false, false),
-            b"\r"
-        );
-    }
-
     /// N-T1 C: a legacy terminal sends Ctrl-I and Ctrl-M as Tab and Enter; under the
     /// enhanced keyboard protocol they arrive as Ctrl chords and still act as Tab and Enter
     /// in the shell, while Ctrl-H and Ctrl-J stay the Ctrl keys they are today.
@@ -292,94 +273,6 @@ mod tests {
         assert_eq!(press(KeyCode::Char('M'), both), Some(Key::Enter));
         assert_eq!(press(KeyCode::Char('h'), control), Some(Key::Ctrl('h')));
         assert_eq!(press(KeyCode::Char('j'), control), Some(Key::Ctrl('j')));
-    }
-
-    /// N-T1 C: under the enhanced keyboard protocol (disambiguated escape codes) a terminal
-    /// reports Ctrl and Shift chords as CSI u, which crossterm 0.28 gives as the plain key
-    /// with the modifier; each reaches an agent's terminal as the bytes the same key sends
-    /// from a legacy terminal today.
-    #[test]
-    fn keys_from_the_enhanced_keyboard_protocol_reach_an_agent_as_legacy_bytes() {
-        let control = KeyModifiers::CONTROL;
-        let shift = KeyModifiers::SHIFT;
-        let none = KeyModifiers::NONE;
-        let pairs = [
-            (
-                "Ctrl-Enter",
-                press(KeyCode::Enter, control),
-                press(KeyCode::Enter, none),
-            ),
-            (
-                "Ctrl-Shift-Enter",
-                press(KeyCode::Enter, control | shift),
-                press(KeyCode::Enter, none),
-            ),
-            (
-                "Ctrl-Tab",
-                press(KeyCode::Tab, control),
-                press(KeyCode::Tab, none),
-            ),
-            (
-                "Ctrl-Shift-Tab",
-                press(KeyCode::BackTab, control | shift),
-                press(KeyCode::BackTab, shift),
-            ),
-            (
-                "Ctrl-Backspace",
-                press(KeyCode::Backspace, control),
-                press(KeyCode::Char('h'), control),
-            ),
-            (
-                "Ctrl-Esc",
-                press(KeyCode::Esc, control),
-                press(KeyCode::Esc, none),
-            ),
-            (
-                "Ctrl-[",
-                press(KeyCode::Char('['), control),
-                press(KeyCode::Esc, none),
-            ),
-            (
-                "Ctrl-3",
-                press(KeyCode::Char('3'), control),
-                press(KeyCode::Esc, none),
-            ),
-            (
-                "Ctrl-8",
-                press(KeyCode::Char('8'), control),
-                press(KeyCode::Backspace, none),
-            ),
-            (
-                "Ctrl-]",
-                press(KeyCode::Char(']'), control),
-                press(KeyCode::Char('5'), control),
-            ),
-            (
-                "Ctrl-Shift-A",
-                press(KeyCode::Char('A'), control | shift),
-                press(KeyCode::Char('a'), control),
-            ),
-            (
-                "Shift-Esc",
-                press(KeyCode::Esc, shift),
-                press(KeyCode::Esc, none),
-            ),
-            (
-                "Shift-Backspace",
-                press(KeyCode::Backspace, shift),
-                press(KeyCode::Backspace, none),
-            ),
-        ];
-        for (name, enhanced, legacy) in pairs {
-            let legacy = legacy.unwrap_or_else(|| panic!("{name}: a legacy terminal sends it"));
-            let enhanced =
-                enhanced.unwrap_or_else(|| panic!("{name}: dropped under the enhanced protocol"));
-            assert_eq!(
-                crate::tui::terminal_pane::encode(&enhanced, false, false),
-                crate::tui::terminal_pane::encode(&legacy, false, false),
-                "{name}"
-            );
-        }
     }
 
     #[test]

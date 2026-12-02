@@ -9,7 +9,7 @@ import { readAfter, readsSoFar, useAppSession, useLoad, type Loaded } from "../.
 import { Button, Checkbox, LoadError, Notice, NotReady, PageHeader, Panel, Skeleton, StatusBadge, navigate } from "../../ui";
 import { BasicsFields, LINKED_COPY, ResearchSwitches, RoadmapSwitch } from "../new-project/fields";
 import { basicsErrors, editRequest, type ProjectDraft } from "../new-project/wizard";
-import { MarkdownView } from "../project/markdown";
+import { MarkdownView } from "../../render/markdown";
 import { ImportMoveCommit } from "../process";
 import { ONBOARDING_POLL_MS, confirmKept, confirmReady, fillsForm, inRepo, mappingRetry, missingLine, offerProposed, onboardingDraft, projectFolder, settled, startedProject, stepView, withProposed } from "./intake";
 import "../project/projects.css";

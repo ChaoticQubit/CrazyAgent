@@ -1,5 +1,5 @@
 import { openLink } from "../../api-projects";
-import { safeHref } from "./markdown";
+import { safeHref } from "../../render/markdown";
 
 /** Opens report links in the system browser through the engine bridge. Until that bridge
  * command exists, the link is copied so the owner can paste it into a browser.

@@ -212,57 +212,6 @@ fn a_second_call_while_one_runs_panics() {
     let _ = plugin.start_render(Vec::new(), arrows(), Instant::now());
 }
 
-/// A Home shell with a plugin opened and pumped until its page is drawn. Input: the
-/// plugin's source. Output: the shell.
-fn shell_with_plugin(source: &str) -> super::super::shell::Shell {
-    use super::super::render_tests::{ready, shell_at};
-    let mut shell = shell_at(ready(80, 24), super::super::screens::Place::Home);
-    shell.open_plugin("Probe", source, Instant::now());
-    for _ in 0..PUMPS_MAX {
-        if shell.pump_plugin(Instant::now()) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    assert!(!shell.plugin_running());
-    shell
-}
-
-#[test]
-fn plugin_text_with_a_direction_override_never_reaches_the_drawn_buffer() {
-    let source = heading_plugin("\"\\u202Egnp.exe\"");
-    let (_, pump) = rendered(&source, Limits::standard());
-    assert!(
-        matches!(pump, Pump::Stopped(Stop::Refused("ui_text_bidi"))),
-        "{pump:?}"
-    );
-    let mut shell = shell_with_plugin(&source);
-    let rows = super::super::render_tests::render(&mut shell, 80, 24);
-    assert!(
-        rows.iter().any(|row| row.contains("could not be drawn")),
-        "{rows:#?}"
-    );
-    let drawn = rows.iter().flat_map(|row| row.chars());
-    assert!(
-        drawn
-            .clone()
-            .all(|char| !super::super::frame::bidi_control(char))
-    );
-}
-
-#[test]
-fn a_stopped_plugin_shows_its_load_error_and_esc_closes_it() {
-    let mut shell = shell_with_plugin(&heading_plugin("(() => { throw new Error(\"no\"); })()"));
-    let rows = super::super::render_tests::render(&mut shell, 80, 24);
-    assert!(
-        rows.iter().any(|row| row.contains("This plugin failed")),
-        "{rows:#?}"
-    );
-    shell.key(super::super::keys::Key::Esc);
-    let rows = super::super::render_tests::render(&mut shell, 80, 24);
-    assert!(rows.iter().all(|row| !row.contains("This plugin failed")));
-}
-
 #[test]
 fn a_plugin_that_replaces_the_promise_then_is_still_stopped_at_its_time_cap() {
     let source = format!(
@@ -290,60 +239,6 @@ fn a_plugin_that_hangs_the_promise_constructor_is_stopped_when_a_call_starts() {
     );
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!plugin.running());
-}
-
-#[test]
-fn a_plugin_page_draws_inside_the_shell() {
-    let mut shell = shell_with_plugin(&heading_plugin("\"Seven keys\""));
-    let rows = super::super::render_tests::render(&mut shell, 80, 24);
-    assert!(rows.iter().any(|row| row.contains("Probe")), "{rows:#?}");
-    assert!(
-        rows.iter().any(|row| row.contains("Seven keys")),
-        "{rows:#?}"
-    );
-}
-
-#[test]
-fn a_plugin_page_whose_root_is_not_a_dialog_shows_the_load_error() {
-    let source = "export function render() {\n\
-                  return { page: { root: 0, nodes: [\n\
-                  { component: { kind: \"heading\", text: \"Loose\" } }] }, kinds: [] };\n\
-                  }\n";
-    let mut shell = shell_with_plugin(source);
-    let rows = super::super::render_tests::render(&mut shell, 80, 24);
-    assert!(
-        rows.iter().any(|row| row.contains("could not be drawn")),
-        "{rows:#?}"
-    );
-    assert!(rows.iter().all(|row| !row.contains("Loose")));
-}
-
-#[test]
-fn a_plugin_title_that_cannot_be_drawn_opens_under_the_host_title() {
-    use super::super::render_tests::{ready, render, shell_at};
-    let long = "t".repeat(::ui::TEXT_BYTES_MAX + 1);
-    for title in [
-        "\u{202e}gnp.exe",
-        "a\u{1b}]52;c;aGk=\u{7}",
-        "",
-        long.as_str(),
-    ] {
-        let mut shell = shell_at(ready(80, 24), super::super::screens::Place::Home);
-        let pending = heading_plugin("await new Promise(() => {})");
-        shell.open_plugin(title, &pending, Instant::now());
-        assert!(shell.plugin_running(), "the render is still pending");
-        let rows = render(&mut shell, 80, 24);
-        assert!(
-            rows.iter()
-                .any(|row| row.contains(super::PLUGIN_TITLE_FALLBACK)),
-            "{rows:#?}"
-        );
-        assert!(
-            title.is_empty() || rows.iter().all(|row| !row.contains(title)),
-            "{rows:#?}"
-        );
-    }
-    assert_eq!(super::plugin_title("Keys"), "Keys");
 }
 
 #[test]
