@@ -1,15 +1,17 @@
 use super::*;
 use rusqlite::Connection;
 
-/// A store holding the cursor table and a log of `logged` rows, seq 1 to `logged`.
+/// A store holding the cursor table and the log table with `logged` rows, seq 1 to `logged`.
 /// Input: the log's row count. Output: the connection.
 fn store(logged: i64) -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE state_log (seq INTEGER PRIMARY KEY, body BLOB NOT NULL);")
-        .unwrap();
+    crate::state_log::ensure(&db).unwrap();
     for seq in 1..=logged {
-        db.execute("INSERT INTO state_log VALUES (?1, x'00')", [seq])
-            .unwrap();
+        db.execute(
+            "INSERT INTO state_log VALUES (?1, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+            [seq],
+        )
+        .unwrap();
     }
     initialize(&db).unwrap();
     db
@@ -29,8 +31,11 @@ fn a_new_cursor_starts_at_the_log_max_seq_and_a_second_start_keeps_it() {
     assert_eq!(comms(&db), None);
     let tx = db.transaction().unwrap();
     assert_eq!(start(&tx, "note-p", "comms"), Ok(7));
-    tx.execute("INSERT INTO state_log VALUES (8, x'00')", [])
-        .unwrap();
+    tx.execute(
+        "INSERT INTO state_log VALUES (8, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+        [],
+    )
+    .unwrap();
     assert_eq!(start(&tx, "note-p", "comms"), Ok(7));
     tx.commit().unwrap();
     assert_eq!(comms(&db), Some((7, 0)));
@@ -51,8 +56,11 @@ fn a_cursor_moves_only_forward() {
         Err(error("plugin_cursor_missing"))
     );
     start(&tx, "note-p", "comms").unwrap();
-    tx.execute("INSERT INTO state_log VALUES (10, x'00')", [])
-        .unwrap();
+    tx.execute(
+        "INSERT INTO state_log VALUES (10, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+        [],
+    )
+    .unwrap();
     assert_eq!(advance(&tx, "note-p", "comms", 10, 0), Ok(()));
     for back in [10, 9, 0] {
         assert_eq!(
@@ -71,8 +79,11 @@ fn a_skip_moves_the_cursor_and_counts_the_records_it_passed() {
     let tx = db.transaction().unwrap();
     start(&tx, "note-p", "comms").unwrap();
     for seq in 3..=6 {
-        tx.execute("INSERT INTO state_log VALUES (?1, x'00')", [seq])
-            .unwrap();
+        tx.execute(
+            "INSERT INTO state_log VALUES (?1, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+            [seq],
+        )
+        .unwrap();
     }
     advance(&tx, "note-p", "comms", 4, 1).unwrap();
     advance(&tx, "note-p", "comms", 6, 2).unwrap();
@@ -86,8 +97,11 @@ fn a_rolled_back_advance_keeps_the_cursor() {
     let tx = db.transaction().unwrap();
     start(&tx, "note-p", "comms").unwrap();
     tx.commit().unwrap();
-    db.execute("INSERT INTO state_log VALUES (5, x'00')", [])
-        .unwrap();
+    db.execute(
+        "INSERT INTO state_log VALUES (5, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+        [],
+    )
+    .unwrap();
     let tx = db.transaction().unwrap();
     advance(&tx, "note-p", "comms", 5, 1).unwrap();
     tx.rollback().unwrap();
@@ -100,12 +114,18 @@ fn a_dropped_cursor_restarts_at_the_log_max_seq() {
     let tx = db.transaction().unwrap();
     start(&tx, "note-p", "comms").unwrap();
     start(&tx, "note-p", "workflow").unwrap();
-    tx.execute("INSERT INTO state_log VALUES (4, x'00')", [])
-        .unwrap();
+    tx.execute(
+        "INSERT INTO state_log VALUES (4, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+        [],
+    )
+    .unwrap();
     advance(&tx, "note-p", "comms", 4, 0).unwrap();
     for seq in 5..=8 {
-        tx.execute("INSERT INTO state_log VALUES (?1, x'00')", [seq])
-            .unwrap();
+        tx.execute(
+            "INSERT INTO state_log VALUES (?1, 1, 'plugins', 'NoteWritten', 1, 0, x'00')",
+            [seq],
+        )
+        .unwrap();
     }
     assert_eq!(drop_cursor(&tx, "note-p", "comms"), Ok(true));
     assert_eq!(drop_cursor(&tx, "note-p", "comms"), Ok(false));

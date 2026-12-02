@@ -248,6 +248,40 @@ pub fn prune(
     })
 }
 
+/// Whether a pass at this time would move the watermark: the first log row after it is
+/// outside the window and not past the floor. One primary-key read of one row and the
+/// watermark, no write, so a caller takes the write lock only when a pass has work.
+/// Inputs: the connection, the time, the keep days and the floor. Output: the answer, or
+/// the store's refusal.
+pub fn pending(
+    db: &Connection,
+    now_ms: u64,
+    days: u16,
+    floor: Option<u64>,
+) -> Result<bool, StorageError> {
+    check_keep_days(days)?;
+    let cutoff = now_ms.saturating_sub(u64::from(days) * DAY_MS);
+    let swept: i64 = db
+        .prepare_cached(SWEPT_READ_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .map_err(error)?
+        .unwrap_or(0);
+    let first: Option<(i64, i64)> = db
+        .prepare_cached(WALK_SQL)
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![swept, 1], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(error)?;
+    let Some((seq, at_ms)) = first else {
+        return Ok(false);
+    };
+    let old = u64::try_from(at_ms).is_ok_and(|at_ms| at_ms < cutoff);
+    let under = floor.is_none_or(|floor| u64::try_from(seq).is_ok_and(|seq| seq <= floor));
+    Ok(old && under)
+}
+
 /// Counts `count` events of one plugin against its budget, all or none, in the caller's
 /// transaction: one read of the last 60 minute rows, then, only when both the minute and
 /// the hour still have room for all of them, one write to the current minute, and the
