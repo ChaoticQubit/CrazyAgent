@@ -183,19 +183,22 @@ enum Went {
 /// Moves each named folder from the held old home into the held new home: a rename on one
 /// volume, else a checked copy whose source is cleared only after the check, putting every
 /// moved folder back when one fails or when the new home's path no longer names the held
-/// folder, so the home saved after the move is the one the folders landed in. Inputs: both
-/// held homes, the folder names and the tally. Output: Ok when all moved, `fs_scope` for a
-/// new home moved away, else the code of 2.4.4's home move.
+/// folder, so the home saved after the move is the one the folders landed in. A copy's
+/// staging is named by [`home_staging`] for the move's exchange. Inputs: both held homes,
+/// the folder names, the exchange and the tally. Output: Ok when all moved, `fs_scope` for
+/// a new home moved away, else the code of 2.4.4's home move.
 pub(crate) fn move_folders(
     from: &Held,
     to: &Held,
     folders: &[String],
+    exchange: u64,
     tally: &Tally,
 ) -> Result<(), EngineError> {
+    let staging = home_staging(exchange);
     let mut moved: Vec<(&String, Went)> = Vec::with_capacity(folders.len());
     let mut failure = None;
     for name in folders {
-        match move_one(from, to, name, tally) {
+        match move_one(from, to, name, &staging, tally) {
             Ok(went) => moved.push((name, went)),
             Err(error) => {
                 failure = Some(error);
@@ -209,11 +212,20 @@ pub(crate) fn move_folders(
         return Ok(());
     };
     for (back, went) in moved.into_iter().rev() {
-        if put_back(from, to, back, went).is_err() {
+        if put_back(from, to, back, went, &staging).is_err() {
             return Err(refused("home_move_partial"));
         }
     }
     Err(failure)
+}
+
+/// The staging prefix of a home move's copies: the add prefix, `h`, the move's exchange as
+/// 16 hex digits and `-`, so a settle sweeps only the staging its own move made. Input:
+/// the exchange. Output: the prefix.
+pub(crate) fn home_staging(exchange: u64) -> String {
+    let staging = format!("{}h{exchange:016x}-", super::intake::ADD_STAGING);
+    assert_eq!(staging.len(), super::intake::ADD_STAGING.len() + 18);
+    staging
 }
 
 /// Whether a held folder's path still names it, read with no link followed in its last
@@ -240,19 +252,27 @@ fn in_place(_: &Held) -> bool {
     true
 }
 
-/// Moves one folder between the held homes. Inputs: both homes, the name and the tally.
-/// Output: how it went, or the code.
+/// Moves one folder between the held homes. Inputs: both homes, the name, the staging
+/// prefix and the tally. Output: how it went, or the code.
 #[cfg(unix)]
-fn move_one(from: &Held, to: &Held, name: &str, tally: &Tally) -> Result<Went, EngineError> {
+fn move_one(
+    from: &Held,
+    to: &Held,
+    name: &str,
+    staging: &str,
+    tally: &Tally,
+) -> Result<Went, EngineError> {
     use rustix::io::Errno;
     tally.go_on()?;
     #[cfg(test)]
     if SEAM.with(std::cell::Cell::get).is_some() {
-        return copy_one(from, to, name).map(|()| Went::Copied);
+        return copy_one(from, to, name, staging).map(|()| Went::Copied);
     }
     match rename_between(&from.fd, &to.fd, name) {
         Ok(()) => Ok(Went::Renamed),
-        Err(Errno::XDEV | Errno::DEADLK) => copy_one(from, to, name).map(|()| Went::Copied),
+        Err(Errno::XDEV | Errno::DEADLK) => {
+            copy_one(from, to, name, staging).map(|()| Went::Copied)
+        }
         Err(Errno::EXIST | Errno::NOTEMPTY) => Err(refused("home_destination_exists")),
         Err(errno) => Err(super::intake::failed_step(
             "rename",
@@ -264,9 +284,16 @@ fn move_one(from: &Held, to: &Held, name: &str, tally: &Tally) -> Result<Went, E
 
 /// Moves one folder between the held homes on Windows through the kernel's checked handle
 /// move, which opens the folder and the new home as themselves and renames the handle with
-/// no replace. Inputs: both homes, the name and the tally. Output: how it went, or the code.
+/// no replace, so it never stages. Inputs: both homes, the name, the unused staging prefix
+/// and the tally. Output: how it went, or the code.
 #[cfg(windows)]
-fn move_one(from: &Held, to: &Held, name: &str, tally: &Tally) -> Result<Went, EngineError> {
+fn move_one(
+    from: &Held,
+    to: &Held,
+    name: &str,
+    _: &str,
+    tally: &Tally,
+) -> Result<Went, EngineError> {
     tally.go_on()?;
     checked_move(&to.path, &from.path.join(name), name).map(|()| Went::Renamed)
 }
@@ -310,9 +337,10 @@ fn trees(from: &Held, to: &Held) -> Result<(Tree, Tree), EngineError> {
 
 /// Copies one folder into the held new home with the checked copy, every entry under the
 /// held homes, and clears its source once the check matched; a source the clear could not
-/// empty is made whole again. Inputs: both homes and the name. Output: Ok, or the code.
+/// empty is made whole again. Inputs: both homes, the name and the staging prefix. Output:
+/// Ok, or the code.
 #[cfg(unix)]
-fn copy_one(from: &Held, to: &Held, name: &str) -> Result<(), EngineError> {
+fn copy_one(from: &Held, to: &Held, name: &str, staging: &str) -> Result<(), EngineError> {
     let (home, next) = trees(from, to)?;
     let name = std::ffi::OsStr::new(name);
     let source = Spot {
@@ -323,7 +351,7 @@ fn copy_one(from: &Held, to: &Held, name: &str) -> Result<(), EngineError> {
         folder: &next,
         name,
     };
-    match walk::move_by_copy(source, landed) {
+    match walk::move_by_copy(source, landed, staging) {
         Err(failure) if failure.0 == "home_move_source_left" => {
             Err(match walk::restore(landed, source) {
                 Ok(()) => refused("home_move_failed"),
@@ -334,10 +362,16 @@ fn copy_one(from: &Held, to: &Held, name: &str) -> Result<(), EngineError> {
     }
 }
 
-/// Puts one moved folder back in the old home. Inputs: both homes, the name and how it
-/// went. Output: Ok, or the code.
+/// Puts one moved folder back in the old home. Inputs: both homes, the name, how it went
+/// and the staging prefix. Output: Ok, or the code.
 #[cfg(unix)]
-fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), EngineError> {
+fn put_back(
+    from: &Held,
+    to: &Held,
+    name: &str,
+    went: Went,
+    staging: &str,
+) -> Result<(), EngineError> {
     match went {
         Went::Renamed => {
             rename_between(&to.fd, &from.fd, name).map_err(|_| refused("home_move_partial"))
@@ -354,46 +388,52 @@ fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), Engine
                     folder: &home,
                     name,
                 },
+                staging,
             )
         }
     }
 }
 
-/// Puts one moved folder back in the old home on Windows. Inputs: both homes, the name and
-/// how it went. Output: Ok, or the code.
+/// Puts one moved folder back in the old home on Windows. Inputs: both homes, the name, how
+/// it went and the unused staging prefix. Output: Ok, or the code.
 #[cfg(windows)]
-fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), EngineError> {
+fn put_back(from: &Held, to: &Held, name: &str, went: Went, _: &str) -> Result<(), EngineError> {
     assert_eq!(went, Went::Renamed);
     checked_move(&from.path, &to.path.join(name), name)
 }
 
-/// Removes the staging folders a stopped copy left in a held new home: only entries named
-/// `.crazyagent-adding-*` that are real folders, never through a link. Input: the held
-/// home. Output: how many were removed.
+/// Removes the staging folders a stopped copy of one home move left in a held new home:
+/// only entries named by [`home_staging`] for that move's exchange that are real folders,
+/// never through a link. Inputs: the held home and the exchange. Output: how many were
+/// removed.
 #[cfg(unix)]
-pub(crate) fn sweep_target(to: &Held) -> usize {
-    let copy_staging = |name: &str| name.starts_with(".crazyagent-adding-");
+pub(crate) fn sweep_target(to: &Held, exchange: u64) -> usize {
+    let staging = home_staging(exchange);
+    let copy_staging = |name: &str| name.starts_with(&staging);
     Tree::held(&to.fd, &to.path).map_or(0, |home| walk::sweep(&home, &copy_staging))
 }
 
 /// Sweeps the copy staging a settled home move left in its new home, once the settle's
 /// transaction committed: the home is held with no link followed in any part and only
-/// if this user owns it. Input: the settled move's new home, None when no move settled.
-/// Output: whether a move settled.
+/// if this user owns it; an exchange below 0 sweeps nothing. Input: the settled move's new
+/// home and exchange as stored, None when no move settled. Output: whether a move settled.
 #[cfg(unix)]
-pub(crate) fn settle_target(target: Option<PathBuf>) -> bool {
-    let Some(target) = target else {
+pub(crate) fn settle_target(target: Option<(PathBuf, i64)>) -> bool {
+    let Some((target, exchange)) = target else {
         return false;
     };
-    let swept = hold(&target).map_or(0, |to| sweep_target(&to));
+    let swept = hold(&target).map_or(0, |to| {
+        u64::try_from(exchange).map_or(0, |exchange| sweep_target(&to, exchange))
+    });
     eprintln!("home_move_settle_swept staging={swept}");
     true
 }
 
 /// Sweeps nothing on Windows, where a home move never copies. Input: the settled move's
-/// new home, None when no move settled. Output: whether a move settled.
+/// new home and exchange as stored, None when no move settled. Output: whether a move
+/// settled.
 #[cfg(windows)]
-pub(crate) fn settle_target(target: Option<PathBuf>) -> bool {
+pub(crate) fn settle_target(target: Option<(PathBuf, i64)>) -> bool {
     target.is_some()
 }
 

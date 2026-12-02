@@ -1660,13 +1660,13 @@ fn pending_move(tx: &Transaction<'_>) -> Result<Option<PendingMove>, EngineError
 /// home and gone from the old one. Input: the transaction, database path and
 /// which pending move to finish. Output: None when no such move is pending;
 /// else the outcome and the move's new home: Applied when every planned folder
-/// moved and the new home is saved, otherwise Rejected. Either way exactly the
-/// set-up projects whose folders moved are pointed at the new home.
+/// moved and the new home is saved, otherwise Rejected, with the move's exchange.
+/// Either way exactly the set-up projects whose folders moved are pointed at the new home.
 fn settle(
     tx: &Transaction<'_>,
     path: &Path,
     belongs: impl Fn(&PendingMove) -> bool,
-) -> Result<Option<(Outcome, PathBuf)>, EngineError> {
+) -> Result<Option<(Outcome, PathBuf, i64)>, EngineError> {
     let Some(pending) = pending_move(tx)? else {
         return Ok(None);
     };
@@ -1685,7 +1685,7 @@ fn settle(
     };
     rewrite_folders(tx, &pending.origin, &pending.target, &arrived)?;
     assert!(pending_move(tx)?.is_none());
-    Ok(Some((outcome, pending.target)))
+    Ok(Some((outcome, pending.target, pending.exchange)))
 }
 
 /// Finishes or forgets a pending projects home move in its own transaction.
@@ -1722,7 +1722,7 @@ pub(super) fn settle_pending(
     };
     tx.commit().map_err(error)?;
     Ok(home::copy_at::settle_target(
-        settled.map(|(_, target)| target),
+        settled.map(|(_, target, exchange)| (target, exchange)),
     ))
 }
 
@@ -1963,7 +1963,7 @@ pub(super) fn record(
             move_projects: true,
             ..
         } if real.is_none() => settle(tx, path, |pending| pending.request == request.as_str())?
-            .map(|(outcome, _)| outcome)
+            .map(|(outcome, _, _)| outcome)
             .ok_or_else(|| error("home_record_invalid")),
         HomeAction::MoveProject { .. } if real.is_some() => {
             let finished = home::finish(tx, |pending| pending.request == request.as_str(), true)?

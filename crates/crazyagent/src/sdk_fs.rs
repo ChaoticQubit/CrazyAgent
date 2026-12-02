@@ -212,6 +212,7 @@ impl fs::Provide for HomeCaps<'_> {
             &from,
             &to,
             &folders,
+            exchange,
             &crate::projects_home::Tally::default(),
         )
         .map_err(|e| failed(&e.0))?;

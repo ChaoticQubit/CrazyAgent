@@ -132,24 +132,28 @@ impl Verified {
     }
 }
 
-/// Copies `source` into a staging folder beside `destination`, checks it for an exact copy,
-/// then names it `destination`, removing the staging folder when any step fails. Inputs:
-/// both spots, how, the bounds, the tally, which entries to skip by their path below the
-/// source and whether a folder, and where the skip records the folders it left out.
-/// Output: what was copied, or the code.
+/// Copies `source` into a staging folder beside `destination`, named `staging` followed by
+/// a random token, checks it for an exact copy, then names it `destination`, removing the
+/// staging folder when any step fails. Inputs: both spots, the staging prefix, how, the
+/// bounds, the tally, which entries to skip by their path below the source and whether a
+/// folder, and where the skip records the folders it left out. Output: what was copied,
+/// or the code.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn copy_into(
     source: Spot<'_>,
     destination: Spot<'_>,
+    staging: &str,
     how: Copying,
     bounds: CopyBounds,
     tally: &Tally,
     skip: &dyn Fn(&Path, bool) -> bool,
     left: &std::cell::RefCell<Vec<PathBuf>>,
 ) -> Result<Copied, EngineError> {
+    assert!(staging.starts_with(super::intake::ADD_STAGING));
     let mut token = [0u8; 8];
     getrandom::fill(&mut token).map_err(|_| refused("home_copy_failed"))?;
     let staging = OsString::from(format!(
-        ".crazyagent-adding-{}",
+        "{staging}{}",
         token.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
     let stage = Spot {
@@ -207,18 +211,23 @@ fn stopped_before_place(seam: Option<()>) -> bool {
     seam.is_some()
 }
 
-/// Moves `source` to `destination` by a checked copy: the copy lands beside the new name,
-/// is checked and placed, then each source entry still as the check saw it is removed.
-/// Inputs: both spots. Output: Ok, or the code, `home_move_source_left` when part of the
-/// source stayed.
+/// Moves `source` to `destination` by a checked copy: the copy lands beside the new name
+/// in a staging folder named from `staging`, is checked and placed, then each source entry
+/// still as the check saw it is removed. Inputs: both spots and the staging prefix. Output:
+/// Ok, or the code, `home_move_source_left` when part of the source stayed.
 #[cfg(unix)]
-pub(super) fn move_by_copy(source: Spot<'_>, destination: Spot<'_>) -> Result<(), EngineError> {
+pub(super) fn move_by_copy(
+    source: Spot<'_>,
+    destination: Spot<'_>,
+    staging: &str,
+) -> Result<(), EngineError> {
     let bounds = super::intake::COPY_BOUNDS;
     let left = std::cell::RefCell::new(Vec::new());
     let skip = |_: &Path, _: bool| false;
     let copied = copy_into(
         source,
         destination,
+        staging,
         Copying::Exact,
         bounds,
         &Tally::default(),
