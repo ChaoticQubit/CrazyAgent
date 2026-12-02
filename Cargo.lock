@@ -1013,6 +1013,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-kernel-exec-cap"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "crazyagent-kernel-plugin-host"
 version = "2.4.4"
 dependencies = [
