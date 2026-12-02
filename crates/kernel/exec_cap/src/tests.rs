@@ -411,7 +411,7 @@ fn a_host_secret_variable_is_absent_in_the_confined_child() {
     ])
     .env(HOST, "1")
     .env(SECRET, &value);
-    let output = kernel_processes::spawn_gate::output(&mut host).unwrap();
+    let output = kernel_processes::spawn_gate::collected(&mut host).unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
