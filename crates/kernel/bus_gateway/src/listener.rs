@@ -58,16 +58,15 @@ impl ClientLimits {
     }
 }
 
-/// Binds the host's listener at `path`: the limits are checked, the parent folder must be
-/// this user's alone, an entry at `path` is replaced only when it is a dead socket of this
-/// user ([`endpoint::replace_dead_socket`]), then the endpoint listens for `clients_max`
-/// streams. Inputs: the socket path and the limits. Output: the listener, or the refusal.
+/// Binds the host's listener at `path` once the limits are checked: an owner-only parent
+/// folder, a dead socket of this user replaced and nothing else, the new socket sealed at
+/// 0600 ([`endpoint::bind_owner_socket`]), for `clients_max` streams. Inputs: the socket
+/// path and the limits. Output: the listener, or the refusal.
 #[cfg(unix)]
 pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
     limits.check()?;
     let timeout = Duration::from_millis(limits.timeout_ms);
-    endpoint::replace_dead_socket(path, timeout).await?;
-    endpoint::owner_listener(path, limits.clients_max)
+    endpoint::bind_owner_socket(path, limits.clients_max, timeout).await
 }
 
 /// Serves clients until an accept fails: at most `clients_max` at once, one over that closed
