@@ -278,8 +278,8 @@ fn the_harness_folders_reach_the_secret_list() {
 }
 
 /// The table of code points a case-insensitive volume folds onto ASCII is defined in one
-/// place in the workspace, the sandbox path module, so the landing checks, the name compares
-/// and the Seatbelt spellings read the same folds.
+/// place in the workspace, the kernel common fold module, so the landing checks, the name
+/// compares and the Seatbelt spellings read the same folds.
 #[test]
 fn ascii_folds_has_one_home() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -302,7 +302,7 @@ fn ascii_folds_has_one_home() {
             }
         }
     }
-    assert_eq!(homes, [Path::new("crates/kernel/sandbox/src/paths.rs")]);
+    assert_eq!(homes, [Path::new("crates/kernel/common/src/fold.rs")]);
 }
 
 /// A temp owner home holding `.ssh`, `Library/Keychains`, `.claude` and an unrelated `work`
