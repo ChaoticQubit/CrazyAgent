@@ -19,6 +19,7 @@ import {
   shippedPackages,
   tree,
 } from "./no-engine.mjs";
+import * as guard from "./no-engine.mjs";
 
 const SHIPPED = ["crazyagent", "crazyagent-desktop", "crazyagent-win-sandbox"];
 
@@ -104,6 +105,20 @@ test("every shipped binary maps to one workspace package and the desktop package
   const none = shippedPackages(metadata(headless), names);
   assert.equal(none.problems.length, 1);
   assert.match(none.problems[0], /no workspace package has the desktop manifest/);
+});
+
+test("a member under apps is checked before it ships", () => {
+  const host = pkg("crazyagent-host", "/w/apps/host/Cargo.toml", []);
+  const near = pkg("crazyagent-appsx", "/w/appsx/Cargo.toml", []);
+  const loose = pkg("crazyagent-loose", "/w/apps/loose/Cargo.toml", []);
+  const workspace = metadata([...planted(), host, near]);
+  workspace.packages.push(loose);
+  const names = shippedNames();
+  assert(!names.includes("crazyagent-host"), "no host sidecar ships yet");
+  assert.deepEqual(shippedPackages(workspace, names).packages, SHIPPED);
+  const checked = guard.checkedPackages(workspace, names);
+  assert.deepEqual(checked, { packages: ["crazyagent", "crazyagent-desktop", "crazyagent-host", "crazyagent-win-sandbox"], problems: [] });
+  assert.equal(checked.packages.filter((name) => name === "crazyagent-desktop").length, 1);
 });
 
 test("a failed, empty or foreign cargo tree listing fails closed", () => {
