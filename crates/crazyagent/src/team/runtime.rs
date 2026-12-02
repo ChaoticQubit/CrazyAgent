@@ -5341,8 +5341,6 @@ impl TeamRuntime {
             agents: &agents,
             events: self.events.as_ref(),
             host: self.terminal.as_deref(),
-            #[cfg(test)]
-            comms: crate::app_plugins::switches(),
         };
         super::master::serve_calls(&mut self.connection, &answering, id, &mailbox).map(drop)
     }
@@ -5367,8 +5365,6 @@ impl TeamRuntime {
             agents: &agents,
             events: self.events.as_ref(),
             host: self.terminal.as_deref(),
-            #[cfg(test)]
-            comms: crate::app_plugins::switches(),
         };
         let subs: Vec<i64> = self
             .workers

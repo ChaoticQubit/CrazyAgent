@@ -491,26 +491,36 @@ pub(crate) type WithdrawEntry = fn(&dyn sdk::Host, u64, u64) -> Result<bool, Ref
 
 /// A comms plugin entry that lists messages through its bound host. Inputs: the host,
 /// the agent and the most to list. Output: the messages, or the bus refusal.
-#[cfg(test)]
 pub(crate) type ListEntry =
     fn(&dyn sdk::Host, u64, u16) -> Result<Vec<message_rows::Message>, Refusal>;
 
 /// A comms plugin entry that moves one receipt through its bound host. Inputs: the host,
 /// the message, the receipt and the time. Output: Ok, or the bus refusal.
-#[cfg(test)]
 pub(crate) type MarkEntry =
     fn(&dyn sdk::Host, u64, message_rows::Receipt, u64) -> Result<(), Refusal>;
 
 /// A comms plugin entry that reads one message through its bound host. Inputs: the host
 /// and the id. Output: the message, or the bus refusal.
-#[cfg(test)]
 pub(crate) type MessageEntry = fn(&dyn sdk::Host, u64) -> Result<message_rows::Message, Refusal>;
+
+/// One receipt move a comms entry carries: the message, the new receipt and the time in
+/// ms.
+pub(crate) struct MarkCall {
+    pub(crate) message: MessageId,
+    pub(crate) receipt: Receipt,
+    pub(crate) now: i64,
+}
+
+/// A list bound as the SDK carries it. The engine's own bounds are far below `u16::MAX`.
+/// Input: the most to list. Output: the same bound.
+fn sdk_limit(limit: usize) -> u16 {
+    u16::try_from(limit).expect("an engine list bound fits u16")
+}
 
 /// Lists one agent's unread messages through a comms plugin entry with a given grant
 /// table, switches and refusal sink. Inputs: the entry, the grants, the switches, the
 /// sink, the database, the agent and the most to list. Output: the messages, or the
 /// engine refusal.
-#[cfg(test)]
 pub(crate) fn unread_with(
     entry: ListEntry,
     grants: &Grants,
@@ -520,15 +530,17 @@ pub(crate) fn unread_with(
     to: AgentId,
     limit: usize,
 ) -> Result<Vec<Message>, EngineError> {
-    let _ = (entry, grants, switches, refusals);
-    unread(db, to, limit)
+    let (to, limit) = (sdk_id(to), sdk_limit(limit));
+    let listed = through(grants, switches, refusals, db, |host| {
+        entry(host, to, limit)
+    })?;
+    Ok(listed.into_iter().map(engine_message).collect())
 }
 
 /// Lists the messages one agent sent through a comms plugin entry with a given grant
 /// table, switches and refusal sink. Inputs: the entry, the grants, the switches, the
 /// sink, the database, the agent and the most to list. Output: the messages, or the
 /// engine refusal.
-#[cfg(test)]
 pub(crate) fn outbox_with(
     entry: ListEntry,
     grants: &Grants,
@@ -538,23 +550,16 @@ pub(crate) fn outbox_with(
     from: AgentId,
     limit: usize,
 ) -> Result<Vec<Message>, EngineError> {
-    let _ = (entry, grants, switches, refusals);
-    outbox(db, from, limit)
-}
-
-/// One receipt move a comms entry carries: the message, the new receipt and the time in
-/// ms.
-#[cfg(test)]
-pub(crate) struct MarkCall {
-    pub(crate) message: MessageId,
-    pub(crate) receipt: Receipt,
-    pub(crate) now: i64,
+    let (from, limit) = (sdk_id(from), sdk_limit(limit));
+    let listed = through(grants, switches, refusals, db, |host| {
+        entry(host, from, limit)
+    })?;
+    Ok(listed.into_iter().map(engine_message).collect())
 }
 
 /// Moves one receipt through a comms plugin entry with a given grant table, switches and
 /// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database
 /// and the move. Output: Ok, or the engine refusal.
-#[cfg(test)]
 pub(crate) fn mark_with(
     entry: MarkEntry,
     grants: &Grants,
@@ -563,14 +568,17 @@ pub(crate) fn mark_with(
     db: &Connection,
     call: MarkCall,
 ) -> Result<(), EngineError> {
-    let _ = (entry, grants, switches, refusals);
-    mark(db, call.message, call.receipt, call.now)
+    let message = sdk_id(call.message);
+    let receipt = sdk_receipt(call.receipt);
+    let now = engine_time(call.now);
+    through(grants, switches, refusals, db, |host| {
+        entry(host, message, receipt, now)
+    })
 }
 
 /// Reads one message through a comms plugin entry with a given grant table, switches and
 /// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database and
 /// the id. Output: the message, or the engine refusal.
-#[cfg(test)]
 pub(crate) fn message_with(
     entry: MessageEntry,
     grants: &Grants,
@@ -579,8 +587,77 @@ pub(crate) fn message_with(
     db: &Connection,
     id: MessageId,
 ) -> Result<Message, EngineError> {
-    let _ = (entry, grants, switches, refusals);
-    crate::coord::message(db, id)
+    let id = sdk_id(id);
+    let read = through(grants, switches, refusals, db, |host| entry(host, id))?;
+    Ok(engine_message(read))
+}
+
+/// Lists one agent's unread messages through the bundled comms plugin. Inputs: the
+/// database, the agent and the most to list. Output: the messages, the 2.4.4 refusal, or
+/// a plugin refusal.
+pub(crate) fn unread_through(
+    db: &Connection,
+    to: AgentId,
+    limit: usize,
+) -> Result<Vec<Message>, EngineError> {
+    let switches = crate::app_plugins::comms_switches();
+    unread_with(
+        comms::unread,
+        bundled_grants(),
+        switches,
+        engine_refusals(),
+        db,
+        to,
+        limit,
+    )
+}
+
+/// Lists the messages one agent sent through the bundled comms plugin. Inputs: the
+/// database, the agent and the most to list. Output: the messages, the 2.4.4 refusal, or
+/// a plugin refusal.
+pub(crate) fn outbox_through(
+    db: &Connection,
+    from: AgentId,
+    limit: usize,
+) -> Result<Vec<Message>, EngineError> {
+    let switches = crate::app_plugins::comms_switches();
+    outbox_with(
+        comms::outbox,
+        bundled_grants(),
+        switches,
+        engine_refusals(),
+        db,
+        from,
+        limit,
+    )
+}
+
+/// Moves one receipt through the bundled comms plugin. Inputs: the database and the
+/// move. Output: Ok, the 2.4.4 refusal, or a plugin refusal.
+pub(crate) fn mark_through(db: &Connection, call: MarkCall) -> Result<(), EngineError> {
+    let switches = crate::app_plugins::comms_switches();
+    mark_with(
+        comms::mark,
+        bundled_grants(),
+        switches,
+        engine_refusals(),
+        db,
+        call,
+    )
+}
+
+/// Reads one message through the bundled comms plugin. Inputs: the database and the id.
+/// Output: the message, the 2.4.4 refusal, or a plugin refusal.
+pub(crate) fn message_through(db: &Connection, id: MessageId) -> Result<Message, EngineError> {
+    let switches = crate::app_plugins::comms_switches();
+    message_with(
+        comms::message,
+        bundled_grants(),
+        switches,
+        engine_refusals(),
+        db,
+        id,
+    )
 }
 
 /// Sends one message through the bundled comms plugin, the gateway's switch and grant
@@ -594,7 +671,7 @@ pub(crate) fn send_through(
     send_with(
         comms::send,
         bundled_grants(),
-        crate::app_plugins::switches(),
+        crate::app_plugins::comms_switches(),
         engine_refusals(),
         db,
         message,
@@ -615,7 +692,7 @@ pub(crate) fn reply_through(
     reply_with(
         comms::reply,
         bundled_grants(),
-        crate::app_plugins::switches(),
+        crate::app_plugins::comms_switches(),
         engine_refusals(),
         db,
         from,
@@ -636,7 +713,7 @@ pub(crate) fn withdraw_through(
     withdraw_with(
         comms::withdraw,
         bundled_grants(),
-        crate::app_plugins::switches(),
+        crate::app_plugins::comms_switches(),
         engine_refusals(),
         db,
         message,
@@ -918,6 +995,29 @@ fn sdk_message(message: Message) -> message_rows::Message {
         body: message.body,
         receipt: sdk_receipt(message.receipt),
         created: sdk_id(message.created),
+    }
+}
+
+/// A message the provider read back from the store, as the engine holds it. Every field
+/// came from a stored row, so none can be out of range. Input: the message. Output: the
+/// same message.
+fn engine_message(message: message_rows::Message) -> Message {
+    let party = |party| row_party(party).expect("a stored party is well formed");
+    Message {
+        id: engine_id(message.id),
+        project: ProjectId::new(message.project).expect("a stored project id is valid"),
+        from: party(message.from),
+        to: party(message.to),
+        kind: engine_kind(message.kind),
+        question: message
+            .question_for
+            .zip(message.severity)
+            .map(|(target, severity)| (engine_question_for(target), engine_severity(severity))),
+        work: message.work.map(engine_id),
+        reply_to: message.reply_to.map(engine_id),
+        body: message.body,
+        receipt: engine_receipt(message.receipt),
+        created: engine_id(message.created),
     }
 }
 
