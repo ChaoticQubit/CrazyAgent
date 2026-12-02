@@ -14,6 +14,7 @@ type QuitSettings { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
 capability settings.save_quit(settings: QuitSettings) -> unit
   tier: kernel
   needs: settings.write
+  access: write
   emits: AgentQuitSaved { settings: QuitSettings }
 ";
 
@@ -188,8 +189,8 @@ fn wit_an_alias_that_clashes_is_refused() {
     let function = refused(&[(
         "x",
         "type Pair { a: u16 }\n\
-         capability x.pair(pair: Pair) -> unit\n  tier: t1\n  needs: x.y\n\
-         capability x.x_pair(a: u16) -> unit\n  tier: t1\n  needs: x.y\n",
+         capability x.pair(pair: Pair) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n\
+         capability x.x_pair(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n",
     )]);
     assert_eq!(function.code, "capgen_name_collision", "{function:?}");
     assert_eq!(function.detail, "wit: x-pair");
@@ -276,7 +277,7 @@ fn wit_a_name_with_no_kebab_form_is_refused() {
     assert_eq!(variant.code, "capgen_wit_name", "{variant:?}");
     let function = refused(&[(
         "x",
-        "capability x.go_2(a: u16) -> unit\n  tier: t1\n  needs: x.y\n",
+        "capability x.go_2(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n",
     )]);
     assert_eq!(function.code, "capgen_wit_name", "{function:?}");
 }
@@ -329,7 +330,7 @@ fn wit_a_types_use_cycle_is_refused() {
     let calls = only_wit(&parsed(&[
         (
             "a",
-            "enum M { x }\ncapability a.go(n: b.N) -> unit\n  tier: t1\n  needs: a.y\n",
+            "enum M { x }\ncapability a.go(n: b.N) -> unit\n  tier: t1\n  needs: a.y\n  access: read\n",
         ),
         ("b", "enum N { y }\ntype U { m: a.M }"),
     ]));
@@ -382,7 +383,7 @@ fn wit_only_name_lines_pass_100_columns() {
     let source = format!(
         "enum E {{ {variant}, {other} }}\nhandle {handle}\n\
          type {pascal} {{ {snake}: list<option<u64>>, {other}: E, h: {handle} }}\n\
-         capability x.go({snake}: {pascal}, {other}: list<bytes>) -> {pascal}\n  tier: t1\n  needs: x.y\n"
+         capability x.go({snake}: {pascal}, {other}: list<bytes>) -> {pascal}\n  tier: t1\n  needs: x.y\n  access: read\n"
     );
     let text = only_wit(&parsed(&[("x", &source)]));
     for line in text.lines() {

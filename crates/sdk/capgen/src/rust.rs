@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crazyagent_cap::{Capability, Enum, File, Handle, Tier, Type, TypeRef};
+use crazyagent_cap::{Access, Capability, Enum, File, Handle, Tier, Type, TypeRef};
 
 use crate::{CAP_FILES_MAX, CapgenError};
 
@@ -23,7 +23,8 @@ const RESERVED: [&str; 63] = [
 
 /// Names the generated modules import or define, also refused as `.cap` names, and the
 /// caller parameter every `Provide` method takes first.
-const SDK_NAMES: [&str; 10] = [
+const SDK_NAMES: [&str; 11] = [
+    "Access",
     "Host",
     "Refusal",
     "Tier",
@@ -751,7 +752,7 @@ fn module(
     }
     let mut text = String::new();
     if !calls.is_empty() {
-        text.push_str("use crate::{Capability, Refusal, Tier};\n");
+        text.push_str("use crate::{Access, Capability, Refusal, Tier};\n");
         if !own_host {
             text.push_str("use super::host::Host;\n");
         }
@@ -1277,6 +1278,11 @@ fn facts(text: &mut String, stem: &str, call: &Call<'_>) {
     text.push_str(&format!("    name: \"{}\",\n", call.capability.name));
     text.push_str(&format!("    tier: Tier::{tier},\n"));
     text.push_str(&format!("    needs: \"{}\",\n", call.capability.needs));
+    let access = match call.capability.access {
+        Access::Read => "Read",
+        Access::Write => "Write",
+    };
+    text.push_str(&format!("    access: Access::{access},\n"));
     let kinds: Vec<String> = call
         .capability
         .emits

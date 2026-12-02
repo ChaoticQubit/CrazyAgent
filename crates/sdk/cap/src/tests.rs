@@ -78,7 +78,7 @@ fn an_empty_source_is_an_empty_file() {
 #[test]
 fn a_typed_output_parses_to_some() {
     let file = parse(
-        "type R { n: u64, ok: bool, }\ncapability a.b(x: u32) -> R\n  tier: kernel\n  needs: a.read\n",
+        "type R { n: u64, ok: bool, }\ncapability a.b(x: u32) -> R\n  tier: kernel\n  needs: a.read\n  access: read\n",
     )
     .expect("parses");
     let capability = &file.capabilities[0];
@@ -100,7 +100,7 @@ fn every_tier_word_parses() {
         ("t2", Tier::T2),
         ("t3", Tier::T3),
     ] {
-        let source = format!("capability a.b() -> unit tier: {word} needs: a.c");
+        let source = format!("capability a.b() -> unit tier: {word} needs: a.c access: read");
         assert_eq!(parse(&source).expect("parses").capabilities[0].tier, tier);
     }
 }
@@ -123,7 +123,7 @@ fn a_lower_case_enum_name_is_refused() {
 #[test]
 fn an_undotted_capability_name_is_refused() {
     assert_eq!(
-        refused("capability save() -> unit tier: t1 needs: a.b"),
+        refused("capability save() -> unit tier: t1 needs: a.b access: read"),
         at("cap_name_invalid", 1, 12)
     );
 }
@@ -191,7 +191,7 @@ fn a_type_cycle_is_refused_where_it_closes() {
 #[test]
 fn a_capability_without_its_tier_is_refused() {
     assert_eq!(
-        refused("capability s.c() -> unit\n  needs: s.w"),
+        refused("capability s.c() -> unit\n  needs: s.w\n  access: read"),
         at("cap_missing_tier", 2, 3)
     );
 }
@@ -207,7 +207,7 @@ fn a_capability_without_its_permission_is_refused() {
 #[test]
 fn an_unknown_tier_is_refused() {
     assert_eq!(
-        refused("capability s.c() -> unit\n  tier: t9\n  needs: s.w"),
+        refused("capability s.c() -> unit\n  tier: t9\n  needs: s.w\n  access: read"),
         at("cap_unknown_tier", 2, 9)
     );
 }
@@ -326,14 +326,14 @@ fn a_token_out_of_place_is_refused() {
 #[test]
 fn an_undeclared_output_type_is_refused() {
     assert_eq!(
-        refused("capability a.b() -> Missing tier: t1 needs: a.c"),
+        refused("capability a.b() -> Missing tier: t1 needs: a.c access: read"),
         at("cap_unknown_type", 1, 21)
     );
 }
 
 #[test]
 fn a_capability_declared_twice_is_refused_at_the_second() {
-    let one = "capability a.b() -> unit tier: t1 needs: a.c";
+    let one = "capability a.b() -> unit tier: t1 needs: a.c access: read";
     assert_eq!(
         refused(&format!("{one}\n{one}")),
         at("cap_duplicate_name", 2, 12)
@@ -344,9 +344,9 @@ fn a_capability_declared_twice_is_refused_at_the_second() {
 fn an_event_kind_emitted_twice_is_refused_at_the_second() {
     assert_eq!(
         refused(
-            "capability a.b() -> unit tier: t1 needs: a.c emits: E { x: u16 } emits: E { y: u16 }"
+            "capability a.b() -> unit tier: t1 needs: a.c access: write emits: E { x: u16 } emits: E { y: u16 }"
         ),
-        at("cap_duplicate_name", 1, 73)
+        at("cap_duplicate_name", 1, 87)
     );
 }
 
@@ -355,12 +355,13 @@ fn emits_over_the_bound_are_refused_at_the_first_too_many() {
     let emits: String = (0..=FIELDS_MAX)
         .map(|index| format!("  emits: E{index} {{ x: u16 }}\n"))
         .collect();
-    let source = format!("capability a.b() -> unit\n  tier: t1\n  needs: a.c\n{emits}");
+    let source =
+        format!("capability a.b() -> unit\n  tier: t1\n  needs: a.c\n  access: write\n{emits}");
     assert_eq!(
         refused(&source),
         at(
             "cap_too_many_fields",
-            u32::try_from(FIELDS_MAX).unwrap() + 4,
+            u32::try_from(FIELDS_MAX).unwrap() + 5,
             3
         )
     );
@@ -409,14 +410,15 @@ fn an_option_parses_with_its_inner_type() {
 
 #[test]
 fn a_wrapped_output_parses_to_some() {
-    let file = parse("capability a.b() -> option<text> tier: t1 needs: a.c").expect("parses");
+    let file =
+        parse("capability a.b() -> option<text> tier: t1 needs: a.c access: read").expect("parses");
     assert_eq!(file.capabilities[0].output, Some(option(TypeRef::Text)));
 }
 
 #[test]
 fn a_handle_parses_and_types_may_name_it() {
     let file = parse(
-        "handle Secret\ntype A { s: Secret }\ncapability a.b(s: Secret) -> Secret tier: kernel needs: a.c",
+        "handle Secret\ntype A { s: Secret }\ncapability a.b(s: Secret) -> Secret tier: kernel needs: a.c access: read",
     )
     .expect("parses");
     assert_eq!(
@@ -478,7 +480,9 @@ fn a_type_nested_past_the_depth_bound_is_refused_at_the_first_too_deep() {
     );
     assert!(parse("type A { l: list<list<list<list<u16>>>> }").is_ok());
     assert_eq!(
-        refused("capability a.b() -> list<list<list<list<list<u16>>>>> tier: t1 needs: a.c"),
+        refused(
+            "capability a.b() -> list<list<list<list<list<u16>>>>> tier: t1 needs: a.c access: read"
+        ),
         at("cap_type_too_deep", 1, 41)
     );
 }
@@ -490,7 +494,7 @@ fn an_undeclared_type_inside_a_wrapper_is_refused() {
         at("cap_unknown_type", 1, 18)
     );
     assert_eq!(
-        refused("capability a.b() -> option<Missing> tier: t1 needs: a.c"),
+        refused("capability a.b() -> option<Missing> tier: t1 needs: a.c access: read"),
         at("cap_unknown_type", 1, 28)
     );
 }
@@ -514,8 +518,10 @@ fn a_wrapper_without_its_item_type_is_refused() {
 #[test]
 fn a_handle_in_an_event_body_is_refused() {
     assert_eq!(
-        refused("handle S\ncapability a.b() -> unit tier: t1 needs: a.c emits: E { s: S }"),
-        at("cap_handle_in_event", 2, 60)
+        refused(
+            "handle S\ncapability a.b() -> unit tier: t1 needs: a.c access: write emits: E { s: S }"
+        ),
+        at("cap_handle_in_event", 2, 74)
     );
 }
 
@@ -523,9 +529,9 @@ fn a_handle_in_an_event_body_is_refused() {
 fn a_handle_nested_in_an_emitted_type_is_refused() {
     assert_eq!(
         refused(
-            "handle S\ntype W { s: option<S> }\ncapability a.b() -> unit tier: t1 needs: a.c emits: E { w: list<W> }"
+            "handle S\ntype W { s: option<S> }\ncapability a.b() -> unit tier: t1 needs: a.c access: write emits: E { w: list<W> }"
         ),
-        at("cap_handle_in_event", 3, 65)
+        at("cap_handle_in_event", 3, 79)
     );
 }
 
@@ -542,7 +548,7 @@ fn foreign(stem: &str, name: &str) -> TypeRef {
 fn a_foreign_typeref_parses() {
     let file = parse_as(
         "net",
-        "type A { s: secrets.Secret, o: option<secrets.Secret>, l: list<secrets.Mode> }\ncapability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send emits: Sent { m: secrets.Mode }",
+        "type A { s: secrets.Secret, o: option<secrets.Secret>, l: list<secrets.Mode> }\ncapability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send access: write emits: Sent { m: secrets.Mode }",
     )
     .expect("parses");
     assert_eq!(
@@ -574,7 +580,10 @@ fn a_self_qualified_typeref_is_refused() {
         Err(at("cap_self_qualified", 2, 20))
     );
     assert_eq!(
-        parse_as("net", "capability net.b() -> net.S tier: t1 needs: net.c"),
+        parse_as(
+            "net",
+            "capability net.b() -> net.S tier: t1 needs: net.c access: read"
+        ),
         Err(at("cap_self_qualified", 1, 23))
     );
 }
@@ -666,15 +675,15 @@ fn a_record_chain_deeper_than_the_bound_is_refused() {
 fn an_event_kind_named_like_an_item_is_refused() {
     for item in ["type Saved { a: u16 }", "enum Saved { a }", "handle Saved"] {
         let source = format!(
-            "{item}\ncapability s.go() -> unit tier: t1 needs: s.x emits: Saved {{ b: u16 }}"
+            "{item}\ncapability s.go() -> unit tier: t1 needs: s.x access: write emits: Saved {{ b: u16 }}"
         );
         assert_eq!(
             refused(&source),
-            at("cap_duplicate_name", 2, 54),
+            at("cap_duplicate_name", 2, 68),
             "{source}"
         );
     }
-    let twice = "capability s.a() -> unit tier: t1 needs: s.x emits: Saved { b: u16 }\n\
-                 capability s.b() -> unit tier: t1 needs: s.x emits: Saved { b: u16 }";
+    let twice = "capability s.a() -> unit tier: t1 needs: s.x access: write emits: Saved { b: u16 }\n\
+                 capability s.b() -> unit tier: t1 needs: s.x access: write emits: Saved { b: u16 }";
     assert!(parse(twice).is_ok());
 }

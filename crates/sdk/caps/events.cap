@@ -3,3 +3,4 @@ type EventPage { events: list<LoggedEvent>, next: u64, more: bool }
 capability events.read(after: u64, kinds: list<text>) -> EventPage
   tier: kernel
   needs: events.read
+  access: read

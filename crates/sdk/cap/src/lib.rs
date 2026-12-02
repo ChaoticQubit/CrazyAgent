@@ -75,8 +75,16 @@ pub enum Tier {
     T3,
 }
 
+/// What a call of a capability does to state: `Read` changes nothing, `Write` may change
+/// stored data, the event log, a process, the network or a held secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
 /// One capability: its dotted name, inputs, output (`None` for `unit`), tier, the permission
-/// a caller needs, and the events a call emits.
+/// a caller needs, whether a call reads or writes, and the events a call emits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     pub name: String,
@@ -84,6 +92,7 @@ pub struct Capability {
     pub output: Option<TypeRef>,
     pub tier: Tier,
     pub needs: String,
+    pub access: Access,
     pub emits: Vec<Event>,
 }
 

@@ -4,4 +4,5 @@ type QuitSettings { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
 capability settings.save_quit(settings: QuitSettings) -> unit
   tier: kernel
   needs: settings.write
+  access: write
   emits: AgentQuitSaved { settings: QuitSettings }

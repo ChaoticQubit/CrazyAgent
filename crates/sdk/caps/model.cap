@@ -5,9 +5,12 @@ type Usage { account: u64, input_tokens: u64, output_tokens: u64, cents: u64 }
 capability model.accounts(after: option<u64>, limit: u16) -> AccountPage
   tier: t1
   needs: model.read
+  access: read
 capability model.pick(harness: text, role: option<text>, project: option<text>, task: text) -> Pick
   tier: t1
   needs: model.pick
+  access: read
 capability model.usage(account: u64, since_ms: u64) -> Usage
   tier: t1
   needs: model.read
+  access: read
