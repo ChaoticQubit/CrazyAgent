@@ -11,10 +11,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
+pub mod account_keys;
 pub(crate) mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod harness_groups;

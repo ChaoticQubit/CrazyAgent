@@ -112,12 +112,13 @@ fn holds(bytes: &[u8], needle: &str) -> bool {
 struct ThrowawayItem {
     store: Keychain,
     service: String,
+    account: String,
     _keychain: TemporaryKeychain,
 }
 
 impl Drop for ThrowawayItem {
     fn drop(&mut self) {
-        let item = reference(&self.service, "token").unwrap();
+        let item = reference(&self.service, &self.account).unwrap();
         let _ = self.store.delete(&item);
     }
 }
@@ -157,6 +158,7 @@ fn agent_profile_denies_the_keychain_daemons_and_the_keychain_files() {
 }
 
 #[test]
+#[ignore = "farm only: opens the real secret store"]
 fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     let namespace = format!("dev.crazyagent.test-{}", random_hex(6));
     let keychain = TemporaryKeychain::create();
@@ -164,6 +166,7 @@ fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     let item = ThrowawayItem {
         store: Keychain::at(&namespace, &keychain_path).unwrap(),
         service: format!("{namespace}.github"),
+        account: "token".to_owned(),
         _keychain: keychain,
     };
     let secret_text = format!("gho_test{}", random_hex(18));
@@ -212,6 +215,63 @@ fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
         "the owner's keychain folder is not walled"
     );
     assert_eq!(item.store.get(&stored).unwrap().expose(), secret_text);
+}
+
+/// The store account name the engine gives the reference `account-key-wall`: `k` and the
+/// first 40 hex digits of its SHA-256, as a lib row pins for the engine's own naming.
+const WALL_ACCOUNT_NAME: &str = "k44c89fb060a7291be79a7d5dd1103576de74c406";
+
+#[test]
+#[ignore = "farm only: opens the real secret store"]
+fn sandboxed_agent_cannot_read_an_engine_account_key_item_through_security() {
+    let namespace = format!("dev.crazyagent.test-{}", random_hex(6));
+    let keychain = TemporaryKeychain::create();
+    let keychain_path = keychain.path().to_path_buf();
+    let item = ThrowawayItem {
+        store: Keychain::at(&namespace, &keychain_path).unwrap(),
+        service: format!("{namespace}.account-key"),
+        account: WALL_ACCOUNT_NAME.to_owned(),
+        _keychain: keychain,
+    };
+    let secret_text = format!("sk-test{}", random_hex(18));
+    let stored = item
+        .store
+        .put(
+            &item.service,
+            &item.account,
+            &SecretString::new(secret_text.as_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
+    assert!(item.store.get(&stored).unwrap().expose() == secret_text);
+    let case = case();
+    let sandbox = sandbox(&case);
+    let profile = case.profiles.join("keychain.sb");
+    let keychain_text = keychain_path.to_str().unwrap();
+    for args in [
+        vec![
+            "find-generic-password",
+            "-s",
+            item.service.as_str(),
+            "-a",
+            item.account.as_str(),
+            "-w",
+            keychain_text,
+        ],
+        vec![
+            "find-generic-password",
+            "-s",
+            item.service.as_str(),
+            "-a",
+            item.account.as_str(),
+            "-w",
+        ],
+    ] {
+        let output = run(&sandbox, &profile, "/usr/bin/security", &args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(!holds(&output.stdout, &secret_text), "{args:?}");
+        assert!(!holds(&output.stderr, &secret_text), "{args:?}");
+    }
+    assert!(item.store.get(&stored).unwrap().expose() == secret_text);
 }
 
 #[test]
