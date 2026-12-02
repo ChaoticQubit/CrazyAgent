@@ -472,8 +472,8 @@ fn a_form_refusal_names_the_form_node_and_a_nested_form_is_found_first() {
             stack(vec![1]),
             form("outer", vec!["name"], vec![2, 3]),
             field("name"),
-            form("inner", vec!["inner"], vec![4]),
-            field("inner"),
+            form("inner", vec!["deep"], vec![4]),
+            field("deep"),
         ],
         0,
     );
