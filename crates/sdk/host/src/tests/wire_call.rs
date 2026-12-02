@@ -37,9 +37,12 @@ fn wired(
 /// Input: the settings provider. Output: the providers.
 fn settings_only(settings: &CountingProvider) -> Providers<'_> {
     Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
+        message_rows: &crate::tests::NoMessageRows,
+        model_rows: &UNUSED_MODEL_ROWS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
         project_rows: &UNUSED_PROJECT_ROWS,
@@ -49,6 +52,7 @@ fn settings_only(settings: &CountingProvider) -> Providers<'_> {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     }
 }
 
