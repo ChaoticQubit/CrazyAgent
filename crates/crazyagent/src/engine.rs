@@ -305,11 +305,10 @@ impl Server {
         config: &EffectiveConfig,
     ) -> Result<Self, EngineError> {
         validate_settings(&config.settings).map_err(io_error)?;
-        verify_directory(
-            socket
-                .parent()
-                .ok_or_else(|| EngineError("socket parent missing".into()))?,
-        )?;
+        let parent = socket
+            .parent()
+            .ok_or_else(|| EngineError("socket parent missing".into()))?;
+        bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
         match std::fs::symlink_metadata(socket) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(EngineError("socket_path_already_exists".into())),
@@ -392,7 +391,7 @@ fn remove_server_socket(
     let parent = socket
         .parent()
         .ok_or_else(|| EngineError("socket parent missing".into()))?;
-    verify_directory(parent)?;
+    bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
     let directory = std::fs::symlink_metadata(parent).map_err(io_error)?;
     let metadata = std::fs::symlink_metadata(socket).map_err(io_error)?;
     if directory.dev() != directory_device
@@ -428,27 +427,11 @@ fn off_worker<R>(work: impl FnOnce() -> R) -> R {
 }
 
 #[cfg(unix)]
-fn verify_directory(path: &Path) -> Result<(), EngineError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(io_error)?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
-        return Err(EngineError(
-            "runtime_directory_requires_owner_mode_0700".into(),
-        ));
-    }
-    assert!(metadata.is_dir());
-    assert_eq!(metadata.mode() & 0o077, 0);
-    Ok(())
-}
-
-#[cfg(unix)]
 fn verify_endpoint(path: &Path) -> Result<(), EngineError> {
-    verify_directory(
-        path.parent()
-            .ok_or_else(|| EngineError("socket parent missing".into()))?,
-    )?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| EngineError("socket parent missing".into()))?;
+    bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
     let metadata = std::fs::symlink_metadata(path).map_err(io_error)?;
     if !metadata.file_type().is_socket()
         || metadata.uid() != rustix::process::getuid().as_raw()

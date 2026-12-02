@@ -4,6 +4,11 @@ use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
 pub use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf};
 #[cfg(unix)]
 pub use tokio::net::{UnixListener as Listener, UnixStream as Stream};
@@ -213,6 +218,114 @@ pub(crate) fn owner_check(peer: u32, own: u32) -> io::Result<()> {
     if peer != own {
         return Err(io::Error::other("peer_owner_mismatch"));
     }
+    Ok(())
+}
+
+/// Checks that the folder at `path` is this user's alone: a folder, not a link, owned by
+/// this user, with no group or other bits. Input: the folder path. Output: Ok,
+/// `runtime_directory_requires_owner_mode_0700`, or the error reading the folder.
+#[cfg(unix)]
+pub fn owner_only_folder(path: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let own = rustix::process::getuid().as_raw();
+    folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)
+}
+
+/// The owner-only folder rule on facts already read, so a row can judge another user's
+/// folder. Inputs: whether it is a folder, its owner, its mode and this process's uid.
+/// Output: Ok, or `runtime_directory_requires_owner_mode_0700`.
+#[cfg(unix)]
+pub(crate) fn folder_rule(is_dir: bool, uid: u32, mode: u32, own: u32) -> io::Result<()> {
+    if !is_dir || uid != own || mode & 0o077 != 0 {
+        return Err(io::Error::other(
+            "runtime_directory_requires_owner_mode_0700",
+        ));
+    }
+    assert_eq!(mode & 0o077, 0);
+    Ok(())
+}
+
+/// The private socket rule on facts already read: a socket, owned by this user, mode 0600
+/// with no other bit, one link. Inputs: those four facts and this process's uid. Output:
+/// Ok, or `owner_endpoint_replaced_or_unsafe`.
+#[cfg(unix)]
+fn socket_rule(
+    is_socket: bool,
+    uid: u32,
+    mode_0600: bool,
+    one_link: bool,
+    own: u32,
+) -> io::Result<()> {
+    if !is_socket || uid != own || !mode_0600 || !one_link {
+        return Err(io::Error::other("owner_endpoint_replaced_or_unsafe"));
+    }
+    Ok(())
+}
+
+/// Reads the entry at `path` without following a link and checks it is a private socket of
+/// this user. Input: the socket path. Output: its (device, inode),
+/// `owner_endpoint_replaced_or_unsafe`, or the error reading the entry.
+#[cfg(unix)]
+pub fn private_socket(path: &Path) -> io::Result<(u64, u64)> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let own = rustix::process::getuid().as_raw();
+    socket_rule(
+        metadata.file_type().is_socket(),
+        metadata.uid(),
+        metadata.mode() & 0o7777 == 0o600,
+        metadata.nlink() == 1,
+        own,
+    )?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Prepares `path` for a new listener: the parent folder is opened and held (no link
+/// followed) and must be this user's alone; an entry at `path` is removed only when it is
+/// a private socket of this user, a connect to it is refused within `timeout`, and the same
+/// entry is still there, all read and removed through the held folder. Anything else, a
+/// live listener included, is refused with `socket_path_already_exists`. The gap between
+/// the last check and the remove is open only to this user, who alone may change the
+/// folder. Inputs: the socket path and the probe timeout. Output: Ok, or the refusal.
+#[cfg(unix)]
+pub async fn replace_dead_socket(path: &Path, timeout: Duration) -> io::Result<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let refused = || io::Error::new(io::ErrorKind::AddrInUse, "socket_path_already_exists");
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket parent missing"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("socket name missing"))?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let held = std::fs::File::from(rustix::fs::open(folder, flags, Mode::empty())?);
+    let metadata = held.metadata()?;
+    let own = rustix::process::getuid().as_raw();
+    folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)?;
+    let entry = |held: &std::fs::File| {
+        let stat = rustix::fs::statat(held, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        socket_rule(
+            FileType::from_raw_mode(stat.st_mode) == FileType::Socket,
+            stat.st_uid,
+            Mode::from_raw_mode(stat.st_mode) == Mode::RUSR | Mode::WUSR,
+            stat.st_nlink == 1,
+            own,
+        )
+        .map_err(|_| refused())?;
+        Ok::<_, io::Error>((stat.st_dev, stat.st_ino))
+    };
+    let identity = match entry(&held) {
+        Ok(identity) => identity,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    match tokio::time::timeout(timeout, kernel_processes::spawn_gate::connect_unix(path)).await {
+        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+        _ => return Err(refused()),
+    }
+    if entry(&held)? != identity {
+        return Err(refused());
+    }
+    rustix::fs::unlinkat(&held, name, AtFlags::empty())?;
     Ok(())
 }
 
