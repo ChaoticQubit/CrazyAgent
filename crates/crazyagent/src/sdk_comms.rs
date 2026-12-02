@@ -542,23 +542,29 @@ pub(crate) fn outbox_with(
     outbox(db, from, limit)
 }
 
-/// Moves one receipt through a comms plugin entry with a given grant table, switches and
-/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
-/// the message, the receipt and the time in ms. Output: Ok, or the engine refusal.
+/// One receipt move a comms entry carries: the message, the new receipt and the time in
+/// ms.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct MarkCall {
+    pub(crate) message: MessageId,
+    pub(crate) receipt: Receipt,
+    pub(crate) now: i64,
+}
+
+/// Moves one receipt through a comms plugin entry with a given grant table, switches and
+/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database
+/// and the move. Output: Ok, or the engine refusal.
+#[cfg(test)]
 pub(crate) fn mark_with(
     entry: MarkEntry,
     grants: &Grants,
     switches: &dyn Switches,
     refusals: &EngineRefusals,
     db: &Connection,
-    message: MessageId,
-    receipt: Receipt,
-    now: i64,
+    call: MarkCall,
 ) -> Result<(), EngineError> {
     let _ = (entry, grants, switches, refusals);
-    mark(db, message, receipt, now)
+    mark(db, call.message, call.receipt, call.now)
 }
 
 /// Reads one message through a comms plugin entry with a given grant table, switches and
