@@ -59,6 +59,7 @@ fn settings_cap_parses_to_its_ast() {
                 output: None,
                 tier: Tier::Kernel,
                 needs: "settings.write".to_owned(),
+                access: Access::Write,
                 emits: vec![Event {
                     kind: "AgentQuitSaved".to_owned(),
                     fields: vec![quit()],
@@ -209,6 +210,64 @@ fn an_unknown_tier_is_refused() {
         refused("capability s.c() -> unit\n  tier: t9\n  needs: s.w"),
         at("cap_unknown_tier", 2, 9)
     );
+}
+
+#[test]
+fn a_capability_without_an_access_line_is_refused() {
+    assert_eq!(
+        refused("capability s.c() -> unit\n  tier: t1\n  needs: s.w\n"),
+        at("cap_missing_access", 4, 1)
+    );
+    assert_eq!(
+        refused("capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  emits: Saved { n: u16 }"),
+        at("cap_missing_access", 4, 3)
+    );
+}
+
+#[test]
+fn an_unknown_access_word_is_refused() {
+    assert_eq!(
+        refused("capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: delete"),
+        at("cap_unknown_access", 4, 11)
+    );
+    assert_eq!(
+        refused("capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: Read"),
+        at("cap_unknown_access", 4, 11)
+    );
+}
+
+#[test]
+fn a_read_capability_that_emits_is_refused() {
+    assert_eq!(
+        refused(
+            "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: read\n  emits: Saved { n: u16 }"
+        ),
+        at("cap_read_emits", 4, 11)
+    );
+    assert_eq!(
+        refused(
+            "capability a.b() -> unit tier: t1 needs: a.c access: write emits: Done { n: u16 }\n\
+             capability a.d() -> unit tier: t1 needs: a.c access: read emits: Seen { n: u16 }"
+        ),
+        at("cap_read_emits", 2, 54)
+    );
+    let file = parse(
+        "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: write\n  emits: Saved { n: u16 }",
+    )
+    .expect("a write capability may emit");
+    assert_eq!(file.capabilities[0].access, Access::Write);
+    assert_eq!(file.capabilities[0].emits.len(), 1);
+}
+
+#[test]
+fn the_access_line_is_parsed_as_read_or_write() {
+    for (word, access) in [("read", Access::Read), ("write", Access::Write)] {
+        let source = format!("capability a.b() -> unit tier: t1 needs: a.c access: {word}");
+        assert_eq!(
+            parse(&source).expect("parses").capabilities[0].access,
+            access
+        );
+    }
 }
 
 #[test]
