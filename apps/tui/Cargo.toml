@@ -1,0 +1,27 @@
+[package]
+name = "crazyagent-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
+crazyagent-kernel-security = { path = "../../crates/kernel/security" }
+crazyagent-ui = { path = "../../crates/sdk/ui" }
+crossterm = { version = "=0.28.1", default-features = false, features = ["events"] }
+ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"] }
+rquickjs = { version = "=0.14.0", default-features = false }
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"

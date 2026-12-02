@@ -5,7 +5,7 @@ import { agentOf } from "../../api-process";
 import type { AgentMessage, GraphNode, ResultsShown } from "../../engine-client";
 import { displayText } from "../conversation";
 import { useLinkOpener } from "../project/links";
-import { MarkdownView } from "../project/markdown";
+import { MarkdownView } from "../../render/markdown";
 import { localClock } from "../project/research";
 import { eventState } from "./wake";
 import "./agent-messages.css";

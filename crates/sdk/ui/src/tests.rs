@@ -1,11 +1,15 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Feature, ITEMS_MAX, NODES_MAX, REPLY_BYTES_MAX,
-    TEXT_BYTES_MAX, TuiForm, UiRefusal, decode_reply,
+    Action, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, DIFF_BYTES_MAX, DIFF_LINES_MAX,
+    DiffKind, Direction, Feature, ITEMS_MAX, MARKDOWN_BYTES_MAX, NODES_MAX, REPLY_BYTES_MAX,
+    TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TuiForm, UiRefusal, decode_reply, diff_line, hidden_text,
+    is_bidi_control, is_refused_control, plain_text,
 };
 
 const SHARED: &str = include_str!("../fixture/replies.json");
+const PLAIN: &str = include_str!("../fixture/plain.json");
+const DIFF_LINES: &str = include_str!("../fixture/diff_lines.json");
 
 /// Decodes one reply value as a client would from a plugin's bytes. Input: the reply as JSON.
 /// Output: "ok" or the refusal code.
@@ -384,5 +388,285 @@ fn a_render_input_modifier_other_than_cmd_or_ctrl_does_not_decode() {
     }
     for modifier in ["Alt", "cmd", "Meta", ""] {
         assert!(serde_json::from_value::<crate::RenderInput>(encoded(modifier)).is_err());
+    }
+}
+
+#[test]
+fn a_table_cell_at_the_byte_limit_passes_and_one_byte_more_is_refused() {
+    let page = |cell: String| {
+        reply(
+            vec![json!({ "component": { "kind": "table",
+                "columns": [{ "label": "a", "width": null }],
+                "rows": [{ "cells": [cell], "action": null }] } })],
+            0,
+        )
+    };
+    assert_eq!(verdict(&page("a".repeat(TEXT_BYTES_MAX))), "ok");
+    assert_eq!(
+        verdict(&page("a".repeat(TEXT_BYTES_MAX + 1))),
+        "ui_text_too_long"
+    );
+}
+
+#[test]
+fn a_table_holds_at_most_eight_columns_and_the_item_limit_of_rows() {
+    let table = |columns: usize, rows: usize| {
+        let columns: Vec<Value> = (0..columns)
+            .map(|at| json!({ "label": at.to_string(), "width": null }))
+            .collect();
+        let cells: Vec<String> = (0..columns.len()).map(|at| at.to_string()).collect();
+        let rows: Vec<Value> = (0..rows)
+            .map(|_| json!({ "cells": cells, "action": null }))
+            .collect();
+        reply(
+            vec![json!({ "component": { "kind": "table", "columns": columns, "rows": rows } })],
+            0,
+        )
+    };
+    assert_eq!(TABLE_COLUMNS_MAX, 8);
+    assert_eq!(verdict(&table(TABLE_COLUMNS_MAX, ITEMS_MAX)), "ok");
+    assert_eq!(
+        verdict(&table(TABLE_COLUMNS_MAX + 1, 0)),
+        "ui_too_many_items"
+    );
+    assert_eq!(verdict(&table(1, ITEMS_MAX + 1)), "ui_too_many_items");
+    assert_eq!(verdict(&table(0, 0)), "ui_no_columns");
+}
+
+#[test]
+fn a_split_refusal_names_the_split_node() {
+    let split = json!({
+        "component": { "kind": "split", "direction": "row", "ratio": 50 },
+        "children": [1],
+    });
+    let refused = decode_reply(&serde_json::to_vec(&reply(vec![split, text("a")], 0)).unwrap());
+    assert_eq!(
+        refused,
+        Err(UiRefusal {
+            code: "ui_split_children",
+            node: Some(0)
+        })
+    );
+}
+
+#[test]
+fn a_form_refusal_names_the_form_node_and_a_nested_form_is_found_first() {
+    let field = |id: &str| json!({ "component": { "kind": "field", "id": id, "label": id, "value": "", "multiline": false } });
+    let form = |id: &str, inputs: Vec<&str>, children: Vec<usize>| {
+        json!({
+            "component": { "kind": "form", "id": id, "label": "Save",
+                "submit": { "id": format!("{id}:save"), "inputs": inputs } },
+            "children": children,
+        })
+    };
+    let missing = reply(
+        vec![stack(vec![1]), form("add", vec![], vec![2]), field("name")],
+        0,
+    );
+    assert_eq!(
+        decode_reply(&serde_json::to_vec(&missing).unwrap()),
+        Err(UiRefusal {
+            code: "ui_form_inputs",
+            node: Some(1)
+        })
+    );
+    let nested = reply(
+        vec![
+            stack(vec![1]),
+            form("outer", vec!["name"], vec![2, 3]),
+            field("name"),
+            form("inner", vec!["deep"], vec![4]),
+            field("deep"),
+        ],
+        0,
+    );
+    assert_eq!(
+        decode_reply(&serde_json::to_vec(&nested).unwrap()),
+        Err(UiRefusal {
+            code: "ui_form_in_form",
+            node: Some(3)
+        })
+    );
+}
+
+#[test]
+fn split_and_form_hold_children_and_table_and_kv_are_leaves_all_drawn_by_the_tui() {
+    let submit = Action {
+        id: "add:save".into(),
+        inputs: vec!["name".into()],
+    };
+    let kinds = [
+        (
+            Component::Split {
+                direction: Direction::Row,
+                ratio: 50,
+            },
+            true,
+        ),
+        (
+            Component::Form {
+                id: "add".into(),
+                label: "Save".into(),
+                submit,
+            },
+            true,
+        ),
+        (
+            Component::Table {
+                columns: vec![Column {
+                    label: "a".into(),
+                    width: None,
+                }],
+                rows: Vec::new(),
+            },
+            false,
+        ),
+        (Component::Kv { rows: Vec::new() }, false),
+        (Component::Markdown { text: "a".into() }, false),
+        (
+            Component::Diff {
+                path: "a".into(),
+                lines: Vec::new(),
+            },
+            false,
+        ),
+    ];
+    for (component, container) in kinds {
+        assert_eq!(component.is_container(), container, "{component:?}");
+        assert_eq!(component.tui_form(), TuiForm::Drawn, "{component:?}");
+    }
+}
+
+/// A leaf markdown node. Input: the text. Output: the node value.
+fn markdown(text: &str) -> Value {
+    json!({ "component": { "kind": "markdown", "text": text } })
+}
+
+#[test]
+fn markdown_is_bounded_by_its_own_cap_and_text_keeps_the_text_cap() {
+    let at_cap = "\u{e9}".repeat(MARKDOWN_BYTES_MAX / 2);
+    assert_eq!(at_cap.len(), MARKDOWN_BYTES_MAX);
+    assert_eq!(verdict(&reply(vec![markdown(&at_cap)], 0)), "ok");
+    let over = format!("{at_cap}a");
+    let refused = decode_reply(&serde_json::to_vec(&reply(vec![markdown(&over)], 0)).unwrap());
+    assert_eq!(
+        refused,
+        Err(UiRefusal {
+            code: "ui_text_too_long",
+            node: Some(0)
+        })
+    );
+    let long_text = "a".repeat(TEXT_BYTES_MAX + 1);
+    assert_eq!(verdict(&reply(vec![markdown(&long_text)], 0)), "ok");
+    assert_eq!(
+        verdict(&reply(vec![text(&long_text)], 0)),
+        "ui_text_too_long"
+    );
+}
+
+#[test]
+fn the_plain_text_helper_gives_each_shared_output_and_it_passes_the_text_rule() {
+    let shared: Value = serde_json::from_str(PLAIN).expect("the plain fixture parses");
+    let cases = shared["cases"].as_array().expect("the fixture lists cases");
+    assert!(cases.len() >= 15);
+    for case in cases {
+        let name = case["name"].as_str().expect("each case is named");
+        let input = case["input"].as_str().expect("each case has an input");
+        let output = case["output"].as_str().expect("each case has an output");
+        let plain = plain_text(input);
+        assert_eq!(plain, output, "case: {name}");
+        assert!(!plain.chars().any(is_refused_control), "case: {name}");
+        assert!(!plain.chars().any(is_bidi_control), "case: {name}");
+        assert!(!hidden_text(&plain), "case: {name}");
+        assert_eq!(plain_text(&plain), plain, "case: {name}");
+        assert_eq!(verdict(&reply(vec![text(&plain)], 0)), "ok", "case: {name}");
+    }
+}
+
+/// A leaf diff node. Inputs: the path and each line's kind and text, none clipped. Output:
+/// the node value.
+fn diff(path: &str, lines: &[(&str, &str)]) -> Value {
+    let lines: Vec<Value> = lines
+        .iter()
+        .map(|(kind, text)| json!({ "kind": kind, "text": text, "clipped": false }))
+        .collect();
+    json!({ "component": { "kind": "diff", "path": path, "lines": lines } })
+}
+
+#[test]
+fn a_diff_is_bounded_per_text_per_line_count_and_over_all_its_line_texts() {
+    let full = "a".repeat(TEXT_BYTES_MAX);
+    let count = DIFF_BYTES_MAX / TEXT_BYTES_MAX;
+    assert_eq!(count * TEXT_BYTES_MAX, DIFF_BYTES_MAX);
+    assert!(count < DIFF_LINES_MAX);
+    let at_cap = vec![("context", full.as_str()); count];
+    assert_eq!(verdict(&reply(vec![diff("a.rs", &at_cap)], 0)), "ok");
+    let mut over = at_cap.clone();
+    over.push(("add", "a"));
+    let refused = decode_reply(&serde_json::to_vec(&reply(vec![diff("a.rs", &over)], 0)).unwrap());
+    assert_eq!(
+        refused,
+        Err(UiRefusal {
+            code: "ui_text_too_long",
+            node: Some(0)
+        })
+    );
+    let long = "a".repeat(TEXT_BYTES_MAX + 1);
+    let long_line = reply(vec![diff("a.rs", &[("add", long.as_str())])], 0);
+    assert_eq!(verdict(&long_line), "ui_text_too_long");
+    let long_path = reply(vec![diff(&long, &[("add", "a")])], 0);
+    assert_eq!(verdict(&long_path), "ui_text_too_long");
+    let many = vec![("context", ""); DIFF_LINES_MAX + 1];
+    assert_eq!(
+        verdict(&reply(vec![diff("a.rs", &many)], 0)),
+        "ui_too_many_items"
+    );
+    let most = vec![("context", ""); DIFF_LINES_MAX];
+    assert_eq!(verdict(&reply(vec![diff("a.rs", &most)], 0)), "ok");
+}
+
+/// The bytes or text a fixture case spells as parts: each part is UTF-8 text repeated
+/// `repeat` times (once when absent) or raw bytes in hex. Input: the parts. Output: the bytes.
+fn fixture_bytes(parts: &Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for part in parts.as_array().expect("parts are a list") {
+        if let Some(hex) = part["hex"].as_str() {
+            assert_eq!(hex.len() % 2, 0, "{hex}");
+            for at in (0..hex.len()).step_by(2) {
+                bytes.push(u8::from_str_radix(&hex[at..at + 2], 16).expect("hex digits"));
+            }
+        } else {
+            let text = part["utf8"].as_str().expect("a part is utf8 or hex");
+            let repeat = part["repeat"].as_u64().unwrap_or(1);
+            let repeat = usize::try_from(repeat).expect("a repeat fits");
+            bytes.extend(text.repeat(repeat).into_bytes());
+        }
+    }
+    bytes
+}
+
+#[test]
+fn the_diff_line_builder_gives_each_shared_output_and_it_passes_the_diff_rule() {
+    let shared: Value = serde_json::from_str(DIFF_LINES).expect("the diff line fixture parses");
+    let cases = shared["cases"].as_array().expect("the fixture lists cases");
+    assert!(cases.len() >= 17);
+    for case in cases {
+        let name = case["name"].as_str().expect("each case is named");
+        let kind: DiffKind = serde_json::from_value(case["kind"].clone()).expect("a kind");
+        let raw = fixture_bytes(&case["raw"]);
+        let clipped_in = case["clipped_in"].as_bool().expect("an input flag");
+        let text = String::from_utf8(fixture_bytes(&case["text"])).expect("the output is text");
+        let clipped = case["clipped"].as_bool().expect("an output flag");
+        let line = diff_line(kind, &raw, clipped_in);
+        assert_eq!(line.kind, kind, "case: {name}");
+        assert_eq!(line.text, text, "case: {name}");
+        assert_eq!(line.clipped, clipped, "case: {name}");
+        assert!(line.text.len() <= TEXT_BYTES_MAX, "case: {name}");
+        assert!(!line.text.chars().any(is_refused_control), "case: {name}");
+        assert!(!line.text.chars().any(is_bidi_control), "case: {name}");
+        assert!(!line.text.contains('\n'), "case: {name}");
+        let kind_name = case["kind"].as_str().expect("a kind name");
+        let page = reply(vec![diff("a.rs", &[(kind_name, line.text.as_str())])], 0);
+        assert_eq!(verdict(&page), "ok", "case: {name}");
     }
 }

@@ -7,7 +7,7 @@ import {
   type Mention,
 } from "./console-model";
 import { useLinkOpener } from "./links";
-import { MarkdownView } from "./markdown";
+import { MarkdownView } from "../../render/markdown";
 import "./console.css";
 
 /** What a transcript line is: the owner's message, the master's reply, an engine note, a tool

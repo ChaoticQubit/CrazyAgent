@@ -13,9 +13,9 @@ pub mod log;
 mod review;
 mod text;
 
+pub use ::ui::visible_text;
+pub(crate) use ::ui::{hidden_char, hidden_text, without_hidden};
 use review::{nominations, owner, review};
-pub use text::visible_text;
-pub(crate) use text::{hidden_char, hidden_text, without_hidden};
 use text::{memory_text_valid, text_valid};
 
 /// The memory rows an owner review or source retraction may fill, above every configured

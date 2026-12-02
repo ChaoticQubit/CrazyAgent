@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, useRef, useState, type ReactElement } from "react";
 import type {
-  Action, CheckedPage, Component, Node, Tone,
+  Action, CheckedPage, Column, Component, DiffKind, DiffLine, KvRow, Node, TableRow, Tone,
 } from "../../../../crates/sdk/ts/src/ui.ts";
 import { Button } from "../ui/button";
 import {
@@ -10,17 +10,20 @@ import { Select, TextArea, TextField } from "../ui/field";
 import { Icon, ICON_NAMES, type IconName } from "../ui/icon";
 import { Dialog, Drawer } from "../ui/overlay";
 import { Segmented, Switch } from "../ui/toggle";
+import { MarkdownView } from "./markdown";
 import "./page.css";
 
 /** The widest gap class the stylesheet has; a larger gap draws at this one. */
 const GAP_CLASS_MAX = 6;
 
 /** What a drawn page asks of its host: run an action with its inputs' values, close the
- * page's dialog or drawer, or render again after a load error. */
+ * page's dialog or drawer, render again after a load error, or open an https link the owner
+ * clicked in the system browser. */
 export interface PageHost {
   act(id: string, inputs: Readonly<Record<string, string>>): void;
   close(): void;
   retry(): void;
+  open(href: string): void;
 }
 
 /** One drawn node kept between renders: the node it drew, its children's elements and its own
@@ -141,6 +144,15 @@ function NodeView({ node, kids }: { node: Node; kids: readonly ReactElement[] })
       const { id, labels, selected } = component;
       return <TabsNode id={id} labels={labels} selected={selected}>{kids}</TabsNode>;
     }
+    case "split": {
+      assert(kids.length === 2, "a split holds two children");
+      return <div className={`ui-split ui-${component.direction}`}>
+        <div className="ui-split-side" style={{ flexBasis: `${component.ratio}%` }}>{kids[0]}</div>
+        <div className="ui-split-side ui-split-rest">{kids[1]}</div>
+      </div>;
+    }
+    case "form":
+      return <FormNode label={component.label} submit={component.submit}>{kids}</FormNode>;
     default: return <LeafNode component={component} />;
   }
 }
@@ -191,6 +203,71 @@ function TabsNode({ id, labels, selected, children }: {
   </div>;
 }
 
+/** A form: its inputs, then a submit button that runs the submit action with every input's
+ * value; the values reach the plugin only through that action. Inputs: the button label, the
+ * submit action and the children. */
+function FormNode({ label, submit, children }: {
+  label: string; submit: Action; children: readonly ReactElement[];
+}) {
+  const live = useLive();
+  return <form className="ui-form" onSubmit={(event) => { event.preventDefault(); act(live, submit); }}>
+    {children}
+    <div className="ui-form-actions"><Button type="submit" variant="primary">{label}</Button></div>
+  </form>;
+}
+
+/** A table: a header row of the column labels, then one row per row; a row with an action is
+ * pressable by click, Enter or Space. Inputs: the columns and the rows. */
+function TableNode({ columns, rows }: {
+  columns: readonly Column[]; rows: readonly TableRow[];
+}) {
+  const live = useLive();
+  return <table className="ui-table">
+    <thead><tr>{columns.map((column, index) => <th key={index}>{column.label}</th>)}</tr></thead>
+    <tbody>{rows.map((row, index) => {
+      const cells = row.cells.map((cell, at) => <td key={at}>{cell}</td>);
+      const action = row.action ?? null;
+      if (action === null) return <tr key={index}>{cells}</tr>;
+      return <tr key={index} className="ui-pressable" tabIndex={0} onClick={() => act(live, action)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          act(live, action);
+        }}>{cells}</tr>;
+    })}</tbody>
+  </table>;
+}
+
+/** The mark drawn before a diff line of each kind, so the kind never rests on colour alone. */
+const DIFF_MARKS: Readonly<Record<DiffKind, string>> = { hunk: "", context: " ", add: "+", remove: "-", no_newline: "\\" };
+
+/** A diff: its path, then one row per line with its mark, added and removed lines as ins and
+ * del with a hidden label, and a clipped line ending in an ellipsis. Every text is drawn as
+ * text, and nothing in it is a link. Inputs: the path and the lines. */
+function DiffNode({ path, lines }: { path: string; lines: readonly DiffLine[] }) {
+  return <div className="ui-diff" role="group" aria-label={`Diff of ${path}`}>
+    <div className="ui-diff-path">{path}</div>
+    {lines.map((line, index) => {
+      const shown = `${DIFF_MARKS[line.kind]}${line.text}${line.clipped ? "\u2026" : ""}`;
+      switch (line.kind) {
+        case "add": return <ins key={index} className="ui-diff-row added"><span className="visually-hidden">Added: </span>{shown}</ins>;
+        case "remove": return <del key={index} className="ui-diff-row removed"><span className="visually-hidden">Removed: </span>{shown}</del>;
+        case "hunk": return <span key={index} className="ui-diff-row hunk">{shown}</span>;
+        case "context": case "no_newline": return <span key={index} className="ui-diff-row">{shown}</span>;
+      }
+    })}
+  </div>;
+}
+
+/** A key-value list: each key muted, each value in its tone. Input: the rows. */
+function KvNode({ rows }: { rows: readonly KvRow[] }) {
+  return <dl className="ui-kv">
+    {rows.map((row, index) => <div key={index} className="ui-kv-row">
+      <dt className="ui-tone-muted">{row.key}</dt><dd className={textClass(row.tone)}>{row.value}</dd>
+    </div>)}
+  </dl>;
+}
+
 /** Runs an action with the current values of the inputs it names. Inputs: the live object
  * and the action. */
 function act(live: Live, action: Action): void {
@@ -236,6 +313,11 @@ function LeafNode({ component }: { component: Component }) {
     case "load_error":
       return <LoadError message={component.text} onRetry={() => live.host.current.retry()} />;
     case "key_list": return <KeyListNode title={component.title} rows={component.rows} />;
+    case "table": return <TableNode columns={component.columns} rows={component.rows} />;
+    case "kv": return <KvNode rows={component.rows} />;
+    case "diff": return <DiffNode path={component.path} lines={component.lines} />;
+    case "markdown":
+      return <MarkdownView source={component.text} plugin onOpenLink={(href) => live.host.current.open(href)} />;
     case "icon": {
       const name = component.name as IconName;
       return ICON_NAMES.includes(name) ? <Icon name={name} /> : null;
