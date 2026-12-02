@@ -76,7 +76,6 @@ pub(super) struct Fixture {
     pub(super) setup: StoredSetup,
     pub(super) access: ModelAccess,
 }
-
 impl Fixture {
     pub(super) fn new(subs: u8) -> Self {
         let root = tempfile::Builder::new()
