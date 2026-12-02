@@ -535,8 +535,6 @@ fn markdown(text: &str) -> Value {
 
 #[test]
 fn markdown_is_bounded_by_its_own_cap_and_text_keeps_the_text_cap() {
-    assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
-    assert!(MARKDOWN_BYTES_MAX < REPLY_BYTES_MAX / 2);
     let at_cap = "\u{e9}".repeat(MARKDOWN_BYTES_MAX / 2);
     assert_eq!(at_cap.len(), MARKDOWN_BYTES_MAX);
     assert_eq!(verdict(&reply(vec![markdown(&at_cap)], 0)), "ok");

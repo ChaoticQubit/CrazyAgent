@@ -14,7 +14,6 @@ use super::frame::{
 };
 use super::glyphs::Glyphs;
 use super::keys::{Global, Key, global};
-use super::render;
 use super::screens::console::files_query;
 use super::screens::intake::not_ready;
 use super::screens::new_project_page::kept_draft;
@@ -1308,11 +1307,7 @@ impl Shell {
                 self.quit_modal(ask)
                     .draw(frame.buffer_mut(), area, &theme, glyphs);
             }
-            Some(Overlay::Plugin(view)) => {
-                let modal = render::modal(&view.page, &theme, glyphs, area.width)
-                    .expect("a plugin view only holds pages with a dialog root");
-                modal.draw(frame.buffer_mut(), area, &theme, glyphs);
-            }
+            Some(Overlay::Plugin(view)) => view.draw(frame.buffer_mut(), area, &theme, glyphs),
             None => {}
         }
         if let Some(cursor) = cursor

@@ -32,6 +32,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   table: { columns: "columns", rows: "table_rows" },
   kv: { rows: "kv_rows" },
   form: { id: "text", label: "text", submit: "action" },
+  markdown: { text: "text" },
   owner_confirmation: {},
 };
 

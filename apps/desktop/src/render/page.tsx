@@ -10,17 +10,20 @@ import { Select, TextArea, TextField } from "../ui/field";
 import { Icon, ICON_NAMES, type IconName } from "../ui/icon";
 import { Dialog, Drawer } from "../ui/overlay";
 import { Segmented, Switch } from "../ui/toggle";
+import { MarkdownView } from "./markdown";
 import "./page.css";
 
 /** The widest gap class the stylesheet has; a larger gap draws at this one. */
 const GAP_CLASS_MAX = 6;
 
 /** What a drawn page asks of its host: run an action with its inputs' values, close the
- * page's dialog or drawer, or render again after a load error. */
+ * page's dialog or drawer, render again after a load error, or open an https link the owner
+ * clicked in the system browser. */
 export interface PageHost {
   act(id: string, inputs: Readonly<Record<string, string>>): void;
   close(): void;
   retry(): void;
+  open(href: string): void;
 }
 
 /** One drawn node kept between renders: the node it drew, its children's elements and its own
@@ -291,6 +294,8 @@ function LeafNode({ component }: { component: Component }) {
     case "key_list": return <KeyListNode title={component.title} rows={component.rows} />;
     case "table": return <TableNode columns={component.columns} rows={component.rows} />;
     case "kv": return <KvNode rows={component.rows} />;
+    case "markdown":
+      return <MarkdownView source={component.text} plugin onOpenLink={(href) => live.host.current.open(href)} />;
     case "icon": {
       const name = component.name as IconName;
       return ICON_NAMES.includes(name) ? <Icon name={name} /> : null;

@@ -1,5 +1,7 @@
+import { BIDI_CONTROL, REFUSED_CONTROL } from "./plain.ts";
 import { invariant, isReply, utf8Bytes } from "./ui_shape.ts";
 
+export { plainText } from "./plain.ts";
 export { utf8Bytes } from "./ui_shape.ts";
 
 /** The most nodes one page may hold. */
@@ -26,6 +28,8 @@ export const TABLE_COLUMNS_MAX = 8;
 export const SPLIT_RATIO_MIN = 10;
 /** The largest share, in percent, a split gives its first child. */
 export const SPLIT_RATIO_MAX = 90;
+/** The most UTF-8 bytes one Markdown document may hold. */
+export const MARKDOWN_BYTES_MAX = 1_048_576;
 /** The line the TUI shows in place of a desktop-only view. */
 export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
@@ -98,6 +102,7 @@ export type Component =
   | { readonly kind: "kv"; readonly rows: readonly KvRow[] }
   | { readonly kind: "form"; readonly id: string; readonly label: string;
       readonly submit: Action }
+  | { readonly kind: "markdown"; readonly text: string }
   | { readonly kind: "owner_confirmation" };
 
 /** One node: its component, its children's indexes in drawing order, and an optional TUI-only
@@ -163,14 +168,14 @@ function isId(value: string): boolean {
 
 /** Direction controls: the Arabic letter mark, the two direction marks, embeddings,
  * overrides and isolates, which could reorder what the owner reads. */
-const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 /** C0 other than a line feed, DEL and C1: controls a terminal could act on. */
-const REFUSED_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u;
 
-/** Refuses a text over TEXT_BYTES_MAX bytes or holding a control other than a line feed,
- * since the TUI writes it into terminal cells. Inputs: the text and its node. */
-function text(value: string, at: number): void {
-  if (utf8Bytes(value) > TEXT_BYTES_MAX) refuse("ui_text_too_long", at);
+/** Refuses a text over its byte bound, TEXT_BYTES_MAX unless given, or holding a control
+ * other than a line feed, since the TUI writes it into terminal cells. Inputs: the text, its
+ * node and the bound. */
+function text(value: string, at: number, bytesMax: number = TEXT_BYTES_MAX): void {
+  invariant(bytesMax === TEXT_BYTES_MAX || bytesMax === MARKDOWN_BYTES_MAX, "a known text bound");
+  if (utf8Bytes(value) > bytesMax) refuse("ui_text_too_long", at);
   if (REFUSED_CONTROL.test(value)) refuse("ui_text_control", at);
   if (BIDI_CONTROL.test(value)) refuse("ui_text_bidi", at);
 }
@@ -245,6 +250,7 @@ function component(value: Component, at: number): void {
       if (value.rows.length > ITEMS_MAX) refuse("ui_too_many_items", at);
       return value.rows.forEach((row) => { text(row.key, at); text(row.value, at); });
     case "form": id(value.id, at); text(value.label, at); return action(value.submit, at);
+    case "markdown": return text(value.text, at, MARKDOWN_BYTES_MAX);
   }
 }
 
