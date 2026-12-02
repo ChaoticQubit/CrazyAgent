@@ -1559,3 +1559,36 @@ fn a_refused_advanced_change_says_why_and_keeps_the_switch() {
     serve(&mut shell, &mut fake);
     assert!(shows(&mut shell, "Advanced features: Off"));
 }
+
+#[test]
+fn the_list_scrolls_at_80_by_24_so_the_selected_plugin_and_the_key_bar_stay_in_view() {
+    let mut fake = Fake::new();
+    let mut shell = Shell::with(ctx(80, 24), Box::new(AppPluginsPage::new()));
+    serve(&mut shell, &mut fake);
+    let at =
+        |shell: &mut Shell, text: &str| render(shell, 80, 24).iter().any(|row| row.contains(text));
+    assert!(
+        !at(&mut shell, "Reaches api.harbor.invalid"),
+        "the first screen cuts the list above Harbor's hosts"
+    );
+    select(&mut shell, 3);
+    assert!(at(&mut shell, "Harbor embeddings"));
+    assert!(at(&mut shell, "Reaches api.harbor.invalid"));
+    select(&mut shell, 7);
+    assert!(at(
+        &mut shell,
+        "service-kit, built-in code plugin. 2 permissions."
+    ));
+    assert!(at(&mut shell, "- Read a background service's status"));
+    assert!(
+        !at(&mut shell, "OpenAI embeddings"),
+        "the list scrolled past the first plugin"
+    );
+    assert!(at(&mut shell, "v Advanced"));
+    assert!(at(&mut shell, "? Help"));
+    for _ in 0..7 {
+        shell.key(Key::Up);
+    }
+    assert!(at(&mut shell, "OpenAI embeddings"));
+    assert!(at(&mut shell, "v Advanced"));
+}
