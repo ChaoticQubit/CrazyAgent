@@ -66,7 +66,7 @@ impl Fixture {
 }
 
 async fn connected(client: &OwnerClient) -> Stream {
-    crate::ipc::owner_connect(client.root.path.join(SOCKET))
+    bus_gateway::endpoint::owner_connect(client.root.path.join(SOCKET))
         .await
         .unwrap()
 }

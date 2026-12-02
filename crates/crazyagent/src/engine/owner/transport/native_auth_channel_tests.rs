@@ -354,9 +354,10 @@ impl ChannelCase {
     }
 
     async fn raw(&self, packet: &[u8; 37]) -> Stream {
-        let mut stream = crate::ipc::owner_connect(self.host.authority.root.path.join(SOCKET))
-            .await
-            .unwrap();
+        let mut stream =
+            bus_gateway::endpoint::owner_connect(self.host.authority.root.path.join(SOCKET))
+                .await
+                .unwrap();
         stream.write_all(packet).await.unwrap();
         stream
     }

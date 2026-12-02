@@ -12,7 +12,7 @@ impl OwnerClient {
         if self.root.socket_identity()? != self.socket {
             return Err(failure("owner_socket_replaced"));
         }
-        let stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
+        let stream = bus_gateway::endpoint::owner_connect(self.root.path.join(SOCKET))
             .await
             .map_err(unavailable)?;
         self.checked(stream)

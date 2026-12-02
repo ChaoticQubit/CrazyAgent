@@ -2,9 +2,9 @@ use super::{IdeReply, hex, refusal};
 use crate::engine::EngineError;
 use crate::engine::owner::{OwnerRuntimeHandle, failure};
 use crate::harnesses::interactive::InteractiveCommand;
-use crate::ipc::{OwnedWriteHalf, Stream};
 use crate::protocol::{ProjectId, encode_frame};
 use crate::terminal::{TerminalFrame, TerminalRequest};
+use bus_gateway::endpoint::{OwnedWriteHalf, Stream};
 use kernel_processes::terminal::attach_again;
 use kernel_processes::terminal::buffer::Chunk;
 use kernel_processes::terminal::{
@@ -338,7 +338,7 @@ async fn redraw(writer: &mut OwnedWriteHalf, viewer: &TerminalStream) -> Result<
 /// the packet, the owner runtime, the project, the host and the viewer. Output: the plain
 /// reason it ended.
 async fn relay(
-    mut reader: crate::ipc::OwnedReadHalf,
+    mut reader: bus_gateway::endpoint::OwnedReadHalf,
     writer: &mut OwnedWriteHalf,
     packet: &[u8; 37],
     runtime: &OwnerRuntimeHandle,

@@ -223,7 +223,7 @@ async fn a_pane_attach_of_an_unknown_pane_gets_the_engines_refusal() {
 async fn a_rogue_owner_instance_gets_no_terminal_packet() {
     let mut shell = Shell::start().await;
     shell.stop_server().await;
-    let rogue = crate::ipc::serve_unpinned(&shell.owners.join(SOCKET)).unwrap();
+    let rogue = bus_gateway::endpoint::serve_unpinned(&shell.owners.join(SOCKET)).unwrap();
     let reading = tokio::spawn(async move {
         let mut rogue = rogue;
         let mut bytes = Vec::new();

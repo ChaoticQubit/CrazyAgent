@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
 #[cfg(unix)]
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -540,13 +540,8 @@ fn check_socket(_anchor: &Anchor, _name: &Path, _identity: Identity) -> Result<(
 #[cfg(unix)]
 fn check_socket(anchor: &Anchor, name: &Path, identity: Identity) -> Result<(), EngineError> {
     anchor.verify()?;
-    let metadata = std::fs::symlink_metadata(name).map_err(io_error)?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-        || Identity::of(&metadata) != identity
-    {
+    let (device, inode) = bus_gateway::endpoint::private_socket(name).map_err(io_error)?;
+    if (Identity { device, inode }) != identity {
         return Err(fail("owner_endpoint_replaced_or_unsafe"));
     }
     Ok(())
@@ -669,7 +664,7 @@ fn owner_timeout(anchor: &Anchor, value: &Locator) -> Result<Option<Duration>, E
         .ok()
         .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|text| text.parse::<u64>().ok())
-        .filter(|ms| crate::config::TIMEOUT_MS_BOUNDS.contains(ms))
+        .filter(|ms| bus_gateway::listener::TIMEOUT_MS_BOUNDS.contains(ms))
         .ok_or_else(|| fail("owner_locator_invalid"))?;
     Ok(Some(Duration::from_millis(ms)))
 }
@@ -1221,7 +1216,7 @@ impl EngineService {
         )?;
         let stream = tokio::time::timeout(
             self.timeout,
-            crate::ipc::owner_connect(self.anchor.path.join(ordinary)),
+            bus_gateway::endpoint::owner_connect(self.anchor.path.join(ordinary)),
         )
         .await
         .map_err(|_| fail("ordinary_readiness_timeout"))?
@@ -1529,7 +1524,7 @@ impl EngineService {
         }
         let timeout = u64::try_from(self.timeout.as_millis())
             .ok()
-            .filter(|ms| crate::config::TIMEOUT_MS_BOUNDS.contains(ms))
+            .filter(|ms| bus_gateway::listener::TIMEOUT_MS_BOUNDS.contains(ms))
             .ok_or_else(|| fail("owner_timeout_bounds"))?;
         let named = File::from(
             rustix::fs::openat(
@@ -1760,7 +1755,7 @@ mod anchor_windows_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     fn sample() -> Locator {
         let id = Identity {
