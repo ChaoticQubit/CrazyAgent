@@ -460,6 +460,7 @@ fn agent_quit_calling_process_install_is_refused_and_logs_one_call_refused() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let plugin = BUNDLED_GRANTS[0].plugin;
     let host = Bound::new(gateway.bind(plugin), &providers);
@@ -497,6 +498,7 @@ fn a_test_grant_table_reaches_the_install_provider() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind("installer-test"), &providers);
     assert_eq!(

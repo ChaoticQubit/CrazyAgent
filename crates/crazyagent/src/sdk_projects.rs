@@ -199,6 +199,7 @@ pub(crate) fn page_with(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host, (!after.is_empty()).then(|| after.to_owned()), limit);
