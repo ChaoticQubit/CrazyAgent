@@ -803,7 +803,7 @@ pub fn wake_waiters(db: &Connection, now: i64) -> Result<usize, EngineError> {
             body: format!("{file} is free now: start your work again."),
             idempotency_key: Some(format!("wait-{work}-{id}")),
         };
-        match super::messages::send(tx, message, now) {
+        match super::send(tx, message, now) {
             Ok(_) => prompted += 1,
             Err(problem) if problem.0.starts_with("coord_state_unavailable") => {
                 return Err(problem);

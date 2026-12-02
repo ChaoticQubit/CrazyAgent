@@ -146,6 +146,7 @@ fn providers<'p>(provider: &'p StorageProvider<'_, '_, '_>) -> Providers<'p> {
         editor: &crate::security_caps::Absent,
         events: provider,
         fs: &crate::security_caps::Absent,
+        message_rows: &crate::security_caps::Absent,
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,

@@ -106,6 +106,9 @@ pub mod routing;
 pub mod sandbox;
 pub mod sandbox_settings;
 pub mod scheduling;
+/// The `message_rows.*` provider: the agent messages store, run on the caller's
+/// connection or transaction.
+mod sdk_comms;
 /// The engine side of the context plugin: the rows that hold the context plugin's text
 /// moves to the instruction join and change block they replaced.
 mod sdk_context;

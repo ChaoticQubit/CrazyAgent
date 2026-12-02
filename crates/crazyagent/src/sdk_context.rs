@@ -68,6 +68,7 @@ pub(crate) fn given_with(
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        message_rows: &crate::security_caps::Absent,
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
