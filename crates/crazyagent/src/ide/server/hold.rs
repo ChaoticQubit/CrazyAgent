@@ -1,4 +1,4 @@
-use super::{Servers, bridge, failure, finish, locked};
+use super::{Servers, bridge, failure, finish, group_present, locked};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
 use std::sync::Arc;
@@ -26,17 +26,28 @@ impl Drop for DeleteHold<'_> {
 
 impl Servers {
     /// Stops a project's server as [`Servers::stop`] does and tells whether its capability
-    /// was revoked whole. Input: the project. Output: whether one was running, and Ok or
-    /// the revoke's failure, `ide_terminal_not_ended` for a terminal pane left.
+    /// was revoked whole and every group of its launches is gone. Input: the project.
+    /// Output: whether one was running, and Ok or the revoke's failure,
+    /// `ide_terminal_not_ended` for a terminal pane left, `ide_server_not_ended` for a group
+    /// still present after its kill wait.
     pub(super) async fn stopped(&self, project: &ProjectId) -> (bool, Result<(), EngineError>) {
         let Some(slot) = locked(&self.slots).get(project).cloned() else {
             return (false, Ok(()));
         };
         let _start = slot.start.lock().await;
         let running = locked(&slot.state).take();
-        match running {
+        let (was_running, stopped) = match running {
             Some(running) => (true, finish(&slot, running).await),
             None => (false, Ok(())),
+        };
+        let lingering = {
+            let mut lingers = locked(&slot.lingers);
+            lingers.retain(|group| group_present(*group));
+            !lingers.is_empty()
+        };
+        match stopped {
+            Ok(()) if lingering => (was_running, Err(failure("ide_server_not_ended"))),
+            stopped => (was_running, stopped),
         }
     }
 

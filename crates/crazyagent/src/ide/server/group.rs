@@ -1,12 +1,29 @@
-use super::{KILL_WAIT, STOP_GRACE, STOP_POLL};
+use super::{GROUP, KILL_WAIT, Running, STOP_GRACE, STOP_POLL, Slot, failure, locked};
+use crate::engine::EngineError;
 use rustix::process::{Pid, Signal};
+use std::fs;
 use std::process::Child;
 use std::time::Instant;
 
+/// Ends a launch's process group by [`end_group`]. A group gone loses its record; a group
+/// still present keeps it and joins the slot's lingering groups, dropping those since gone,
+/// which every later stop rechecks. Inputs: the slot and the launch. Output: Ok, or
+/// `ide_server_not_ended`.
+pub(super) async fn end_launch(slot: &Slot, running: &mut Running) -> Result<(), EngineError> {
+    if end_group(&mut running.child, running.group).await {
+        let _ = fs::remove_file(running.folder.join(GROUP));
+        return Ok(());
+    }
+    let mut lingers = locked(&slot.lingers);
+    lingers.retain(|group| group_present(*group));
+    lingers.push(running.group);
+    Err(failure("ide_server_not_ended"))
+}
+
 /// Ends a server's process group: SIGTERM, then SIGKILL after [`STOP_GRACE`], and reaps
 /// its leader. A signal is sent only while the group still exists, so a reused process id
-/// is never hit. Inputs: the leader and its group.
-pub(super) async fn end_group(child: &mut Child, group: Pid) {
+/// is never hit. Inputs: the leader and its group. Output: whether the group is gone.
+async fn end_group(child: &mut Child, group: Pid) -> bool {
     if group_present(group) {
         let _ = rustix::process::kill_process_group(group, Signal::TERM);
     }
@@ -19,12 +36,14 @@ pub(super) async fn end_group(child: &mut Child, group: Pid) {
         let _ = rustix::process::kill_process_group(group, Signal::KILL);
         tokio::time::sleep(STOP_POLL).await;
     }
-    if !ended(child, group) {
-        eprintln!(
-            "ide_server_group_lingers group={}",
-            group.as_raw_nonzero().get()
-        );
+    if ended(child, group) {
+        return true;
     }
+    eprintln!(
+        "ide_server_group_lingers group={}",
+        group.as_raw_nonzero().get()
+    );
+    false
 }
 
 fn ended(child: &mut Child, group: Pid) -> bool {
