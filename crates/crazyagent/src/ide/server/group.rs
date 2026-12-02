@@ -1,23 +1,42 @@
-use super::{GROUP, KILL_WAIT, Running, STOP_GRACE, STOP_POLL, Slot, failure, locked};
+use super::{GROUP, KILL_WAIT, STOP_GRACE, STOP_POLL, Slot, failure, locked};
 use crate::engine::EngineError;
 use rustix::process::{Pid, Signal};
 use std::fs;
+use std::path::Path;
 use std::process::Child;
 use std::time::Instant;
 
-/// Ends a launch's process group by [`end_group`]. A group gone loses its record; a group
-/// still present keeps it and joins the slot's lingering groups, dropping those since gone,
-/// which every later stop rechecks. Inputs: the slot and the launch. Output: Ok, or
-/// `ide_server_not_ended`.
-pub(super) async fn end_launch(slot: &Slot, running: &mut Running) -> Result<(), EngineError> {
-    if end_group(&mut running.child, running.group).await {
-        let _ = fs::remove_file(running.folder.join(GROUP));
+/// A launch whose leader or group outlived the kill wait, held with its leader so a later
+/// stop can still reap it.
+pub(super) struct Lingering {
+    child: Child,
+    group: Pid,
+}
+
+/// Ends a launch's process group by [`end_group`]. A group gone loses its record; one not
+/// ended keeps it and joins the slot's lingering launches with its leader, after [`prune`]
+/// drops those since ended. Inputs: the slot, the launch's leader, group and folder.
+/// Output: Ok, or `ide_server_not_ended`.
+pub(super) async fn end_launch(
+    slot: &Slot,
+    mut child: Child,
+    group: Pid,
+    folder: &Path,
+) -> Result<(), EngineError> {
+    if end_group(&mut child, group).await {
+        let _ = fs::remove_file(folder.join(GROUP));
         return Ok(());
     }
     let mut lingers = locked(&slot.lingers);
-    lingers.retain(|group| group_present(*group));
-    lingers.push(running.group);
+    prune(&mut lingers);
+    lingers.push(Lingering { child, group });
     Err(failure("ide_server_not_ended"))
+}
+
+/// Drops each lingering launch whose leader is reaped and whose group is gone, reaping a
+/// leader that has exited. Input: the slot's lingering launches. Output: none.
+pub(super) fn prune(lingers: &mut Vec<Lingering>) {
+    lingers.retain_mut(|lingering| !ended(&mut lingering.child, lingering.group));
 }
 
 /// Ends a server's process group: SIGTERM, then SIGKILL after [`STOP_GRACE`], and reaps

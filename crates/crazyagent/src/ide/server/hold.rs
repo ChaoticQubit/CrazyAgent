@@ -1,4 +1,5 @@
-use super::{Servers, bridge, failure, finish, group_present, locked};
+use super::group::prune;
+use super::{Servers, bridge, failure, finish, locked};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ impl Servers {
         };
         let lingering = {
             let mut lingers = locked(&slot.lingers);
-            lingers.retain(|group| group_present(*group));
+            prune(&mut lingers);
             !lingers.is_empty()
         };
         match stopped {

@@ -116,7 +116,7 @@ struct Slot {
     /// [`Leftovers::names`](leftovers::Leftovers::names), until an open hands it out
     /// ([`Servers::left`]).
     left: Mutex<Option<String>>,
-    lingers: Mutex<Vec<Pid>>,
+    lingers: Mutex<Vec<Lingering>>,
 }
 
 struct Running {
@@ -822,7 +822,7 @@ async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
         ),
         None => None,
     };
-    let group_ended = end_launch(slot, &mut running).await;
+    let group_ended = end_launch(slot, running.child, running.group, &running.folder).await;
     let _ = token::remove(&running.folder);
     let folder = running.folder.clone();
     let _ = tokio::task::spawn_blocking(move || remove_recorded_tmp(&folder)).await;
@@ -1519,7 +1519,7 @@ mod editor;
 mod group;
 mod hold;
 
-use group::{end_launch, group_present};
+use group::{Lingering, end_launch, group_present};
 pub use hold::DeleteHold;
 
 #[cfg(all(test, target_os = "macos"))]
