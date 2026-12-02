@@ -1247,14 +1247,11 @@ fn a_full_first_refusal_set_still_refuses_a_work_site_read() {
         capability: sdk::settings::SAVE_QUIT.name,
         needs: sdk::settings::SAVE_QUIT.needs,
     };
-    for index in 0..crate::sdk_slice::REFUSALS_PENDING_MAX {
+    for index in 0..host::gateway::REFUSALS_PENDING_MAX {
         let plugin: &'static str = Box::leak(format!("filler-{index}").into_boxed_str());
         bus_gateway::Refusals::refused(&refusals, plugin, &sdk::settings::SAVE_QUIT, &refusal);
     }
-    assert_eq!(
-        refusals.pending_len(),
-        crate::sdk_slice::REFUSALS_PENDING_MAX
-    );
+    assert_eq!(refusals.pending_len(), host::gateway::REFUSALS_PENDING_MAX);
     let ungranted = Grants::from_table(&[], &PERMISSIONS).unwrap();
     assert_eq!(
         unread_with(
@@ -1271,8 +1268,5 @@ fn a_full_first_refusal_set_still_refuses_a_work_site_read() {
         "plugin_call_refused"
     );
     assert_eq!(refusals.count(COMMS_PLUGIN), 1);
-    assert_eq!(
-        refusals.pending_len(),
-        crate::sdk_slice::REFUSALS_PENDING_MAX
-    );
+    assert_eq!(refusals.pending_len(), host::gateway::REFUSALS_PENDING_MAX);
 }

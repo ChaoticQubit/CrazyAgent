@@ -94,7 +94,7 @@
   "crates/crazyagent/src/scheduling/order_perf_tests.rs": 258,
   "crates/crazyagent/src/scheduling/tests.rs": 1970,
   "crates/crazyagent/src/sdk_comms.rs": 1275,
-  "crates/crazyagent/src/sdk_comms/tests.rs": 1278,
+  "crates/crazyagent/src/sdk_comms/tests.rs": 1272,
   "crates/crazyagent/src/sdk_context.rs": 242,
   "crates/crazyagent/src/sdk_context/oracle_tests.rs": 1151,
   "crates/crazyagent/src/sdk_context/served.rs": 154,
