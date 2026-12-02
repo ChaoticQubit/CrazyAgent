@@ -145,7 +145,7 @@ fn written(book: &Book) -> Subscription<'_> {
     Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["NoteWritten"],
+        kinds: vec!["NoteWritten"],
         handler: book,
     }
 }
@@ -284,7 +284,7 @@ fn every_granted_subscription_starts_at_the_log_max_seq_once() {
         Subscription {
             plugin: "out-p",
             stem: "note",
-            kinds: &["NoteWritten"],
+            kinds: vec!["NoteWritten"],
             handler: &out,
         },
     ];
@@ -487,7 +487,7 @@ fn a_record_whose_kind_maps_to_another_stem_is_skipped_never_delivered() {
     let subs = [Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["MemoSaved"],
+        kinds: vec!["MemoSaved"],
         handler: &book,
     }];
     let granted = two_stems(&["MemoSaved"]);
@@ -577,7 +577,7 @@ fn a_kind_outside_the_grant_is_never_delivered() {
         Subscription {
             plugin: "out-p",
             stem: "note",
-            kinds: &["NoteWritten"],
+            kinds: vec!["NoteWritten"],
             handler: &out,
         },
     ];
@@ -973,7 +973,7 @@ fn a_quiet_subscriber_does_not_hold_back_pruning() {
     let subs = [Subscription {
         plugin: "sub-p",
         stem: "note",
-        kinds: &["NoteCleared"],
+        kinds: vec!["NoteCleared"],
         handler: &book,
     }];
     let granted = table(true);
@@ -1042,4 +1042,213 @@ fn the_thread_prunes_at_engine_start_and_stops_and_joins_on_drop() {
     );
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The kinds of each subscription, keyed by plugin and stem. Input: the subscriptions.
+/// Output: per subscription its plugin, stem and kinds.
+fn listed(
+    subscriptions: &[Subscription<'_>],
+) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    subscriptions
+        .iter()
+        .map(|subscription| {
+            (
+                subscription.plugin,
+                subscription.stem,
+                subscription.kinds.to_vec(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn bundled_manifest_subscriptions_become_the_dispatcher_list() {
+    use kernel_plugin_host::permission::BundledGrant;
+    static GRANTS: [BundledGrant; 3] = [
+        BundledGrant {
+            plugin: "note-p",
+            tier: permission::Tier::T1,
+            permissions: &[],
+            essential: false,
+            capabilities: &["note"],
+            subscribes: &[],
+        },
+        BundledGrant {
+            plugin: "sub-p",
+            tier: permission::Tier::T3,
+            permissions: &["note.events", "tick.events"],
+            essential: false,
+            capabilities: &[],
+            subscribes: &["note.NoteWritten", "tick.Ticked", "note.NoteCleared"],
+        },
+        BundledGrant {
+            plugin: "out-p",
+            tier: permission::Tier::T3,
+            permissions: &["note.call"],
+            essential: false,
+            capabilities: &[],
+            subscribes: &[],
+        },
+    ];
+    let book = Book::default();
+    let other = Book::default();
+    let built =
+        subscriptions(&GRANTS, &[("sub-p", &book)]).expect("every subscription has its handler");
+    assert_eq!(
+        listed(&built),
+        [
+            ("sub-p", "note", vec!["NoteWritten", "NoteCleared"]),
+            ("sub-p", "tick", vec!["Ticked"]),
+        ]
+    );
+    assert!(
+        built
+            .iter()
+            .all(|subscription| std::ptr::addr_eq(subscription.handler, &book as &dyn Deliver))
+    );
+    assert_eq!(
+        subscriptions(&GRANTS, &[]).map(|built| built.len()),
+        Err("deliver_subscription_without_handler")
+    );
+    assert_eq!(
+        subscriptions(&GRANTS, &[("sub-p", &book), ("out-p", &other)]).map(|built| built.len()),
+        Err("deliver_handler_without_subscription")
+    );
+    let bundled = subscriptions(
+        &kernel_plugin_host::generated::permissions::BUNDLED_GRANTS,
+        &[],
+    )
+    .expect("the bundled grants subscribe to nothing yet");
+    assert!(bundled.is_empty());
+}
+
+#[test]
+fn a_delivered_record_never_names_the_provider_plugin_id() {
+    let mut db = store();
+    let book = Book::default();
+    let subs = [written(&book)];
+    let granted = table(true);
+    Dispatcher::start(&mut db, &subs, &granted).unwrap();
+    emit(&mut db, 3);
+    step(
+        &mut Dispatcher::default(),
+        &mut db,
+        &|| &granted,
+        &Flip::default(),
+        &subs,
+    )
+    .unwrap();
+    let stored: Vec<String> = {
+        let mut statement = db
+            .prepare("SELECT kind FROM state_log WHERE kind LIKE 'plugin.%' ORDER BY seq")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(stored, ["plugin.note-p.NoteWritten"; 3]);
+    let got = book.got.borrow();
+    assert_eq!(got.len(), 3);
+    for (_, kind, body) in got.iter() {
+        assert_eq!(kind, "NoteWritten");
+        assert!(!kind.contains("note-p"));
+        let body = body.as_deref().expect("a live record carries its body");
+        assert!(!String::from_utf8_lossy(body).contains("note-p"));
+    }
+}
+
+/// A handler that answers each record by calling `note.write`, whose provider emits
+/// `NoteWritten` and calls `note.write` again, as deep as the bus allows. It keeps per
+/// record how many events its chain emitted and the refusal that ended the chain.
+#[derive(Default)]
+struct Looper {
+    chains: RefCell<Vec<(usize, Option<String>)>>,
+}
+
+/// One served `note.write` call and, inside it, an emit and the next call. Inputs: the
+/// caller and the count of events emitted so far. Output: nothing, or the refusal that
+/// ended the chain.
+fn chain(caller: &Caller<'_>, emitted: &Cell<usize>) -> Result<(), Refusal> {
+    caller.serve(
+        &WRITE,
+        (),
+        |_| Ok(()),
+        |inner, ()| {
+            inner.emit("NoteWritten", b"{\"n\":1}")?;
+            emitted.set(emitted.get() + 1);
+            chain(&inner, emitted)
+        },
+        |_| Ok(()),
+    )
+}
+
+impl Deliver for Looper {
+    fn on_record(
+        &self,
+        caller: &Caller<'_>,
+        _seq: u64,
+        _kind: &str,
+        _record: Record<'_>,
+    ) -> Result<(), Refused> {
+        let emitted = Cell::new(0);
+        let ended = chain(caller, &emitted).err().map(|refusal| match refusal {
+            Refusal::Failed { code } | Refusal::Rejected { code } => code,
+            other => format!("{other:?}"),
+        });
+        self.chains.borrow_mut().push((emitted.get(), ended));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_subscriber_whose_handler_emits_its_own_kind_is_bounded_by_hops_and_the_emit_budget() {
+    let mut db = store();
+    let looper = Looper::default();
+    let subs = [Subscription {
+        plugin: "sub-p",
+        stem: "note",
+        kinds: vec!["NoteWritten"],
+        handler: &looper,
+    }];
+    let granted = Grants::new_serving(
+        &[
+            ("note-p", Tier::T1, &["note.call"]),
+            ("sub-p", Tier::T3, &["note.events", "note.call"]),
+        ],
+        &[("note", "note-p")],
+        &TABLE,
+    )
+    .expect("the table builds");
+    Dispatcher::start(&mut db, &subs, &granted).unwrap();
+    emit(&mut db, 1);
+    let mut dispatcher = Dispatcher::default();
+    let mut wakes = 0;
+    loop {
+        let done = step(&mut dispatcher, &mut db, &|| &granted, &AllOn, &subs).unwrap();
+        wakes += 1;
+        if done.records == 0 || wakes == 64 {
+            break;
+        }
+    }
+    let chains = looper.chains.borrow();
+    assert_eq!(
+        chains[0],
+        (
+            usize::from(bus_gateway::HOPS_MAX),
+            Some("capability_call_too_deep".to_owned())
+        ),
+        "one record's chain stops at the hop bound"
+    );
+    assert!(
+        chains
+            .iter()
+            .any(|(_, ended)| ended.as_deref() == Some("capability_emit_budget")),
+        "the loop across wakes stops at the provider's minute budget"
+    );
+    assert!(wakes < 64, "the loop ends: a wake delivers nothing");
+    let emitted: usize = chains.iter().map(|(count, _)| count).sum();
+    assert!(emitted <= 2 * PER_MINUTE, "{emitted}");
+    assert_eq!(plugin_seqs(&db).len(), 1 + emitted);
 }
