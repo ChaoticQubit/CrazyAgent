@@ -1,6 +1,6 @@
 use ::ui::{
-    Action, CheckedPage, Column, Component, Direction, KeyHint, KvRow, Node, Page, TableRow, Tone,
-    WIDTH_CELLS_MAX,
+    Action, CheckedPage, Column, Component, DiffKind, DiffLine, Direction, KeyHint, KvRow, Node,
+    Page, TableRow, Tone, WIDTH_CELLS_MAX,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -10,7 +10,7 @@ use super::{SPLIT_SIDE_CELLS_MIN, lines, modal};
 use crate::glyphs::{Glyphs, UNICODE};
 use crate::modal::Modal;
 use crate::text::width;
-use crate::theme::{Appearance, Colors, Depth, Theme};
+use crate::theme::{Appearance, Colors, Depth, Role, Theme};
 
 /// A plain theme for drawing without colour. Output: the theme.
 fn plain() -> Theme {
@@ -642,4 +642,134 @@ fn a_body_taller_than_the_screen_ends_in_a_cut_marker_above_the_bottom_border() 
         rows.iter().all(|row| !row.contains(UNICODE.ellipsis)),
         "{rows:#?}"
     );
+}
+
+/// A leaf diff node. Inputs: the path and each line's kind, text and clipped flag. Output:
+/// the node.
+fn diff(path: &str, lines: &[(DiffKind, &str, bool)]) -> Node {
+    let lines = lines
+        .iter()
+        .map(|(kind, text, clipped)| DiffLine {
+            kind: *kind,
+            text: (*text).into(),
+            clipped: *clipped,
+        })
+        .collect();
+    node(
+        Component::Diff {
+            path: path.into(),
+            lines,
+        },
+        Vec::new(),
+    )
+}
+
+/// One line of each diff kind, the way 2.4.4 shows a small patch. Output: the lines.
+fn patch() -> Vec<(DiffKind, &'static str, bool)> {
+    vec![
+        (DiffKind::Hunk, "@@ -1,2 +1,2 @@", false),
+        (DiffKind::Context, "fn a() {", false),
+        (DiffKind::Remove, "    old();", false),
+        (DiffKind::Add, "    new();", false),
+        (DiffKind::NoNewline, " No newline at end of file", false),
+    ]
+}
+
+#[test]
+fn a_diff_draws_its_path_and_each_line_with_its_mark_cut_inside_the_width_at_80_and_120() {
+    let long = "x".repeat(300);
+    let mut lines = patch();
+    lines.push((DiffKind::Context, long.as_str(), false));
+    let page = in_dialog(vec![diff("src/a.rs", &lines)]);
+    for area_width in [80_u16, 120] {
+        let body = body_at(&page, area_width);
+        let budget = usize::from(area_width) - 4;
+        assert!(body.iter().all(|line| width(line) <= budget), "{body:?}");
+        assert_eq!(body[0].trim_end(), "src/a.rs", "{body:?}");
+        for shown in [
+            "@@ -1,2 +1,2 @@",
+            " fn a() {",
+            "-    old();",
+            "+    new();",
+            "\\ No newline at end of file",
+        ] {
+            assert!(
+                body.iter().any(|line| line.trim_end() == shown),
+                "{shown}: {body:?}"
+            );
+        }
+        let cut = body
+            .iter()
+            .find(|line| line.starts_with(" xxx"))
+            .expect("the long line is drawn");
+        assert_eq!(width(cut), budget, "{body:?}");
+        assert!(cut.ends_with(UNICODE.ellipsis), "{body:?}");
+        assert_eq!(body.len(), lines.len() + 1, "{body:?}");
+    }
+}
+
+#[test]
+fn each_diff_kind_draws_in_its_2_4_4_look() {
+    let theme = Theme::new(Depth::TrueColor, Colors::Dark, Appearance::Dark);
+    let page = in_dialog(vec![diff("src/a.rs", &patch())]);
+    let drawn = modal(&page, &theme, &UNICODE, 80).expect("a dialog root");
+    let looks = [
+        ("src/a.rs", theme.style(Role::Muted).fg),
+        ("@@ -1,2 +1,2 @@", theme.style(Role::Accent).fg),
+        ("fn a() {", None),
+        ("old();", theme.style(Role::Error).fg),
+        ("new();", theme.style(Role::Success).fg),
+        ("No newline at end of file", None),
+    ];
+    for (shown, fg) in looks {
+        let span = drawn
+            .body
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .find(|span| span.content.contains(shown))
+            .unwrap_or_else(|| panic!("{shown} is drawn"));
+        assert_eq!(span.style.fg, fg, "{shown}");
+    }
+    assert_ne!(theme.style(Role::Success).fg, theme.style(Role::Error).fg);
+    assert!(theme.style(Role::Muted).fg.is_some());
+}
+
+#[test]
+fn a_clipped_diff_line_ends_in_the_ellipsis_even_when_it_fits() {
+    let page = in_dialog(vec![diff(
+        "a",
+        &[
+            (DiffKind::Add, "short", true),
+            (DiffKind::Add, "whole", false),
+        ],
+    )]);
+    let body = body_at(&page, 80);
+    let clipped = format!("+short{}", UNICODE.ellipsis);
+    assert!(
+        body.iter().any(|line| line.trim_end() == clipped),
+        "{body:?}"
+    );
+    assert!(
+        body.iter().any(|line| line.trim_end() == "+whole"),
+        "{body:?}"
+    );
+}
+
+#[test]
+fn a_diff_taller_than_the_screen_ends_in_the_cut_marker() {
+    let texts: Vec<String> = (0..60).map(|at| format!("line {at}")).collect();
+    let lines: Vec<(DiffKind, &str, bool)> = texts
+        .iter()
+        .map(|text| (DiffKind::Context, text.as_str(), false))
+        .collect();
+    let page = in_dialog(vec![diff("a", &lines)]);
+    let drawn = modal(&page, &plain(), &UNICODE, 80).expect("a dialog root");
+    let rows = boxed_rows(&drawn, 80, 24);
+    let bottom = rows
+        .iter()
+        .rposition(|row| row.contains(UNICODE.bottom_left))
+        .expect("the cut box keeps its bottom border");
+    assert!(rows[bottom - 1].contains(UNICODE.ellipsis), "{rows:#?}");
+    assert!(rows.iter().any(|row| row.contains("line 0")), "{rows:#?}");
+    assert!(rows.iter().all(|row| !row.contains("line 59")), "{rows:#?}");
 }

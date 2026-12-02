@@ -359,3 +359,28 @@ test("an https plugin link with a user name or password draws as plain text", ()
   assert.deepEqual(opened, []);
 });
 
+test("a diff draws its path and one row per line with its mark, labels and no link", () => {
+  const line = (kind, text, clipped = false) => ({ kind, text, clipped });
+  const page = checked({ root: 0, nodes: [{ component: { kind: "diff", path: "src/a.rs", lines: [
+    line("hunk", "@@ -1,2 +1,2 @@"),
+    line("context", "fn a() {"),
+    line("remove", "  old(); <script>alert(1)</script>"),
+    line("add", "  new(); https://example.com/guide", true),
+    line("no_newline", " No newline at end of file"),
+  ] } }] });
+  const host = { ...HOST, open() { assert.fail("a diff opens nothing"); } };
+  const markup = renderToStaticMarkup(createElement(render.PageView, { page, host }));
+  assert.equal(markup.match(/<ins\b/gu)?.length, 1, markup);
+  assert.equal(markup.match(/<del\b/gu)?.length, 1, markup);
+  assert.match(markup, /<del\b[^>]*><span class="visually-hidden">Removed: <\/span>/u);
+  assert.match(markup, /<ins\b[^>]*><span class="visually-hidden">Added: <\/span>/u);
+  assert.ok(markup.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), markup);
+  assert.ok(!markup.includes("<script"), markup);
+  assert.ok(!markup.includes("href="), markup);
+  assert.ok(!markup.includes("<a "), markup);
+  const shown = markup.replace(/<[^>]+>/gu, "");
+  for (const row of [
+    "src/a.rs", "@@ -1,2 +1,2 @@", " fn a() {", "Removed: -  old(); &lt;script&gt;",
+    "Added: +  new(); https://example.com/guide\u2026", "\\ No newline at end of file",
+  ]) assert.ok(shown.includes(row), `${row}: ${shown}`);
+});
