@@ -376,10 +376,11 @@ pub fn targets<'a>(
 
 /// Refuses a tree whose links an owner could follow out of the project, into the agents'
 /// folder or into a `.git` folder, as 2.4.4's `check_links`: each changed link needs an
-/// ASCII path and a relative UTF-8 target with ASCII names and `..` only before its first
-/// name that stays in the tree, passes through no other link and enters neither; no other
-/// link may pass through or end at a changed one. A part that is not ASCII matches any
-/// name the volume could fold it onto. Inputs: the changed link paths, the tree's links,
+/// ASCII path and a relative UTF-8 target without NUL, with ASCII names and `..` only
+/// before its first name, that stays in the tree, passes through no other link and enters
+/// neither; no other link may pass through or end at a changed one, and one whose target
+/// cannot be resolved by name counts as passing through. A part that is not ASCII matches
+/// any name the volume could fold it onto. Inputs: the changed link paths, the tree's links,
 /// their targets and the agents' folder parts, empty when it is outside the checkout.
 /// Output: Ok, or [`LINK_OUTSIDE`], [`LISTING_INVALID`] or [`PATH_INVALID`].
 pub fn links_inside(
@@ -436,9 +437,10 @@ pub fn links_inside(
     Ok(())
 }
 
-/// Tells whether one changed link stays inside under [`links_inside`]'s rule. Inputs: its
-/// path, its target, the agents' folder parts, every link path in ASCII lower case and
-/// those of them that are not ASCII. Output: true when it stays inside.
+/// Tells whether one changed link stays inside under [`links_inside`]'s rule; a target
+/// holding a NUL never does, since the installed link would stop at it. Inputs: its path,
+/// its target, the agents' folder parts, every link path in ASCII lower case and those of
+/// them that are not ASCII. Output: true when it stays inside.
 fn fresh_inside(
     path: &str,
     target: Option<&[u8]>,
@@ -449,7 +451,7 @@ fn fresh_inside(
     let Some(Ok(target)) = target.map(std::str::from_utf8) else {
         return false;
     };
-    if target.is_empty() || target.starts_with('/') {
+    if target.is_empty() || target.starts_with('/') || target.contains('\0') {
         return false;
     }
     let mut walk: Vec<&str> = path.split('/').collect();
@@ -516,14 +518,16 @@ fn entered(walk: &[&str], agents: &[&str]) -> bool {
 
 /// Tells whether another link of the tree, resolved by name from its folder, passes
 /// through or ends at a changed link. A step that is not ASCII matches any changed link
-/// the volume could fold it onto. Inputs: its path, its target and the changed link
-/// paths in ASCII lower case. Output: true when it does.
+/// the volume could fold it onto. A target it cannot resolve by name, one not UTF-8,
+/// absolute, holding a NUL or walking above the tree, counts as passing through. Inputs:
+/// its path, its target and the changed link paths in ASCII lower case. Output: true
+/// when it does.
 fn passes_through(path: &str, target: &[u8], fresh: &BTreeSet<String>) -> bool {
     let Ok(target) = std::str::from_utf8(target) else {
-        return false;
+        return true;
     };
-    if target.starts_with('/') {
-        return false;
+    if target.starts_with('/') || target.contains('\0') {
+        return true;
     }
     let mut walk: Vec<&str> = path.split('/').collect();
     walk.pop();
@@ -532,7 +536,7 @@ fn passes_through(path: &str, target: &[u8], fresh: &BTreeSet<String>) -> bool {
             "" | "." => {}
             ".." => {
                 if walk.pop().is_none() {
-                    return false;
+                    return true;
                 }
             }
             name => {
