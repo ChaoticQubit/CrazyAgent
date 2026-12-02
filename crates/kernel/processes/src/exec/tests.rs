@@ -491,6 +491,48 @@ fn a_leftover_in_the_group_ends_when_the_leader_exits() {
     drop(all);
 }
 
+/// Every refusal code and every bound has its published value, so a rename that every
+/// other row would follow through the constants still fails here.
+#[test]
+fn the_refusal_codes_and_bounds_are_the_published_values() {
+    assert_eq!(NOT_CONFINED, "exec_not_confined");
+    assert_eq!(POSITION_INVALID, "exec_position_invalid");
+    assert_eq!(INPUT_FULL, "exec_input_full");
+    assert_eq!(INPUT_CLOSED, "exec_input_closed");
+    assert_eq!(WRITE_TOO_LARGE, "exec_write_too_large");
+    assert_eq!(RUN_ENDED, "exec_run_ended");
+    assert_eq!(NOT_TERMINAL, "exec_not_terminal");
+    assert_eq!(RUN_UNKNOWN, "exec_run_unknown");
+    assert_eq!(RUNS_FULL, "exec_runs_full");
+    assert_eq!(SPAWN_FAILED, "exec_spawn_failed");
+    assert_eq!(RUNS_MAX, 32);
+    assert_eq!(RUNS_PER_OWNER_MAX, 8);
+    assert_eq!(KEPT_BYTES_MAX, 1024 * 1024);
+    assert_eq!(READ_BYTES_MAX, 64 * 1024);
+    assert_eq!(WRITE_BYTES_MAX, 64 * 1024);
+    assert_eq!(INPUT_QUEUED_BYTES_MAX, 64 * 1024);
+}
+
+/// A program that does not exist is refused as a failed spawn more times than the owner
+/// may hold runs, so each failed start frees its slot, and a real start then succeeds.
+#[test]
+fn a_program_that_cannot_spawn_is_refused_and_frees_its_slot() {
+    let folder = tempfile::tempdir().unwrap();
+    let missing = folder.path().join("missing");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    for _ in 0..=RUNS_PER_OWNER_MAX {
+        assert_eq!(
+            runs.start(owner, &mut Command::new(&missing), &me(), false)
+                .unwrap_err(),
+            SPAWN_FAILED
+        );
+    }
+    let run = started(&runs, owner, "say");
+    let (_, last) = drained(&runs, owner, run);
+    assert_eq!(last.exit_code, Some(3));
+}
+
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
