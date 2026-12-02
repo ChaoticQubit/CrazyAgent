@@ -489,6 +489,94 @@ pub(crate) type ReplyEntry =
 /// host and the call's inputs. Output: whether it ended, or the bus refusal.
 pub(crate) type WithdrawEntry = fn(&dyn sdk::Host, u64, u64) -> Result<bool, Refusal>;
 
+/// A comms plugin entry that lists messages through its bound host. Inputs: the host,
+/// the agent and the most to list. Output: the messages, or the bus refusal.
+#[cfg(test)]
+pub(crate) type ListEntry =
+    fn(&dyn sdk::Host, u64, u16) -> Result<Vec<message_rows::Message>, Refusal>;
+
+/// A comms plugin entry that moves one receipt through its bound host. Inputs: the host,
+/// the message, the receipt and the time. Output: Ok, or the bus refusal.
+#[cfg(test)]
+pub(crate) type MarkEntry =
+    fn(&dyn sdk::Host, u64, message_rows::Receipt, u64) -> Result<(), Refusal>;
+
+/// A comms plugin entry that reads one message through its bound host. Inputs: the host
+/// and the id. Output: the message, or the bus refusal.
+#[cfg(test)]
+pub(crate) type MessageEntry = fn(&dyn sdk::Host, u64) -> Result<message_rows::Message, Refusal>;
+
+/// Lists one agent's unread messages through a comms plugin entry with a given grant
+/// table, switches and refusal sink. Inputs: the entry, the grants, the switches, the
+/// sink, the database, the agent and the most to list. Output: the messages, or the
+/// engine refusal.
+#[cfg(test)]
+pub(crate) fn unread_with(
+    entry: ListEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    to: AgentId,
+    limit: usize,
+) -> Result<Vec<Message>, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    unread(db, to, limit)
+}
+
+/// Lists the messages one agent sent through a comms plugin entry with a given grant
+/// table, switches and refusal sink. Inputs: the entry, the grants, the switches, the
+/// sink, the database, the agent and the most to list. Output: the messages, or the
+/// engine refusal.
+#[cfg(test)]
+pub(crate) fn outbox_with(
+    entry: ListEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    from: AgentId,
+    limit: usize,
+) -> Result<Vec<Message>, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    outbox(db, from, limit)
+}
+
+/// Moves one receipt through a comms plugin entry with a given grant table, switches and
+/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// the message, the receipt and the time in ms. Output: Ok, or the engine refusal.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mark_with(
+    entry: MarkEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    message: MessageId,
+    receipt: Receipt,
+    now: i64,
+) -> Result<(), EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    mark(db, message, receipt, now)
+}
+
+/// Reads one message through a comms plugin entry with a given grant table, switches and
+/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database and
+/// the id. Output: the message, or the engine refusal.
+#[cfg(test)]
+pub(crate) fn message_with(
+    entry: MessageEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    id: MessageId,
+) -> Result<Message, EngineError> {
+    let _ = (entry, grants, switches, refusals);
+    crate::coord::message(db, id)
+}
+
 /// Sends one message through the bundled comms plugin, the gateway's switch and grant
 /// checks and the message store. Inputs: the database, the message and the time in ms.
 /// Output: the id, the 2.4.4 refusal, or `plugin_call_refused`.

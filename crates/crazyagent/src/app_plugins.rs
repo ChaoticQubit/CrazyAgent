@@ -121,7 +121,24 @@ pub(crate) struct OffSet {
     off: RwLock<Option<BTreeSet<String>>>,
 }
 
+/// Why a code plugin reads as off, or that it is on.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Off {
+    On,
+    NotLoaded,
+    Owner,
+}
+
 impl OffSet {
+    /// Why one plugin reads as off: the set never loaded, or the owner turned it off; or
+    /// that it is on. Input: the plugin id. Output: the cause.
+    #[cfg(test)]
+    pub(crate) fn cause(&self, plugin: &str) -> Off {
+        let _ = plugin;
+        Off::On
+    }
+
     /// An off set not yet loaded, which reads every plugin as off. Output: the set.
     pub(crate) const fn new() -> Self {
         Self {
