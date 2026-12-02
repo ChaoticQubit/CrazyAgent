@@ -2177,19 +2177,6 @@ pub fn engine_lock_released(root: &Path) -> bool {
     }
 }
 
-/// Unlocks the engine database lock file on Windows over the range `private::lock` took.
-/// Takes the locked file. Returns `database_lock_release_failed` when the unlock fails.
-#[cfg(windows)]
-fn unlock_database(file: &std::fs::File) -> Result<(), EngineError> {
-    private::unlock(file).map_err(|e| error(format!("database_lock_release_failed: {e}")))
-}
-
-#[cfg(unix)]
-fn unlock_database(file: &std::fs::File) -> Result<(), EngineError> {
-    rustix::fs::flock(file, rustix::fs::FlockOperation::Unlock)
-        .map_err(|e| error(format!("database_lock_release_failed: {e}")))
-}
-
 /// Asks SQLite for write-ahead logging and reads the mode back, since a store that cannot take
 /// WAL answers with the journal it kept, not an error. An anonymous in-memory store, which no
 /// other connection can open, may keep `memory` (DEC-147 addendum). Takes the connection.
@@ -4256,4 +4243,4 @@ mod state_snapshot;
 use state_snapshot::{enforce_snapshot_bound, snapshot};
 
 mod database_lock;
-use database_lock::release_database_lock;
+use database_lock::{release_database_lock, unlock_database};
