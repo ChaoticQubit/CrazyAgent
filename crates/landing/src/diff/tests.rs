@@ -521,3 +521,34 @@ fn a_malformed_header_or_hunk_range_is_refused() {
         assert_eq!(numstat(record).unwrap_err(), NUMSTAT_INVALID, "{record:?}");
     }
 }
+
+#[test]
+fn the_tab_git_ends_a_label_with_is_not_part_of_the_name() {
+    let spaced = "\
+diff --git a/a b b/a b
+index 1111111..2222222 100644
+--- a/a b\t
++++ b/a b\t
+@@ -1 +1 @@
+-old
++new
+";
+    let read = patch(spaced.as_bytes(), false).unwrap();
+    assert_eq!(read.files.len(), 1);
+    assert_eq!(read.files[0].old_path.as_deref(), Some(&b"a b"[..]));
+    assert_eq!(read.files[0].new_path.as_deref(), Some(&b"a b"[..]));
+
+    let quoted = "\
+diff --git \"a/x\\ty\" \"b/x\\ty\"
+index 1111111..2222222 100644
+--- \"a/x\\ty\"\t
++++ \"b/x\\ty\"\t
+@@ -1 +1 @@
+-old
++new
+";
+    let read = patch(quoted.as_bytes(), false).unwrap();
+    assert_eq!(read.files.len(), 1);
+    assert_eq!(read.files[0].old_path.as_deref(), Some(&b"x\ty"[..]));
+    assert_eq!(read.files[0].new_path.as_deref(), Some(&b"x\ty"[..]));
+}
