@@ -1022,8 +1022,8 @@ fn an_empty_plan_runs_more_than_one_sub_agent_at_once() {
     let database = base.join("engine.db");
     let mut connection = Connection::open(&database).unwrap();
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project = crate::temp_support::private_tmp("ca-team-any-run-project-");
+    let folder = project.path().to_path_buf();
     let mut setup = stored("team-any-run", vec![]);
     setup.team.max_agents = crate::project_setup::TEAM_AGENTS_MAX;
     setup.folder = folder.to_str().unwrap().into();
@@ -2292,8 +2292,8 @@ fn warm_agents_ended(script: &[u8], held: bool) -> TeamStatus {
     let database = base.join("engine.db");
     let mut connection = Connection::open(&database).unwrap();
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project = crate::temp_support::private_tmp("ca-team-warm-project-");
+    let folder = project.path().to_path_buf();
     let mut setup = stored(
         "team-warm",
         vec![HarnessSlot {

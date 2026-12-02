@@ -138,7 +138,7 @@ fn a_project_stored_under_the_long_name_launches_an_agent_on_the_short_one() {
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
     let long = |path: &Path| PathBuf::from(format!("/System/Volumes/Data{}", path.display()));
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     assert!(long(&project).is_dir());
     std::fs::write(project.join("owner.txt"), "owner\n").unwrap();
     let drafts = project.join("drafts");
