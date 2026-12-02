@@ -2,11 +2,12 @@ use serde_json::{Value, json};
 
 use crate::{
     Action, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, Feature, ITEMS_MAX,
-    NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TuiForm, UiRefusal,
-    decode_reply,
+    MARKDOWN_BYTES_MAX, NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TuiForm,
+    UiRefusal, decode_reply, hidden_text, is_bidi_control, is_refused_control, plain_text,
 };
 
 const SHARED: &str = include_str!("../fixture/replies.json");
+const PLAIN: &str = include_str!("../fixture/plain.json");
 
 /// Decodes one reply value as a client would from a plugin's bytes. Input: the reply as JSON.
 /// Output: "ok" or the refusal code.
@@ -519,9 +520,58 @@ fn split_and_form_hold_children_and_table_and_kv_are_leaves_all_drawn_by_the_tui
             false,
         ),
         (Component::Kv { rows: Vec::new() }, false),
+        (Component::Markdown { text: "a".into() }, false),
     ];
     for (component, container) in kinds {
         assert_eq!(component.is_container(), container, "{component:?}");
         assert_eq!(component.tui_form(), TuiForm::Drawn, "{component:?}");
+    }
+}
+
+/// A leaf markdown node. Input: the text. Output: the node value.
+fn markdown(text: &str) -> Value {
+    json!({ "component": { "kind": "markdown", "text": text } })
+}
+
+#[test]
+fn markdown_is_bounded_by_its_own_cap_and_text_keeps_the_text_cap() {
+    assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
+    assert!(MARKDOWN_BYTES_MAX < REPLY_BYTES_MAX / 2);
+    let at_cap = "\u{e9}".repeat(MARKDOWN_BYTES_MAX / 2);
+    assert_eq!(at_cap.len(), MARKDOWN_BYTES_MAX);
+    assert_eq!(verdict(&reply(vec![markdown(&at_cap)], 0)), "ok");
+    let over = format!("{at_cap}a");
+    let refused = decode_reply(&serde_json::to_vec(&reply(vec![markdown(&over)], 0)).unwrap());
+    assert_eq!(
+        refused,
+        Err(UiRefusal {
+            code: "ui_text_too_long",
+            node: Some(0)
+        })
+    );
+    let long_text = "a".repeat(TEXT_BYTES_MAX + 1);
+    assert_eq!(verdict(&reply(vec![markdown(&long_text)], 0)), "ok");
+    assert_eq!(
+        verdict(&reply(vec![text(&long_text)], 0)),
+        "ui_text_too_long"
+    );
+}
+
+#[test]
+fn the_plain_text_helper_gives_each_shared_output_and_it_passes_the_text_rule() {
+    let shared: Value = serde_json::from_str(PLAIN).expect("the plain fixture parses");
+    let cases = shared["cases"].as_array().expect("the fixture lists cases");
+    assert!(cases.len() >= 15);
+    for case in cases {
+        let name = case["name"].as_str().expect("each case is named");
+        let input = case["input"].as_str().expect("each case has an input");
+        let output = case["output"].as_str().expect("each case has an output");
+        let plain = plain_text(input);
+        assert_eq!(plain, output, "case: {name}");
+        assert!(!plain.chars().any(is_refused_control), "case: {name}");
+        assert!(!plain.chars().any(is_bidi_control), "case: {name}");
+        assert!(!hidden_text(&plain), "case: {name}");
+        assert_eq!(plain_text(&plain), plain, "case: {name}");
+        assert_eq!(verdict(&reply(vec![text(&plain)], 0)), "ok", "case: {name}");
     }
 }
