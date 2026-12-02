@@ -12,6 +12,9 @@ export const ALLOWLIST = "scripts/quality/no-engine-allow.json";
 /** The most entries the allowlist may hold; it only shrinks, so this only comes down. */
 export const ALLOW_MAX = 2;
 
+/** The only package names the allowlist may hold, so a same-size swap for another package fails. */
+export const ALLOW_NAMES = Object.freeze(["crazyagent", "crazyagent-desktop"]);
+
 /** The 2.4.4 engine package no shipped package may depend on. */
 export const ENGINE = "crazyagent";
 
@@ -143,8 +146,8 @@ export function listingProblems(name, result) {
 /**
  * Holds the violators to the allowlist, which only shrinks. Inputs: the shipped packages that
  * reach the engine, every shipped package and the allowlist as parsed. Output: a problem for a
- * malformed allowlist alone, else for each violator not listed, each stale or unshipped entry
- * and an allowlist over ALLOW_MAX entries.
+ * malformed allowlist alone, else for each violator not listed, each unshipped entry, each entry
+ * outside ALLOW_NAMES, each stale entry and an allowlist over ALLOW_MAX entries.
  */
 export function ratchet(violators, shipped, allow) {
   if (!Array.isArray(allow) || !allow.every((entry) => typeof entry === "string" && entry !== "")) {
@@ -163,6 +166,8 @@ export function ratchet(violators, shipped, allow) {
   for (const entry of allow) {
     if (!shipped.includes(entry)) {
       problems.push(`${entry}: in ${ALLOWLIST} but not a shipped package; remove its entry; the allowlist only shrinks`);
+    } else if (!ALLOW_NAMES.includes(entry)) {
+      problems.push(`${entry}: in ${ALLOWLIST} but not one of ALLOW_NAMES (${ALLOW_NAMES.join(", ")}); the allowlist only shrinks`);
     } else if (!violators.includes(entry)) {
       problems.push(`${entry}: in ${ALLOWLIST} but no longer reaches the engine; remove its entry; the allowlist only shrinks`);
     }
