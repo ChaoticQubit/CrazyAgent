@@ -533,10 +533,134 @@ fn a_program_that_cannot_spawn_is_refused_and_frees_its_slot() {
     assert_eq!(last.exit_code, Some(3));
 }
 
+/// The grandchild an `escape` child left in its own process group, killed by its number when
+/// the row ends, so a failed assert never leaves it behind.
+#[cfg(unix)]
+struct Escaped(rustix::process::Pid);
+
+#[cfg(unix)]
+impl Drop for Escaped {
+    fn drop(&mut self) {
+        let _ = rustix::process::kill_process(self.0, rustix::process::Signal::KILL);
+    }
+}
+
+/// Starts an `escape` child whose leader exits once `exit_at` exists, and reads the number
+/// of the grandchild it left in its own group. Inputs: the table, the owner and the path.
+/// Output: the run and the grandchild's guard.
+#[cfg(unix)]
+fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
+    let run = started(runs, owner, &format!("escape:{}", exit_at.display()));
+    let mut all = Vec::new();
+    let mut from = 0;
+    let named = poll_until(Instant::now() + WAIT, || {
+        let read = runs.read(owner, run, from).unwrap();
+        from = read.next;
+        all.extend_from_slice(&read.data);
+        String::from_utf8_lossy(&all)
+            .split_once("pids ")
+            .is_some_and(|(_, rest)| rest.contains('\n'))
+    });
+    assert!(named, "the escape child never named its pids");
+    let pids = named_pids(&all);
+    (run, Escaped(pids[1]))
+}
+
+/// Writes input until the queue is full after the writer moved bytes into the pipe, which
+/// nothing reads, so the writer waits for room in the pipe. Inputs: the table, the owner and
+/// the run. Output: none; panics when the queue is not full within `WAIT`.
+#[cfg(unix)]
+fn input_filled(runs: &Runs, owner: Owner, run: RunId) {
+    let chunk = vec![b'x'; WRITE_BYTES_MAX];
+    let mut accepted = 0;
+    let filled = poll_until(Instant::now() + WAIT, || {
+        match runs.write(owner, run, &chunk) {
+            Ok(()) => {
+                accepted += chunk.len();
+                false
+            }
+            Err(code) => {
+                assert_eq!(code, INPUT_FULL);
+                accepted > INPUT_QUEUED_BYTES_MAX
+            }
+        }
+    });
+    assert!(filled, "the input never filled past the queue");
+}
+
+/// Waits until none of the table's run threads is alive. Inputs: the table and the instant
+/// to stop at. Output: none; panics when a thread is still alive then.
+fn threads_ended(runs: &Runs, until: Instant) {
+    assert!(
+        poll_until(until, || runs.live_threads() == 0),
+        "{} run threads are still alive",
+        runs.live_threads()
+    );
+}
+
+/// A leader that exits while a grandchild in its own group holds the output and never
+/// writes: the run still ends, and its threads end with it.
+#[cfg(unix)]
+#[test]
+fn an_escaped_descendant_holding_the_output_does_not_keep_the_reader_after_the_run_ends() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("exit");
+    std::fs::write(&exit_at, b"").unwrap();
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let (run, escaped) = escaped(&runs, owner, &exit_at);
+    let (_, last) = drained(&runs, owner, run);
+    assert!(last.ended);
+    assert_eq!(last.exit_code, Some(0));
+    threads_ended(&runs, Instant::now() + DRAIN_TIME + WAIT);
+    let pid = escaped.0;
+    drop(escaped);
+    gone(pid);
+}
+
+/// Stopping a run whose writer waits on a full input, while a grandchild in its own group
+/// holds both pipes, ends every thread of the run, and the run is unknown after.
+#[cfg(unix)]
+#[test]
+fn stop_ends_the_reader_and_the_writer_while_an_escaped_descendant_holds_both_pipes() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("never");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let (run, escaped) = escaped(&runs, owner, &exit_at);
+    input_filled(&runs, owner, run);
+    runs.stop(owner, run).unwrap();
+    threads_ended(&runs, Instant::now() + WAIT);
+    assert_eq!(runs.read(owner, run, 0).unwrap_err(), RUN_UNKNOWN);
+    let pid = escaped.0;
+    drop(escaped);
+    gone(pid);
+}
+
+/// A writer waiting on a full input that a grandchild in its own group holds ends once the
+/// leader exits and the run ends.
+#[cfg(unix)]
+#[test]
+fn a_writer_blocked_on_a_full_input_ends_when_the_run_exits() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("exit");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let (run, escaped) = escaped(&runs, owner, &exit_at);
+    input_filled(&runs, owner, run);
+    std::fs::write(&exit_at, b"").unwrap();
+    let (_, last) = drained(&runs, owner, run);
+    assert!(last.ended);
+    threads_ended(&runs, Instant::now() + WAIT);
+    let pid = escaped.0;
+    drop(escaped);
+    gone(pid);
+}
+
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
-/// `leave:LOCK` and `marker:PATH`.
+/// `leave:LOCK`, `marker:PATH` and, on Unix, `escape:PATH`.
 #[test]
 #[ignore = "run only by the exec rows as their child process"]
 fn child_process() {
@@ -598,6 +722,22 @@ fn child_process() {
             writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
             out.flush().unwrap();
             std::process::exit(0);
+        }
+        #[cfg(unix)]
+        "escape" => {
+            use std::os::unix::process::CommandExt;
+            let mut hold = child("hold");
+            hold.process_group(0);
+            let grandchild = crate::spawn_gate::spawn(&mut hold).unwrap();
+            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            out.flush().unwrap();
+            drop(out);
+            if poll_until(Instant::now() + WAIT, || Path::new(arg).exists()) {
+                std::process::exit(0);
+            }
+            loop {
+                std::thread::park();
+            }
         }
         "marker" => {
             std::fs::write(arg, b"ran").unwrap();
