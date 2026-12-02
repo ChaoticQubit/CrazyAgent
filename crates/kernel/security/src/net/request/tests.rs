@@ -231,6 +231,7 @@ fn get(url: &str) -> Request {
         bearer: None,
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: Vec::new(),
         capture: Vec::new(),
@@ -1182,3 +1183,6 @@ fn reply_headers_over_their_bounds_mint_no_handle() {
 
 #[path = "host_set_tests.rs"]
 mod host_set_tests;
+
+#[path = "secret_header_tests.rs"]
+mod secret_header_tests;
