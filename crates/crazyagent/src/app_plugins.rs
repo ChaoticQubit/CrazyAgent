@@ -121,7 +121,25 @@ pub(crate) struct OffSet {
     off: RwLock<Option<BTreeSet<String>>>,
 }
 
+/// Why a code plugin reads as off, or that it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Off {
+    On,
+    NotLoaded,
+    Owner,
+}
+
 impl OffSet {
+    /// Why one plugin reads as off: the set never loaded, or the owner turned it off; or
+    /// that it is on. Input: the plugin id. Output: the cause.
+    pub(crate) fn cause(&self, plugin: &str) -> Off {
+        match &*self.off.read().unwrap_or_else(PoisonError::into_inner) {
+            None => Off::NotLoaded,
+            Some(off) if off.contains(plugin) => Off::Owner,
+            Some(_) => Off::On,
+        }
+    }
+
     /// An off set not yet loaded, which reads every plugin as off. Output: the set.
     pub(crate) const fn new() -> Self {
         Self {
@@ -174,6 +192,35 @@ impl bus_gateway::Switches for OffSet {
 pub(crate) fn switches() -> &'static OffSet {
     static OFF: OffSet = OffSet::new();
     &OFF
+}
+
+/// The off set a comms call reads: the engine's own, or in a test the set the calling
+/// thread installed with [`with_switches`]. Output: the set.
+pub(crate) fn comms_switches() -> &'static OffSet {
+    #[cfg(test)]
+    if let Some(installed) = INSTALLED.with(std::cell::Cell::get) {
+        return installed;
+    }
+    switches()
+}
+
+#[cfg(test)]
+thread_local! {
+    static INSTALLED: std::cell::Cell<Option<&'static OffSet>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs a test body with the comms calls made on this thread reading the given off set,
+/// and the engine's own set again once the body returns. Inputs: the set and the body.
+/// Output: the body's value.
+#[cfg(test)]
+pub(crate) fn with_switches<T>(set: OffSet, body: impl FnOnce() -> T) -> T {
+    let set: &'static OffSet = Box::leak(Box::new(set));
+    let before = INSTALLED.with(|installed| installed.replace(Some(set)));
+    assert!(before.is_none(), "one installed off set at a time");
+    let value = body();
+    INSTALLED.with(|installed| installed.set(None));
+    value
 }
 
 /// One App plugins owner request, run on the engine connection in the storage worker. It
