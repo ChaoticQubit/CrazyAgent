@@ -1,8 +1,10 @@
+use super::account_keys::AccountKeys;
 use super::error;
 use crate::config::ModelAccess;
 use crate::config::ModelAuthentication;
 use crate::engine::EngineError;
 use rusqlite::{Connection, params};
+use std::cell::OnceCell;
 use std::path::Path;
 
 pub(crate) const ACCOUNT_KEY: &str = "account_key";
@@ -71,6 +73,7 @@ pub(crate) fn sweep_at_start(
     #[cfg(not(unix))]
     super::plugins::sweep_check_containers(connection, root)?;
     crate::app_plugins::sweep_at_start(connection, root);
+    super::account_keys::move_files_at_start(root);
     sweep(connection, root, catalog).map(|_| ())
 }
 
@@ -86,8 +89,8 @@ pub(crate) fn engine_root(connection: &Connection) -> Result<&Path, EngineError>
 /// Deletes every file the trash names under the engine root, at most `SWEEP_MAX` a start,
 /// and forgets each one that is gone. A name a live record or a catalog connection still
 /// refers to is forgotten without deleting it. A file that cannot be deleted stays noted
-/// for the next start. Inputs: the engine connection, root and catalog. Output: how many
-/// notes are left.
+/// for the next start. The secret store opens once for all noted account keys. Inputs: the
+/// engine connection, root and catalog. Output: how many notes are left.
 pub(crate) fn sweep(
     connection: &Connection,
     root: &Path,
@@ -102,8 +105,9 @@ pub(crate) fn sweep(
         .map_err(error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
+    let keys = OnceCell::new();
     for (kind, name) in notes {
-        settle(connection, root, catalog, &kind, &name)?;
+        settle(connection, root, catalog, &keys, &kind, &name)?;
     }
     let left: i64 = connection
         .query_row("SELECT count(*) FROM file_trash", [], |row| row.get(0))
@@ -113,19 +117,20 @@ pub(crate) fn sweep(
 
 /// Deletes one noted file unless a live record or a catalog connection still names it, and
 /// forgets the note once the file is gone; a file that cannot be deleted stays noted for the
-/// next sweep. Inputs: the engine connection, root and catalog, the kind and the name.
-/// Output: any SQLite failure.
+/// next sweep. Inputs: the engine connection, root and catalog, the account keys opened at
+/// most once per call site, the kind and the name. Output: any SQLite failure.
 pub(crate) fn settle(
     connection: &Connection,
     root: &Path,
     catalog: Option<&ModelAccess>,
+    keys: &OnceCell<AccountKeys>,
     kind: &str,
     name: &str,
 ) -> Result<(), EngineError> {
     let gone = if referenced(connection, catalog, kind, name)? {
         Ok(())
     } else {
-        delete(root, kind, name)
+        delete(root, keys, kind, name)
     };
     match gone {
         Ok(()) => {
@@ -209,12 +214,35 @@ fn reference(name: &str) -> Result<crate::protocol::CredentialRef, EngineError> 
     crate::protocol::CredentialRef::new(name).map_err(|_| error("account_key_reference_invalid"))
 }
 
+/// Removes one account key a committed removal noted: its secret store item and any key
+/// file left, or only the file for a name that is no credential reference. Inputs: the
+/// engine root, the account keys opened on first use and the noted name. Output: Ok once it
+/// is gone, or the removal's refusal.
+pub(super) fn remove_account_key(
+    root: &Path,
+    keys: &OnceCell<AccountKeys>,
+    name: &str,
+) -> Result<(), EngineError> {
+    match crate::protocol::CredentialRef::new(name) {
+        Ok(credential) => keys
+            .get_or_init(|| AccountKeys::open(root))
+            .remove(&credential),
+        Err(_) => super::accounts::remove_key_file(root, name),
+    }
+}
+
 /// Deletes one file of a kind under the engine root through its own removal, for the start
 /// sweep and a restore's sweep of what only the replaced data's trash still noted. Inputs: the
-/// engine root, the kind and the name. Output: Ok once it is gone, or the removal's refusal.
-pub(super) fn delete(root: &Path, kind: &str, name: &str) -> Result<(), EngineError> {
+/// engine root, the account keys opened on first use, the kind and the name. Output: Ok once
+/// it is gone, or the removal's refusal.
+pub(super) fn delete(
+    root: &Path,
+    keys: &OnceCell<AccountKeys>,
+    kind: &str,
+    name: &str,
+) -> Result<(), EngineError> {
     match kind {
-        ACCOUNT_KEY => super::accounts::remove_key_file(root, name),
+        ACCOUNT_KEY => remove_account_key(root, keys, name),
         MCP_SECRET => super::plugins::remove_secret(root, name),
         MCP_CHECKS => super::plugins::remove_check_folder(root, name),
         SKILL_FOLDER => super::plugins::remove_skill_project_folder(root, name),

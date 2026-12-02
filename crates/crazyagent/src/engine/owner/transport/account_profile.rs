@@ -544,7 +544,12 @@ async fn saved_key(
     };
     match &reply.connection.auth {
         ModelAuthentication::ApiKey { credential_ref } => {
-            super::accounts::saved_key(&authority.root, credential_ref)
+            let at = authority.root.engine_root()?.to_path_buf();
+            let credential = credential_ref.clone();
+            crate::storage::account_keys::blocking(move || {
+                super::accounts::saved_key(&at, &credential)
+            })
+            .await?
         }
         _ => Ok(None),
     }

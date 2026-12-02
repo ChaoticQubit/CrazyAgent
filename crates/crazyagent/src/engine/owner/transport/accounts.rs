@@ -4,18 +4,18 @@ use crate::config::{ModelAuthentication, ModelConnection, ModelEndpoint};
 use crate::engine::owner::AccountSecret;
 use crate::engine::owner::native_auth::NativeAuthPhase;
 use crate::protocol::{CredentialRef, encode_frame};
+use crate::storage::account_keys::{AccountKeys, blocking};
 use crate::storage::accounts::{Command, Listed, ResultValue};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-#[cfg(unix)]
-use std::os::fd::OwnedFd;
 
 #[cfg(all(test, unix))]
 #[path = "account_key_sync_tests.rs"]
 mod account_key_sync_tests;
+#[cfg(all(test, unix))]
+#[path = "account_store_block_tests.rs"]
+mod account_store_block_tests;
 
-#[cfg(unix)]
-const KEYS: &str = crate::storage::accounts::ACCOUNT_KEYS;
 const SECRET_MAX: usize = 8192;
 const _: () = assert!(SECRET_MAX as u64 == crate::storage::accounts::KEY_BYTES_MAX);
 const LIST_PROBE: Duration = Duration::from_millis(400);
@@ -345,9 +345,11 @@ async fn handle(
                 _ => None,
             };
             if let (Some(credential), Some(key)) = (&credential, key) {
-                store_key(root, credential, key)?;
+                let at = root.engine_root()?.to_path_buf();
+                let credential = credential.clone();
+                blocking(move || store_key(&at, &credential, key)).await??;
             }
-            let keys = authority.clone();
+            let at = root.engine_root().map(Path::to_path_buf);
             let added = engine
                 .settled_job(
                     |reply| {
@@ -358,8 +360,10 @@ async fn handle(
                         )
                     },
                     move |result| {
-                        if let (Err(_), Some(credential)) = (result, &credential) {
-                            let _ = remove_key(&keys.root, credential);
+                        if let (Err(_), Some(credential), Ok(at)) = (result, credential, at) {
+                            drop(tokio::task::spawn_blocking(move || {
+                                remove_key(&at, &credential)
+                            }));
                         }
                         Ok(())
                     },
@@ -401,7 +405,9 @@ async fn handle(
                 kernel_security::secret::wipe(&mut key.into_bytes());
                 return Err(failure("account_key_not_allowed"));
             };
-            replace_key(root, credential_ref, key)?;
+            let at = root.engine_root()?.to_path_buf();
+            let credential = credential_ref.clone();
+            blocking(move || replace_key(&at, &credential, key)).await??;
             let listed = match key_replaced(engine, admission, id, credential_ref.clone()).await {
                 Ok(ResultValue::Account(current)) => current,
                 Err(gone) if gone.0 == "account_not_found" => return Err(gone),
@@ -509,213 +515,63 @@ fn unknown() -> EngineError {
     failure("accounts_outcome_unknown")
 }
 
-#[cfg(unix)]
-fn key_name(credential: &CredentialRef) -> Result<&str, EngineError> {
-    let name = credential.as_str();
-    if name.starts_with('.') {
-        return Err(failure("account_key_reference_invalid"));
-    }
-    Ok(name)
-}
-
-#[cfg(unix)]
-fn keys_directory(root: &Root, create: bool) -> Result<Option<File>, EngineError> {
-    root.verify()?;
-    let anchor = Root::open(
-        root.path
-            .parent()
-            .ok_or_else(|| failure("account_key_store_unavailable"))?,
-    )?;
-    if create {
-        match rustix::fs::mkdirat(&anchor.directory, KEYS, Mode::from_raw_mode(0o700)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-            Err(_) => return Err(failure("account_key_store_unavailable")),
+/// Turns an entered account key into a store secret, zeroing it either way. Input: the
+/// key. Output: the secret, `account_key_too_large` past the store's bound, or
+/// `account_secret_invalid` for bytes the store refuses.
+fn store_secret(key: AccountSecret) -> Result<kernel_security::secret::SecretString, EngineError> {
+    let bytes = key.into_bytes();
+    let too_large = bytes.len() > crate::storage::account_keys::ACCOUNT_KEY_BYTES_MAX;
+    kernel_security::secret::SecretString::new(bytes).map_err(|_| {
+        if too_large {
+            failure("account_key_too_large")
+        } else {
+            failure("account_secret_invalid")
         }
-    }
-    let directory = match rustix::fs::openat(
-        &anchor.directory,
-        KEYS,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) if !create => return Ok(None),
-        Err(_) => return Err(failure("account_key_store_unavailable")),
-    };
-    let metadata = directory
-        .metadata()
-        .map_err(|_| failure("account_key_store_unavailable"))?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o700
-    {
-        return Err(failure("account_key_store_unsafe"));
-    }
-    Ok(Some(directory))
+    })
 }
 
-/// Saves an account key as a new owner-only file in the key directory beside the owner
-/// root. Inputs: owner root, credential reference and the key, which is zeroed after the
-/// write. Output: the directory synced, or `account_key_store_unavailable`; a failed write
-/// or directory sync removes the new file again, and a file it cannot remove stays, named
-/// by no account.
-#[cfg(unix)]
+/// Saves a new account's key in the engine's secret store. Inputs: engine root, credential
+/// reference and the key, which is zeroed after the put. Output: Ok, or the refusal.
 fn store_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
     key: AccountSecret,
 ) -> Result<(), EngineError> {
-    let directory =
-        keys_directory(root, true)?.ok_or_else(|| failure("account_key_store_unavailable"))?;
-    let name = key_name(credential)?;
-    write_key(&directory, name, key)?;
-    if crate::storage::accounts::synced(&directory).is_err() {
-        let _ = rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty());
-        return Err(failure("account_key_store_unavailable"));
-    }
-    Ok(())
+    let secret = store_secret(key)?;
+    AccountKeys::open(root).put(credential, &secret)
 }
 
-/// Writes a key into a new owner-only file in the key directory, removing the file again
-/// when the write fails. Inputs: the key directory, a file name that must not exist yet,
-/// and the key, which is zeroed after the write. Output: the file is synced to disk.
-#[cfg(unix)]
-fn write_key(directory: &File, name: &str, key: AccountSecret) -> Result<(), EngineError> {
-    let fd: OwnedFd = rustix::fs::openat(
-        directory,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )
-    .map_err(|_| failure("account_key_store_unavailable"))?;
-    let mut file = File::from(fd);
-    let mut bytes = key.into_bytes();
-    let written = std::io::Write::write_all(&mut file, &bytes).and_then(|()| file.sync_all());
-    kernel_security::secret::wipe(&mut bytes);
-    if written.is_err() {
-        let _ = rustix::fs::unlinkat(directory, name, rustix::fs::AtFlags::empty());
-        return Err(failure("account_key_store_unavailable"));
-    }
-    Ok(())
-}
-
-/// Swaps the saved key of one credential for a new one: the new key is written to a
-/// staged file, then renamed over the old file, so the old key is unlinked and the file
-/// never holds a partial key. Inputs: owner root, credential reference and the new key.
-/// Output: the key directory synced, or a refusal with nothing staged: before the rename the
-/// old key stays; after it the new key may be in place, and a retry writes it again.
-#[cfg(unix)]
+/// Swaps the saved key of one credential for a new one in the secret store, then removes a
+/// key file 2.4.4 left for it, so the old key is kept nowhere. Inputs: engine root,
+/// credential reference and the new key, zeroed after the put. Output: Ok, or the refusal;
+/// after a refusal the old key stays, or the new key is in place and a retry puts it again.
 pub(super) fn replace_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
     key: AccountSecret,
 ) -> Result<(), EngineError> {
-    let directory =
-        keys_directory(root, true)?.ok_or_else(|| failure("account_key_store_unavailable"))?;
-    let name = key_name(credential)?;
-    let staged = format!(".replace-{}", crate::engine::owner::random_id()?);
-    write_key(&directory, &staged, key)?;
-    if rustix::fs::renameat(&directory, staged.as_str(), &directory, name).is_err() {
-        let _ = rustix::fs::unlinkat(&directory, staged.as_str(), rustix::fs::AtFlags::empty());
-        return Err(failure("account_key_store_unavailable"));
-    }
-    crate::storage::accounts::synced(&directory)
+    let secret = store_secret(key)?;
+    AccountKeys::open(root).put(credential, &secret)?;
+    crate::storage::accounts::remove_key_file(root, credential.as_str())
 }
 
-/// Saves an account key on Windows as a new W1 secret file in the engine root's key folder,
-/// through the one key-folder guard in storage. Inputs: owner root, credential reference and
-/// the key, which is zeroed after the write. Output: the folder synced, or the refusal.
-#[cfg(windows)]
-fn store_key(
-    root: &Root,
-    credential: &CredentialRef,
-    key: AccountSecret,
-) -> Result<(), EngineError> {
-    let mut bytes = key.into_bytes();
-    let stored = root
-        .engine_root()
-        .and_then(|engine| crate::storage::accounts::store_key_file(engine, credential, &bytes));
-    kernel_security::secret::wipe(&mut bytes);
-    stored
-}
-
-#[cfg(unix)]
-fn open_key(root: &Root, credential: &CredentialRef) -> Result<Option<File>, EngineError> {
-    let Some(directory) = keys_directory(root, false)? else {
+/// Reads the saved key of one credential, from the secret store or a key file 2.4.4 left.
+/// Inputs: engine root and credential reference. Output: the key's bytes, none when no key
+/// was saved, or the refusal.
+fn read_key(root: &Path, credential: &CredentialRef) -> Result<Option<Vec<u8>>, EngineError> {
+    let Some(key) = AccountKeys::open(root).get(credential)? else {
         return Ok(None);
     };
-    let file = match rustix::fs::openat(
-        &directory,
-        key_name(credential)?,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(_) => return Err(failure("account_key_store_unavailable")),
-    };
-    let metadata = file
-        .metadata()
-        .map_err(|_| failure("account_key_store_unavailable"))?;
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() as usize > SECRET_MAX
-    {
-        return Err(failure("account_key_store_unsafe"));
-    }
-    Ok(Some(file))
-}
-
-/// Swaps the saved key of one credential for a new one on Windows: storage writes a staged
-/// W1 secret file and renames it over the old one. Inputs: owner root, credential reference
-/// and the new key, which is zeroed after the write. Output: Ok, or the refusal; after a
-/// refusal the old key stays, or the new key may be in place and a retry writes it again.
-#[cfg(windows)]
-pub(super) fn replace_key(
-    root: &Root,
-    credential: &CredentialRef,
-    key: AccountSecret,
-) -> Result<(), EngineError> {
-    let mut bytes = key.into_bytes();
-    let replaced = root
-        .engine_root()
-        .and_then(|engine| crate::storage::accounts::replace_key_file(engine, credential, &bytes));
-    kernel_security::secret::wipe(&mut bytes);
-    replaced
-}
-
-/// Opens the saved key of one credential on Windows as a W1 private file read without delete
-/// sharing. Inputs: owner root and credential reference. Output: the file, none when no key
-/// was saved, or the storage refusal.
-#[cfg(windows)]
-fn open_key(root: &Root, credential: &CredentialRef) -> Result<Option<File>, EngineError> {
-    crate::storage::accounts::open_key_file(root.engine_root()?, credential)
-}
-
-fn read_key(root: &Root, credential: &CredentialRef) -> Result<Option<Vec<u8>>, EngineError> {
-    let Some(mut file) = open_key(root, credential)? else {
-        return Ok(None);
-    };
-    let mut bytes = Vec::with_capacity(SECRET_MAX);
-    if (&mut file)
-        .take(SECRET_MAX as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() > SECRET_MAX
-    {
-        kernel_security::secret::wipe(&mut bytes);
-        return Err(failure("account_key_store_unavailable"));
-    }
+    let bytes = key.expose().as_bytes().to_vec();
+    assert!(bytes.len() <= crate::storage::account_keys::ACCOUNT_KEY_BYTES_MAX);
     Ok(Some(bytes))
 }
 
 /// Reads the key saved for one account so the engine can hand it to a harness writer over
-/// a pipe. Input: owner root and the account's credential reference. Output: the key, or
+/// a pipe. Input: engine root and the account's credential reference. Output: the key, or
 /// none when the account has no saved key.
 pub(super) fn saved_key(
-    root: &Root,
+    root: &Path,
     credential: &CredentialRef,
 ) -> Result<Option<AccountSecret>, EngineError> {
     let Some(bytes) = read_key(root, credential)? else {
@@ -726,27 +582,35 @@ pub(super) fn saved_key(
         .map_err(|_| failure("account_key_store_unsafe"))
 }
 
-#[cfg(unix)]
-fn remove_key(root: &Root, credential: &CredentialRef) -> Result<(), EngineError> {
-    let Some(directory) = keys_directory(root, false)? else {
-        return Ok(());
-    };
-    match rustix::fs::unlinkat(
-        &directory,
-        key_name(credential)?,
-        rustix::fs::AtFlags::empty(),
-    ) {
-        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
-        Err(_) => Err(failure("account_key_store_unavailable")),
-    }
+/// Removes the saved key of one credential from the secret store and any key file left.
+/// Inputs: engine root and credential reference. Output: Ok when the key is gone, including
+/// when it was never saved, or the refusal.
+fn remove_key(root: &Path, credential: &CredentialRef) -> Result<(), EngineError> {
+    AccountKeys::open(root).remove(credential)
 }
 
-/// Removes the saved key of one credential on Windows while its key folder is held.
-/// Inputs: owner root and credential reference. Output: Ok when the key is gone, including
-/// when it was never saved, or the storage refusal.
-#[cfg(windows)]
-fn remove_key(root: &Root, credential: &CredentialRef) -> Result<(), EngineError> {
-    crate::storage::accounts::remove_key_file(root.engine_root()?, credential.as_str())
+/// Tells which of the given credentials have a saved key, opening the secret store once off
+/// the async worker, and not at all for none. Inputs: owner root and the references. Output:
+/// those with a saved key, or the root's or the store's refusal.
+async fn saved_keys(
+    root: &Root,
+    credentials: Vec<CredentialRef>,
+) -> Result<Vec<CredentialRef>, EngineError> {
+    if credentials.is_empty() {
+        return Ok(credentials);
+    }
+    let at = root.engine_root()?.to_path_buf();
+    blocking(move || {
+        let keys = AccountKeys::open(&at);
+        let mut saved = Vec::with_capacity(credentials.len());
+        for credential in credentials {
+            if keys.get(&credential)?.is_some() {
+                saved.push(credential);
+            }
+        }
+        Ok(saved)
+    })
+    .await?
 }
 
 fn http_url(connection: &ModelConnection) -> Option<url::Url> {
@@ -772,10 +636,10 @@ fn entered_url(listed: &Listed) -> bool {
 /// Reads an account's status before any URL probe. A sign-in an earlier engine run proved
 /// reads as signing in while this run's engine-start re-proof still has it to check, so the
 /// Accounts page keeps reading until it settles; one the re-proof skipped or already ended
-/// reads as not signed in (SIGNOUT-AFTER-RESTART). Inputs: the engine root, the listed
-/// account and whether that re-proof still has it to check. Output: the status.
-fn base_status(root: &Root, listed: &Listed, pending: bool) -> Result<AccountStatus, EngineError> {
-    Ok(match &listed.connection.auth {
+/// reads as not signed in (SIGNOUT-AFTER-RESTART). Inputs: the listed account, whether that
+/// re-proof still has it to check and whether its API key is saved. Output: the status.
+fn base_status(listed: &Listed, pending: bool, key_saved: bool) -> AccountStatus {
+    match &listed.connection.auth {
         ModelAuthentication::NativeManaged { .. } | ModelAuthentication::Oauth { .. } => {
             match listed.sign_in {
                 Some(NativeAuthPhase::AuthenticatedObserved) if listed.launchable => {
@@ -794,16 +658,13 @@ fn base_status(root: &Root, listed: &Listed, pending: bool) -> Result<AccountSta
                 _ => AccountStatus::NotSignedIn,
             }
         }
-        ModelAuthentication::ApiKey { credential_ref } => {
-            if !listed.rejected && open_key(root, credential_ref)?.is_some() {
-                AccountStatus::KeySaved
-            } else {
-                AccountStatus::NotSignedIn
-            }
+        ModelAuthentication::ApiKey { .. } if !listed.rejected && key_saved => {
+            AccountStatus::KeySaved
         }
+        ModelAuthentication::ApiKey { .. } => AccountStatus::NotSignedIn,
         ModelAuthentication::None {} if listed.rejected => AccountStatus::NotSignedIn,
         ModelAuthentication::None {} => AccountStatus::SignedIn,
-    })
+    }
 }
 
 fn view(listed: &Listed, status: AccountStatus) -> AccountView {
@@ -864,12 +725,25 @@ fn sign_out_reason(code: &str) -> &'static str {
 }
 
 async fn views(authority: &Authority, items: Vec<Listed>) -> Result<Vec<AccountView>, EngineError> {
-    let root = &authority.root;
+    let keyed = items
+        .iter()
+        .filter_map(|listed| match &listed.connection.auth {
+            ModelAuthentication::ApiKey { credential_ref } if !listed.rejected => {
+                Some(credential_ref.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let saved = saved_keys(&authority.root, keyed).await?;
     let mut probes: BTreeMap<String, Option<bool>> = BTreeMap::new();
     let mut bases = Vec::with_capacity(items.len());
     for listed in &items {
         let pending = authority.reproof_pending(&listed.connection.id);
-        let base = base_status(root, listed, pending)?;
+        let key_saved = matches!(
+            &listed.connection.auth,
+            ModelAuthentication::ApiKey { credential_ref } if saved.contains(credential_ref)
+        );
+        let base = base_status(listed, pending, key_saved);
         if base != AccountStatus::NotSignedIn
             && entered_url(listed)
             && let Some(url) = http_url(&listed.connection)
@@ -920,19 +794,24 @@ async fn check(
     authority: &Authority,
     listed: Listed,
 ) -> Result<(AccountView, Vec<String>), EngineError> {
-    let root = &authority.root;
     let pending = authority.reproof_pending(&listed.connection.id);
-    let base = base_status(root, &listed, pending)?;
+    let key = match &listed.connection.auth {
+        ModelAuthentication::ApiKey { credential_ref } => {
+            let at = authority.root.engine_root()?.to_path_buf();
+            let credential = credential_ref.clone();
+            blocking(move || {
+                read_key(&at, &credential)
+                    .map(|key| key.map(kernel_security::secret::Zeroizing::new))
+            })
+            .await??
+        }
+        _ => None,
+    };
+    let base = base_status(&listed, pending, key.is_some());
     let Some(url) = http_url(&listed.connection) else {
         return Ok((view(&listed, base), Vec::new()));
     };
     crate::accounts::account_url(url.as_str())?;
-    let key = match &listed.connection.auth {
-        ModelAuthentication::ApiKey { credential_ref } => {
-            read_key(root, credential_ref)?.map(kernel_security::secret::Zeroizing::new)
-        }
-        _ => None,
-    };
     if url.scheme() != "http" {
         let status = if probe::reachable(&url, CHECK_PROBE).await {
             base

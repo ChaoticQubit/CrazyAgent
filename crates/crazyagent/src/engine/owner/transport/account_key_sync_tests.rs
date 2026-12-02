@@ -1,7 +1,7 @@
 use super::{Root, read_key, replace_key, store_key};
 use crate::engine::owner::AccountSecret;
 use crate::protocol::CredentialRef;
-use crate::storage::accounts::{ACCOUNT_KEYS, fail_next_sync};
+use crate::storage::accounts::ACCOUNT_KEYS;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -24,49 +24,90 @@ fn secret(text: &str) -> AccountSecret {
     AccountSecret::new(text.as_bytes().to_vec()).unwrap()
 }
 
-/// The names in the key folder beside the owner root, sorted. Input: the folder holding the
-/// root. Output: the names.
-fn names(base: &Path) -> Vec<String> {
-    let mut found: Vec<String> = std::fs::read_dir(base.join(ACCOUNT_KEYS))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    found.sort();
-    found
+/// Writes one owner-only key file beside the owner root the way 2.4.4 saved it. Inputs:
+/// the folder holding the root and the key text. Output: none.
+fn plant_file(base: &Path, key: &str) {
+    let folder = base.join(ACCOUNT_KEYS);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = folder.join(NAME);
+    std::fs::write(&file, key).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
-fn a_store_whose_folder_sync_fails_leaves_no_key_file() {
+fn a_stored_key_is_read_back_from_the_secret_store_and_leaves_no_key_file() {
     let (_temp, base, root) = owner_root();
     let credential = CredentialRef::new(NAME).unwrap();
-    fail_next_sync();
-    let refused = store_key(&root, &credential, secret("sk-ant-unsynced")).unwrap_err();
-    assert_eq!(refused.0, "account_key_store_unavailable");
-    assert!(names(&base).is_empty());
-    assert!(read_key(&root, &credential).unwrap().is_none());
-    store_key(&root, &credential, secret("sk-ant-synced")).unwrap();
-    assert_eq!(
-        read_key(&root, &credential).unwrap().unwrap(),
-        b"sk-ant-synced"
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .is_none()
     );
+    store_key(
+        root.engine_root().unwrap(),
+        &credential,
+        secret("sk-ant-stored"),
+    )
+    .unwrap();
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-stored",
+        "the stored key is read back"
+    );
+    assert!(!base.join(ACCOUNT_KEYS).exists());
 }
 
 #[test]
-fn a_replace_whose_folder_sync_fails_leaves_the_new_key_and_no_staged_file() {
+fn a_replaced_key_wins_over_a_2_4_4_key_file_and_removes_it() {
     let (_temp, base, root) = owner_root();
     let credential = CredentialRef::new(NAME).unwrap();
-    store_key(&root, &credential, secret("sk-ant-old")).unwrap();
-    fail_next_sync();
-    let refused = replace_key(&root, &credential, secret("sk-ant-new")).unwrap_err();
-    assert_eq!(refused.0, "account_key_store_unavailable");
-    assert_eq!(
-        read_key(&root, &credential).unwrap().unwrap(),
-        b"sk-ant-new"
+    plant_file(&base, "sk-ant-old");
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-old",
+        "the 2.4.4 key file is read"
     );
-    assert_eq!(names(&base), [NAME]);
-    replace_key(&root, &credential, secret("sk-ant-again")).unwrap();
+    replace_key(
+        root.engine_root().unwrap(),
+        &credential,
+        secret("sk-ant-new"),
+    )
+    .unwrap();
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .unwrap()
+            == b"sk-ant-new",
+        "the replaced key is read back"
+    );
+    assert!(!base.join(ACCOUNT_KEYS).join(NAME).exists());
+}
+
+#[test]
+fn a_key_over_the_store_bound_is_refused_at_add_and_replace() {
+    let (_temp, _base, root) = owner_root();
+    let credential = CredentialRef::new(NAME).unwrap();
+    let long = "k".repeat(crate::storage::account_keys::ACCOUNT_KEY_BYTES_MAX + 1);
     assert_eq!(
-        read_key(&root, &credential).unwrap().unwrap(),
-        b"sk-ant-again"
+        store_key(root.engine_root().unwrap(), &credential, secret(&long))
+            .unwrap_err()
+            .0,
+        "account_key_too_large"
+    );
+    assert_eq!(
+        replace_key(root.engine_root().unwrap(), &credential, secret(&long))
+            .unwrap_err()
+            .0,
+        "account_key_too_large"
+    );
+    assert!(
+        read_key(root.engine_root().unwrap(), &credential)
+            .unwrap()
+            .is_none()
     );
 }

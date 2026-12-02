@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use crate::config::EffectiveConfig;
 use crate::engine::EngineError;
 use crate::protocol::CredentialRef;
+use crate::storage::account_keys::AccountKeys;
 use crate::storage::accounts::{self, ACCOUNT_KEYS, PLUGIN_KEYS};
 
 pub mod log;
@@ -35,6 +36,9 @@ fn credential(reference: &KeyRef) -> CredentialRef {
 }
 
 fn saved(root: &Path, key_folder: KeyFolder, reference: &KeyRef) -> Result<bool, ()> {
+    if key_folder == KeyFolder::Account {
+        return read(root, key_folder, reference).map(|key| key.is_some());
+    }
     accounts::key_saved_in(root, folder(key_folder), &credential(reference)).map_err(|_| ())
 }
 
@@ -44,10 +48,23 @@ fn account(db: &Connection, id: &KeyRef) -> Result<Option<AccountKey>, ()> {
 }
 
 fn replace(root: &Path, key_folder: KeyFolder, reference: &KeyRef, key: Vec<u8>) -> Result<(), ()> {
+    if key_folder == KeyFolder::Account {
+        let secret = kernel_security::secret::SecretString::new(key).map_err(|_| ())?;
+        let wired = credential(reference);
+        AccountKeys::open(root)
+            .put(&wired, &secret)
+            .map_err(|_| ())?;
+        return accounts::remove_key_file(root, wired.as_str()).map_err(|_| ());
+    }
     accounts::replace_key_in(root, folder(key_folder), &credential(reference), key).map_err(|_| ())
 }
 
 fn remove(root: &Path, key_folder: KeyFolder, reference: &KeyRef) -> Result<(), ()> {
+    if key_folder == KeyFolder::Account {
+        return AccountKeys::open(root)
+            .remove(&credential(reference))
+            .map_err(|_| ());
+    }
     accounts::remove_key_in(root, folder(key_folder), reference.as_str()).map_err(|_| ())
 }
 
@@ -56,6 +73,11 @@ fn read(
     key_folder: KeyFolder,
     reference: &KeyRef,
 ) -> Result<Option<kernel_security::secret::SecretString>, ()> {
+    if key_folder == KeyFolder::Account {
+        return AccountKeys::open(root)
+            .get(&credential(reference))
+            .map_err(|_| ());
+    }
     accounts::read_key_in(root, folder(key_folder), &credential(reference)).map_err(|_| ())
 }
 
@@ -471,7 +493,8 @@ fn sweep_unnamed_keys(db: &Connection, root: &Path) {
                 Err(cause) => Err(cause.clone()),
             }
         };
-        let _ = accounts::settle_unkept_in(root, PLUGIN_KEYS, root, kept, |_| Ok(false));
+        let remove = |name: &str| accounts::remove_key_in(root, PLUGIN_KEYS, name);
+        let _ = accounts::settle_unkept_in(root, PLUGIN_KEYS, root, kept, |_| Ok(false), remove);
     }
     #[cfg(windows)]
     let _ = accounts::remove_unkept_in(root, PLUGIN_KEYS, |name: &str| Ok(bound(name)));

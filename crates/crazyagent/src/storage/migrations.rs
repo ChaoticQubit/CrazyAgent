@@ -417,10 +417,12 @@ fn with_hooks<T>(
 /// Settles the owner's secrets the restored 2.4 rows no longer name (V250-L5-N5, N5B): each
 /// plugin key no restored app plugin binding holds, so every one for a 2.4 copy, and each
 /// account key, generated SDK home and native profile slot neither a restored account nor
-/// the live settings name, as the start sweep judges ([`super::trash::referenced`]). One a
-/// row of the dated copy of the replaced 2.5 data names moves into the same folder of that
-/// copy (DEC-192), where it stays with the data that names it; one no row of it names, left
-/// by a removal, is deleted as removals delete it. A key no row of it names but an older
+/// the live settings name, as the start sweep judges ([`super::trash::referenced`]). First it
+/// writes back the key file of each API-key account the restored rows name
+/// ([`write_back_keys`]). One a row of the dated copy of the replaced 2.5 data names moves
+/// into the same folder of that copy (DEC-192), where it stays with the data that names it;
+/// one no row of it names, left by a removal, is deleted as removals delete it, an account
+/// key with its store item. A key no row of it names but an older
 /// kept copy names ([`replaced_copies`]) stays in place, and a failed read of those copies
 /// keeps every key of that folder. No settings, settings that cannot be read,
 /// or a copy that cannot be opened keep every account's files in place. A failure is logged
@@ -433,8 +435,11 @@ fn sweep_unbound_keys(
     settings: Option<&SettingsSources>,
     copy: &Path,
 ) {
-    use super::accounts::{ACCOUNT_KEYS, PLUGIN_KEYS, settle_unkept_in};
-    use super::trash::{ACCOUNT_KEY, referenced};
+    use super::accounts::{ACCOUNT_KEYS, PLUGIN_KEYS, remove_key_in, settle_unkept_in};
+    use super::trash::{ACCOUNT_KEY, referenced, remove_account_key};
+    if let Err(cause) = write_back_keys(db, root) {
+        sweep_failed(WRITE_BACK, &cause);
+    }
     let replaced = match replaced_database(copy) {
         Ok(replaced) => replaced,
         Err(cause) => return sweep_failed(REPLACED_DATABASE, &cause),
@@ -456,9 +461,14 @@ fn sweep_unbound_keys(
     };
     let mut swept = vec![(
         PLUGIN_KEYS,
-        settle_unkept_in(root, PLUGIN_KEYS, copy, plugin_kept, |name| {
-            plugin_key_bound(&replaced, name)
-        }),
+        settle_unkept_in(
+            root,
+            PLUGIN_KEYS,
+            copy,
+            plugin_kept,
+            |name| plugin_key_bound(&replaced, name),
+            |name| remove_key_in(root, PLUGIN_KEYS, name),
+        ),
     )];
     match settings.map(SettingsSources::config) {
         Some(Ok(config)) => {
@@ -486,9 +496,15 @@ fn sweep_unbound_keys(
                 }
                 Ok(false)
             };
-            let keys = settle_unkept_in(root, ACCOUNT_KEYS, copy, account_kept, |name| {
-                referenced(&replaced, None, ACCOUNT_KEY, name)
-            });
+            let store_keys = std::cell::OnceCell::new();
+            let keys = settle_unkept_in(
+                root,
+                ACCOUNT_KEYS,
+                copy,
+                account_kept,
+                |name| referenced(&replaced, None, ACCOUNT_KEY, name),
+                |name| remove_account_key(root, &store_keys, name),
+            );
             swept.push((ACCOUNT_KEYS, keys));
             let profiles = sweep_replaced_profiles(root, copy, &replaced, named);
             swept.push((PROFILES, profiles));
@@ -502,6 +518,56 @@ fn sweep_unbound_keys(
         }
     }
 }
+
+/// Writes back, from the secret store, the key file of every API-key account the restored
+/// 2.4 rows name, read from the raw rows so a body the 2.5 decoder refuses still counts,
+/// since a 2.4 engine reads account keys only from files. It reads at most
+/// [`WRITE_BACK_MAX`] rows and opens the store only for a named key. Inputs: the restored
+/// connection and the engine root. Output: none, or the first failure, every key still tried.
+#[cfg(unix)]
+fn write_back_keys(db: &Connection, root: &Path) -> Result<(), EngineError> {
+    let mut statement = db
+        .prepare("SELECT CAST(body AS TEXT) FROM accounts LIMIT ?1")
+        .map_err(error)?;
+    let bodies = statement
+        .query_map([WRITE_BACK_MAX], |row| row.get::<_, Option<String>>(0))
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let named: Vec<crate::protocol::CredentialRef> = bodies
+        .iter()
+        .flatten()
+        .filter_map(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .filter(|body| {
+            body.pointer("/connection/auth/method")
+                .and_then(serde_json::Value::as_str)
+                == Some("api_key")
+        })
+        .filter_map(|body| {
+            let name = body.pointer("/connection/auth/credential_ref")?.as_str()?;
+            crate::protocol::CredentialRef::new(name).ok()
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let keys = super::account_keys::AccountKeys::open(root);
+    let mut failed = None;
+    for credential in &named {
+        if let Err(cause) = keys.write_back(credential) {
+            failed.get_or_insert(cause);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The most account rows a restore's key write-back reads.
+#[cfg(unix)]
+const WRITE_BACK_MAX: i64 = 10_000;
+
+/// What a restore's sweep calls its key write-back in its log.
+#[cfg(unix)]
+const WRITE_BACK: &str = "account-key-write-back";
 
 /// Logs one failed part of a restore's sweep by name and by the code before its first `:`,
 /// never a key name or a path. Inputs: what was swept and the failure.
@@ -630,6 +696,7 @@ fn sweep_replaced_profiles(
     }
     let mut failed = None;
     let mut settled = 0;
+    let keys = std::cell::OnceCell::new();
     for (kind, name, saved) in &unkept {
         let gone = if *saved {
             let home = *kind == super::trash::GENERATED_HOME;
@@ -639,7 +706,7 @@ fn sweep_replaced_profiles(
                     crate::engine::bootstrap::move_aside(root, copy, &reference, home)
                 })
         } else {
-            super::trash::delete(root, kind, name)
+            super::trash::delete(root, &keys, kind, name)
         };
         match gone {
             Ok(()) => settled += 1,

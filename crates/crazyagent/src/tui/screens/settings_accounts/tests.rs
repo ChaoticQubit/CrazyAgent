@@ -1094,6 +1094,13 @@ mod replace_key {
         found
     }
 
+    fn custody(root: &Path, secret: &str) -> (usize, usize) {
+        let namespace = crate::github::namespace(&std::fs::canonicalize(root).unwrap());
+        let store =
+            crate::storage::account_keys::memory_store::holding(&namespace, secret.as_bytes());
+        (store, holders(root, secret).len())
+    }
+
     async fn accounts(connection: &mut Connection) -> Vec<AccountView> {
         connection
             .settings(SettingsJob::Accounts(AccountsRequest::List {
@@ -1158,7 +1165,7 @@ mod replace_key {
         while shell.ctx.next_request().is_some() {}
         let before = accounts(&mut connection).await;
         assert_eq!(before.len(), 1);
-        assert_eq!(holders(root.path(), &old).len(), 1);
+        assert_eq!(custody(root.path(), &old), (1, 0), "store only");
 
         shell.key(Key::Ctrl('k'));
         for character in "set accounts".chars() {
@@ -1199,17 +1206,8 @@ mod replace_key {
         assert_eq!(after.len(), 1, "no second account: {after:?}");
         assert_eq!(after[0].id, before[0].id);
         assert_eq!(after[0].name, "Work key");
-        assert!(
-            holders(root.path(), &old).is_empty(),
-            "the old key is deleted"
-        );
-        let held = holders(root.path(), &new);
-        assert_eq!(
-            held.len(),
-            1,
-            "only the key file holds the new key: {held:?}"
-        );
-        assert!(held[0].parent().unwrap().ends_with("account-keys"));
+        assert_eq!(custody(root.path(), &old), (0, 0), "the old key is deleted");
+        assert_eq!(custody(root.path(), &new), (1, 0), "store only");
         drop(connection);
         tokio::time::timeout(Duration::from_secs(5), service.shutdown())
             .await

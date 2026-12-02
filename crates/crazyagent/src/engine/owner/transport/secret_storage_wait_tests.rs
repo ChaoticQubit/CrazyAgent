@@ -108,13 +108,24 @@ impl Busy {
     }
 }
 
+/// Counts the places of an engine root that hold a secret: files under it and items of its
+/// account key store, so no holder means the secret is nowhere. Inputs: the root and the
+/// secret. Output: the count.
 fn holders(root: &Path, secret: &[u8]) -> usize {
+    let namespace = crate::github::namespace(&std::fs::canonicalize(root).unwrap());
+    file_holders(root, secret)
+        + crate::storage::account_keys::memory_store::holding(&namespace, secret)
+}
+
+/// Counts the files under a folder that hold a secret. Inputs: the folder and the secret.
+/// Output: the count.
+fn file_holders(root: &Path, secret: &[u8]) -> usize {
     let mut found = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         let metadata = std::fs::symlink_metadata(&path).unwrap();
         if metadata.is_dir() {
-            found += holders(&path, secret);
+            found += file_holders(&path, secret);
         } else if metadata.is_file()
             && std::fs::read(&path)
                 .is_ok_and(|bytes| bytes.windows(secret.len()).any(|window| window == secret))
@@ -606,7 +617,7 @@ async fn a_key_replaced_after_its_account_was_removed_leaves_no_key_on_disk() {
     assert!(none_hold(&busy.engine_root(), first.as_bytes()).await);
     let second = format!("sk-after-replace-{}", std::process::id());
     super::accounts::replace_key(
-        &handle.authority.root,
+        handle.authority.root.engine_root().unwrap(),
         &credential_ref,
         AccountSecret::new(second.as_bytes().to_vec()).unwrap(),
     )
@@ -793,7 +804,7 @@ async fn a_key_replaced_after_its_connection_was_removed_stays_for_the_other_on_
     busy.client.remove_account(first.clone()).await.unwrap();
     let after = format!("sk-shared-after-{}", std::process::id());
     super::accounts::replace_key(
-        &handle.authority.root,
+        handle.authority.root.engine_root().unwrap(),
         &shared,
         AccountSecret::new(after.as_bytes().to_vec()).unwrap(),
     )

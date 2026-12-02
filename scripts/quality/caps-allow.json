@@ -127,7 +127,7 @@
   "crates/crazyagent/src/tui/screens/project_team/tests.rs": 5464,
   "crates/crazyagent/src/tui/screens/project_tests.rs": 5557,
   "crates/crazyagent/src/tui/screens/settings/pools.rs": 1663,
-  "crates/crazyagent/src/tui/screens/settings_accounts/tests.rs": 1887,
+  "crates/crazyagent/src/tui/screens/settings_accounts/tests.rs": 1885,
   "crates/crazyagent/src/tui/screens/settings_add_account.rs": 2164,
   "crates/crazyagent/src/tui/screens/settings_harnesses/tests.rs": 1891,
   "crates/crazyagent/src/tui/screens/settings_plugins.rs": 2249,
