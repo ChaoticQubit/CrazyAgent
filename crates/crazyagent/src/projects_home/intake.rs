@@ -625,7 +625,16 @@ fn copy_into(
         folder: &into,
         name: into_name,
     };
-    walk::copy_into(source, destination, how, bounds, tally, skip, &left)
+    walk::copy_into(
+        source,
+        destination,
+        ADD_STAGING,
+        how,
+        bounds,
+        tally,
+        skip,
+        &left,
+    )
 }
 
 /// Deletes the files and links of a moved source that still carry the stamp its check saw
@@ -844,6 +853,9 @@ pub(super) fn still_in_icloud(step: &str) -> EngineError {
 /// The most entries of one folder the staging sweep reads.
 pub(super) const STAGING_SCAN_MAX: usize = 65_536;
 
+/// The name every copy staging folder starts with; an add's is this and a random token.
+pub(crate) const ADD_STAGING: &str = ".crazyagent-adding-";
+
 /// True for a name only the engine gives a staging folder: an add's `.crazyagent-adding-`
 /// name, or a New Project's `.crazyagent-new-` followed by the engine's 64-hex id. Input:
 /// the entry's name. Output: the answer.
@@ -852,7 +864,7 @@ pub(super) fn staging_name(name: &str) -> bool {
     let id = name.strip_prefix(".crazyagent-new-");
     let new = id.is_some_and(crate::engine::owner::is_hex_id);
     assert!(!new || name.len() == ".crazyagent-new-".len() + 64);
-    new || name.starts_with(".crazyagent-adding-")
+    new || name.starts_with(ADD_STAGING)
 }
 
 /// Where an add an engine stop cut short stands on disk, read without changing anything:
