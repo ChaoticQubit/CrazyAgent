@@ -1,5 +1,6 @@
 use crate::protocol::{ConfigId, CredentialRef};
 use crate::routing::{ApprovalMode, ResourceBudget, RoutingPolicy, SchedulingPolicy};
+use bus_gateway::listener::ClientLimits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,12 +47,13 @@ impl PluginsPolicy {
 
 impl Default for Settings {
     fn default() -> Self {
+        let limits = ClientLimits::default();
         Self {
-            queue_capacity: 32,
-            clients_max: 16,
-            timeout_ms: 1000,
-            events_retained: 128,
-            bulk_queue_capacity: 64,
+            queue_capacity: limits.queue_capacity,
+            clients_max: limits.clients_max,
+            timeout_ms: limits.timeout_ms,
+            events_retained: limits.events_retained,
+            bulk_queue_capacity: limits.bulk_queue_capacity,
             allowed_destinations: vec![],
             revoked_destinations: vec![],
             routing: RoutingPolicy::default(),
@@ -72,10 +74,6 @@ pub struct ModelAccess {
 
 pub const ACCOUNTS_MAX: usize = 4096;
 pub const CONFIG_BYTES_MAX: usize = 8 << 20;
-/// The owner timeout_ms values the engine accepts: in its settings, and in the owner
-/// timeout file of the generation a client discovers it through.
-/// Values: milliseconds, both ends included.
-pub const TIMEOUT_MS_BOUNDS: std::ops::RangeInclusive<u64> = 10..=30000;
 /// The settings file version this engine reads and writes. A file with a higher
 /// `version` came from a newer engine and is refused, never rewritten.
 pub const SETTINGS_VERSION: u16 = 1;
@@ -1311,11 +1309,14 @@ pub fn validate_settings(settings: &Settings) -> Result<(), ConfigError> {
     if let Some(model_access) = &settings.model_access {
         model_access.validate()?;
     }
-    if !(1..=1024).contains(&settings.queue_capacity)
-        || !(1..=128).contains(&settings.clients_max)
-        || !TIMEOUT_MS_BOUNDS.contains(&settings.timeout_ms)
-        || !(1..=256).contains(&settings.events_retained)
-        || !(1..=1024).contains(&settings.bulk_queue_capacity)
+    let limits = ClientLimits {
+        queue_capacity: settings.queue_capacity,
+        clients_max: settings.clients_max,
+        timeout_ms: settings.timeout_ms,
+        events_retained: settings.events_retained,
+        bulk_queue_capacity: settings.bulk_queue_capacity,
+    };
+    if limits.check().is_err()
         || settings.allowed_destinations.len() > APPROVALS_MAX
         || settings.revoked_destinations.len() > 64
     {

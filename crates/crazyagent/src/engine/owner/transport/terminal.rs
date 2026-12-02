@@ -1,9 +1,9 @@
 use super::sizing::{Apply, Seat, Units};
 use super::*;
-use crate::ipc::{OwnedReadHalf, OwnedWriteHalf};
 use crate::protocol::encode_frame;
 use crate::protocol::plain_code;
 use crate::terminal::{TerminalFrame, TerminalRequest};
+use bus_gateway::endpoint::{OwnedReadHalf, OwnedWriteHalf};
 use kernel_processes::terminal::buffer::Chunk;
 use kernel_processes::terminal::{
     AgentId, CHUNK_BYTES_MAX, Host, HostError, INPUT_BYTES_MAX, PASTE_BYTES_MAX, PROMPT_BYTES_MAX,
