@@ -369,7 +369,7 @@ fn raw_records_read_renames_and_copies_with_each_side_apart() {
          :100644 120000 {OLD} {NEW} T\0link\0"
     );
     let read = raw(text.as_bytes()).unwrap();
-    let seen: Vec<(Status, &[u8], Option<&[u8]>, u32, u32, &str, &str)> = read
+    let seen: Vec<_> = read
         .iter()
         .map(|change| {
             (
