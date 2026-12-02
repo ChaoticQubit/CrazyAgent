@@ -240,3 +240,51 @@ fn served_wires_the_projects_static() {
     let built = &crazyagent_plugin_projects::PROJECTS as *const _ as *const ();
     assert!(core::ptr::eq(wired, built));
 }
+
+#[test]
+fn any_page_reads_the_cursor_and_limit_each_call_carries() {
+    let mut db = store(&["alpha", "beta", "gamma"]);
+    let tx = db.transaction().unwrap();
+    let provider = RowsProvider::any_page(&tx);
+    let first = list(&tx, &provider, &AllOn, READER, None, 2).unwrap();
+    let ids: Vec<&str> = first.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["alpha", "beta"]);
+    assert!(first.more);
+    let next = list(&tx, &provider, &AllOn, READER, Some("beta".to_owned()), 2).unwrap();
+    let ids: Vec<&str> = next.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["gamma"]);
+    assert!(!next.more);
+    assert_eq!(provider.calls.get(), 2);
+}
+
+#[test]
+fn any_page_refuses_a_limit_outside_1_to_32_before_any_read() {
+    let mut db = store(&["alpha"]);
+    let tx = db.transaction().unwrap();
+    let provider = RowsProvider::any_page(&tx);
+    for limit in [0, 33, u16::MAX] {
+        let refused = project_rows::Provide::page(&provider, PROJECTS_PLUGIN, None, limit);
+        assert_eq!(
+            refused,
+            Err(Refusal::Rejected {
+                code: "owner_page_limit".to_owned(),
+            })
+        );
+    }
+    assert_eq!(provider.calls.get(), 0);
+}
+
+#[test]
+fn any_page_answers_only_the_projects_plugin() {
+    let mut db = store(&["alpha"]);
+    let tx = db.transaction().unwrap();
+    let provider = RowsProvider::any_page(&tx);
+    let refused = project_rows::Provide::page(&provider, READER, None, 1);
+    assert_eq!(
+        refused,
+        Err(Refusal::Rejected {
+            code: "project_rows_caller".to_owned(),
+        })
+    );
+    assert_eq!(provider.calls.get(), 0);
+}

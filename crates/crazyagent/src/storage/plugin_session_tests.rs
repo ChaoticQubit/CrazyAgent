@@ -2,10 +2,13 @@ use super::*;
 use crate::plugin_sessions::{
     Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State, serve_plugin_session,
 };
-use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, call_refused_closed};
+use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, bundled_grants, call_refused_closed};
 use crate::state_log::fence;
-use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use bus_gateway::Grants;
+use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::Connection;
+use sdk::generated::projects::ProjectPage;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 
@@ -57,7 +60,7 @@ fn opened(
         plugin: "keys-help".to_owned(),
         sha256: keys_sha(),
     };
-    match serve_plugin_session(&mut s.db, state, sink, admission, open) {
+    match serve_plugin_session(&mut s.db, state, bundled_grants(), sink, admission, open) {
         Ok(Answer::Opened { session }) => session,
         other => panic!("keys help opens: {other:?}"),
     }
@@ -103,7 +106,14 @@ fn an_open_needs_a_bundled_plugin_with_its_own_bundle_hash() {
             plugin: plugin.to_owned(),
             sha256,
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            &admission,
+            open,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(NOT_BUNDLED)
@@ -123,6 +133,7 @@ fn a_refused_call_answers_the_typed_refusal_and_logs_call_refused_once() {
         let answer = serve_plugin_session(
             &mut s.db,
             &mut state,
+            bundled_grants(),
             &sink,
             &admission,
             save_quit(&session),
@@ -155,14 +166,28 @@ fn a_newer_registration_of_the_same_owner_drops_its_older_sessions() {
         let close = Action::Close {
             session: id.clone(),
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, admission, close);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            admission,
+            close,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(SESSION_UNKNOWN)
         );
     }
     let close = Action::Close { session: fresh };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &newer, close);
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &newer,
+        close,
+    );
     assert!(matches!(answer, Ok(Answer::Closed)), "{answer:?}");
 }
 
@@ -187,7 +212,14 @@ fn a_call_in_render_that_may_emit_is_refused_before_any_event() {
         input,
         phase: Phase::Render,
     };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, render);
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        render,
+    );
     let Ok(Answer::Refused { refusal }) = answer else {
         panic!("the render call is refused: {answer:?}");
     };
@@ -210,7 +242,14 @@ fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusa
             plugin: stranger.to_owned(),
             sha256,
         };
-        let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+        let answer = serve_plugin_session(
+            &mut s.db,
+            &mut state,
+            bundled_grants(),
+            &sink,
+            &admission,
+            open,
+        );
         assert_eq!(
             answer.err().map(|error| error.0).as_deref(),
             Some(NOT_BUNDLED)
@@ -223,6 +262,170 @@ fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusa
     assert!(plugin_events(&s.db).is_empty());
 }
 
+/// The grants the served rows run under: the projects plugin as it ships and keys help
+/// granted `projects.read`, which the shipped keys help does not hold.
+const SERVED_TABLE: [BundledGrant; 2] = [
+    BundledGrant {
+        plugin: "keys-help",
+        tier: Tier::T3,
+        permissions: &["projects.read"],
+        essential: false,
+        capabilities: &[],
+    },
+    BundledGrant {
+        plugin: crate::sdk_projects::PROJECTS_PLUGIN,
+        tier: Tier::T1,
+        permissions: &["project_rows.read"],
+        essential: true,
+        capabilities: &["projects"],
+    },
+];
+
+/// Builds [`SERVED_TABLE`] as the gateway reads it. Output: the grants.
+fn served_grants() -> Grants {
+    Grants::from_table(&SERVED_TABLE, &PERMISSIONS).expect("the served test grants build")
+}
+
+/// Adds projects with the given ids, each with two repositories. Inputs: the store and
+/// the ids. Output: none.
+fn with_projects(s: &Store, ids: &[&str]) {
+    for id in ids {
+        let body = serde_json::to_string(&crate::protocol::StoredProject {
+            project_id: crate::protocol::ProjectId::new(*id).unwrap(),
+            spec: crate::protocol::ProjectSpec {
+                name: format!("Project {id}"),
+                repositories: vec!["/r/0".to_owned(), "/r/1".to_owned()],
+            },
+        })
+        .unwrap();
+        s.db.execute(
+            "INSERT INTO projects(id, body) VALUES (?1, ?2)",
+            rusqlite::params![id, body],
+        )
+        .unwrap();
+    }
+}
+
+/// A render-phase `projects.list` call. Inputs: the session, the id to read past and the
+/// page size. Output: the action.
+fn list_call(session: &str, after: Option<&str>, limit: u16) -> Action {
+    Action::Call {
+        session: session.to_owned(),
+        capability: "projects.list".to_owned(),
+        input: serde_json::json!({ "after": after, "limit": limit }).to_string(),
+        phase: Phase::Render,
+    }
+}
+
+/// Runs one served list call and reads the page it answered. Inputs: the store, the
+/// state, the grants, the sink, the admission and the action. Output: the page.
+fn page_of(
+    s: &mut Store,
+    state: &mut State,
+    grants: &Grants,
+    sink: &EngineRefusals,
+    action: Action,
+) -> ProjectPage {
+    let admission = s.admission.clone();
+    match serve_plugin_session(&mut s.db, state, grants, sink, &admission, action) {
+        Ok(Answer::Output { output }) => serde_json::from_str(&output).unwrap(),
+        other => panic!("the served call answers a page: {other:?}"),
+    }
+}
+
+#[test]
+fn a_session_call_of_a_served_stem_runs_through_the_projects_plugin() {
+    let mut s = store();
+    with_projects(&s, &["alpha", "beta", "gamma"]);
+    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let admission = s.admission.clone();
+    let session = opened(&mut s, &mut state, &sink, &admission);
+    let page = page_of(
+        &mut s,
+        &mut state,
+        &grants,
+        &sink,
+        list_call(&session, None, 2),
+    );
+    let tx = s.db.transaction().unwrap();
+    let direct = crate::sdk_projects::rows(&tx, "", 2).unwrap().page;
+    assert_eq!(page.items.len(), direct.rows.len());
+    for (served, row) in page.items.iter().zip(&direct.rows) {
+        assert_eq!(served.id, row.id);
+        assert_eq!(served.name, row.name);
+        assert_eq!(served.repository_count, row.repository_count);
+    }
+    assert_eq!(page.more, direct.more);
+    assert!(page.more);
+}
+
+#[test]
+fn a_session_call_of_a_served_stem_without_its_permission_is_refused_and_logged_once() {
+    let mut s = store();
+    with_projects(&s, &["alpha"]);
+    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let admission = s.admission.clone();
+    let session = opened(&mut s, &mut state, &sink, &admission);
+    let grants = bundled_grants();
+    for _ in 0..2 {
+        let call = list_call(&session, None, 1);
+        let answer = serve_plugin_session(&mut s.db, &mut state, grants, &sink, &admission, call);
+        let Ok(Answer::Refused { refusal }) = answer else {
+            panic!("the call is refused: {answer:?}");
+        };
+        assert_eq!(refusal["kind"], "not_granted");
+        assert_eq!(refusal["capability"], "projects.list");
+        assert_eq!(refusal["needs"], "projects.read");
+    }
+    let body = br#"{"plugin":"keys-help","capability":"projects.list","needs":"projects.read"}"#;
+    assert_eq!(
+        plugin_events(&s.db),
+        vec![(KIND_CALL_REFUSED.to_owned(), body.to_vec())]
+    );
+}
+
+#[test]
+fn a_session_served_call_reads_past_its_cursor_with_its_own_limit() {
+    let mut s = store();
+    with_projects(&s, &["alpha", "beta", "gamma"]);
+    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let admission = s.admission.clone();
+    let session = opened(&mut s, &mut state, &sink, &admission);
+    let first = page_of(
+        &mut s,
+        &mut state,
+        &grants,
+        &sink,
+        list_call(&session, None, 2),
+    );
+    let ids: Vec<&str> = first.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["alpha", "beta"]);
+    assert!(first.more);
+    let call = list_call(&session, Some("beta"), 2);
+    let next = page_of(&mut s, &mut state, &grants, &sink, call);
+    let ids: Vec<&str> = next.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["gamma"]);
+    assert!(!next.more);
+}
+
+#[test]
+fn a_session_served_call_over_the_max_limit_is_refused() {
+    let mut s = store();
+    with_projects(&s, &["alpha"]);
+    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let admission = s.admission.clone();
+    let session = opened(&mut s, &mut state, &sink, &admission);
+    for limit in [0, 33, u16::MAX] {
+        let call = list_call(&session, None, limit);
+        let answer = serve_plugin_session(&mut s.db, &mut state, &grants, &sink, &admission, call);
+        let Ok(Answer::Refused { refusal }) = answer else {
+            panic!("the call is refused: {answer:?}");
+        };
+        assert_eq!(refusal["kind"], "rejected");
+        assert_eq!(refusal["code"], "owner_page_limit");
+    }
+    assert!(plugin_events(&s.db).is_empty());
+}
 #[test]
 fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() {
     let mut s = store();
@@ -235,7 +438,13 @@ fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() 
         sha256: keys_sha(),
     };
     crate::plugin_sessions::answer_plugin_session(
-        &mut s.db, &mut state, &sink, &admission, open, reply,
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        open,
+        reply,
     );
     let ids: Vec<String> = (0..crate::plugin_sessions::SESSIONS_MAX)
         .map(|_| opened(&mut s, &mut state, &sink, &admission))
@@ -245,7 +454,14 @@ fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() 
         plugin: "keys-help".to_owned(),
         sha256: keys_sha(),
     };
-    let answer = serve_plugin_session(&mut s.db, &mut state, &sink, &admission, open);
+    let answer = serve_plugin_session(
+        &mut s.db,
+        &mut state,
+        bundled_grants(),
+        &sink,
+        &admission,
+        open,
+    );
     assert_eq!(
         answer.err().map(|error| error.0).as_deref(),
         Some(crate::plugin_sessions::SESSION_LIMIT)
