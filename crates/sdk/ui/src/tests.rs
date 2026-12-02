@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Feature, ITEMS_MAX, NODES_MAX, REPLY_BYTES_MAX,
-    TEXT_BYTES_MAX, TuiForm, UiRefusal, decode_reply,
+    Action, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, Feature, ITEMS_MAX,
+    NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TuiForm, UiRefusal,
+    decode_reply,
 };
 
 const SHARED: &str = include_str!("../fixture/replies.json");
@@ -384,5 +385,143 @@ fn a_render_input_modifier_other_than_cmd_or_ctrl_does_not_decode() {
     }
     for modifier in ["Alt", "cmd", "Meta", ""] {
         assert!(serde_json::from_value::<crate::RenderInput>(encoded(modifier)).is_err());
+    }
+}
+
+#[test]
+fn a_table_cell_at_the_byte_limit_passes_and_one_byte_more_is_refused() {
+    let page = |cell: String| {
+        reply(
+            vec![json!({ "component": { "kind": "table",
+                "columns": [{ "label": "a", "width": null }],
+                "rows": [{ "cells": [cell], "action": null }] } })],
+            0,
+        )
+    };
+    assert_eq!(verdict(&page("a".repeat(TEXT_BYTES_MAX))), "ok");
+    assert_eq!(
+        verdict(&page("a".repeat(TEXT_BYTES_MAX + 1))),
+        "ui_text_too_long"
+    );
+}
+
+#[test]
+fn a_table_holds_at_most_eight_columns_and_the_item_limit_of_rows() {
+    let table = |columns: usize, rows: usize| {
+        let columns: Vec<Value> = (0..columns)
+            .map(|at| json!({ "label": at.to_string(), "width": null }))
+            .collect();
+        let cells: Vec<String> = (0..columns.len()).map(|at| at.to_string()).collect();
+        let rows: Vec<Value> = (0..rows)
+            .map(|_| json!({ "cells": cells, "action": null }))
+            .collect();
+        reply(
+            vec![json!({ "component": { "kind": "table", "columns": columns, "rows": rows } })],
+            0,
+        )
+    };
+    assert_eq!(TABLE_COLUMNS_MAX, 8);
+    assert_eq!(verdict(&table(TABLE_COLUMNS_MAX, ITEMS_MAX)), "ok");
+    assert_eq!(
+        verdict(&table(TABLE_COLUMNS_MAX + 1, 0)),
+        "ui_too_many_items"
+    );
+    assert_eq!(verdict(&table(1, ITEMS_MAX + 1)), "ui_too_many_items");
+    assert_eq!(verdict(&table(0, 0)), "ui_no_columns");
+}
+
+#[test]
+fn a_split_refusal_names_the_split_node() {
+    let split = json!({
+        "component": { "kind": "split", "direction": "row", "ratio": 50 },
+        "children": [1],
+    });
+    let refused = decode_reply(&serde_json::to_vec(&reply(vec![split, text("a")], 0)).unwrap());
+    assert_eq!(
+        refused,
+        Err(UiRefusal {
+            code: "ui_split_children",
+            node: Some(0)
+        })
+    );
+}
+
+#[test]
+fn a_form_refusal_names_the_form_node_and_a_nested_form_is_found_first() {
+    let field = |id: &str| json!({ "component": { "kind": "field", "id": id, "label": id, "value": "", "multiline": false } });
+    let form = |id: &str, inputs: Vec<&str>, children: Vec<usize>| {
+        json!({
+            "component": { "kind": "form", "id": id, "label": "Save",
+                "submit": { "id": format!("{id}:save"), "inputs": inputs } },
+            "children": children,
+        })
+    };
+    let missing = reply(
+        vec![stack(vec![1]), form("add", vec![], vec![2]), field("name")],
+        0,
+    );
+    assert_eq!(
+        decode_reply(&serde_json::to_vec(&missing).unwrap()),
+        Err(UiRefusal {
+            code: "ui_form_inputs",
+            node: Some(1)
+        })
+    );
+    let nested = reply(
+        vec![
+            stack(vec![1]),
+            form("outer", vec!["name"], vec![2, 3]),
+            field("name"),
+            form("inner", vec!["inner"], vec![4]),
+            field("inner"),
+        ],
+        0,
+    );
+    assert_eq!(
+        decode_reply(&serde_json::to_vec(&nested).unwrap()),
+        Err(UiRefusal {
+            code: "ui_form_in_form",
+            node: Some(3)
+        })
+    );
+}
+
+#[test]
+fn split_and_form_hold_children_and_table_and_kv_are_leaves_all_drawn_by_the_tui() {
+    let submit = Action {
+        id: "add:save".into(),
+        inputs: vec!["name".into()],
+    };
+    let kinds = [
+        (
+            Component::Split {
+                direction: Direction::Row,
+                ratio: 50,
+            },
+            true,
+        ),
+        (
+            Component::Form {
+                id: "add".into(),
+                label: "Save".into(),
+                submit,
+            },
+            true,
+        ),
+        (
+            Component::Table {
+                columns: vec![Column {
+                    label: "a".into(),
+                    width: None,
+                }],
+                rows: Vec::new(),
+            },
+            false,
+        ),
+        (Component::Kv { rows: Vec::new() }, false),
+    ];
+    for (component, container) in kinds {
+        assert_eq!(component.is_container(), container, "{component:?}");
+        assert_eq!(component.tui_form(), TuiForm::Drawn, "{component:?}");
     }
 }

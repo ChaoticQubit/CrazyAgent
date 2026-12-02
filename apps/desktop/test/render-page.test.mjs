@@ -178,3 +178,83 @@ test("a plugin input id never becomes a bare DOM id", () => {
 test("drawing a page whose root is out of range breaks a render invariant", () => {
   assert.throws(() => render.drawPage({ root: 3, nodes: [] }, []), /render invariant/u);
 });
+
+test("a split draws its two children in a flex box with the first child's share", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [
+      { component: { kind: "split", direction: "row", ratio: 30 }, children: [1, 2] },
+      { component: { kind: "text", text: "list", tone: "normal" } },
+      { component: { kind: "text", text: "terminal", tone: "normal" } },
+    ],
+  });
+  assert.match(drawn, /class="ui-split ui-row"/u);
+  assert.match(drawn, /flex-basis:30%/u);
+  assert.ok(drawn.indexOf("list") < drawn.indexOf("terminal"), drawn);
+});
+
+test("a table draws a header and one row per row, pressable only with an action", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [{
+      component: {
+        kind: "table",
+        columns: [{ label: "Name", width: null }, { label: "Spend", width: 6 }],
+        rows: [
+          { cells: ["claude", "$4"], action: { id: "open:claude", inputs: [] } },
+          { cells: ["codex", "$1"], action: null },
+        ],
+      },
+    }],
+  });
+  assert.match(drawn, /<table/u);
+  assert.equal(drawn.match(/<th/gu)?.length, 2);
+  assert.equal(drawn.match(/<tr/gu)?.length, 3);
+  assert.equal(drawn.match(/ui-pressable/gu)?.length, 1);
+  assert.ok(drawn.includes("claude") && drawn.includes("$1"), drawn);
+});
+
+test("a key value list draws a description list with each value's tone", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [{
+      component: {
+        kind: "kv",
+        rows: [
+          { key: "Version", value: "2.5.0", tone: "normal" },
+          { key: "Service", value: "stopped", tone: "warning" },
+        ],
+      },
+    }],
+  });
+  assert.match(drawn, /<dl/u);
+  assert.equal(drawn.match(/<dt/gu)?.length, 2);
+  assert.equal(drawn.match(/<dd/gu)?.length, 2);
+  assert.match(drawn, /tone-warn">stopped</u);
+});
+
+test("a form draws its inputs and a submit button whose action names every input", () => {
+  const page = {
+    root: 0,
+    nodes: [
+      {
+        component: {
+          kind: "form", id: "add", label: "Save",
+          submit: { id: "add:save", inputs: ["name", "on"] },
+        },
+        children: [1, 2],
+      },
+      { component: { kind: "field", id: "name", label: "Name", value: "pool", multiline: false } },
+      { component: { kind: "switch", id: "on", label: "On", on: true } },
+    ],
+  };
+  const drawn = markup(page);
+  assert.match(drawn, /<form/u);
+  assert.match(drawn, /<button[^>]*type="submit"[^>]*>Save</u);
+  assert.ok(drawn.includes("pool"), drawn);
+  assert.ok(drawn.indexOf("pool") < drawn.indexOf(">Save<"), drawn);
+  const missing = structuredClone(page);
+  missing.nodes[0].component.submit.inputs = ["name"];
+  const verdict = checkReply({ page: missing, kinds: [] });
+  assert.equal(verdict.ok ? "ok" : verdict.code, "ui_form_inputs");
+});
