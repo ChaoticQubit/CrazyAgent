@@ -41,16 +41,21 @@ struct CallRefused {
     needs: String,
 }
 
-/// Whether a body is a `CallRefused` body: exactly its three keys, a bundled plugin id and a
-/// capability with its permission from the generated `sdk::CAPABILITIES`, so it never holds free text.
+/// Whether a body is a `CallRefused` body: exactly its three keys, a plugin id from the
+/// bundled grants or the bundled UI plugins, and a capability with its permission from the
+/// generated `sdk::CAPABILITIES`, so it never holds free text.
 /// Input: the body bytes. Output: true when it is.
 pub(crate) fn call_refused_closed(body: &[u8]) -> bool {
     let Ok(refused) = serde_json::from_slice::<CallRefused>(body) else {
         return false;
     };
-    BUNDLED_GRANTS
+    let granted = BUNDLED_GRANTS
         .iter()
-        .any(|grant| grant.plugin == refused.plugin)
+        .any(|grant| grant.plugin == refused.plugin);
+    let bundled_ui = crate::plugin_sessions::BUNDLED_UI
+        .iter()
+        .any(|ui| ui.plugin == refused.plugin);
+    (granted || bundled_ui)
         && sdk::CAPABILITIES.iter().any(|capability| {
             capability.name == refused.capability && capability.needs == refused.needs
         })

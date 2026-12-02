@@ -86,6 +86,7 @@ pub mod owner_texts;
 pub mod paths;
 pub mod planning;
 pub mod platform;
+mod plugin_sessions;
 pub mod plugins;
 pub mod pools;
 pub mod project_files;

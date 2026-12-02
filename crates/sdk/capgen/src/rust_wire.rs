@@ -45,6 +45,7 @@ pub(crate) fn files(sorted: &[&(&str, File)]) -> Result<Vec<(String, String)>, C
         ));
         out.push((format!("{FOLDER}/{stem}.rs"), module(stem, file, sorted)?));
     }
+    index.push_str(&crate::wire_call::call_wire(&called));
     out.push((format!("{FOLDER}/mod.rs"), index));
     out.sort();
     assert_eq!(out.len(), called.len() + 1);

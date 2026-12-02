@@ -118,6 +118,16 @@ describe("plugin worker isolation in the real webview", function () {
     assert.equal(all.locked.found.tauri_global, false);
   });
 
+  it("a_plugin_worker_cannot_invoke_a_tauri_command_by_its_scheme", () => {
+    const control = all.control.found.ipc_scheme;
+    const csp = all.csp.found.ipc_scheme;
+    assert.equal(control.outcome, "reached", `control must reach: ${JSON.stringify(control)}`);
+    assert.equal(all.control.probe_policy, all.policy, "the CSP probe is served the worker policy");
+    assert.equal(csp.outcome, "refused", JSON.stringify(csp));
+    assert.equal(csp.refusal, "network", JSON.stringify(csp));
+    assert.equal(all.locked.found.ipc_scheme.outcome, "refused-by-lockdown");
+  });
+
   it("a_plugin_worker_cannot_fetch_the_network", () => {
     differential(all, "fetch_local", (who) => hitsOf(local.hits, "http /fetch", who), "network");
   });
