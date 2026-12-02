@@ -146,7 +146,7 @@ fn under(folder: &str, files: &[(&str, &'static str)]) -> Vec<(String, &'static 
 }
 
 /// Borrows owned paths. Input: the owned paths with modes. Output: the borrowed ones.
-fn refs(files: &[(String, &'static str)]) -> Vec<(&str, &'static str)> {
+fn refs<'a>(files: &'a [(String, &'static str)]) -> Vec<(&'a str, &'static str)> {
     files
         .iter()
         .map(|(path, mode)| (path.as_str(), *mode))
@@ -154,7 +154,7 @@ fn refs(files: &[(String, &'static str)]) -> Vec<(&str, &'static str)> {
 }
 
 /// The paths of owned files. Input: the files. Output: their paths.
-fn paths(files: &[(String, &'static str)]) -> Vec<&str> {
+fn paths<'a>(files: &'a [(String, &'static str)]) -> Vec<&'a str> {
     files.iter().map(|(path, _)| path.as_str()).collect()
 }
 
