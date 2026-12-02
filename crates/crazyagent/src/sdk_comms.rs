@@ -804,12 +804,14 @@ fn through<T>(
     };
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
+        context_rows: &Absent,
         editor: &Absent,
         events: &Absent,
         fs: &Absent,
         net: &Absent,
         process: &Absent,
         message_rows: &provider,
+        model_rows: &Absent,
         project_rows: &Absent,
         sandbox: &Absent,
         secrets: &Absent,
@@ -817,6 +819,7 @@ fn through<T>(
         service: &Absent,
         storage: &Absent,
         update: &Absent,
+        workflow_graphs: &Absent,
     };
     let host = Bound::new(gateway.bind(COMMS_PLUGIN), &providers);
     let result = call(&host);

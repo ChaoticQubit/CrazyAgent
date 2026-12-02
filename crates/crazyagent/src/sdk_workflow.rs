@@ -161,6 +161,7 @@ pub(crate) fn resume_in<'a, 'c>(
         editor: absent,
         events: absent,
         fs: absent,
+        message_rows: absent,
         model_rows: absent,
         net: absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,

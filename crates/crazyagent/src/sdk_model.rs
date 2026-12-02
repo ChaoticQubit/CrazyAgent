@@ -426,6 +426,7 @@ fn serving_with<T>(
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        message_rows: &crate::security_caps::Absent,
         model_rows: rows,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
