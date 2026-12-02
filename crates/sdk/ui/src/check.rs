@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 
 use crate::{
     ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
-    ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page,
-    REPLY_BYTES_MAX, RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX,
-    TEXT_BYTES_MAX, TableRow, UiRefusal, WIDTH_CELLS_MAX,
+    DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow,
+    MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
+    SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal,
+    WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -118,6 +119,7 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         | Component::Drawer { title: text }
         | Component::DesktopOnly { title: text, .. } => check_text(text, at),
         Component::Markdown { text } => check_text_within(text, at, MARKDOWN_BYTES_MAX),
+        Component::Diff { path, lines } => check_diff(path, lines, at),
         Component::Icon { name } => check_id(name, at),
         Component::Button { label, action, key } => {
             check_text(label, at)?;
@@ -214,6 +216,30 @@ fn check_table(columns: &[Column], rows: &[TableRow], at: u16) -> Result<(), UiR
     }
     assert!((1..=TABLE_COLUMNS_MAX).contains(&columns.len()));
     assert!(rows.iter().all(|row| row.cells.len() == columns.len()));
+    Ok(())
+}
+
+/// Checks a diff: the path and each line text by the text rule and with no line feed, so
+/// each line stays one row, then at most [`DIFF_LINES_MAX`] lines, then at most
+/// [`DIFF_BYTES_MAX`] bytes over all line texts. Inputs: the path, the lines and the node
+/// index. Output: nothing, or a text refusal, `ui_text_control` for a line feed,
+/// `ui_too_many_items` or `ui_text_too_long`.
+fn check_diff(path: &str, lines: &[DiffLine], at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    for text in std::iter::once(path).chain(lines.iter().map(|line| line.text.as_str())) {
+        check_text(text, at)?;
+        if text.contains('\n') {
+            return Err(refuse("ui_text_control", Some(at)));
+        }
+    }
+    if lines.len() > DIFF_LINES_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
+    let bytes: usize = lines.iter().map(|line| line.text.len()).sum();
+    if bytes > DIFF_BYTES_MAX {
+        return Err(refuse("ui_text_too_long", Some(at)));
+    }
+    assert!(lines.len() <= DIFF_LINES_MAX && bytes <= DIFF_BYTES_MAX);
     Ok(())
 }
 

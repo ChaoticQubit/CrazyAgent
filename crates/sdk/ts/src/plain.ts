@@ -1,4 +1,8 @@
-import { invariant } from "./ui_shape.ts";
+import type { DiffKind, DiffLine } from "./ui.ts";
+import { invariant, utf8Bytes } from "./ui_shape.ts";
+
+/** The most bytes one text value of a node may hold, as UTF-8. */
+export const TEXT_BYTES_MAX = 8_192;
 
 /** A direction control, which could reorder what the owner reads. */
 export const BIDI_CONTROL = /[؜‎‏‪-‮⁦-⁩]/u;
@@ -87,4 +91,77 @@ export function plainText(raw: string): string {
   }
   invariant(!REFUSED_CONTROL.test(out) && !BIDI_CONTROL.test(out), "plain text passes the text rule");
   return out;
+}
+
+/** Decodes UTF-8 bytes with each maximal invalid subpart as one U+FFFD and a leading byte
+ * order mark kept, the same as the Rust `String::from_utf8_lossy`; plugin hosts need not have
+ * a TextDecoder. Input: the bytes. Output: the text. */
+function lossyUtf8(bytes: Uint8Array): string {
+  const out: string[] = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(need > 0 && taken === need ? String.fromCodePoint(point) : "\ufffd");
+    invariant(next > at, "each step consumes a byte");
+    at = next;
+  }
+  return out.join("");
+}
+
+/** Builds one diff line from a patch line's raw bytes, as the Rust `diff_line`: invalid UTF-8
+ * and each line feed become U+FFFD, then the text goes through plainText. When that is over
+ * TEXT_BYTES_MAX, the line shows the plain text of the longest run of whole input characters
+ * that fits, found by binary search, so no escape is ever split. Inputs: the kind, the bytes
+ * after the line's mark and whether they were already cut. Output: the line, clipped when
+ * either cut happened. */
+export function diffLine(kind: DiffKind, raw: Uint8Array, clipped: boolean): DiffLine {
+  const decoded = lossyUtf8(raw);
+  const characters = Array.from(decoded, (character) => (character === "\n" ? "\ufffd" : character));
+  const shown = (count: number) => plainText(characters.slice(0, count).join(""));
+  let low = characters.length;
+  if (utf8Bytes(shown(low)) > TEXT_BYTES_MAX) {
+    let high = low;
+    low = 0;
+    while (low + 1 < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (utf8Bytes(shown(middle)) <= TEXT_BYTES_MAX) low = middle;
+      else high = middle;
+    }
+  }
+  const text = shown(low);
+  invariant(utf8Bytes(text) <= TEXT_BYTES_MAX, "a diff line fits the text bound");
+  invariant(!text.includes("\n") && !REFUSED_CONTROL.test(text) && !BIDI_CONTROL.test(text), "a diff line passes the diff rule");
+  return { kind, text, clipped: clipped || low < characters.length };
 }

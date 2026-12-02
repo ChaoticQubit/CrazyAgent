@@ -32,3 +32,9 @@
 .ui-form-actions { display: flex; justify-content: flex-end; }
 .markdown-plugin-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; cursor: pointer; }
 .markdown-plugin-link:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 2px; }
+.ui-diff { display: grid; overflow: auto; max-height: 60vh; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); font-family: var(--mono); font-size: var(--font-secondary); line-height: 18px; }
+.ui-diff-path { color: var(--text-2); white-space: pre; }
+.ui-diff-row { display: block; min-height: 18px; padding: 0 var(--space-2); white-space: pre; text-decoration: none; }
+.ui-diff-row.added { background: var(--ok-soft); color: var(--ok); }
+.ui-diff-row.removed { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; }
+.ui-diff-row.hunk { color: var(--accent-text); }

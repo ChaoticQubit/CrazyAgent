@@ -1,7 +1,47 @@
-use crate::{is_bidi_control, is_refused_control};
+use crate::{DiffKind, DiffLine, TEXT_BYTES_MAX, is_bidi_control, is_refused_control};
 
 /// The columns between two tab stops in [`plain_text`].
 const TAB_COLUMNS: usize = 4;
+
+/// Builds one diff line from a patch line's raw bytes. Invalid UTF-8 and each line feed
+/// become U+FFFD, then the text goes through [`plain_text`]. When that is over
+/// [`TEXT_BYTES_MAX`], the line shows the plain text of the longest run of whole input
+/// characters that fits, found by binary search, so no escape is ever split. Inputs: the
+/// kind, the bytes after the line's mark and whether the bytes were already cut. Output: the
+/// line, clipped when either cut happened.
+pub fn diff_line(kind: DiffKind, raw: &[u8], clipped: bool) -> DiffLine {
+    let characters: Vec<char> = String::from_utf8_lossy(raw)
+        .chars()
+        .map(|c| if c == '\n' { '\u{fffd}' } else { c })
+        .collect();
+    let shown = |count: usize| plain_text(&characters[..count].iter().collect::<String>());
+    let mut low = characters.len();
+    if shown(low).len() > TEXT_BYTES_MAX {
+        let mut high = low;
+        low = 0;
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            if shown(middle).len() <= TEXT_BYTES_MAX {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+    }
+    let text = shown(low);
+    assert!(text.len() <= TEXT_BYTES_MAX);
+    assert!(!text.contains('\n'));
+    assert!(
+        !text
+            .chars()
+            .any(|c| is_refused_control(c) || is_bidi_control(c))
+    );
+    DiffLine {
+        kind,
+        text,
+        clipped: clipped || low < characters.len(),
+    }
+}
 
 /// The one escape every plugin text goes through before a client draws it. Each control other
 /// than a newline or tab, and each direction control, becomes U+FFFD; every other character a
