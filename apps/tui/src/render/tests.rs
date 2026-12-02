@@ -1,16 +1,12 @@
 use ::ui::{CheckedPage, Component, Direction, KeyHint, Node, Page, Tone};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::super::ctx::Load;
-use super::super::frame::Modal;
-use super::super::glyphs::{Glyphs, UNICODE};
-use super::super::keys::Key;
-use super::super::render_tests::{
-    accounts, check, draw_rows, old_date, pools, project_swaps, projects, ready, shell_at, swapped,
-};
-use super::super::screens::Place;
-use super::super::theme::{Appearance, Colors, Depth, Theme};
 use super::{lines, modal};
+use crate::glyphs::{Glyphs, UNICODE};
+use crate::modal::Modal;
+use crate::theme::{Appearance, Colors, Depth, Theme};
 
 /// A plain theme for drawing without colour. Output: the theme.
 fn plain() -> Theme {
@@ -24,6 +20,19 @@ fn node(component: Component, children: Vec<u16>) -> Node {
         children,
         width: None,
     }
+}
+
+/// Draws a modal over an empty screen and reads it back. Inputs: the modal and the screen
+/// size in cells. Output: one string of cell symbols per screen row.
+fn boxed_rows(drawn: &Modal, width: u16, height: u16) -> Vec<String> {
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    drawn.draw(&mut buffer, area, &plain(), &UNICODE);
+    let rows: Vec<String> = (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    assert_eq!(rows.len(), usize::from(height));
+    rows
 }
 
 /// A leaf text node. Input: the text. Output: the node.
@@ -220,161 +229,6 @@ fn only_a_checked_page_reaches_the_modal_and_a_control_character_is_never_checke
     assert!(entry(&checked(page), &plain(), &UNICODE).is_none());
 }
 
-/// The keys help as a page for the TUI, built the way a plugin would from the client's own
-/// keys: a 74-cell dialog, a 36-cell and a 32-cell column of key lists, and the closing note.
-/// Inputs: the top screen's keys and the glyph set. Output: the page.
-fn keys_page(screen: &[super::super::frame::Hint], glyphs: &Glyphs) -> CheckedPage {
-    let hints = |pairs: &[(&str, &str)]| -> Vec<KeyHint> {
-        let hint = |(keys, meaning): &(&str, &str)| KeyHint {
-            keys: (*keys).to_owned(),
-            meaning: (*meaning).to_owned(),
-        };
-        pairs.iter().map(hint).collect()
-    };
-    let arrows = format!("{}{}", glyphs.left, glyphs.right);
-    let vertical = format!("{}{}", glyphs.up, glyphs.down);
-    let shift = format!("Shift-{arrows}");
-    let list = |title: &str, rows: Vec<KeyHint>, key_width: u8| Node {
-        component: Component::KeyList {
-            title: title.to_owned(),
-            rows,
-            key_width: Some(key_width),
-        },
-        children: Vec::new(),
-        width: None,
-    };
-    let stack = |direction, gap, children: Vec<u16>, width| Node {
-        component: Component::Stack { direction, gap },
-        children,
-        width,
-    };
-    let everywhere = hints(&[
-        ("Ctrl-K", "Go to anything"),
-        ("Esc", "Back or cancel"),
-        ("Tab", "Next field or panel"),
-        ("Shift-Tab", "Previous"),
-        (&shift, "Next tab"),
-        ("?", "This help"),
-        ("Ctrl-Q", "Quit"),
-    ]);
-    let fields = hints(&[
-        (&arrows, "Move the cursor"),
-        ("Ctrl-A E", "Start, end"),
-        ("Ctrl-W", "Delete a word"),
-        ("Ctrl-U", "Clear the field"),
-        ("Ctrl-J", "New line"),
-        ("Shift-Enter", "New line, if supported"),
-    ]);
-    let lists = hints(&[
-        (&vertical, "Move"),
-        ("PgUp PgDn", "Page"),
-        ("Home End", "First, last"),
-        ("/", "Filter"),
-        ("Space", "Select"),
-        ("Enter", "Open"),
-    ]);
-    let here: Vec<KeyHint> = screen
-        .iter()
-        .map(|item| KeyHint {
-            keys: item.key.clone(),
-            meaning: item.label.clone(),
-        })
-        .collect();
-    let note = "Letter keys work outside fields. In tmux, use Ctrl-J for a new line.";
-    let nodes = vec![
-        Node {
-            component: Component::Dialog {
-                title: "Keys".into(),
-            },
-            children: vec![1],
-            width: Some(74),
-        },
-        stack(Direction::Column, 1, vec![2, 3], None),
-        stack(Direction::Row, 0, vec![4, 5], None),
-        Node {
-            component: Component::Text {
-                text: note.into(),
-                tone: Tone::Muted,
-            },
-            children: Vec::new(),
-            width: None,
-        },
-        stack(Direction::Column, 1, vec![6, 7], Some(36)),
-        stack(Direction::Column, 2, vec![8, 9], Some(32)),
-        list("Everywhere", everywhere, 13),
-        list("Text fields", fields, 13),
-        list("Lists", lists, 10),
-        list("This screen", here, 10),
-    ];
-    checked(Page { nodes, root: 0 })
-}
-
-/// Opens the keys help plugin on Home, set up as the Home golden is, for one terminal size,
-/// checks its page is the tree the TUI help is built from, then checks the whole frame
-/// against the design frame with the Home golden's date swaps. Inputs: the size.
-fn keys_page_draws_the_help_golden(width: u16, height: u16) {
-    let mut ctx = ready(width, height);
-    ctx.store.projects = Load::Ready(projects());
-    ctx.store.pools = Load::Ready(pools());
-    ctx.store.accounts = Load::Ready(accounts());
-    let looks = ready(width, height);
-    let mut shell = shell_at(ctx, Place::Home);
-    shell.arrive(super::super::seam::Arrival::Pools(Ok(pools())));
-    shell.key(Key::Char('?'));
-    assert!(!shell.plugin_running(), "the keys help settles on open");
-    let page = shell.plugin_page().expect("? opens the keys help").clone();
-    let screen = shell.screen_keys();
-    assert!(!screen.is_empty());
-    assert_eq!(page.page(), keys_page(&screen, looks.glyphs).page());
-    let rows = draw_rows(width, height, |frame| shell.draw(frame));
-    let swaps = project_swaps(&old_date());
-    check(&format!("help-{width}"), &rows, &swapped(&swaps));
-}
-
-#[test]
-fn the_keys_page_draws_the_help_80_golden() {
-    keys_page_draws_the_help_golden(80, 24);
-}
-
-#[test]
-fn the_keys_page_draws_the_help_120_golden() {
-    keys_page_draws_the_help_golden(120, 36);
-}
-
-#[test]
-fn the_keys_page_renders_with_the_engine_down() {
-    for (width, height) in [(120, 36), (80, 24)] {
-        let mut ctx = ready(width, height);
-        ctx.link = super::super::ctx::Link::Down("engine_unavailable".into());
-        let mut shell = super::super::shell::Shell::new(ctx);
-        shell.key(Key::Char('?'));
-        assert!(
-            !shell.plugin_running(),
-            "the keys help settles with the engine down"
-        );
-        let page = shell
-            .plugin_page()
-            .expect("? opens the keys help with the engine down");
-        let root = &page.page().nodes[usize::from(page.page().root)].component;
-        assert_eq!(
-            root,
-            &Component::Dialog {
-                title: "Keys".into()
-            }
-        );
-        let text = draw_rows(width, height, |frame| shell.draw(frame)).join("\n");
-        for part in [
-            "Everywhere",
-            "Text fields",
-            "Lists",
-            "This screen",
-            "Ctrl-K",
-        ] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
-    }
-}
-
 #[test]
 #[should_panic(expected = "is_refused_control")]
 fn an_unchecked_text_with_an_escape_panics_before_it_reaches_a_cell() {
@@ -409,10 +263,7 @@ fn a_dialog_with_a_one_cell_width_hint_draws_at_the_narrowest_box() {
     };
     let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
     assert_eq!(drawn.width, 5);
-    let rows = draw_rows(80, 24, |frame| {
-        let area = frame.area();
-        drawn.draw(frame.buffer_mut(), area, &plain(), &UNICODE);
-    });
+    let rows = boxed_rows(&drawn, 80, 24);
     assert!(rows.iter().any(|row| row.contains("│ a │")));
 }
 
