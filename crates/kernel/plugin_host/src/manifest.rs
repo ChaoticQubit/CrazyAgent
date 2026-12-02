@@ -46,6 +46,12 @@ pub const EMBEDDING_KEYS: [&str; 4] = ["title", "release", "description", "http"
 const CAPABILITIES_KEY: &str = "capabilities";
 /// The most capability stems one plugin may serve.
 pub const CAPABILITIES_MAX: usize = 16;
+/// The optional key listing the plugin events a plugin subscribes to, each
+/// `<stem>.<Kind>`; only a bundled plugin that is neither an embedding nor a code plugin
+/// may hold it.
+const SUBSCRIBES_KEY: &str = "subscribes";
+/// The most plugin events one plugin may subscribe to, the event page read's kind cap.
+pub const SUBSCRIBES_MAX: usize = 64;
 /// The optional key marking a code plugin the app relies on, so its switch stays locked
 /// on; an embedding plugin, the only kind a user adds, never holds it.
 const ESSENTIAL_KEY: &str = "essential";
@@ -81,6 +87,7 @@ pub struct Manifest {
     pub net: Option<Net>,
     pub essential: bool,
     pub capabilities: Vec<String>,
+    pub subscribes: Vec<String>,
     pub code: Option<Code>,
 }
 
@@ -252,6 +259,7 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         let key = key.as_str();
         !PLUGIN_KEYS.contains(&key)
             && !(!code && (key == NET_KEY || key == CAPABILITIES_KEY))
+            && !(!embedding && key == SUBSCRIBES_KEY)
             && !(embedding && EMBEDDING_KEYS.contains(&key))
             && !(!embedding && !code && key == ESSENTIAL_KEY)
             && !(code && CODE_KEYS.contains(&key))
@@ -350,6 +358,8 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
             .ok_or_else(|| invalid(CAPABILITIES_KEY))?,
     };
     assert!(capabilities.len() <= CAPABILITIES_MAX);
+    let subscribes = subscribes(&table, text, code.is_some())?;
+    assert!(subscribes.len() <= SUBSCRIBES_MAX);
     Ok(Manifest {
         plugin,
         tier,
@@ -359,8 +369,60 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
         net,
         essential,
         capabilities,
+        subscribes,
         code,
     })
+}
+
+/// Reads the `subscribes` list: at most [`SUBSCRIBES_MAX`] distinct entries, each
+/// `<stem>.<Kind>` of at most [`NAME_BYTES_MAX`] bytes, the stem a snake word and the
+/// Kind a Pascal word, so no wildcard passes. A code plugin may not subscribe until it
+/// has a delivery export. Inputs: the table, the text and whether the plugin is a code
+/// plugin. Output: the list, empty when the key is absent, or `plugin_subscribes_code`,
+/// `plugin_subscribes_too_many`, `plugin_subscribes_malformed` or
+/// `plugin_subscribes_duplicate` with the key's line.
+fn subscribes(table: &Table, text: &str, code: bool) -> Result<Vec<String>, Refused> {
+    let Some(value) = table.get(SUBSCRIBES_KEY) else {
+        return Ok(Vec::new());
+    };
+    let refused = |code| Refused {
+        code,
+        line: line_of(text, SUBSCRIBES_KEY),
+    };
+    if code {
+        return Err(refused("plugin_subscribes_code"));
+    }
+    let list = value
+        .as_array()
+        .ok_or_else(|| refused("plugin_subscribes_malformed"))?;
+    if list.len() > SUBSCRIBES_MAX {
+        return Err(refused("plugin_subscribes_too_many"));
+    }
+    let mut read: Vec<String> = Vec::with_capacity(list.len());
+    for entry in list {
+        let entry = entry
+            .as_str()
+            .filter(|entry| is_subscription(entry))
+            .ok_or_else(|| refused("plugin_subscribes_malformed"))?;
+        if read.iter().any(|seen| seen == entry) {
+            return Err(refused("plugin_subscribes_duplicate"));
+        }
+        read.push(entry.to_owned());
+    }
+    Ok(read)
+}
+
+/// Whether a text is one subscription: `<stem>.<Kind>` of 1 to [`NAME_BYTES_MAX`]
+/// bytes, a snake stem and a Pascal Kind of ASCII letters and digits. Input: the text.
+/// Output: the answer.
+pub fn is_subscription(text: &str) -> bool {
+    text.len() <= NAME_BYTES_MAX
+        && text.split_once('.').is_some_and(|(stem, kind)| {
+            !stem.is_empty()
+                && is_snake(stem)
+                && kind.starts_with(|first: char| first.is_ascii_uppercase())
+                && kind.chars().all(|letter| letter.is_ascii_alphanumeric())
+        })
 }
 
 /// Checks a code plugin's part of its `plugin.toml`: a `t2` or `t3` tier, every permission

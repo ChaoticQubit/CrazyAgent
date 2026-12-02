@@ -73,6 +73,21 @@ pub fn event_body<T: serde::Serialize>(body: &T) -> alloc::vec::Vec<u8> {
     serde_json::to_vec(body).expect("a generated event body encodes")
 }
 
+/// Decodes a delivered event body as its generated type, the inverse of [`event_body`]:
+/// a body over [`wire::EVENT_BODY_BYTES_MAX`], not JSON, or not the kind's closed shape is
+/// refused, never decoded with fields dropped. Input: the body bytes. Output: the body, or
+/// `subscriber_body_undecodable`.
+pub fn event_decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
+    if body.len() > wire::EVENT_BODY_BYTES_MAX {
+        return Err(Refusal::Failed {
+            code: "subscriber_body_undecodable".into(),
+        });
+    }
+    serde_json::from_slice(body).map_err(|_| Refusal::Failed {
+        code: "subscriber_body_undecodable".into(),
+    })
+}
+
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]

@@ -125,6 +125,7 @@ fn a_manifest_permission_list_is_read() {
             net: None,
             essential: true,
             capabilities: Vec::new(),
+            subscribes: Vec::new(),
             code: None,
         })
     );
@@ -927,4 +928,39 @@ fn a_ui_plugin_without_its_bundle_or_over_its_bound_is_refused() {
     let large = " ".repeat(UI_BUNDLE_BYTES_MAX + 1);
     let (root, _) = ui_plugin("large", &large);
     assert_eq!(ui_codes(&root), BTreeSet::from(["plugin_source_too_large"]));
+}
+
+#[test]
+fn a_wildcard_or_malformed_subscription_is_refused_by_plugin_check() {
+    let cases = [
+        ("valid", "[\"note.NoteWritten\"]", None),
+        (
+            "wildcard",
+            "[\"note.*\"]",
+            Some("plugin_subscribes_malformed"),
+        ),
+        ("no-kind", "[\"note\"]", Some("plugin_subscribes_malformed")),
+        (
+            "duplicate",
+            "[\"note.NoteWritten\", \"note.NoteWritten\"]",
+            Some("plugin_subscribes_duplicate"),
+        ),
+    ];
+    for (name, subscribes, code) in cases {
+        let (root, dir) = scratch("good", &format!("subscribes-{name}"));
+        let manifest = dir.join("plugin.toml");
+        let text = read_text(&manifest);
+        write_file(&manifest, format!("{text}subscribes = {subscribes}\n"));
+        let got = check_crate(&dir).map_err(|violations| {
+            violations
+                .into_iter()
+                .map(|violation| (violation.code, violation.line))
+                .collect::<Vec<_>>()
+        });
+        match code {
+            None => assert_eq!(got, Ok(()), "{name}"),
+            Some(code) => assert_eq!(got, Err(vec![(code, 6)]), "{name}"),
+        }
+        remove_tree(&root);
+    }
 }
