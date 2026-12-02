@@ -82,13 +82,15 @@ pub fn read(db: &Connection, plugin: &str, stem: &str) -> Result<Option<Cursor>,
 }
 
 /// Starts a subscriber's cursor at the log's last seq when it has none, so it gets only
-/// events logged after its start; a cursor it has stays. Inputs: the transaction, the
+/// events logged after its start; a cursor it has stays. A store with no log yet gets the
+/// log table in the same transaction and starts at 0. Inputs: the transaction, the
 /// plugin and the stem. Output: the cursor's seq, or the store's refusal.
 pub fn start(tx: &Transaction<'_>, plugin: &str, stem: &str) -> Result<u64, StorageError> {
     check_names(plugin, stem)?;
     if let Some(cursor) = read(tx, plugin, stem)? {
         return Ok(cursor.seq);
     }
+    crate::state_log::ensure(tx)?;
     let last: i64 = tx
         .prepare_cached(LAST_SEQ_SQL)
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
