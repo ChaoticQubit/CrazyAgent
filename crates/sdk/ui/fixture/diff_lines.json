@@ -307,6 +307,134 @@
         }
       ],
       "clipped": true
+    },
+    {
+      "name": "an overlong two-byte lead is two U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "c0af"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "an overlong three-byte form is three U+FFFD",
+      "kind": "remove",
+      "raw": [
+        {
+          "hex": "e080af"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "an encoded surrogate is three U+FFFD",
+      "kind": "context",
+      "raw": [
+        {
+          "hex": "eda080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a code point past U+10FFFF is four U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "f4908080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "lone continuation bytes are one U+FFFD each",
+      "kind": "context",
+      "raw": [
+        {
+          "hex": "8080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a byte that never starts a sequence is one U+FFFD",
+      "kind": "remove",
+      "raw": [
+        {
+          "hex": "f5"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a truncated sequence before ascii is one U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "e28261"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffda"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a valid four-byte emoji is kept",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "f09f918d"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ud83d\udc4d"
+        }
+      ],
+      "clipped": false
     }
   ]
 }
