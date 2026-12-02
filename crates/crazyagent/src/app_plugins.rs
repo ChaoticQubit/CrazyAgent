@@ -109,7 +109,7 @@ fn error(refused: Refused) -> EngineError {
 /// Creates the plugin store's tables when missing, as every engine open and migration step
 /// 12 need, then loads the engine's off set from them. Input: the engine connection.
 /// Output: Ok, or `app_plugins_unavailable`.
-pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
+pub fn initialize(db: &Connection) -> Result<(), EngineError> {
     kernel_plugin_host::store::initialize(db).map_err(error)?;
     switches().load(db);
     Ok(())
