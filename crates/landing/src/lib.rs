@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod diff;
+pub mod write;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

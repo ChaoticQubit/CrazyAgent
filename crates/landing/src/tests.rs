@@ -395,6 +395,7 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
         "--no-replace-objects",
         "--no-optional-locks",
         "--no-lazy-fetch",
+        "--literal-pathspecs",
         "-c",
     ]
     .map(str::to_owned)
@@ -432,7 +433,7 @@ fn every_verb_builds_its_fixed_words_then_the_separator() {
         "--work-tree".to_owned(),
         repo,
     ]);
-    assert_eq!(head.len(), 35);
+    assert_eq!(head.len(), 36);
     let gitdir = native("/w/repo/.git/worktrees/lease");
     let path = native("/w/lease");
     let scoped: Vec<String> = vec![
