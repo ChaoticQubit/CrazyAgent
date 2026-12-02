@@ -185,9 +185,11 @@ pub(crate) fn page_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: &provider,
@@ -197,6 +199,7 @@ pub(crate) fn page_with(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host, (!after.is_empty()).then(|| after.to_owned()), limit);

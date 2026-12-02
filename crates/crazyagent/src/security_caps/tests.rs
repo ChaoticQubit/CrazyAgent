@@ -179,11 +179,13 @@ fn the_quit_gateway_never_opens_the_store() {
     let grants = Grants::new(&[("github", Tier::T1, &["secrets.find"])]).unwrap();
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &Absent,
         events: &crate::security_caps::Absent,
         fs: &Absent,
         net: &Absent,
         process: &Absent,
+        model_rows: &Absent,
         project_rows: &Absent,
         sandbox: &Absent,
         secrets: &Absent,
@@ -191,6 +193,7 @@ fn the_quit_gateway_never_opens_the_store() {
         service: &Absent,
         storage: &crate::security_caps::Absent,
         update: &Absent,
+        workflow_graphs: &Absent,
     };
     let host = Bound::new(gateway.bind("github"), &providers);
     assert_eq!(

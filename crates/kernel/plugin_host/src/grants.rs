@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::Refused;
-use crate::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use crate::generated::permissions::{BUNDLED_GRANTS, EVENT_PERMISSIONS, PERMISSIONS};
 use crate::permission::{BundledGrant, Tier};
 use crate::registry::{self, Engine, PLUGINS_MAX};
 use crate::views::Origin;
@@ -56,15 +56,22 @@ fn tier_word(tier: Tier) -> &'static str {
     }
 }
 
-/// The capabilities a bundled code plugin's permissions grant, by capability name. Input:
-/// the grant. Output: each capability whose needed permission the plugin holds.
+/// The capabilities a bundled code plugin's permissions grant, by capability name, then
+/// each `<stem>.events` it holds, so the owner sees which other stems' events it reads.
+/// Input: the grant. Output: the entries.
 fn granted(grant: &BundledGrant) -> Vec<GrantedCapability> {
+    let events = EVENT_PERMISSIONS
+        .iter()
+        .filter(|events| grant.permissions.contains(&events.name))
+        .map(|events| (events.name, events.tier));
     PERMISSIONS
         .iter()
         .filter(|permission| grant.permissions.contains(&permission.needs))
-        .map(|permission| GrantedCapability {
-            name: permission.name.to_owned(),
-            tier: tier_word(permission.tier).to_owned(),
+        .map(|permission| (permission.name, permission.tier))
+        .chain(events)
+        .map(|(name, tier)| GrantedCapability {
+            name: name.to_owned(),
+            tier: tier_word(tier).to_owned(),
         })
         .collect()
 }

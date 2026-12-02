@@ -193,11 +193,13 @@ pub(crate) fn save_quit_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        model_rows: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
         sandbox: &crate::security_caps::Absent,
         secrets: &crate::security_caps::Absent,
@@ -205,6 +207,7 @@ pub(crate) fn save_quit_with(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);
     let result = entry(&host, (*settings).into());

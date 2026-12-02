@@ -30,6 +30,7 @@ mod rules;
 
 use crate::access::AccessHooks;
 use crate::elf;
+use crate::engine_root::EngineRoot;
 use crate::error::{SandboxError, invalid};
 use crate::hidden_paths::HIDDEN_MAX;
 use crate::host::LinuxHost;
@@ -37,7 +38,7 @@ use crate::lines::*;
 use crate::net::{SandboxNetwork, SandboxRemote};
 use crate::paths::{
     Kept, any_case, at_or_below, canonical, clean_absolute, fold_case, harness_homes, owner_home,
-    owner_secrets, plain_top, regex_escape,
+    owner_secrets, plain_top, regex_escape, sits_in_folder,
 };
 use crate::ports::{
     BRIDGE_PORT_MIN, KEPT_PORTS_MAX, OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX,
@@ -140,6 +141,10 @@ pub struct ProfileHooks {
     pub key_folders: &'static [&'static str],
     /// The engine runtime folders that are engine secrets as a whole.
     pub engine_secret_folders: &'static [&'static str],
+    /// The engine runtime folders that hold only the engine's own plain records, never a
+    /// socket: one is not searched for sockets while it is a real folder of the engine's user
+    /// that no group or other may write.
+    pub plain_record_folders: &'static [&'static str],
     /// Builds a Windows agent's command through the engine's boundary helper. Inputs: the
     /// installed profile, the absolute program, the base and the harness variables (None
     /// removes one). Output: the command, or the engine's refusal.
@@ -297,6 +302,7 @@ pub struct ProjectSandbox {
     project_secrets: Option<PathBuf>,
     secrets_revealed: Vec<PathBuf>,
     shared_writes: Vec<PathBuf>,
+    scratch_engine: Option<PathBuf>,
     open_tops: Option<Vec<String>>,
     node_bin: Option<PathBuf>,
     owner_config: bool,
@@ -364,6 +370,7 @@ impl ProjectSandbox {
             project_root: project_root.to_path_buf(),
             agent_home: agent_home.to_path_buf(),
             agent_tmp: agent_tmp.to_path_buf(),
+            scratch_engine: None,
             worktrees: Vec::new(),
             read_roots: Vec::new(),
             tool_roots: Vec::new(),
@@ -617,17 +624,28 @@ impl ProjectSandbox {
         Ok(self)
     }
 
+    /// Guards the sandbox against the engine root ([`Self::guard_runtime`] on its folder),
+    /// once the root's path is checked to still name the folder it was named for
+    /// ([`EngineRoot::verify`]). Input: the engine root. Output: the guarded sandbox, or a
+    /// refusal.
+    pub fn guard_engine(self, engine: &EngineRoot) -> Result<Self, SandboxError> {
+        engine.verify()?;
+        self.guard_runtime(engine.path())
+    }
+
     /// Names the engine runtime folder whose secrets no granted root may hold or sit inside:
     /// engine.db, the owner socket, the GitHub files, the account and plugin keys, the upgrade
     /// backups, the native profiles, the configured SDK homes, the terminal and IDE folders
     /// and every engine socket and socket folder in it now; the agent's home and temp may sit
-    /// in it. Input: the existing runtime folder. Output: the guarded sandbox, or a refusal.
-    pub fn guard_engine(mut self, runtime: &Path) -> Result<Self, SandboxError> {
+    /// in it; the project folder may not, nor be it ([`crate::lines::project_in_engine_line`]).
+    /// Input: the existing runtime folder. Output: the guarded sandbox, or a refusal.
+    fn guard_runtime(mut self, runtime: &Path) -> Result<Self, SandboxError> {
         let runtime = canonical(runtime)?;
         if !clean_absolute(&runtime) || !runtime.is_dir() {
             return Err(invalid("engine runtime must be an existing plain folder"));
         }
         let secrets = engine_secrets_in(self.hooks, &runtime)?;
+        self.project_clear_of_engine(&runtime, &secrets)?;
         for root in self.guarded_paths() {
             self.kept.clear(&root, &secrets)?;
         }
@@ -635,35 +653,85 @@ impl ProjectSandbox {
         Ok(self)
     }
 
-    /// Adds the engine root's secrets for an agent whose runtime folder is one folder in it,
-    /// as an owner generation is for a master: every entry guard_engine would name for the
-    /// engine root except that folder itself, where the agent's home lives. A master's home
-    /// may instead sit in one secret folder ([`carved_folder`]): that folder stays a secret and
-    /// only this home is carved back out of it, so every other home, even one made later,
-    /// stays denied. Call it after guard_engine on the runtime folder, whose secrets stay.
-    /// Inputs: the engine root and the runtime folder. Output: the guarded sandbox, or a
-    /// refusal.
+    /// Builds a sandbox as [`ProjectSandbox::new`] does whose project root is a scratch folder
+    /// the engine made in its own engine folder for this run: the one project root the guard
+    /// of that same engine folder lets sit in it. Inputs: the hooks, the scratch, the agent's
+    /// home and temp and the network. Output: the sandbox, or `Invalid`.
+    pub fn in_engine_scratch(
+        hooks: &'static ProfileHooks,
+        scratch: &crate::engine_scratch::EngineScratch,
+        agent_home: &Path,
+        agent_tmp: &Path,
+        network: SandboxNetwork,
+    ) -> Result<Self, SandboxError> {
+        let mut sandbox = Self::new(hooks, scratch.path(), agent_home, agent_tmp, network)?;
+        sandbox.scratch_engine = Some(scratch.engine().to_path_buf());
+        Ok(sandbox)
+    }
+
+    /// Refuses a sandbox whose project folder equals or sits in the engine folder, judged by
+    /// entry so another spelling or a link on the way counts too: its agents could write the
+    /// engine's own state there. A scratch made in this same engine folder, judged by entry,
+    /// and a master's lease worktree ([`is_lease_worktree`]) are the exceptions; the agent's
+    /// home and temp are never judged. Inputs: the canonical
+    /// engine folder and its secrets. Output: unit, or `Invalid` with the engine line.
+    fn project_clear_of_engine(
+        &mut self,
+        engine: &Path,
+        secrets: &[PathBuf],
+    ) -> Result<(), SandboxError> {
+        if let Some(made_in) = &self.scratch_engine
+            && sits_in_folder(made_in, engine)?
+            && sits_in_folder(engine, made_in)?
+        {
+            assert!(sits_in_folder(&self.project_root, engine)?);
+            return Ok(());
+        }
+        if is_lease_worktree(engine, &self.project_root)? {
+            return Ok(());
+        }
+        if self
+            .kept
+            .sits_in_engine(&self.project_root, engine, secrets)?
+        {
+            return Err(invalid(&project_in_engine_line(engine)));
+        }
+        assert!(!self.project_root.starts_with(engine));
+        Ok(())
+    }
+
+    /// Guards the sandbox of an agent whose runtime folder is one folder in the engine root,
+    /// as an owner generation is for a master: the runtime folder's own secrets
+    /// ([`Self::guard_runtime`]), then every entry the engine root's guard would name except
+    /// that folder itself, where the agent's home lives. A master's home may instead sit in
+    /// one secret folder ([`carved_folder`]): that folder stays a secret and only this home is
+    /// carved back out of it, so every other home, even one made later, stays denied. Inputs:
+    /// the engine root and the runtime folder, one folder directly in it. Output: the guarded
+    /// sandbox, or a refusal for a root no longer its folder ([`EngineRoot::verify`]) or a
+    /// runtime folder anywhere else.
     pub fn guard_engine_around(
         mut self,
-        engine: &Path,
+        engine: &EngineRoot,
         runtime: &Path,
     ) -> Result<Self, SandboxError> {
-        let engine = canonical(engine)?;
-        let runtime = canonical(runtime)?;
-        if !clean_absolute(&engine)
-            || !engine.is_dir()
+        engine.verify()?;
+        let engine = engine.path().to_path_buf();
+        if canonical(runtime)? != runtime
+            || !clean_absolute(runtime)
             || runtime.parent() != Some(engine.as_path())
         {
             return Err(invalid(
                 "engine root must be the existing folder around the runtime",
             ));
         }
+        self = self.guard_runtime(runtime)?;
         let carved = carved_folder(self.hooks, &engine, &self.agent_home)
             .map(|folder| (self.agent_home.clone(), folder));
         let secrets: Vec<PathBuf> = engine_secrets_in(self.hooks, &engine)?
             .into_iter()
             .filter(|secret| *secret != runtime)
             .collect();
+        self.project_clear_of_engine(&engine, &secrets)?;
         let around_home: Vec<PathBuf> = secrets
             .iter()
             .filter(|secret| carved.as_ref().is_none_or(|(_, folder)| *secret != folder))
@@ -681,7 +749,7 @@ impl ProjectSandbox {
                 self.engine_secrets.push(secret);
             }
         }
-        assert!(!self.engine_secrets.contains(&runtime));
+        assert!(!self.engine_secrets.iter().any(|secret| secret == runtime));
         if let Some((home, folder)) = carved {
             assert!(self.engine_secrets.contains(&folder));
             assert!(
@@ -979,9 +1047,49 @@ impl Checkout {
     }
 }
 
+#[cfg(all(test, unix))]
+mod engine_entries_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod interpreter_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod walk_tests;
+
+/// Tells whether a project root is a master's lease worktree, `<engine>/worktrees/<name>`
+/// with a name of 64 lowercase hex characters, where both folders on the way are real
+/// folders, not links, of this user's and open to no one else. Inputs: the canonical
+/// engine folder and project root. Output: the answer, or an I/O failure reading them.
+#[cfg(unix)]
+fn is_lease_worktree(engine: &Path, project: &Path) -> Result<bool, SandboxError> {
+    use std::os::unix::fs::MetadataExt;
+    let leases = engine.join("worktrees");
+    let lease_name = project.file_name().and_then(|name| name.to_str());
+    let named = lease_name.is_some_and(|name| {
+        name.len() == 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if project.parent() != Some(leases.as_path()) || !named {
+        return Ok(false);
+    }
+    let user = rustix::process::geteuid().as_raw();
+    for folder in [leases.as_path(), project] {
+        let metadata = fs::symlink_metadata(folder)?;
+        if !metadata.file_type().is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0
+        {
+            return Ok(false);
+        }
+    }
+    assert_eq!(project.parent(), Some(leases.as_path()));
+    assert_eq!(lease_name.map(str::len), Some(64));
+    Ok(true)
+}
+
+/// Where the engine makes no lease worktrees (no private worktree root off Unix), no project
+/// root is one. Inputs: the engine folder and project root. Output: false.
+#[cfg(not(unix))]
+fn is_lease_worktree(_engine: &Path, _project: &Path) -> Result<bool, SandboxError> {
+    Ok(false)
+}

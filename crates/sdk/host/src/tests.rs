@@ -53,6 +53,41 @@ impl Refusals for RecordingRefusals {
     }
 }
 
+/// The context rows provider of rows that never reach it.
+struct UnusedContextRows;
+
+/// The one `UnusedContextRows` the rows pass.
+const UNUSED_CONTEXT_ROWS: UnusedContextRows = UnusedContextRows;
+
+impl sdk::generated::context_rows::Provide for UnusedContextRows {
+    fn texts(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+        _: Option<u64>,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
+
+    fn settings(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
+
+    fn save_settings(
+        &self,
+        caller: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        panic!("the context rows provider was reached by {caller}");
+    }
+}
+
 /// The editor provider of rows that never reach it.
 struct UnusedEditor;
 
@@ -116,6 +151,41 @@ impl sdk::generated::fs::Provide for UnusedFs {
         _: sdk::generated::fs::Pick,
     ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
         panic!("the fs provider was reached by {caller}");
+    }
+}
+
+/// The model rows provider of rows that never reach it.
+struct UnusedModelRows;
+
+/// The one `UnusedModelRows` the rows pass.
+const UNUSED_MODEL_ROWS: UnusedModelRows = UnusedModelRows;
+
+impl sdk::generated::model_rows::Provide for UnusedModelRows {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        panic!("the model rows provider was reached by {caller}");
     }
 }
 
@@ -273,11 +343,13 @@ fn a_granted_call_reaches_the_provider_once() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -285,6 +357,7 @@ fn a_granted_call_reaches_the_provider_once() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -304,11 +377,13 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -316,6 +391,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let refusal = Refusal::NotGranted {
         capability: "settings.save_quit",
@@ -341,11 +417,13 @@ fn an_unknown_plugin_is_refused() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -353,6 +431,7 @@ fn an_unknown_plugin_is_refused() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let refusal = Refusal::NotGranted {
         capability: "settings.save_quit",
@@ -381,11 +460,13 @@ fn the_provider_rejection_comes_back_unchanged() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -393,6 +474,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -411,11 +493,13 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -423,6 +507,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         settings::save_quit(&Bound::new(gateway.bind("agent-quit"), &providers), quit()),
@@ -441,11 +526,13 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -453,6 +540,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "low"),
@@ -476,11 +564,13 @@ fn each_secrets_call_needs_its_own_grant() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -488,6 +578,7 @@ fn each_secrets_call_needs_its_own_grant() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "finder"),
@@ -511,11 +602,13 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -523,6 +616,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     assert_eq!(
         secrets_calls(&gateway, &providers, "keeper"),
@@ -549,11 +643,13 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
     );
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -561,6 +657,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let host = Bound::new(gateway.bind("keeper"), &providers);
     let over = "n".repeat(TEXT_BYTES_MAX + 1);
@@ -674,11 +771,13 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
     let fetch = CountingNet::default();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -686,6 +785,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     for plugin in ["keeper", "low", "agent-quit", "unknown"] {
         let refused = net::request(
@@ -717,11 +817,13 @@ fn net_inputs_over_their_bounds_are_refused() {
     let fetch = CountingNet::default();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -729,6 +831,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         service: &UNUSED_SERVICE,
         storage: &UNUSED_STORAGE,
         update: &UNUSED_UPDATE,
+        workflow_graphs: &UNUSED_STORAGE,
     };
     let host = Bound::new(gateway.bind("fetcher"), &providers);
     let long = format!("https://api.github.com/{}", "a".repeat(TEXT_BYTES_MAX));
@@ -762,6 +865,16 @@ struct UnusedStorage;
 
 /// The one `UnusedStorage` the rows pass.
 const UNUSED_STORAGE: UnusedStorage = UnusedStorage;
+
+impl sdk::generated::workflow_graphs::Provide for UnusedStorage {
+    fn load(
+        &self,
+        caller: &'static str,
+        _: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        panic!("the graphs provider was reached by {caller}");
+    }
+}
 
 impl sdk::generated::storage::Provide for UnusedStorage {
     fn get(&self, caller: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {

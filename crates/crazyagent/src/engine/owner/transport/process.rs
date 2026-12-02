@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 mod store;
 use store::{given_text, project_folder, read_only};
+mod settings_store;
+use settings_store::{app_settings, instruction_settings};
+pub(crate) use settings_store::{save_settings_at, stored_settings};
 
 const REQUEST_BYTES_MAX: usize = 1024;
 const PAYLOAD_TIME: Duration = Duration::from_secs(5);
@@ -65,6 +68,7 @@ pub const PROCESS_CODES: &[&str] = &[
     "owner_socket_replaced",
     "owner_socket_unsafe",
     "peer_owner_mismatch",
+    "plugin_call_refused",
     "process_adoption_unavailable",
     "process_agent_unknown",
     "process_agent_unsupported",
@@ -1379,7 +1383,7 @@ fn run(root: &Path, action: Action, text: Option<String>) -> Result<Answer, Engi
 
 /// Tells whether a team agent belongs to a project. Inputs: a connection to `engine.db`,
 /// the project and the agent id, above 0. Output: true for an agent of that project.
-fn team_member(
+pub(crate) fn team_member(
     connection: &rusqlite::Connection,
     project: &ProjectId,
     agent: i64,
@@ -1848,129 +1852,6 @@ fn agent_instructions(
         skills_used: seen.used,
         files,
     })
-}
-
-/// Reads one set-up project's agent instruction settings, or stores new ones whole first
-/// when the version the owner's screen read is still current. A save that names no version
-/// replaces stored settings the engine cannot read, which no screen could show with a
-/// version, and is refused once they are readable. The setup check, the version write, the
-/// save and the read back run in one transaction, taken for writing up front on a save, so
-/// no other save or project removal lands between them. Inputs: the engine root, the project
-/// and the settings to store with the version read, none to only read. Output: the settings
-/// as stored with their version, `process_project_unknown` for a project with no setup,
-/// `stale_revision` for a save from an older version, or a plain code.
-fn instruction_settings(
-    root: &Path,
-    project: &ProjectId,
-    save: Option<(InstructionSettings, Option<u64>)>,
-) -> Result<InstructionView, EngineError> {
-    let unavailable = |_| failure("instruction_settings_unavailable");
-    let mut connection = match save {
-        None => read_only(root)?,
-        Some(_) => {
-            let connection = rusqlite::Connection::open_with_flags(
-                root.join("engine.db"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .map_err(unavailable)?;
-            connection
-                .busy_timeout(Duration::from_secs(5))
-                .map_err(unavailable)?;
-            connection
-        }
-    };
-    let behavior = match save {
-        None => rusqlite::TransactionBehavior::Deferred,
-        Some(_) => rusqlite::TransactionBehavior::Immediate,
-    };
-    let tx = connection
-        .transaction_with_behavior(behavior)
-        .map_err(unavailable)?;
-    let known: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_setups WHERE project=?1)",
-            [project.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(unavailable)?;
-    if !known {
-        return Err(failure("process_project_unknown"));
-    }
-    let item = versioned::instruction_settings_item(project);
-    let current = |tx: &rusqlite::Transaction<'_>| {
-        versioned::current(tx, &item)
-            .map(|current| current.version)
-            .map_err(|_| failure("instruction_settings_unavailable"))
-    };
-    let mut expected = None;
-    if let Some((settings, version)) = save {
-        let read = match version {
-            Some(version) => version,
-            None if crate::instruction_files::load(&tx, project).is_err() => current(&tx)?,
-            None => return Err(failure(versioned::STALE_CODE)),
-        };
-        let written = versioned::owner_write(&tx, &item, read)
-            .map_err(|_| failure("instruction_settings_unavailable"))?;
-        if written.is_err() {
-            return Err(failure(versioned::STALE_CODE));
-        }
-        let mode_kept = crate::instruction_files::load(&tx, project)
-            .is_ok_and(|stored| stored.mode == settings.mode);
-        crate::settings_log::instruction(&tx, project, settings)?;
-        if !mode_kept {
-            let agent = crate::launch_context::agent_project(&tx, project)
-                .map_err(|_| failure("instruction_settings_unavailable"))?;
-            refuse_none_given(&agent, None, None)?;
-        }
-        expected = Some((settings, read + 1));
-    }
-    let stored = crate::instruction_files::load(&tx, project).map_err(failure)?;
-    let version = current(&tx)?;
-    assert!(expected.is_none_or(|expected| expected == (stored, version)));
-    let repeats = repeats(&tx, project, stored);
-    tx.commit().map_err(|_| match expected {
-        Some(_) => unknown(),
-        None => failure("instruction_settings_unavailable"),
-    })?;
-    Ok(InstructionView {
-        settings: stored,
-        version,
-        repeats,
-    })
-}
-
-/// Reads the app-wide instruction settings, or stores them whole first. Inputs: the engine
-/// root and the settings to store, none for a read. Output: the settings as stored, on when
-/// never stored, `instruction_settings_save_unavailable` for a store that did not happen or
-/// `instruction_settings_unavailable`.
-fn app_settings(
-    root: &Path,
-    save: Option<AppInstructionSettings>,
-) -> Result<AppInstructionSettings, EngineError> {
-    let Some(settings) = save else {
-        return crate::instruction_files::load_app(&read_only(root)?).map_err(failure);
-    };
-    let unsaved = |_| failure("instruction_settings_save_unavailable");
-    let mut connection = rusqlite::Connection::open_with_flags(
-        root.join("engine.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(unsaved)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(unsaved)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(unsaved)?;
-    crate::settings_log::instruction_app(&tx, settings)?;
-    let stored = crate::instruction_files::load_app(&tx).map_err(failure)?;
-    assert!(stored == settings);
-    tx.commit().map_err(|_| unknown())?;
-    Ok(stored)
 }
 
 /// Makes one Edit with AI proposal (DEC-132 Q6, Q8; DEC-172): checks the pool rule, the

@@ -2,5 +2,6 @@ plugin = "model-access"
 tier = "t1"
 kind = "model"
 version = 1
-permissions = []
+permissions = ["model_rows.read"]
 essential = true
+capabilities = ["model"]

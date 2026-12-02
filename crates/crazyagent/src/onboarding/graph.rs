@@ -126,22 +126,23 @@ fn read_roots(graphify: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     (roots, link)
 }
 
-/// Runs the free, AST-only `graphify update .` in `repo` under a sandbox with
-/// no network that may read the project but not its engine files in `.crazyagent/`,
-/// the hidden folders, nor any secret-like or git-ignored path (MAP-2), which stay out
-/// of the graph, and graphify's install, and write only `repo/graphify-out`, its own
-/// home and temp dirs; without git's answer no graph is built, and nothing is made or
+/// Runs the free, AST-only `graphify update .` in `repo` under a sandbox with no network,
+/// guarded against the engine root's secrets, that may read the project but not its engine
+/// files in `.crazyagent/`, the hidden folders, nor any secret-like or git-ignored path,
+/// which stay out of the graph, and graphify's install, and write only `repo/graphify-out`,
+/// its own home and temp dirs; without git's answer no graph is built, and nothing is made or
 /// removed before every check passes. A graph without the current [`KEPT_OUT_MARK`] is
 /// removed first, so it is rebuilt from nothing, and a built graph is marked. Takes the
-/// graphify executable, the project folder, the engine state folder, a unique run name,
-/// the hidden folders, the time limit and `stop`, polled while it runs. Returns how it
-/// ended; its process group is stopped on every path.
+/// graphify executable, the project folder, the engine state folder, the engine root, a
+/// unique run name, the hidden folders, the time limit and `stop`, polled while it runs.
+/// Returns how it ended; its process group is stopped on every path.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     graphify: &Path,
     repo: &Path,
     state: &Path,
+    engine: &kernel_sandbox::engine_root::EngineRoot,
     name: &str,
     hidden: &[std::path::PathBuf],
     limit: Duration,
@@ -215,6 +216,7 @@ pub(crate) fn update(
         &tmp,
         SandboxNetwork::Only(Vec::new()),
     )?
+    .guard_engine(engine)?
     .allow_read(repo)?;
     let (roots, link) = read_roots(&graphify);
     for root in &roots {
@@ -402,10 +404,12 @@ pub(super) fn marked(out: &Path) -> Option<String> {
 /// Reports a failed graph build where graphify cannot run in its own stoppable process
 /// group under the sandbox. Takes the build inputs, all unused. Returns a failed ending.
 #[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     _graphify: &Path,
     _repo: &Path,
     _state: &Path,
+    _engine: &kernel_sandbox::engine_root::EngineRoot,
     _name: &str,
     _hidden: &[std::path::PathBuf],
     _limit: Duration,

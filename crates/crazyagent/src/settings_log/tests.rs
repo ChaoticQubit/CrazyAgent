@@ -143,6 +143,7 @@ fn every() -> Vec<Event> {
         Event::Compaction(Saved {
             settings: LogCompaction::On,
         }),
+        Event::PluginEventsKeep(Saved { settings: 30 }),
     ]
 }
 
@@ -224,7 +225,7 @@ fn replay_rebuilds_every_settings_table_as_the_writes_left_them() {
     assert!(live.iter().all(|rows| rows.len() == 1), "{live:?}");
 
     let tx = db.transaction().unwrap();
-    assert_eq!(rebuild(&tx).unwrap(), 13, "the last seq read");
+    assert_eq!(rebuild(&tx).unwrap(), 14, "the last seq read");
     tx.commit().unwrap();
     assert_eq!(tables(&db), live, "replay equals the live tables");
 

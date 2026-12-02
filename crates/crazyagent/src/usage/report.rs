@@ -399,6 +399,34 @@ fn rows(
         .map_err(storage)
 }
 
+/// One account's usage row since `since_ms`, read through the same `rows` read the usage
+/// report groups by account, so the bus and the report can never count it apart. Inputs:
+/// the store, the connection id and the range start. Output: the row, none before any
+/// usage was recorded for it, or `usage_unavailable`. First caller outside the tests: the
+/// bus usage read a T2 plugin's `model.usage` reaches (phase 4).
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn account_row(
+    db: &Connection,
+    account: &str,
+    since_ms: i64,
+) -> Result<Option<UsageRow>, EngineError> {
+    if !has_table(db, "usage_tokens")? {
+        return Ok(None);
+    }
+    let found = rows(
+        db,
+        "account",
+        false,
+        false,
+        None,
+        since_ms,
+        Some(&[(account, None)]),
+    )?;
+    assert!(found.len() <= 1);
+    assert!(found.iter().all(|row| row.key == account));
+    Ok(found.into_iter().next())
+}
+
 /// The saved accounts that have stored limits. Input: the store. Output: their ids, none
 /// in a store without an accounts table, or `usage_unavailable`.
 fn saved_accounts(db: &Connection) -> Result<BTreeSet<String>, EngineError> {

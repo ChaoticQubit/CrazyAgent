@@ -137,7 +137,7 @@ pub fn redact(tx: &Transaction<'_>, seq: u64, fence: &FenceCheck) -> Result<(), 
 /// back the mode it found by its keyword, since SQLite reads the number 2 as ON and not
 /// FAST. Inputs: the transaction and the write. Output: the write's result, or
 /// `state_log_redact_secure_delete` for a mode SQLite does not name.
-pub(super) fn securely<T>(
+pub(crate) fn securely<T>(
     tx: &Transaction<'_>,
     write: impl FnOnce() -> Result<T, StorageError>,
 ) -> Result<T, StorageError> {

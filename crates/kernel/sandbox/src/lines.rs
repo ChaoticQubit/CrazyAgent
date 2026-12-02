@@ -32,6 +32,93 @@ pub fn model_loopback_windows(error: &SandboxError) -> bool {
     matches!(error, SandboxError::Unavailable(reason) if reason == MODEL_LOOPBACK_WINDOWS_LINE)
 }
 
+/// The engine refusal code of a launch whose engine folder is past its entry bound.
+pub const ENGINE_FOLDER_FULL: &str = "engine_folder_full";
+
+/// How the refusal of an engine folder past its entry bound starts, before the folder's name.
+const FOLDER_FULL_START: &str = "engine folder ";
+
+/// How that refusal ends, after the folder's name. Input: none. Output: the words and the bound.
+fn folder_full_end() -> String {
+    format!(
+        " holds more than {} entries",
+        crate::profile::consts::RUNTIME_ENTRIES_MAX
+    )
+}
+
+/// Why a launch is refused when one engine folder holds more entries than the engine reads:
+/// the folder's name and the bound. Input: the folder's name. Output: the line.
+pub fn engine_folder_full_line(name: &str) -> String {
+    format!("{FOLDER_FULL_START}{name}{}", folder_full_end())
+}
+
+/// The folder named by an engine folder refusal ([`engine_folder_full_line`]). Input: the
+/// refusal. Output: the folder's name, or none for any other refusal.
+fn full_folder(error: &SandboxError) -> Option<&str> {
+    let SandboxError::Invalid(reason) = error else {
+        return None;
+    };
+    reason
+        .strip_prefix(FOLDER_FULL_START)?
+        .strip_suffix(folder_full_end().as_str())
+}
+
+/// The engine refusal code of a launch whose project folder equals or sits in the engine
+/// folder, which would let its agents write the engine's own state.
+pub const PROJECT_IN_ENGINE_FOLDER: &str = "project_in_engine_folder";
+
+/// How the refusal of a project folder in the engine folder starts, before that folder.
+const PROJECT_IN_ENGINE_START: &str = "the project folder sits in the engine folder ";
+
+/// Why a launch is refused when its project folder equals or sits in the engine folder: that
+/// folder. Input: the engine folder. Output: the line.
+pub fn project_in_engine_line(engine: &std::path::Path) -> String {
+    format!("{PROJECT_IN_ENGINE_START}{}", engine.display())
+}
+
+/// The engine folder named by a project folder refusal ([`project_in_engine_line`]). Input:
+/// the refusal. Output: the folder as text, or none for any other refusal.
+fn engine_of_project(error: &SandboxError) -> Option<&str> {
+    let SandboxError::Invalid(reason) = error else {
+        return None;
+    };
+    reason.strip_prefix(PROJECT_IN_ENGINE_START)
+}
+
+/// The engine refusal code of an invalid sandbox: [`ENGINE_FOLDER_FULL`] for an engine
+/// folder past its entry bound, [`PROJECT_IN_ENGINE_FOLDER`] for a project folder in the
+/// engine folder, else the plain refusal. Input: the refusal. Output: the code.
+pub fn invalid_code(error: &SandboxError) -> &'static str {
+    if full_folder(error).is_some() {
+        return ENGINE_FOLDER_FULL;
+    }
+    match engine_of_project(error) {
+        Some(_) => PROJECT_IN_ENGINE_FOLDER,
+        None => "sandbox_refused",
+    }
+}
+
+/// The line a launch whose sandbox step failed tells the owner: for an engine folder past
+/// its entry bound, or a project folder in the engine folder, the folder and the step they
+/// can take, else the plain line. Input: the refusal. Output: the line.
+pub fn launch_refused_line(error: &SandboxError) -> String {
+    if let Some(engine) = engine_of_project(error) {
+        return format!(
+            "This project folder is inside CrazyAgent's own engine folder ({engine}), so \
+             agents cannot start in it. Move the project to a folder outside it, then start \
+             again."
+        );
+    }
+    match full_folder(error) {
+        Some(name) => format!(
+            "The engine folder {name} holds more than {} entries, so agents cannot start. \
+             Remove entries you no longer need from it, then start again.",
+            crate::profile::consts::RUNTIME_ENTRIES_MAX
+        ),
+        None => "the agent sandbox could not be set up".to_owned(),
+    }
+}
+
 /// What a launch tells the owner in the agent's messages when this Linux nests agents but could not
 /// give this one the network of its own its ports allow: why it has none, the AppArmor profile and
 /// root included, and what that leaves open.

@@ -6,6 +6,8 @@ export const DEPTH_MAX = 16;
 export const TEXT_BYTES_MAX = 8_192;
 /** The most items one list inside a node, or the reply's kinds, may hold. */
 export const ITEMS_MAX = 64;
+/** The most characters one of a client's arrow glyphs may hold. */
+export const ARROW_CHARS_MAX = 4;
 /** The most bytes one field id, action id or event kind may hold. */
 export const ID_BYTES_MAX = 192;
 /** The widest a node may ask to be, in terminal cells. */
@@ -21,8 +23,23 @@ export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 export type Client = "desktop" | "tui";
 /** One key and what it does, as a key list shows it. */
 export type KeyHint = { readonly keys: string; readonly meaning: string };
-/** What a client hands a plugin's `render`: which client it is and its own screen's keys. */
-export type RenderInput = { readonly client: Client; readonly keys: readonly KeyHint[] };
+/** The arrow glyphs a client draws, so a plugin writes arrows the way its client shows them. */
+export type Arrows = {
+  readonly left: string;
+  readonly right: string;
+  readonly up: string;
+  readonly down: string;
+};
+/** The key a client names its shortcuts with: Cmd on the macOS desktop, Ctrl elsewhere. */
+export type Modifier = "Cmd" | "Ctrl";
+/** What a client hands a plugin's `render`: which client it is, its own screen's keys, its
+ * arrow glyphs and its shortcut key. The host passes it through checkInput first. */
+export type RenderInput = {
+  readonly client: Client;
+  readonly keys: readonly KeyHint[];
+  readonly arrows: Arrows;
+  readonly modifier: Modifier;
+};
 /** What an owner key or click asks `act` to do: a page-unique id and the input ids it takes. */
 export type Action = { readonly id: string; readonly inputs?: readonly string[] };
 /** One option of a select or segmented control: the value sent and the label shown. */
@@ -179,10 +196,18 @@ function isUint(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
-/** Whether a value is an array whose every item passes a test. Inputs: the value and the
- * test. Output: the answer. */
+/** Whether a value is an array with no missing entry whose every item passes a test.
+ * `every` visits only present entries, so a count of the visits below the length is a hole.
+ * Inputs: the value and the test. Output: the answer. */
 function isArrayOf(value: unknown, item: (each: unknown) => boolean): value is unknown[] {
-  return Array.isArray(value) && value.every(item);
+  if (!Array.isArray(value)) return false;
+  let visited = 0;
+  const passed = value.every((each) => {
+    visited += 1;
+    return item(each);
+  });
+  invariant(visited <= value.length, "every visits at most the length");
+  return passed && visited === value.length;
 }
 
 /** Whether a value has the shape of an action. Input: the value. Output: the answer. */
@@ -444,6 +469,31 @@ function page(value: Page): void {
   });
   tree(value);
   ids(value);
+}
+
+/** Checks what a host is about to hand a plugin's `render`, as the Rust `ui::check_input`
+ * does, with the same text rules as a reply. Input: the input. Output: null, or the refusal
+ * code: `ui_too_many_items`, `ui_bad_arrow` (0 or more than ARROW_CHARS_MAX characters),
+ * `ui_bad_modifier`, or a text refusal. */
+export function checkInput(input: RenderInput): string | null {
+  try {
+    if (input.keys.length > ITEMS_MAX) refuse("ui_too_many_items");
+    const { left, right, up, down } = input.arrows;
+    const glyphs = [left, right, up, down];
+    for (const arrow of glyphs) {
+      const chars = [...arrow].length;
+      if (chars === 0 || chars > ARROW_CHARS_MAX) refuse("ui_bad_arrow");
+    }
+    if (input.modifier !== "Cmd" && input.modifier !== "Ctrl") refuse("ui_bad_modifier");
+    for (const value of [...input.keys.flatMap((hint) => [hint.keys, hint.meaning]), ...glyphs]) {
+      text(value, 0);
+    }
+  } catch (error) {
+    if (error instanceof Refused) return error.code;
+    throw error;
+  }
+  invariant(input.keys.length <= ITEMS_MAX, "a checked input is within the item limit");
+  return null;
 }
 
 /** Checks a reply a plugin returned, as the Rust `ui::decode_reply` does after decoding:

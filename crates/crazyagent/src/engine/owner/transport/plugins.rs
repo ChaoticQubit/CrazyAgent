@@ -1368,7 +1368,7 @@ async fn start_check(
 ) -> Result<Reply, EngineError> {
     let slot = CheckSlot::take()?;
     let root = engine_root(authority)?;
-    let counted = CheckOf::take(&id, root.join(CHECK_FOLDER), &slot);
+    let counted = CheckOf::take(&id, root.join(CHECK_FOLDER), &slot)?;
     let ResultValue::Check(spec, secrets, network) =
         actor(engine, Command::GetServer { id: id.clone() }).await?
     else {
@@ -1394,6 +1394,7 @@ async fn start_check(
         return Err(unknown());
     };
     let engine = engine.clone();
+    let guarded = authority.engine_root.clone();
     tokio::spawn(async move {
         let _slot = slot;
         let folder = id.clone();
@@ -1403,7 +1404,9 @@ async fn start_check(
                 .owner_ports()
                 .map_err(String::from)
                 .and_then(|kept| {
-                    boundary_check(&root, &folder, &command, &args, &values, &kept, network)
+                    check_folders::boundary_check(
+                        &guarded, &folder, &command, &args, &values, &kept, network,
+                    )
                 });
             for (_, value) in values.iter_mut() {
                 kernel_security::secret::wipe(value);
@@ -1431,174 +1434,6 @@ async fn start_check(
         }
     });
     Ok(Reply::Server { server: *view })
-}
-
-/// Checks an approved command server inside the boundary agents run it in, running what an agent
-/// launch runs once the default pack's context-mode has its shared install
-/// ([`crate::context_mode::for_check`]). That spec never runs as npx here, nor does one only shaped
-/// like it whose npx the tool resolver does not find: while its install runs, after a recent
-/// failure, without npm beside npx, for a version the pack does not pin or for such an npx, or for
-/// a Windows command that is no program, npx.cmd mapped ([`crate::plugins::without_cmd_exe`]), the
-/// check is not run and says why. Its own project, home and temp folders under `mcp-checks/<id>` in
-/// the engine folder, reads of system paths, the command's folder and that shared install only,
-/// open network without binding the owner's ports, and only its own secrets, under the owner's call
-/// supervisor choice on Linux. Inputs: the engine folder, server id, approved command, arguments,
-/// secret values and the configured local model ports to keep. Output: the tool names, or a plain
-/// rejection code, or for a boundary that cannot hold the check the boundary's own reason
-/// ([`crate::plugins::check_refused`]).
-fn boundary_check(
-    root: &Path,
-    id: &str,
-    command: &str,
-    args: &[String],
-    secrets: &[(String, Vec<u8>)],
-    kept: &[u16],
-    network: kernel_sandbox::net::SandboxNetwork,
-) -> Result<Vec<String>, String> {
-    use kernel_sandbox::error::SandboxError;
-    use kernel_sandbox::profile::installed::InstalledSandbox;
-    use kernel_sandbox::{paths::canonical, profile::ProjectSandbox};
-    assert!(valid_id(id));
-    use crate::context_mode::ForCheck;
-    let approved = ServerSpec::Stdio {
-        command: command.to_owned(),
-        args: args.to_vec(),
-    };
-    let launched = match crate::context_mode::for_check(root, approved) {
-        ForCheck::Run(spec) => spec,
-        ForCheck::SettingUp => return Err("server_setting_up".into()),
-        ForCheck::Failed(left) => {
-            let most = crate::plugins::INSTALL_RETRY_MINUTES_MAX;
-            let minutes = left.as_secs().div_ceil(60).clamp(1, most);
-            return Err(crate::plugins::install_failed(minutes));
-        }
-        ForCheck::Refused("context_mode_npm_missing") => return Err("server_npm_missing".into()),
-        ForCheck::Refused("context_mode_integrity_unpinned") => {
-            return Err("server_version_unpinned".into());
-        }
-        ForCheck::Refused("context_mode_installs_busy") => {
-            return Err("server_installs_busy".into());
-        }
-        ForCheck::Refused("context_mode_node_too_old") => {
-            return Err("server_node_too_old".into());
-        }
-        ForCheck::Refused("context_mode_npx_not_found") => {
-            return Err("server_npx_not_found".into());
-        }
-        ForCheck::Refused("context_mode_node_folder_unreadable") => {
-            return Err("server_node_folder_unreadable".into());
-        }
-        ForCheck::Refused(crate::context_mode::NODE_DRIVE_ROOT_UNREADABLE) => {
-            return Err("server_node_drive_root_unreadable".into());
-        }
-        ForCheck::Refused(code) => {
-            eprintln!("plugin_check_install_refused cause={code}");
-            return Err("server_cant_start".into());
-        }
-    };
-    if let ServerSpec::Stdio { command, .. } = &launched
-        && std::fs::metadata(command)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Err("server_command_not_found".into());
-    }
-    let launched = crate::plugins::without_cmd_exe(root, launched).map_err(str::to_owned)?;
-    let ServerSpec::Stdio { command, args } = &launched else {
-        return Err("server_check_command_only".into());
-    };
-    let install = crate::context_mode::shared_install(&launched);
-    let program = Path::new(command);
-    #[cfg(unix)]
-    let runnable = |found: &std::fs::Metadata| {
-        std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 != 0
-    };
-    #[cfg(windows)]
-    let runnable = |_: &std::fs::Metadata| true;
-    match std::fs::metadata(program) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err("server_command_not_found".into());
-        }
-        Ok(found) if found.is_file() && runnable(&found) => {}
-        _ => return Err("server_command_not_runnable".into()),
-    }
-    let refused = |cause: &dyn std::fmt::Display| {
-        eprintln!("plugin_check_boundary_refused cause={cause}");
-        "server_cant_start"
-    };
-    let boundary = |error: SandboxError| match error {
-        SandboxError::Unavailable(reason) => {
-            eprintln!("plugin_check_boundary_refused cause={reason}");
-            crate::plugins::check_refused(&reason)
-        }
-        SandboxError::Unreadable(folder) => {
-            let reason = kernel_sandbox::error::unreadable_reason(&folder);
-            eprintln!("plugin_check_boundary_refused cause={reason}");
-            if reason.len() <= crate::plugins::CHECK_REASON_BYTES_MAX {
-                crate::plugins::check_refused(&reason)
-            } else {
-                "server_cant_start".to_owned()
-            }
-        }
-        other => refused(&other).to_owned(),
-    };
-    let checks = root.join(CHECK_FOLDER);
-    let mut private = std::fs::DirBuilder::new();
-    private.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&checks).map_err(|error| refused(&error))?;
-    let folders = crate::storage::plugins::check_sandbox_folders(&checks, id)
-        .map_err(|error| refused(&error))?;
-    for folder in &folders {
-        private.create(folder).map_err(|error| refused(&error))?;
-        if canonical(folder).map_err(|error| refused(&error))? != *folder {
-            return Err(refused(&"check folder is not the plain folder the engine made").into());
-        }
-    }
-    let profiles = checks.join(CHECK_PROFILES);
-    private.create(&profiles).map_err(|error| refused(&error))?;
-    let reads = program.parent().ok_or("server_command_not_runnable")?;
-    #[cfg(target_os = "linux")]
-    let (calls, strict) = {
-        let settings = crate::sandbox_settings::stored(root).map_err(|error| refused(&error.0))?;
-        (settings.linux_supervisor, settings.linux_strict)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let (calls, strict) = (
-        kernel_sandbox::settings::LinuxSupervisor::On,
-        kernel_sandbox::settings::LinuxStrict::Off,
-    );
-    let profile = check_profile(&checks, id);
-    if let Some(problem) = crate::plugins::check_network_refused(std::env::consts::OS, &network) {
-        eprintln!("plugin_check_boundary_refused cause=windows_network_limit");
-        return Err(problem);
-    }
-    let sandbox = ProjectSandbox::new(
-        &crate::sandbox::PROFILE_HOOKS,
-        &folders[0],
-        &folders[1],
-        &folders[2],
-        network,
-    )
-    .map(ProjectSandbox::as_job_folder)
-    .and_then(|sandbox| sandbox.keep_ports(kept))
-    .and_then(|sandbox| sandbox.guard_engine(root))
-    .and_then(|sandbox| sandbox.allow_read(reads))
-    .and_then(|sandbox| match install {
-        Some(install) => sandbox.allow_read(install),
-        None => Ok(sandbox),
-    })
-    .and_then(|sandbox| InstalledSandbox::install(sandbox, &profile, calls, strict))
-    .map_err(boundary)?;
-    let mut server = std::process::Command::new(program);
-    server.args(args).current_dir(&folders[0]);
-    let mut process = sandbox.wrap(&server).map_err(boundary)?;
-    for (name, value) in secrets {
-        process.env(name, check::env_value(value)?);
-    }
-    assert_eq!(process.get_program(), sandbox.launcher().as_os_str());
-    check::check_command(process, check::CHECK_TIME, sandbox.lineage_check())
-        .map_err(|code| crate::plugins::timed_out_problem(code, program).to_owned())
 }
 
 async fn actor(engine: &Engine, command: Command) -> Result<ResultValue, EngineError> {

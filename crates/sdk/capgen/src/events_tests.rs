@@ -231,15 +231,23 @@ fn a_kind_emitted_by_two_stems_is_refused() {
     .iter()
     .flat_map(|folder| load(&sdk(folder)).expect("the folder loads"))
     .collect();
-    let mut kinds: Vec<&str> = loaded
+    let mut emitted: Vec<(&str, &str)> = loaded
         .iter()
-        .flat_map(|(_, file)| file.capabilities.iter())
-        .flat_map(|capability| capability.emits.iter().map(|event| event.kind.as_str()))
+        .flat_map(|(name, file)| {
+            file.capabilities.iter().flat_map(move |capability| {
+                capability
+                    .emits
+                    .iter()
+                    .map(move |event| (event.kind.as_str(), name.as_str()))
+            })
+        })
         .collect();
+    emitted.sort_unstable();
+    emitted.dedup();
+    let mut kinds: Vec<&str> = emitted.iter().map(|(kind, _)| *kind).collect();
     let count = kinds.len();
-    kinds.sort_unstable();
     kinds.dedup();
-    assert_eq!(kinds.len(), count, "{kinds:?}");
+    assert_eq!(kinds.len(), count, "{emitted:?}");
 }
 
 #[test]

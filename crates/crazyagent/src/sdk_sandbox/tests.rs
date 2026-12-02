@@ -107,11 +107,13 @@ fn as_plugin<T>(
         revision: u64::try_from(moved(tx).0).unwrap(),
     };
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &Absent,
         events: &crate::security_caps::Absent,
         fs: &Absent,
         net: &Absent,
         process: &Absent,
+        model_rows: &Absent,
         project_rows: &Absent,
         sandbox: &provider,
         secrets: &Absent,
@@ -119,6 +121,7 @@ fn as_plugin<T>(
         service: &Absent,
         storage: &crate::security_caps::Absent,
         update: &Absent,
+        workflow_graphs: &Absent,
     };
     let result = call(&Bound::new(gateway.bind(plugin), &providers));
     (result, refusals.count(plugin))

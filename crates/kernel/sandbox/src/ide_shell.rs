@@ -1,3 +1,4 @@
+use crate::engine_root::EngineRoot;
 use crate::error::SandboxError;
 use crate::policy::{AgentAccess, AgentFilesRule, AgentNetwork};
 use crate::profile::ProfileHooks;
@@ -53,7 +54,7 @@ const SHELLS_BYTES_MAX: u64 = 16 * 1024;
 /// terminal keeps free and what it may change in agent folders.
 #[derive(Debug, Clone, Copy)]
 pub struct Launch<'a> {
-    pub root: &'a Path,
+    pub root: &'a EngineRoot,
     pub project: &'a str,
     pub folder: &'a Path,
     pub cwd: &'a Path,
@@ -81,7 +82,7 @@ pub struct Launch<'a> {
 #[cfg(target_os = "macos")]
 pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Command, SandboxError> {
     use crate::error::invalid;
-    use crate::paths::{canonical, clean_absolute};
+    use crate::paths::canonical;
     use crate::profile::ProjectSandbox;
     use crate::profile::command::SANDBOX_EXEC;
     use crate::profile::env::{agent_variable_allowed, owner_terminal_env};
@@ -97,10 +98,8 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     if launch.arguments.len() > SHELL_ARGUMENTS_MAX {
         return Err(invalid("too many shell arguments"));
     }
-    let root = canonical(launch.root)?;
-    if root != launch.root || !clean_absolute(&root) {
-        return Err(invalid("the engine data root must be a canonical folder"));
-    }
+    let root = launch.root.path();
+    let root_folder = launch.root.open()?;
     let cwd = canonical(launch.cwd)?;
     if !cwd.starts_with(launch.folder) {
         return Err(invalid("the terminal must start inside the project folder"));
@@ -109,23 +108,24 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     let place = root.join(FOLDER).join(launch.project);
     let home = place.join("home");
     let tmp = place.join("tmp");
-    for folder in [&home, &tmp] {
-        private_folder(folder)?;
-    }
-    (hooks.toolchain.remove_shell_startup)(&home, &root)
+    let place_folder = private_child(&private_child(&root_folder, FOLDER)?, launch.project)?;
+    let home_folder = private_child(&place_folder, "home")?;
+    private_child(&place_folder, "tmp")?;
+    (hooks.toolchain.remove_shell_startup)(&home, root)
         .map_err(|_| invalid("the terminal home keeps a shell startup file"))?;
     let homes = ToolHomes::owner()?;
     let scratch = toolchains::make_tmp(hooks.toolchain, &home)?;
     toolchains::prepare_cargo_home(hooks.toolchain, &home, &homes)?;
     let network = crate::policy::ide_network(launch.level, launch.network);
     let (sandbox, _) = ProjectSandbox::new(hooks, launch.folder, &home, &tmp, network)?
-        .guard_engine(&root)?
+        .guard_engine(launch.root)?
         .keep_ports(launch.kept_ports)?
         .allow_tools(&Toolchains::detect(launch.folder, &homes))?
         .allow_scratch(&scratch)?
         .keep_owner_config()
         .protect_agent_files(launch.agent_files)
         .allow_extra_reads(launch.extra_reads)?;
+    still_made_here(&home, &home_folder)?;
     let profile = place.join("shell.sb");
     sandbox.install(&profile)?;
     let base = sandbox.base_env(true);
@@ -262,20 +262,49 @@ fn listed_shell(shell: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Makes one of the terminal's own folders with mode 0700, or reuses it when it is a real
-/// folder. Input: the path. Output: Ok, or the refusal for a link or a file there.
+/// Makes a private folder in an open folder, or opens the one there, never following a link:
+/// mode 0700 when made, and a real folder of this user either way. Inputs: the open parent
+/// and the plain name. Output: the open folder, or `Invalid` for a link, a file or a folder
+/// of another user.
 #[cfg(target_os = "macos")]
-fn private_folder(path: &Path) -> Result<(), SandboxError> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.is_dir() {
-        return Err(crate::error::invalid(
-            "the terminal folder must be a real folder",
-        ));
+fn private_child(
+    parent: &std::os::fd::OwnedFd,
+    name: &str,
+) -> Result<std::os::fd::OwnedFd, SandboxError> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    assert!(!name.is_empty() && !name.contains('/'));
+    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(error) => return Err(std::io::Error::from(error).into()),
+    }
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    let refused = || crate::error::invalid("the terminal folder must be a real folder");
+    let folder = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(|_| refused())?;
+    let stat = rustix::fs::fstat(&folder).map_err(|_| refused())?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
+        || stat.st_uid != rustix::process::geteuid().as_raw()
+    {
+        return Err(refused());
+    }
+    Ok(folder)
+}
+
+/// Checks the terminal home's path still leads to the folder made through the engine root's
+/// handle, so the path-based setup between them wrote there. Inputs: the home path and its
+/// open folder. Output: unit, or `Invalid` when the path names another folder now.
+#[cfg(target_os = "macos")]
+fn still_made_here(home: &Path, folder: &std::os::fd::OwnedFd) -> Result<(), SandboxError> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = || crate::error::invalid("the terminal folder must be a real folder");
+    let named = std::fs::symlink_metadata(home).map_err(|_| refused())?;
+    let open = rustix::fs::fstat(folder).map_err(|_| refused())?;
+    if !named.file_type().is_dir()
+        || (named.dev(), named.ino()) != (open.st_dev as u64, open.st_ino as u64)
+    {
+        return Err(refused());
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

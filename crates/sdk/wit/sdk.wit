@@ -15,6 +15,96 @@ interface sdk-types {
   }
 }
 
+interface context-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record bundle {
+    items: list<string>,
+    bytes: u32,
+  }
+}
+
+interface context {
+  use sdk-types.{refusal};
+  use context-types.{bundle as context-bundle, order};
+
+  bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
+
+  save-settings: func(project: string, order: order) -> result<_, refusal>;
+}
+
+interface context-rows-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record texts {
+    app: list<string>,
+    project: list<string>,
+    agent: list<string>,
+    mode: mode,
+    repeated: repeated,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record stored-order {
+    order: order,
+    version: u64,
+  }
+}
+
+interface context-rows {
+  use sdk-types.{refusal};
+  use context-rows-types.{order, stored-order, texts as context-rows-texts};
+
+  texts: func(project: string, agent: option<u64>) -> result<context-rows-texts, refusal>;
+
+  settings: func(project: string) -> result<stored-order, refusal>;
+
+  save-settings: func(project: string, order: order, version: option<u64>) -> result<_, refusal>;
+}
+
 interface editor-types {
   record editor-launch {
     project: string,
@@ -78,6 +168,128 @@ interface fs {
   move-project: func(project: string, name: string) -> result<moved, refusal>;
 
   move-home: func(target: pick) -> result<home-moved, refusal>;
+}
+
+interface model-types {
+  record account {
+    id: u64,
+    provider: string,
+    label: string,
+    limited: bool,
+    signed-in: bool,
+  }
+
+  record account-page {
+    items: list<account>,
+    more: bool,
+  }
+
+  record pick {
+    account: u64,
+    model: string,
+  }
+
+  record usage {
+    account: u64,
+    input-tokens: u64,
+    output-tokens: u64,
+    cents: u64,
+  }
+}
+
+interface model {
+  use sdk-types.{refusal};
+  use model-types.{account-page, pick as model-pick, usage as model-usage};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
+
+  pick: func(
+    harness: string,
+    role: option<string>,
+    project: option<string>,
+    task: string,
+  ) -> result<model-pick, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<model-usage, refusal>;
+}
+
+interface model-rows-types {
+  enum strategy {
+    use-it-or-lose-it,
+    manual-rank,
+    balanced,
+  }
+
+  enum pin {
+    use-last,
+    never-use,
+  }
+
+  record window {
+    used-percent-bits: u64,
+    resets-at-ms: option<u64>,
+  }
+
+  record limits {
+    five-hour: option<window>,
+    weekly: option<window>,
+    polled-five-hour: option<window>,
+    polled-weekly: option<window>,
+    five-hour-reset-override-ms: option<u64>,
+    weekly-reset-override-ms: option<u64>,
+  }
+
+  record account-row {
+    seq: u64,
+    id: string,
+    provider: string,
+    name: string,
+    signed-in: bool,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+  }
+
+  record account-row-page {
+    rows: list<account-row>,
+    more: bool,
+    now-ms: u64,
+  }
+
+  record candidate-row {
+    seq: u64,
+    model: string,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+    paused: bool,
+  }
+
+  record choice-rows {
+    strategy: strategy,
+    now-ms: u64,
+    candidates: list<candidate-row>,
+  }
+
+  record usage-sums {
+    input: u64,
+    output: u64,
+    cache-read: u64,
+    cache-write: u64,
+    cost-nanos: u64,
+  }
+}
+
+interface model-rows {
+  use sdk-types.{refusal};
+  use model-rows-types.{account-row-page, choice-rows, usage-sums};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-row-page, refusal>;
+
+  choice: func(harness: string, project: option<string>) -> result<choice-rows, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<usage-sums, refusal>;
 }
 
 interface net-types {
@@ -369,10 +581,115 @@ interface update {
   set-channel: func(channel: update-channel) -> result<_, refusal>;
 }
 
+interface workflow-types {
+  enum outcome {
+    done,
+    failed,
+    refused,
+  }
+
+  enum block-done {
+    accepted,
+    stale,
+  }
+
+  record run-view {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: option<string>,
+    step: u32,
+    state: list<u8>,
+    paused: option<string>,
+    gaps: u32,
+  }
+
+  record run-item {
+    run: u64,
+    gaps: u32,
+  }
+
+  record run-page {
+    runs: list<run-item>,
+    more: bool,
+  }
+
+  record workflow-run-started {
+    run: u64,
+    project: string,
+    workflow: string,
+  }
+
+  record workflow-block-started {
+    run: u64,
+    step: u32,
+    block: string,
+    kind: string,
+    index: option<u16>,
+    item: option<string>,
+  }
+
+  record workflow-stepped {
+    run: u64,
+    step: u32,
+    block: string,
+    outcome: outcome,
+    item: option<u16>,
+    delta: list<u8>,
+  }
+
+  record workflow-run-ended {
+    run: u64,
+    reason: string,
+    gaps: u32,
+  }
+}
+
+interface workflow {
+  use sdk-types.{refusal};
+  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+
+  start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
+
+  status: func(run: u64) -> result<run-view, refusal>;
+
+  runs: func(after: option<u64>, limit: u16) -> result<run-page, refusal>;
+
+  block-done: func(
+    run: u64,
+    block: string,
+    item: option<u16>,
+    outcome: outcome,
+    output: list<u8>,
+  ) -> result<workflow-block-done, refusal>;
+
+  cancel: func(run: u64) -> result<_, refusal>;
+
+  resume: func() -> result<u32, refusal>;
+}
+
+interface workflow-graphs-types {
+  record loaded-graph {
+    bytes: list<u8>,
+    hash: list<u8>,
+  }
+}
+
+interface workflow-graphs {
+  use sdk-types.{refusal};
+  use workflow-graphs-types.{loaded-graph};
+
+  load: func(name: string) -> result<option<loaded-graph>, refusal>;
+}
+
 world plugin {
+  import context;
+  import context-rows;
   import editor;
   import events;
   import fs;
+  import model;
+  import model-rows;
   import net;
   import process;
   import project-rows;
@@ -383,4 +700,6 @@ world plugin {
   import settings;
   import storage;
   import update;
+  import workflow;
+  import workflow-graphs;
 }

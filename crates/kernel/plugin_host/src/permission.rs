@@ -22,15 +22,16 @@ impl Tier {
 }
 
 /// Every event kind the engine writes under its plugins aggregate and decodes on replay: the
-/// plugin store's six, the namespace's record put and delete, and the refused call. A
+/// plugin store's seven, the namespace's record put and delete, and the refused call. A
 /// plugin may never emit one of these.
-pub const ENGINE_PLUGIN_KINDS: [&str; 9] = [
+pub const ENGINE_PLUGIN_KINDS: [&str; 10] = [
     "AppPluginSwitched",
     "AppPluginCodeSwitched",
     "AppPluginTrusted",
     "AppPluginBound",
     "AppPluginUnbound",
     "AppPluginForgotten",
+    "AppPluginCodeApproved",
     "RecordPut",
     "RecordDeleted",
     "CallRefused",
@@ -44,6 +45,15 @@ pub struct Permission {
     pub tier: Tier,
     pub needs: &'static str,
     pub emits: &'static [&'static str],
+}
+
+/// One `<stem>.events` permission: reading the plugin event kinds of a plugin-served stem
+/// that emits, at the highest tier among the stem's emitting capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventPermission {
+    pub name: &'static str,
+    pub stem: &'static str,
+    pub tier: Tier,
 }
 
 /// One bundled code plugin's grant from its `plugin.toml`: its id, its tier, the

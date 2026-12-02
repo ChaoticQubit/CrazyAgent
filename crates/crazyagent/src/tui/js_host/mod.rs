@@ -2,7 +2,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ::ui::{CheckedPage, CheckedReply, Client, Component, KeyHint, Node, Page, RenderInput};
+use ::ui::{
+    Arrows, CheckedPage, CheckedReply, Client, Component, KeyHint, Modifier, Node, Page,
+    RenderInput,
+};
 use rquickjs::context::intrinsic::{Date, Eval, Json, MapSet, RegExp, RegExpCompiler};
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Function, Module, Persistent, Promise, Runtime, Value};
@@ -158,17 +161,28 @@ impl JsPlugin {
         self.running.is_some()
     }
 
-    /// Starts a render for this client. Inputs: the client's keys and the time now. Output:
-    /// nothing, or the stop that ended this plugin.
+    /// Starts a render for the TUI, whose shortcut key is Ctrl. The input passes
+    /// `ui::check_input` first; a refused input stops the plugin before it runs. Inputs: the
+    /// screen's keys, the TUI's arrow glyphs and the time now. Output: nothing, or the stop
+    /// that ended this plugin.
     pub(in crate::tui) fn start_render(
         &mut self,
         keys: Vec<KeyHint>,
+        arrows: Arrows,
         now: Instant,
     ) -> Result<(), Stop> {
+        if let Some(stop) = self.stopped {
+            return Err(stop);
+        }
         let input = RenderInput {
             client: Client::Tui,
             keys,
+            arrows,
+            modifier: Modifier::Ctrl,
         };
+        if let Err(refusal) = ::ui::check_input(&input) {
+            return Err(self.stop(Stop::Refused(refusal.code)));
+        }
         let json = serde_json::to_string(&input).expect("a render input encodes");
         self.start(Entry::Render, &json, now)
     }

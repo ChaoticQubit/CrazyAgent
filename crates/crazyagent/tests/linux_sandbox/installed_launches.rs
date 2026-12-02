@@ -200,3 +200,36 @@ fn a_bubblewrap_agent_reads_no_other_agents_hand_over() {
     .unwrap();
     assert_environ_kept_apart(&case, &bubblewrap);
 }
+
+#[test]
+fn without_slirp_the_agent_keeps_the_shared_network_and_the_supervisor() {
+    if let Some(slirp) = SLIRP_PATHS.iter().find(|path| Path::new(path).exists()) {
+        eprintln!("skipped: {slirp} is installed here");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().canonicalize().unwrap();
+    let host = read_host(Path::new(HELPER), Some(data.as_path()));
+    assert!(!host.routed, "{host:?}");
+    let case = case();
+    let other = outward_address();
+    let port = pong_everywhere();
+    let network = SandboxNetwork::Only(vec![
+        SandboxRemote::AnyHost(443),
+        SandboxRemote::Loopback(port),
+    ]);
+    let Some(sandbox) = nested(policy(&case, network)) else {
+        return;
+    };
+    assert!(sandbox.routed().is_none());
+    let supervised = sandbox.supervise(LinuxSupervisor::On, Some(data.as_path()));
+    let script = format!(
+        "read -r line </dev/tcp/127.0.0.1/{port}; echo \"loopback=$line\"; \
+         (exec 4<>/dev/tcp/{other}/{port}) 2>/dev/null && echo other=reached || echo other=refused"
+    );
+    assert_eq!(
+        bash(&supervised, &case, &script),
+        "loopback=pong\nother=refused\n",
+        "the call supervisor refuses the loopback port on another host"
+    );
+}

@@ -79,6 +79,8 @@ pub fn validate_identity(value: &str) -> Result<(), &'static str> {
 }
 
 pub const CRAZYAGENT_DIRECTORY: &str = ".crazyagent";
+/// The engine database's file name in the engine root, the one file an engine root is named by.
+pub const ENGINE_DATABASE: &str = "engine.db";
 #[cfg(not(windows))]
 pub const NULL_DEVICE: &str = "/dev/null";
 #[cfg(windows)]

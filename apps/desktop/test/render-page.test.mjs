@@ -1,12 +1,13 @@
 import "./load-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { checkReply } from "../../../crates/sdk/ts/src/ui.ts";
 
 const render = await import("../src/render/page.tsx");
-const goTo = await import("../src/ui/go-to.tsx");
+const keysHelp = await import("../../../plugins/t3/keys-help/dist/plugin.js");
 const keys = await import("../src/ui/keys.ts");
 
 const HOST = { act() {}, close() {}, retry() {} };
@@ -19,30 +20,26 @@ function checked(page) {
   return verdict.reply.page;
 }
 
-/** The keys page a plugin builds from the client keys it was given: a dialog holding one
- * untitled key list. Output: the checked page. */
-function keysPage() {
-  const rows = goTo.SHORTCUTS.map(([shortcut, meaning]) => ({
-    keys: keys.keyLabel(shortcut), meaning,
-  }));
-  return checked({
-    root: 0,
-    nodes: [
-      { component: { kind: "dialog", title: "Keyboard shortcuts" }, children: [1] },
-      { component: { kind: "key_list", title: "", rows } },
-    ],
+/** The keys page as the keys help plugin builds it for this platform's shortcut key.
+ * Output: the checked page. */
+async function keysPage() {
+  const reply = await keysHelp.render(null, {
+    client: "desktop", keys: [], arrows: { left: "<", right: ">", up: "^", down: "v" },
+    modifier: keys.isMac() ? "Cmd" : "Ctrl",
   });
+  return checked(reply.page);
 }
 
 const sameIds = (markup) => markup.replace(/(id|aria-labelledby)="[^"]*"/gu, "$1=\"x\"");
 
-test("the keys page renders the shortcuts dialog markup", () => {
-  const dialog = createElement(goTo.ShortcutsDialog, { open: true, onClose() {} });
-  const today = renderToStaticMarkup(dialog);
-  const page = createElement(render.PageView, { page: keysPage(), host: HOST });
+test("the keys page renders the shortcuts dialog markup", async () => {
+  const platform = keys.isMac() ? "mac" : "other";
+  const url = new URL(`./fixtures/shortcuts-dialog.${platform}.html`, import.meta.url);
+  const today = readFileSync(url, "utf8").trimEnd();
+  const page = createElement(render.PageView, { page: await keysPage(), host: HOST });
   const drawn = renderToStaticMarkup(page);
   assert.ok(today.includes("<dl class=\"shortcuts\">"), today.slice(0, 200));
-  assert.equal(sameIds(drawn), sameIds(today));
+  assert.equal(sameIds(drawn), today);
 });
 
 test("an update redraws only the changed node and its ancestors", () => {
@@ -118,6 +115,34 @@ test("inputs in an unselected tab stay drawn, hidden, so their values go with an
   assert.ok(drawn.includes("value=\"kept\""), drawn);
   assert.equal(drawn.match(/role="tabpanel"/gu)?.length, 2);
   assert.equal(drawn.match(/role="tabpanel" hidden=""/gu)?.length, 1);
+});
+
+test("a select shows and sends only a value its current choices offer", () => {
+  const select = (values, selected) => ({
+    kind: "select", id: "pick", label: "Pick", selected,
+    choices: values.map((value) => ({ value, label: value })),
+  });
+  assert.equal(render.offeredValue(select(["a", "b"], 0), "b"), "b");
+  assert.equal(render.offeredValue(select(["a", "c"], 0), "b"), "a");
+  assert.equal(render.offeredValue({ ...select(["a", "c"], 1), kind: "segmented" }, "b"), "c");
+});
+
+test("a redraw with another selected tab keeps the tabs mounted", () => {
+  const page = (selected) => checked({
+    root: 0,
+    nodes: [
+      { component: { kind: "tabs", id: "view", labels: ["One", "Two"], selected }, children: [1, 2] },
+      { component: { kind: "text", text: "first", tone: "normal" } },
+      { component: { kind: "field", id: "note", label: "Note", value: "kept", multiline: false } },
+    ],
+  });
+  const tabs = (drawn) => drawn[0].element.type(drawn[0].element.props);
+  const first = tabs(render.drawPage(page(0), []));
+  const next = tabs(render.drawPage(page(1), []));
+  assert.equal(first.key, null);
+  assert.equal(next.key, first.key);
+  assert.equal(next.type, first.type);
+  assert.equal(next.props.selected, 1);
 });
 
 test("lists, rows and cards draw, pressable only with an action", () => {
