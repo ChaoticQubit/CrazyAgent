@@ -8,7 +8,7 @@ use kernel_storage::state_log::page::PAGE_KINDS_MAX;
 use kernel_storage::state_log::{Appender, Draft, TOMBSTONE};
 use rusqlite::{Connection, Transaction, params};
 use sdk::generated::{events, storage};
-use sdk::{Capability, Refusal};
+use sdk::{Access, Capability, Refusal};
 use sdk_host::{Bound, Providers};
 
 /// The test plugin that serves the `flow` stem, whose one capability emits `FlowStepped`.
@@ -112,6 +112,7 @@ const STEP: Capability = Capability {
     name: "flow.step",
     tier: sdk::Tier::T1,
     needs: "flow.run",
+    access: Access::Write,
     emits: &["FlowStepped", "FlowEnded"],
 };
 

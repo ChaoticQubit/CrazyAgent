@@ -113,7 +113,7 @@ fn wit_an_event_is_a_record_in_the_types_interface() {
     assert!(!functions.contains("agent-quit-saved"), "{functions}");
     let only_events = wit(&parsed(&[(
         "net",
-        "capability net.send(port: u16) -> unit tier: t1 needs: net.send emits: NetSent { port: u16 }",
+        "capability net.send(port: u16) -> unit tier: t1 needs: net.send access: write emits: NetSent { port: u16 }",
     )]))
     .expect("generates");
     let only_events = text(&only_events, "sdk.wit");
@@ -132,7 +132,7 @@ fn an_event_named_like_a_type_is_refused() {
         ("handle Pair", "Pair"),
     ] {
         let source = format!(
-            "{item}\ncapability x.go() -> unit tier: t1 needs: x.y emits: {name} {{ b: u16 }}"
+            "{item}\ncapability x.go() -> unit tier: t1 needs: x.y access: write emits: {name} {{ b: u16 }}"
         );
         let parsed_first = crazyagent_cap::parse_as("x", &source).expect_err("cap refuses first");
         assert_eq!(parsed_first.code, "cap_duplicate_name", "{item}");
@@ -153,14 +153,14 @@ fn an_event_named_like_a_type_is_refused() {
     }
     let union = ts(&parsed(&[(
         "x",
-        "capability x.go() -> unit tier: t1 needs: x.y emits: XEvent { b: u16 }",
+        "capability x.go() -> unit tier: t1 needs: x.y access: write emits: XEvent { b: u16 }",
     )]))
     .expect_err("ts refuses a kind named like the stem's event union");
     assert_eq!(union.code, "capgen_name_collision");
     assert_eq!(union.detail, "XEvent");
     let reserved = ts(&parsed(&[(
         "x",
-        "capability x.go() -> unit tier: t1 needs: x.y emits: Promise { b: u16 }",
+        "capability x.go() -> unit tier: t1 needs: x.y access: write emits: Promise { b: u16 }",
     )]))
     .expect_err("ts refuses a reserved kind");
     assert_eq!(reserved.code, "capgen_reserved_name");
@@ -169,22 +169,21 @@ fn an_event_named_like_a_type_is_refused() {
 
 #[test]
 fn a_kind_emitted_twice_with_other_fields_is_refused() {
-    let one_capability =
-        "capability x.go() -> unit tier: t1 needs: x.y emits: E { a: u16 } emits: E { a: u16 }";
+    let one_capability = "capability x.go() -> unit tier: t1 needs: x.y access: write emits: E { a: u16 } emits: E { a: u16 }";
     assert_eq!(
         crazyagent_cap::parse_as("x", one_capability)
             .unwrap_err()
             .code,
         "cap_duplicate_name"
     );
-    let other = "capability x.go() -> unit tier: t1 needs: x.y emits: E { a: u16 }\n\
-                 capability x.run() -> unit tier: t1 needs: x.y emits: E { a: u32 }";
+    let other = "capability x.go() -> unit tier: t1 needs: x.y access: write emits: E { a: u16 }\n\
+                 capability x.run() -> unit tier: t1 needs: x.y access: write emits: E { a: u32 }";
     for refusal in refused_by_all(&[("x", other)]) {
         assert_eq!(refusal.code, "capgen_event_shape", "{refusal:?}");
         assert_eq!(refusal.detail, "E");
     }
-    let same = "capability x.go() -> unit tier: t1 needs: x.y emits: E { a: u64 }\n\
-                capability x.run() -> unit tier: t1 needs: x.y emits: E { a: u64 }";
+    let same = "capability x.go() -> unit tier: t1 needs: x.y access: write emits: E { a: u64 }\n\
+                capability x.run() -> unit tier: t1 needs: x.y access: write emits: E { a: u64 }";
     let files = parsed(&[("x", same)]);
     let typescript = ts(&files).expect("one shape twice is one type");
     let x = text(&typescript, "x.ts");
@@ -215,8 +214,10 @@ fn a_kind_emitted_by_two_stems_is_refused() {
         ("E { a: u16 }", "E { a: u16 }"),
         ("E { a: u16 }", "E { b: text }"),
     ] {
-        let net = format!("capability net.go() -> unit tier: t1 needs: net.y emits: {a}");
-        let disk = format!("capability disk.go() -> unit tier: t1 needs: disk.y emits: {b}");
+        let net =
+            format!("capability net.go() -> unit tier: t1 needs: net.y access: write emits: {a}");
+        let disk =
+            format!("capability disk.go() -> unit tier: t1 needs: disk.y access: write emits: {b}");
         for refusal in refused_by_all(&[("net", &net), ("disk", &disk)]) {
             assert_eq!(refusal.code, "capgen_event_shape", "{refusal:?}");
             assert_eq!(refusal.detail, "E: disk, net");
@@ -253,8 +254,9 @@ fn a_kind_emitted_by_two_stems_is_refused() {
 #[test]
 fn a_reserved_event_kind_or_field_name_is_refused_by_rust() {
     for tier in ["t1", "kernel"] {
-        let source =
-            format!("capability x.go() -> unit tier: {tier} needs: x.y emits: Other {{ b: u16 }}");
+        let source = format!(
+            "capability x.go() -> unit tier: {tier} needs: x.y access: write emits: Other {{ b: u16 }}"
+        );
         for kind in ["Host", "Option", "type"] {
             let mut files = parsed(&[("x", &source)]);
             files[0].1.capabilities[0].emits[0].kind = kind.to_owned();
@@ -281,7 +283,8 @@ fn a_reserved_event_kind_or_field_name_is_refused_by_rust() {
 
 #[test]
 fn a_kind_named_pruned_is_refused_by_capgen() {
-    let source = "capability x.go() -> unit tier: t1 needs: x.y emits: Pruned { b: u16 }";
+    let source =
+        "capability x.go() -> unit tier: t1 needs: x.y access: write emits: Pruned { b: u16 }";
     let refused = rust(&parsed(&[("x", source)])).err();
     assert_eq!(
         refused.map(|refusal| (refusal.code, refusal.detail)),

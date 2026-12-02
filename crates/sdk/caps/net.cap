@@ -10,3 +10,4 @@ type Reply { status: u16, body: bytes, headers: list<Field>, captured: list<Capt
 capability net.request(request: Request) -> Reply
   tier: kernel
   needs: net.request
+  access: write

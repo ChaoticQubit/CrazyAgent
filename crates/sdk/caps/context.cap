@@ -6,6 +6,8 @@ type Bundle { items: list<text>, bytes: u32 }
 capability context.bundle(project: text, agent: u64, budget: u32) -> Bundle
   tier: t1
   needs: context.read
+  access: read
 capability context.save_settings(project: text, order: Order) -> unit
   tier: t3
   needs: context.settings_write
+  access: write

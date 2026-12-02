@@ -10,9 +10,12 @@ type UsageSums { input: u64, output: u64, cache_read: u64, cache_write: u64, cos
 capability model_rows.accounts(after: option<u64>, limit: u16) -> AccountRowPage
   tier: kernel
   needs: model_rows.read
+  access: read
 capability model_rows.choice(harness: text, project: option<text>) -> ChoiceRows
   tier: kernel
   needs: model_rows.read
+  access: read
 capability model_rows.usage(account: u64, since_ms: u64) -> UsageSums
   tier: kernel
   needs: model_rows.read
+  access: read
