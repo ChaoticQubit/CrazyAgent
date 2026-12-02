@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 clean-mac-gate = []
 owner-trace = []
-test-support = []
+test-support = ["crazyagent-tui/test-support"]
 
 [dependencies]
 crazyagent-bus-gateway = { path = "../kernel/bus_gateway" }
@@ -29,6 +29,7 @@ crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
 crazyagent-sdk = { path = "../sdk/rust" }
 crazyagent-sdk-host = { path = "../sdk/host" }
+crazyagent-tui = { path = "../../apps/tui" }
 crazyagent-ui = { path = "../sdk/ui" }
 rquickjs = { version = "=0.14.0", default-features = false }
 crazyagent-win-sandbox = { path = "../crazyagent-win-sandbox" }
@@ -74,6 +75,7 @@ crazyagent-plugin-check = { path = "../sdk/plugin_check" }
 [dev-dependencies]
 crazyagent = { path = ".", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../kernel/bus_gateway", features = ["test-support"] }
+crazyagent-tui = { path = "../../apps/tui", features = ["test-support"] }
 crazyagent-kernel-storage = { path = "../kernel/storage", features = ["test-support"] }
 crazyagent-kernel-processes = { path = "../kernel/processes", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../kernel/sandbox", features = ["test-support"] }

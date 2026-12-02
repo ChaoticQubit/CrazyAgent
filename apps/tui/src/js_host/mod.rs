@@ -11,9 +11,9 @@ use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Function, Module, Persistent, Promise, Runtime, Value};
 
 /// The most memory one plugin's runtime may hold.
-pub(in crate::tui) const PLUGIN_MEMORY_BYTES_MAX: usize = 32 * 1024 * 1024;
+pub const PLUGIN_MEMORY_BYTES_MAX: usize = 32 * 1024 * 1024;
 /// The most wall-clock time one render or act may take, pending calls included.
-pub(in crate::tui) const PLUGIN_WALL_MS_MAX: u64 = 2_000;
+pub const PLUGIN_WALL_MS_MAX: u64 = 2_000;
 /// The most stack one plugin's runtime may use.
 const PLUGIN_STACK_BYTES_MAX: usize = 1024 * 1024;
 /// The most promise jobs one pump runs before giving the run loop back.
@@ -56,14 +56,14 @@ const PRELUDE: &str = r#"(() => {
 
 /// The caps one plugin runs under: its memory and the wall-clock time of one render or act.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::tui) struct Limits {
+pub struct Limits {
     pub memory_bytes: usize,
     pub wall: Duration,
 }
 
 impl Limits {
     /// The caps every plugin runs under. Output: the limits.
-    pub(in crate::tui) const fn standard() -> Self {
+    pub const fn standard() -> Self {
         Self {
             memory_bytes: PLUGIN_MEMORY_BYTES_MAX,
             wall: Duration::from_millis(PLUGIN_WALL_MS_MAX),
@@ -73,7 +73,7 @@ impl Limits {
 
 /// Why a plugin was stopped. A stopped plugin runs nothing more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tui) enum Stop {
+pub enum Stop {
     Time,
     Memory,
     Threw,
@@ -82,7 +82,7 @@ pub(in crate::tui) enum Stop {
 
 /// What one pump found: still running, a checked reply, a finished act, or a stop.
 #[derive(Debug)]
-pub(in crate::tui) enum Pump {
+pub enum Pump {
     Idle,
     Pending,
     Drawn(CheckedReply),
@@ -107,7 +107,7 @@ struct Running {
 /// One UI plugin in its own QuickJS runtime and context, created once when the plugin opens
 /// and reused for every render and act. The persistent handles are declared before the
 /// context and runtime so they drop first.
-pub(in crate::tui) struct JsPlugin {
+pub struct JsPlugin {
     running: Option<Running>,
     render: Persistent<Function<'static>>,
     act: Option<Persistent<Function<'static>>>,
@@ -125,7 +125,7 @@ impl JsPlugin {
     /// deadline, a context with only the standard objects and `Host`, and the plugin's ES
     /// module evaluated once. Inputs: the module name, its bundled source and the caps.
     /// Output: the plugin, or why it could not open.
-    pub(in crate::tui) fn open(name: &str, source: &str, limits: Limits) -> Result<Self, Stop> {
+    pub fn open(name: &str, source: &str, limits: Limits) -> Result<Self, Stop> {
         assert!(!name.is_empty());
         assert!(limits.memory_bytes > 0 && !limits.wall.is_zero());
         if source.len() > SOURCE_BYTES_MAX {
@@ -157,7 +157,7 @@ impl JsPlugin {
     }
 
     /// Whether a render or act is running. Output: the answer.
-    pub(in crate::tui) fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         self.running.is_some()
     }
 
@@ -165,7 +165,7 @@ impl JsPlugin {
     /// `ui::check_input` first; a refused input stops the plugin before it runs. Inputs: the
     /// screen's keys, the TUI's arrow glyphs and the time now. Output: nothing, or the stop
     /// that ended this plugin.
-    pub(in crate::tui) fn start_render(
+    pub fn start_render(
         &mut self,
         keys: Vec<KeyHint>,
         arrows: Arrows,
@@ -190,14 +190,7 @@ impl JsPlugin {
     /// Starts an act after owner input. Inputs: the action id, the named inputs' values and
     /// the time now. Output: nothing, or the stop that ended this plugin, or a refusal when
     /// the plugin has no act.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "owner input reaches a plugin act once the TUI draws focus"
-        )
-    )]
-    pub(in crate::tui) fn start_act(
+    pub fn start_act(
         &mut self,
         id: &str,
         inputs: &serde_json::Map<String, serde_json::Value>,
@@ -249,7 +242,7 @@ impl JsPlugin {
     /// Runs the plugin's pending promise jobs, at most a bounded number, with the interrupt
     /// armed at the call's deadline, then reads the call's promise. A call still pending at
     /// its deadline is stopped. Input: the time now. Output: what the pump found.
-    pub(in crate::tui) fn pump(&mut self, now: Instant) -> Pump {
+    pub fn pump(&mut self, now: Instant) -> Pump {
         let Some(running) = &self.running else {
             return Pump::Idle;
         };
@@ -406,12 +399,12 @@ fn message(ctx: &Ctx<'_>) -> String {
 }
 
 /// The title the host shows when a plugin's own title cannot be drawn.
-pub(in crate::tui) const PLUGIN_TITLE_FALLBACK: &str = "Plugin";
+pub const PLUGIN_TITLE_FALLBACK: &str = "Plugin";
 
 /// The title the host draws for a plugin: its own when it is a text `ui::check` passes
 /// (not empty, within [`::ui::TEXT_BYTES_MAX`], no control or direction character), else
 /// [`PLUGIN_TITLE_FALLBACK`]. Input: the plugin's title. Output: the title to draw.
-pub(in crate::tui) fn plugin_title(title: &str) -> &str {
+pub fn plugin_title(title: &str) -> &str {
     let drawable = !title.is_empty()
         && title.len() <= ::ui::TEXT_BYTES_MAX
         && !title.chars().any(::ui::is_refused_control)
@@ -451,7 +444,7 @@ fn host_page(title: &str, component: Component) -> CheckedPage {
 
 /// The page shown while a plugin's first render runs. Input: the plugin's title. Output: the
 /// checked page.
-pub(in crate::tui) fn loading_page(title: &str) -> CheckedPage {
+pub fn loading_page(title: &str) -> CheckedPage {
     host_page(
         title,
         Component::Loading {
@@ -462,7 +455,7 @@ pub(in crate::tui) fn loading_page(title: &str) -> CheckedPage {
 
 /// The load-error page shown for a stopped plugin. Inputs: the plugin's title and why it
 /// stopped. Output: the checked page.
-pub(in crate::tui) fn stopped_page(title: &str, stop: Stop) -> CheckedPage {
+pub fn stopped_page(title: &str, stop: Stop) -> CheckedPage {
     let text = match stop {
         Stop::Time => "This plugin took too long and was stopped.",
         Stop::Memory => "This plugin used too much memory and was stopped.",

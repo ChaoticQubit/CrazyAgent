@@ -4,11 +4,11 @@ use ::ui::{
 };
 use ratatui::text::Line;
 
-use super::frame::Modal;
 use super::glyphs::Glyphs;
 use super::text::{join, pad, styled, width};
 use super::theme::{Role, Theme};
 use super::widgets::{buttons, checkbox, radio};
+use crate::modal::Modal;
 
 /// The most lines a row of side-by-side columns draws: no terminal shows more, and the bound
 /// keeps the padding of short columns from growing with the tallest one.
@@ -22,11 +22,7 @@ const MODAL_WIDTH_MIN: u16 = 5;
 /// Output: the modal (its width from the root's TUI width hint, else the wider of the widest
 /// body line plus the box's four border cells and the title plus its five header cells, never
 /// under [`MODAL_WIDTH_MIN`]), or None when the root is not a dialog.
-pub(in crate::tui) fn modal(
-    checked: &CheckedPage,
-    theme: &Theme,
-    glyphs: &Glyphs,
-) -> Option<Modal> {
+pub fn modal(checked: &CheckedPage, theme: &Theme, glyphs: &Glyphs) -> Option<Modal> {
     let page = checked.page();
     assert!(usize::from(page.root) < page.nodes.len());
     let root = &page.nodes[usize::from(page.root)];
