@@ -2,9 +2,10 @@ use super::*;
 use crate::plugin_sessions::{
     Action, Answer, BUNDLED_UI, NOT_BUNDLED, Phase, SESSION_UNKNOWN, State, serve_plugin_session,
 };
-use crate::sdk_slice::{EngineRefusals, KIND_CALL_REFUSED, bundled_grants, call_refused_closed};
+use crate::sdk_slice::{KIND_CALL_REFUSED, call_refused_closed};
 use crate::state_log::fence;
 use bus_gateway::Grants;
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::Connection;
@@ -50,12 +51,7 @@ fn keys_sha() -> String {
 
 /// Opens keys help for an admission. Inputs: the store, the state, the sink and the
 /// admission. Output: the session id.
-fn opened(
-    s: &mut Store,
-    state: &mut State,
-    sink: &EngineRefusals,
-    admission: &Admission,
-) -> String {
+fn opened(s: &mut Store, state: &mut State, sink: &HostRefusals, admission: &Admission) -> String {
     let open = Action::Open {
         plugin: "keys-help".to_owned(),
         sha256: keys_sha(),
@@ -99,7 +95,7 @@ fn plugin_events(db: &Connection) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn an_open_needs_a_bundled_plugin_with_its_own_bundle_hash() {
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     for (plugin, sha256) in [("keys-help", "0".repeat(64)), ("stranger", keys_sha())] {
         let open = Action::Open {
@@ -126,7 +122,7 @@ fn an_open_needs_a_bundled_plugin_with_its_own_bundle_hash() {
 #[test]
 fn a_refused_call_answers_the_typed_refusal_and_logs_call_refused_once() {
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     for _ in 0..2 {
@@ -154,7 +150,7 @@ fn a_refused_call_answers_the_typed_refusal_and_logs_call_refused_once() {
 #[test]
 fn a_newer_registration_of_the_same_owner_drops_its_older_sessions() {
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let old = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &old);
     let newer = Admission {
@@ -194,7 +190,7 @@ fn a_newer_registration_of_the_same_owner_drops_its_older_sessions() {
 #[test]
 fn a_call_in_render_that_may_emit_is_refused_before_any_event() {
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     let Action::Call {
@@ -234,7 +230,7 @@ fn an_id_in_neither_bundled_list_is_refused_at_open_and_never_reaches_the_refusa
     assert!(BUNDLED_GRANTS.iter().all(|grant| grant.plugin != stranger));
     assert!(BUNDLED_UI.iter().all(|ui| ui.plugin != stranger));
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     let source = format!("{:x}", Sha256::digest(b"export default {};\n"));
     for sha256 in [keys_sha(), source] {
@@ -325,7 +321,7 @@ fn page_of(
     s: &mut Store,
     state: &mut State,
     grants: &Grants,
-    sink: &EngineRefusals,
+    sink: &HostRefusals,
     action: Action,
 ) -> ProjectPage {
     let admission = s.admission.clone();
@@ -339,7 +335,7 @@ fn page_of(
 fn a_session_call_of_a_served_stem_runs_through_the_projects_plugin() {
     let mut s = store();
     with_projects(&s, &["alpha", "beta", "gamma"]);
-    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let (mut state, sink, grants) = (State::default(), HostRefusals::new(), served_grants());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     let page = page_of(
@@ -365,7 +361,7 @@ fn a_session_call_of_a_served_stem_runs_through_the_projects_plugin() {
 fn a_session_call_of_a_served_stem_without_its_permission_is_refused_and_logged_once() {
     let mut s = store();
     with_projects(&s, &["alpha"]);
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     let grants = bundled_grants();
@@ -390,7 +386,7 @@ fn a_session_call_of_a_served_stem_without_its_permission_is_refused_and_logged_
 fn a_session_served_call_reads_past_its_cursor_with_its_own_limit() {
     let mut s = store();
     with_projects(&s, &["alpha", "beta", "gamma"]);
-    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let (mut state, sink, grants) = (State::default(), HostRefusals::new(), served_grants());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     let first = page_of(
@@ -414,7 +410,7 @@ fn a_session_served_call_reads_past_its_cursor_with_its_own_limit() {
 fn a_session_served_call_over_the_max_limit_is_refused() {
     let mut s = store();
     with_projects(&s, &["alpha"]);
-    let (mut state, sink, grants) = (State::default(), EngineRefusals::new(), served_grants());
+    let (mut state, sink, grants) = (State::default(), HostRefusals::new(), served_grants());
     let admission = s.admission.clone();
     let session = opened(&mut s, &mut state, &sink, &admission);
     for limit in [0, 33, u16::MAX] {
@@ -431,7 +427,7 @@ fn a_session_served_call_over_the_max_limit_is_refused() {
 #[test]
 fn an_open_whose_answer_is_lost_closes_its_session_so_every_slot_stays_usable() {
     let mut s = store();
-    let (mut state, sink) = (State::default(), EngineRefusals::new());
+    let (mut state, sink) = (State::default(), HostRefusals::new());
     let admission = s.admission.clone();
     let (reply, gone) = oneshot::channel();
     drop(gone);

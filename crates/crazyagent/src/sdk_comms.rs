@@ -5,12 +5,12 @@ use crate::coord::{
     check_text, failure, master_of, message, message_from_row, party_columns, party_in, seen,
     state,
 };
-use crate::engine::EngineError;
-use crate::protocol::ProjectId;
-use crate::sdk_slice::{CallRecord, EngineRefusals, bundled_grants, engine_refusals};
-use crate::security_caps::Absent;
+use crate::sdk_slice::CallRecord;
+use crate::{engine::EngineError, protocol::ProjectId};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_comms as comms;
+use host::gateway::{HostRefusals, bundled_grants, host_refusals};
+use host::security_caps::Absent;
 use rusqlite::{Connection, OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::message_rows;
@@ -525,7 +525,7 @@ pub(crate) fn unread_with(
     entry: ListEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     to: AgentId,
     limit: usize,
@@ -545,7 +545,7 @@ pub(crate) fn outbox_with(
     entry: ListEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     from: AgentId,
     limit: usize,
@@ -564,7 +564,7 @@ pub(crate) fn mark_with(
     entry: MarkEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     call: MarkCall,
 ) -> Result<(), EngineError> {
@@ -583,7 +583,7 @@ pub(crate) fn message_with(
     entry: MessageEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     id: MessageId,
 ) -> Result<Message, EngineError> {
@@ -605,7 +605,7 @@ pub(crate) fn unread_through(
         comms::unread,
         bundled_grants(),
         switches,
-        engine_refusals(),
+        host_refusals(),
         db,
         to,
         limit,
@@ -625,7 +625,7 @@ pub(crate) fn outbox_through(
         comms::outbox,
         bundled_grants(),
         switches,
-        engine_refusals(),
+        host_refusals(),
         db,
         from,
         limit,
@@ -640,7 +640,7 @@ pub(crate) fn mark_through(db: &Connection, call: MarkCall) -> Result<(), Engine
         comms::mark,
         bundled_grants(),
         switches,
-        engine_refusals(),
+        host_refusals(),
         db,
         call,
     )
@@ -654,7 +654,7 @@ pub(crate) fn message_through(db: &Connection, id: MessageId) -> Result<Message,
         comms::message,
         bundled_grants(),
         switches,
-        engine_refusals(),
+        host_refusals(),
         db,
         id,
     )
@@ -672,7 +672,7 @@ pub(crate) fn send_through(
         comms::send,
         bundled_grants(),
         crate::app_plugins::comms_switches(),
-        engine_refusals(),
+        host_refusals(),
         db,
         message,
         now,
@@ -693,7 +693,7 @@ pub(crate) fn reply_through(
         comms::reply,
         bundled_grants(),
         crate::app_plugins::comms_switches(),
-        engine_refusals(),
+        host_refusals(),
         db,
         from,
         to_message,
@@ -714,7 +714,7 @@ pub(crate) fn withdraw_through(
         comms::withdraw,
         bundled_grants(),
         crate::app_plugins::comms_switches(),
-        engine_refusals(),
+        host_refusals(),
         db,
         message,
         now,
@@ -728,7 +728,7 @@ pub(crate) fn send_with(
     entry: SendEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     message: NewMessage,
     now: i64,
@@ -750,7 +750,7 @@ pub(crate) fn reply_with(
     entry: ReplyEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     from: Party,
     to_message: MessageId,
@@ -773,7 +773,7 @@ pub(crate) fn withdraw_with(
     entry: WithdrawEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     message: MessageId,
     now: i64,
@@ -793,7 +793,7 @@ pub(crate) fn withdraw_with(
 fn through<T>(
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     db: &Connection,
     call: impl FnOnce(&dyn sdk::Host) -> Result<T, Refusal>,
 ) -> Result<T, EngineError> {

@@ -1,8 +1,9 @@
 use crate::engine::EngineError;
 use crate::engine::owner::{Admission, HostStamp};
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
-use crate::sdk_slice::{CallRecord, EngineRefusals};
+use crate::sdk_slice::CallRecord;
 use bus_gateway::{Gateway, Grants};
+use host::gateway::HostRefusals;
 use kernel_storage::state_log::Clock;
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -10,8 +11,7 @@ use sdk::generated::envelope;
 use sdk_host::{Bound, Providers};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 /// The most UI plugin sessions the engine holds open at once.
 pub(crate) const SESSIONS_MAX: usize = 32;
@@ -241,7 +241,7 @@ impl Sessions {
         if call.phase == Phase::Render && facts.is_some_and(|facts| !facts.emits.is_empty()) {
             return Err(rejected(CALL_IN_RENDER));
         }
-        let served = crate::generated_served::served::served();
+        let served = host::generated_served::served::served();
         let output = envelope::call_wire(
             &Bound::serving(gateway.bind(plugin), providers, &served),
             call.capability,
@@ -338,7 +338,7 @@ pub(crate) fn answer_plugin_session(
     db: &mut Connection,
     state: &mut State,
     grants: &Grants,
-    sink: &EngineRefusals,
+    sink: &HostRefusals,
     admission: &Admission,
     action: Action,
     reply: tokio::sync::oneshot::Sender<Result<Answer, EngineError>>,
@@ -375,7 +375,7 @@ pub(crate) fn serve_plugin_session(
     db: &mut Connection,
     state: &mut State,
     grants: &Grants,
-    sink: &EngineRefusals,
+    sink: &HostRefusals,
     admission: &Admission,
     action: Action,
 ) -> Result<Answer, EngineError> {
@@ -436,7 +436,7 @@ fn run_call(
     db: &mut Connection,
     sessions: &Sessions,
     grants: &Grants,
-    sink: &EngineRefusals,
+    sink: &HostRefusals,
     call: &Call<'_>,
 ) -> Result<Result<Vec<u8>, Refusal>, EngineError> {
     let error = |cause: rusqlite::Error| {
@@ -454,7 +454,7 @@ fn run_call(
     let emits = EngineEmits::new(&log, Clock::System.now_ms());
     let switches = crate::app_plugins::switches();
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
-    let none = &crate::security_caps::Absent;
+    let none = &host::security_caps::Absent;
     let rows = crate::sdk_projects::RowsProvider::any_page(&tx);
     let providers = Providers {
         context_rows: none,

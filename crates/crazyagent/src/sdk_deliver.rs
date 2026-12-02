@@ -553,7 +553,7 @@ fn bundled() -> Result<Vec<Subscription<'static>>, EngineError> {
 pub(crate) fn bundled_floor(db: &Connection) -> Result<Option<u64>, EngineError> {
     floor(
         db,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
         &bundled()?,
     )
@@ -632,7 +632,7 @@ fn logged_failure<T>(step: &str, result: Result<T, EngineError>) {
 /// [`TICK_EVERY_MS`]. A read error of the sampler ends the loop. Inputs: the write
 /// connection, the sampler and the stop flag. Output: none.
 fn run(mut db: Connection, sampler: &Connection, stop: &AtomicBool) {
-    let grants = crate::sdk_slice::bundled_grants();
+    let grants = host::gateway::bundled_grants();
     let switches = crate::app_plugins::switches();
     let mut dispatcher = Dispatcher::default();
     let subscribed = match bundled() {

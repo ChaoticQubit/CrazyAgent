@@ -129,7 +129,7 @@ fn serve(
     act: impl FnOnce(bus_gateway::Caller<'_>, &Bound<'_, '_>) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let grants = Grants::from_table(&TABLE, &facts()).expect("the test grants build");
-    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let refusals = host::gateway::HostRefusals::new();
     let emits = EngineEmits::new(log, AT);
     let gateway = Gateway::new(&grants, &refusals, &AllOn).with_emits(&emits);
     let providers = providers(provider);
@@ -143,22 +143,22 @@ fn serve(
 /// Output: them.
 fn providers<'p>(provider: &'p StorageProvider<'_, '_, '_>) -> Providers<'p> {
     Providers {
-        context_rows: &crate::security_caps::Absent,
-        editor: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
+        editor: &host::security_caps::Absent,
         events: provider,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
         storage: provider,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     }
 }
 
@@ -171,7 +171,7 @@ fn call<T>(
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let grants = Grants::from_table(&TABLE, &facts()).expect("the test grants build");
-    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let refusals = host::gateway::HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = providers(provider);
     let host = Bound::new(gateway.bind(caller), &providers);
