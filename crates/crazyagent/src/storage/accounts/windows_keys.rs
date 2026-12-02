@@ -25,6 +25,48 @@ pub(crate) fn remove_key_in(root: &Path, folder: &str, name: &str) -> Result<(),
     }
 }
 
+/// Deletes one account key file and syncs its held folder through W1, so the removal reaches
+/// the disk before the key counts as moved. Inputs: the engine root and the key name.
+/// Output: Ok once the file is gone and the folder synced, the folder's refusal, or
+/// `account_key_store_unavailable`, after which the file may already be gone.
+pub(crate) fn remove_key_synced(root: &Path, name: &str) -> Result<(), EngineError> {
+    let Some((_held, folder)) = key_folder(root, ACCOUNT_KEYS, name, false)? else {
+        return Ok(());
+    };
+    match std::fs::remove_file(folder.join(name)) {
+        Ok(()) => synced(&folder),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => synced(&folder),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
+/// The plain key names in the engine root's account key folder on Windows, as
+/// [`key_names`] reads them. Input: the engine root. Output: the names, none when the folder
+/// is missing, or the folder's refusal.
+pub(crate) fn key_file_names(root: &Path) -> Result<Vec<String>, EngineError> {
+    let Some((_held, path)) = store_folder(root, ACCOUNT_KEYS, false)? else {
+        return Ok(Vec::new());
+    };
+    key_names(&path)
+}
+
+/// The length of one account key file on Windows, read without following a link. Inputs:
+/// the engine root and the key's reference. Output: the length, none when it or the folder
+/// is missing, or the folder's refusal.
+pub(crate) fn key_file_len(
+    root: &Path,
+    credential: &CredentialRef,
+) -> Result<Option<u64>, EngineError> {
+    let Some((_held, folder)) = key_folder(root, ACCOUNT_KEYS, credential.as_str(), false)? else {
+        return Ok(None);
+    };
+    match std::fs::symlink_metadata(folder.join(credential.as_str())) {
+        Ok(metadata) => Ok(Some(metadata.len())),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
 /// Opens the engine root's key folder on Windows as a W1 secret store folder for one key
 /// name, refusing a name that is not a plain credential reference or holds a colon, which
 /// Windows reads as a stream of another file; a trailing dot or space and a device name are
@@ -112,7 +154,7 @@ pub(crate) fn read_key_in(
 /// `KEY_BYTES_MAX` bytes. Output: the folder synced; `account_key_store_unavailable` when a
 /// key is already saved under that reference, or when the write or the folder sync fails,
 /// which removes the new file again; a file it cannot remove stays, named by no account.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn store_key_file(
     root: &Path,
     credential: &CredentialRef,
@@ -136,7 +178,7 @@ pub(crate) fn store_key_file(
 /// the credential reference and the new key, 1 to `KEY_BYTES_MAX` bytes. Output: the folder
 /// synced, or `account_key_store_unavailable` with nothing staged: before the rename the old
 /// key stays; after it the new key may be in place, and a retry writes it again.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn replace_key_file(
     root: &Path,
     credential: &CredentialRef,
@@ -226,22 +268,11 @@ fn write_secret(path: &Path, key: &[u8]) -> Result<(), EngineError> {
     }
 }
 
-/// Opens one saved account key on Windows as a W1 private file read without delete sharing,
-/// so it is not renamed or replaced while read, for the key relay and the owner transport.
-/// Inputs: the engine root and the key's credential reference. Output: the open file, none
-/// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1
-/// refuses or a file longer than `KEY_BYTES_MAX`.
-#[cfg(windows)]
-pub(crate) fn open_key_file(
-    root: &Path,
-    credential: &CredentialRef,
-) -> Result<Option<std::fs::File>, EngineError> {
-    open_key_in(root, ACCOUNT_KEYS, credential)
-}
-
-/// Opens one saved key in one of the engine root's private key folders as [`open_key_file`]
-/// does. Inputs: the engine root, a folder from [`KEY_FOLDERS`] and the reference. Output:
-/// the open file, none when it was never saved, or its refusals.
+/// Opens one saved key in one of the engine root's private key folders as a W1 private file
+/// read without delete sharing, so it is not renamed or replaced while read. Inputs: the
+/// engine root, a folder from [`KEY_FOLDERS`] and the reference. Output: the open file, none
+/// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1 refuses
+/// or a file longer than `KEY_BYTES_MAX`.
 fn open_key_in(
     root: &Path,
     folder: &str,

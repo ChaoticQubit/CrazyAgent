@@ -169,6 +169,7 @@ fn a_probe_cut_off_by_its_timeout_mid_write_frees_no_copy_of_its_key() {
 /// key to, frees no block that still holds the account's saved key.
 #[cfg(unix)]
 #[test]
+#[ignore = "farm only: opens the real secret store"]
 fn checking_an_https_account_frees_no_copy_of_its_saved_key() {
     let _serial = serial();
     let root = tempfile::Builder::new()

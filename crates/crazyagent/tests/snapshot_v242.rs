@@ -67,8 +67,8 @@ struct Scenario {
     capture: fn(&Path) -> Result<Value, String>,
 }
 
-/// Lists every scenario: the runner's own example, then each kind's drivers.
-/// Output: the scenarios in the order the snapshot row runs them.
+/// Lists every scenario that opens no keychain: the runner's own example, then each kind's
+/// drivers. Output: the scenarios in the order the snapshot row runs them.
 fn scenarios() -> Vec<Scenario> {
     let mut all = vec![Scenario {
         kind: "runner",
@@ -1104,7 +1104,7 @@ fn check(scenario: &Scenario, write: bool) -> Result<(), String> {
 /// whole list, the model-server scenarios included. Input: the scenarios to run. Output:
 /// none; panics listing each failure, private text withheld.
 fn check_all(run: &[Scenario]) {
-    let mut all = scenarios();
+    let mut all = [scenarios(), storage::keychain_scenarios()].concat();
     all.extend(provider::server_scenarios());
     assert_eq!(check_names(&all), Ok(()));
     let write = std::env::var_os("SNAPSHOT_V242_WRITE").is_some();
@@ -1194,7 +1194,7 @@ fn a_snapshot_engine_starts_with_no_inherited_git_variable() {
 
 #[test]
 fn every_scenario_names_a_known_kind_and_a_safe_name_once() {
-    let all = scenarios();
+    let all = [scenarios(), storage::keychain_scenarios()].concat();
     assert!(!all.is_empty());
     assert_eq!(check_names(&all), Ok(()));
     assert!(golden_path(&all[0]).ends_with("tests/snapshots/v242/runner/masking-example.json"));

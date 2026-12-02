@@ -70,9 +70,11 @@ pub(crate) const KEY_FOLDERS: [&str; 2] = [ACCOUNT_KEYS, PLUGIN_KEYS];
 mod windows_keys;
 #[cfg(windows)]
 pub(crate) use windows_keys::{
-    key_saved_in, open_key_file, read_key_file, read_key_in, remove_key_file, remove_key_in,
-    remove_staged_in, remove_unkept_in, replace_key_file, replace_key_in, store_key_file,
+    key_file_len, key_file_names, key_saved_in, read_key_file, read_key_in, remove_key_file,
+    remove_key_in, remove_key_synced, remove_staged_in, remove_unkept_in, replace_key_in,
 };
+#[cfg(all(windows, test))]
+pub(crate) use windows_keys::{replace_key_file, store_key_file};
 
 /// Deletes one account key file from the engine root's owner-only key folder, for the start
 /// sweep of keys a committed removal left behind. Inputs: the engine root and the key's
@@ -96,6 +98,73 @@ pub(crate) fn remove_key_in(root: &Path, folder: &str, name: &str) -> Result<(),
     };
     match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
         Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
+/// Deletes one account key file and syncs its folder, so the removal reaches the disk before
+/// the key counts as moved. Inputs: the engine root and the key name. Output: Ok once the
+/// file is gone and the folder synced, the folder's refusal, or
+/// `account_key_store_unavailable`, after which the file may already be gone.
+#[cfg(unix)]
+pub(crate) fn remove_key_synced(root: &Path, name: &str) -> Result<(), EngineError> {
+    use rustix::fs::AtFlags;
+    let Some(directory) = key_folder_in(root, ACCOUNT_KEYS, name)? else {
+        return Ok(());
+    };
+    match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => synced(&directory),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
+/// The plain key names in the engine root's account key folder, at most [`KEY_SWEEP_MAX`]
+/// entries read, a staged copy or a name that is no plain reference left out. Input: the
+/// engine root. Output: the names, none when the folder is missing, or the folder's refusal.
+#[cfg(unix)]
+pub(crate) fn key_file_names(root: &Path) -> Result<Vec<String>, EngineError> {
+    let Some(directory) = open_key_folder(root, ACCOUNT_KEYS)? else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    let mut read = 0;
+    for entry in rustix::fs::Dir::read_from(&directory)
+        .map_err(|_| error("account_key_store_unavailable"))?
+    {
+        if read == KEY_SWEEP_MAX {
+            break;
+        }
+        read += 1;
+        let entry = entry.map_err(|_| error("account_key_store_unavailable"))?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !name.starts_with('.') && CredentialRef::new(name).is_ok() {
+            names.push(name.to_owned());
+        }
+    }
+    assert!(names.len() <= read && read <= KEY_SWEEP_MAX);
+    Ok(names)
+}
+
+/// The length of one account key file, read without following a link and without opening
+/// the file. Inputs: the engine root and the key's reference. Output: the length, none when
+/// it or the folder is missing, or the folder's refusal.
+#[cfg(unix)]
+pub(crate) fn key_file_len(
+    root: &Path,
+    credential: &CredentialRef,
+) -> Result<Option<u64>, EngineError> {
+    let Some(directory) = key_folder_in(root, ACCOUNT_KEYS, credential.as_str())? else {
+        return Ok(None);
+    };
+    match rustix::fs::statat(
+        &directory,
+        credential.as_str(),
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(stat) => Ok(Some(u64::try_from(stat.st_size).unwrap_or(u64::MAX))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
         Err(_) => Err(error("account_key_store_unavailable")),
     }
 }
@@ -392,12 +461,13 @@ const KEY_SWEEP_MAX: usize = 10_000;
 /// root's owner-only key folders that `kept` does not keep: one `copied` says a row of the
 /// restore's dated copy names moves into the same-named new 0700 folder of that copy, so the
 /// copy holds the keys its data names (DEC-192), and one no row names, left by a removal, is
-/// deleted as every key removal does ([`remove_key_in`]). The staged copies are deleted. It
-/// reads at most [`KEY_SWEEP_MAX`] entries and leaves a name that is no plain reference alone.
-/// A key whose move or removal fails stays where it is and does not stop the others; a failed
-/// test stops the sweep before any key changes. Inputs: the engine root, a folder from
-/// [`KEY_FOLDERS`], the dated copy's folder and the two tests by key name. Output: how many
-/// keys were settled, or the folder's refusal, a test's failure or the first failed change.
+/// deleted through `remove`, as that folder's key removal deletes it. The staged copies are
+/// deleted. It reads at most [`KEY_SWEEP_MAX`] entries and leaves a name that is no plain
+/// reference alone. A key whose move or removal fails stays where it is and does not stop the
+/// others; a failed test stops the sweep before any key changes. Inputs: the engine root, a
+/// folder from [`KEY_FOLDERS`], the dated copy's folder, the two tests and the removal by key
+/// name. Output: how many keys were settled, or the folder's refusal, a test's failure or the
+/// first failed change.
 #[cfg(unix)]
 pub(crate) fn settle_unkept_in(
     root: &Path,
@@ -405,6 +475,7 @@ pub(crate) fn settle_unkept_in(
     copy: &Path,
     kept: impl Fn(&str) -> Result<bool, EngineError>,
     copied: impl Fn(&str) -> Result<bool, EngineError>,
+    remove: impl Fn(&str) -> Result<(), EngineError>,
 ) -> Result<usize, EngineError> {
     let mut failed = remove_staged_in(root, folder).err();
     let Some(directory) = open_key_folder(root, folder)? else {
@@ -454,7 +525,7 @@ pub(crate) fn settle_unkept_in(
                 rustix::fs::renameat(&directory, name.as_str(), into, name.as_str())
                     .map_err(|_| error("account_key_store_unavailable"))
             }
-            _ => remove_key_in(root, folder, name),
+            _ => remove(name),
         };
         match gone {
             Ok(()) => settled += 1,
@@ -856,7 +927,9 @@ pub(super) fn settle_removed(
         .path()
         .and_then(|path| std::path::Path::new(path).parent())
         .ok_or_else(|| error("account_file_root_unknown"))
-        .and_then(|root| super::trash::settle(db, root, catalog, kind, name));
+        .and_then(|root| {
+            super::trash::settle(db, root, catalog, &std::cell::OnceCell::new(), kind, name)
+        });
     if let Err(problem) = settled {
         eprintln!("file_trash_not_removed kind={kind} cause={}", problem.0);
     }
