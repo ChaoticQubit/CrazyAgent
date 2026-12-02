@@ -296,6 +296,38 @@ fn the_windows_refusal_of_another_drive_reads_the_owner_line() {
 }
 
 #[test]
+fn each_refusal_of_a_picked_folder_reads_its_owner_line() {
+    for (code, line) in [
+        (
+            "fs_link",
+            "The folder you picked is a link to another place, so nothing was moved. Pick the real folder instead.",
+        ),
+        (
+            "fs_owner",
+            "The folder you picked belongs to another user on this computer, so nothing was moved. Pick a folder you own.",
+        ),
+        (
+            "fs_scope",
+            "The folder you picked is inside your projects folder or CrazyAgent's own data, or holds your projects folder, so nothing was moved. Pick a folder outside them.",
+        ),
+        (
+            "fs_pick_refused",
+            "That folder choice has expired, so nothing was moved. Pick the folder again.",
+        ),
+        (
+            "fs_picks_full",
+            "CrazyAgent is handling too many folder choices right now, so nothing was moved. Wait a moment, then try again.",
+        ),
+    ] {
+        assert_eq!(
+            crate::projects_home::plain_problem(code),
+            Some(line),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn only_the_owner_transport_mints_a_pick() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pending = vec![root.clone()];
