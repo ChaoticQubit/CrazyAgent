@@ -106,15 +106,49 @@ fn go_to_and_help_stay_closed_where_they_do_not_apply() {
     );
 
     let mut shell = at(Place::Home, ctx());
+    let keys_help =
+        |shell: &Shell| matches!(&shell.overlay, Some(Overlay::Plugin(view)) if view.keys_help);
     shell.key(Key::Char('?'));
-    assert!(matches!(shell.overlay, Some(Overlay::Help)));
+    assert!(keys_help(&shell));
     shell.key(Key::Char('x'));
-    assert!(
-        matches!(shell.overlay, Some(Overlay::Help)),
-        "other keys keep it open"
-    );
+    assert!(keys_help(&shell), "other keys keep it open");
     shell.key(Key::Esc);
     assert!(shell.overlay.is_none());
+    for close in [Key::Char('?'), Key::Enter] {
+        shell.key(Key::Char('?'));
+        assert!(keys_help(&shell));
+        shell.key(close.clone());
+        assert!(shell.overlay.is_none(), "{close:?} closes the keys help");
+    }
+}
+
+/// A plugin whose render never settles, so its call stays running. Output: the module.
+const HANGING_PLUGIN: &str = concat!(
+    "export function render(host, input) {\n",
+    "  return new Promise(() => {});\n",
+    "}\n",
+);
+
+#[test]
+fn a_key_pressed_while_a_plugin_render_runs_is_refused_without_a_panic() {
+    let mut shell = at(Place::Home, ctx());
+    shell.open_plugin("Probe", HANGING_PLUGIN, std::time::Instant::now());
+    assert!(shell.plugin_running());
+    for key in [
+        Key::Char('x'),
+        Key::Char('?'),
+        Key::Enter,
+        Key::Tab,
+        Key::Down,
+        Key::Ctrl('k'),
+    ] {
+        shell.key(key.clone());
+        assert!(shell.plugin_running(), "{key:?} reaches no plugin call");
+        assert!(matches!(shell.overlay, Some(Overlay::Plugin(_))), "{key:?}");
+    }
+    shell.key(Key::Esc);
+    assert!(shell.overlay.is_none());
+    assert!(!shell.plugin_running());
 }
 
 #[test]

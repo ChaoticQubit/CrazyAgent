@@ -29,6 +29,7 @@ import { RestartEngine, UpdatesSettings, useEngineRestart, useUpdateWatch, type 
 import { blocking, updateStore } from "./screens/settings/updates-state";
 import { AppShell, Banner, BrandMark, Button, Icon, Sidebar, Skeleton, Toast, formatRoute, isUserMenuTab, navigate, parseRoute, shortcutKey, useRoute, type Route, type SidebarProject } from "./ui";
 import { GoToLayer } from "./ui/go-to";
+import { KeysHelpLayer } from "./plugins/keys-help";
 
 /** Support details the engine-down screen copies, like the TUI's: what is wrong, the window
  * size and the time, never paths, accounts or secrets. Inputs: the window size and the time.
@@ -182,8 +183,13 @@ function ShellSidebar({ route, projects, profileName, session }: { route: Route;
 export function AppView({ session, route, alerts, working, under, back }: { session: Session; route: Route; alerts?: Map<string, number>; working?: ReadonlyMap<string, number>; under?: Route; back?: string }) {
   const open = useUserDialog();
   const updates = route.name === "settings" && route.tab === "updates" || open === "updates";
-  if (session.engine === "down" && !updates && session.engineProblem === plainError("engine_restore_broken")) return <RestoreRecovery onDone={session.retry} />;
-  if (session.engine === "down") return updates ? <UpdatesAlone session={session} /> : <EngineDown onRetry={session.retry} problem={session.engineProblem ?? null} />;
+  if (session.engine === "down" && !updates && session.engineProblem === plainError("engine_restore_broken")) {
+    return <><RestoreRecovery onDone={session.retry} /><KeysHelpLayer /></>;
+  }
+  if (session.engine === "down") {
+    if (updates) return <UpdatesAlone session={session} />;
+    return <><EngineDown onRetry={session.retry} problem={session.engineProblem ?? null} /><KeysHelpLayer /></>;
+  }
   if (session.engine === "outdated") return updates ? <UpdatesAlone session={session} /> : <EngineOutdated onRetry={session.retry} />;
   if (session.engine === "connecting" || session.profile.kind === "loading") return updates ? <UpdatesAlone session={session} /> : <Launching />;
   const profile = session.profile.kind === "ok" ? session.profile.value : undefined;
