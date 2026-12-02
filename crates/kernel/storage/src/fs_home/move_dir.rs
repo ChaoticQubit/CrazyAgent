@@ -18,6 +18,9 @@ pub enum MoveRefusal {
 thread_local! {
     pub(crate) static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> =
         const { std::cell::Cell::new(None) };
+    /// Whether the read of the entry that landed fails on this thread, for a row whose
+    /// verify after the rename must fail.
+    pub(crate) static VERIFY_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Moves the folder `source` into the projects home as `home/name` by one rename on its
@@ -111,7 +114,15 @@ mod platform {
             Errno::XDEV | Errno::DEADLK => MoveRefusal::CrossVolume,
             _ => MoveRefusal::Failed("rename"),
         })?;
-        let landed = entry(&home_dir, target).map_err(|_| MoveRefusal::Failed("verify"))?;
+        #[cfg(test)]
+        let landed = if super::VERIFY_FAILS.with(std::cell::Cell::get) {
+            Err(Errno::IO)
+        } else {
+            entry(&home_dir, target)
+        };
+        #[cfg(not(test))]
+        let landed = entry(&home_dir, target);
+        let landed = landed.map_err(|_| MoveRefusal::Failed("verify"))?;
         if (landed.st_dev, landed.st_ino) == (checked.st_dev, checked.st_ino) {
             return Ok(());
         }

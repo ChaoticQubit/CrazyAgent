@@ -4,21 +4,24 @@ use crate::engine::owner::failure;
 use crate::harnesses::leftovers::{Lineage, Unstopped};
 use crate::protocol::ProjectId;
 use kernel_processes::terminal::{AgentId, Host, HostError, PaneCommand, PaneRef, TerminalStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 type Gate = Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>;
 
-/// A terminal host whose panes run nothing: a spawn and an attach succeed, and each kill is
-/// answered with `answer`, empty for Ok. A pane has the process `pane` names, none when
-/// unset, and is unknown once killed when it had one. It keeps the names it was asked to
-/// kill. With a gate, its first kill says it started and then waits for the gate's release;
-/// with `spawned`, its first spawn does the same.
+/// A terminal host whose panes run nothing: a spawn succeeds, an attach succeeds unless
+/// `refuse_attach` is set, and each kill is answered with `answer`, empty for Ok. A pane
+/// has the process `pane` names, none when unset, and is unknown once killed when it had
+/// one. It keeps the names it was asked to kill. With a gate, its first kill says it
+/// started and then waits for the gate's release; with `spawned`, its first spawn does the
+/// same.
 struct Stub {
     answer: &'static str,
     killed: Mutex<Vec<AgentId>>,
     gate: Gate,
     spawned: Gate,
     pane: Mutex<Option<u32>>,
+    refuse_attach: AtomicBool,
 }
 
 /// Says a gated call started, then waits for its release. Input: the gate.
@@ -41,6 +44,9 @@ impl Host for Stub {
     }
 
     fn attach(&self, agent: &AgentId) -> Result<TerminalStream, HostError> {
+        if self.refuse_attach.load(Ordering::SeqCst) {
+            return Err(HostError("terminal_unavailable".to_owned()));
+        }
         Ok(TerminalStream {
             agent: agent.clone(),
             cols: 80,
@@ -92,6 +98,7 @@ fn stub(answer: &'static str) -> (Arc<Stub>, Arc<dyn Host>) {
         gate: Mutex::default(),
         spawned: Mutex::default(),
         pane: Mutex::default(),
+        refuse_attach: AtomicBool::new(false),
     });
     let host: Arc<dyn Host> = stub.clone();
     (stub, host)
@@ -479,4 +486,38 @@ fn a_pane_whose_session_could_not_be_read_refuses_every_revoke() {
         Err(failure("ide_terminal_not_ended"))
     );
     assert_eq!(grants.terminals.lock().unwrap().live.len(), 1);
+}
+
+#[test]
+fn a_pane_whose_attach_failed_keeps_its_slot_until_its_sessions_processes_are_gone() {
+    let mut session = Session::start();
+    let grants = Grants::default();
+    let (stub, host) = stub("");
+    *stub.pane.lock().unwrap() = Some(session.pid);
+    stub.refuse_attach.store(true, Ordering::SeqCst);
+    grants.terminals.lock().unwrap().read = Some(listed);
+    let alpha = project("alpha");
+    let command = PaneCommand {
+        argv: vec!["/bin/sh".to_owned()],
+        cwd: std::path::PathBuf::from("/"),
+        env: Vec::new(),
+    };
+    let opened = claim_and_start(
+        &grants.terminals,
+        &host,
+        &pane(1),
+        &alpha,
+        &command,
+        (80, 24),
+    );
+    assert!(opened.is_err(), "the open reports the failed attach");
+    assert_eq!(
+        grants.revoke(&alpha),
+        Err(failure("ide_terminal_not_ended")),
+        "the pane's session was read and its process is kept until confirmed gone"
+    );
+    session.reap();
+    session.clear();
+    assert_eq!(grants.revoke(&alpha), Ok(()));
+    assert!(grants.terminals.lock().unwrap().live.is_empty());
 }

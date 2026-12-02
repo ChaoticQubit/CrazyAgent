@@ -124,6 +124,46 @@ fn a_new_home_swapped_after_it_was_held_gets_nothing_from_a_copy_either() {
     );
 }
 
+/// Moves the case's folders into its new home after that home was renamed away and an
+/// empty folder put at its path, with the seam set when one is given. Input: the case and
+/// the seam. Output: the move's code.
+#[cfg(unix)]
+fn move_after_rename(case: &Case, seam: Option<Seam>) -> Result<(), String> {
+    let from = hold(&case.home).unwrap();
+    let to = hold(&case.next).unwrap();
+    std::fs::rename(&case.next, case.root.join("held")).unwrap();
+    std::fs::create_dir(&case.next).unwrap();
+    let run = || move_folders(&from, &to, &Case::folders(), &Tally::default());
+    match seam {
+        Some(seam) => with_seam(seam, run),
+        None => run(),
+    }
+    .map_err(|error| error.0)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_home_renamed_after_it_was_held_is_refused_and_every_folder_returns() {
+    let case = Case::new();
+    assert_eq!(move_after_rename(&case, None), Err("fs_scope".to_owned()));
+    assert!(case.untouched(), "every folder is back in the old home");
+    assert!(names(&case.root.join("held")).is_empty());
+    assert!(names(&case.next).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_home_renamed_after_it_was_held_is_refused_and_every_copied_folder_returns() {
+    let case = Case::new();
+    assert_eq!(
+        move_after_rename(&case, Some(Seam::Copy)),
+        Err("fs_scope".to_owned())
+    );
+    assert!(case.untouched(), "every folder is back in the old home");
+    assert!(names(&case.root.join("held")).is_empty());
+    assert!(names(&case.next).is_empty());
+}
+
 /// Holds both homes, swaps the new home for a fresh folder holding `sentinel/keep`, puts a
 /// `beta` in the held folder and runs the copy. Inputs: the case and the sentinel's name.
 /// Output: the held folder's path and the move's result.

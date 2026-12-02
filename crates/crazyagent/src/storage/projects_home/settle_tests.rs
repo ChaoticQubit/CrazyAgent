@@ -47,3 +47,41 @@ fn settling_a_home_move_sweeps_only_its_copy_staging_from_the_new_home() {
         "kept"
     );
 }
+
+/// Settling a home move removes only the staging folder that move's own copy made, named
+/// with its exchange; an owner folder whose name also starts `.crazyagent-adding-` stays
+/// with what it holds.
+#[test]
+fn settling_a_home_move_keeps_an_owner_folder_named_like_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let (home, next) = (base.join("home"), base.join("next"));
+    for folder in [&home, &next, &home.join("demo")] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let own = next.join(".crazyagent-adding-h0000000000000007-0011223344556677");
+    std::fs::create_dir_all(own.join("demo")).unwrap();
+    let owner = next.join(".crazyagent-adding-x");
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::write(owner.join("notes"), "mine").unwrap();
+    let database = base.join("engine.db");
+    let mut connection = Connection::open(&database).unwrap();
+    crate::storage::initialize_authority_schemas(&connection).unwrap();
+    crate::projects_home::save(&connection, &home).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects_home_move VALUES (1,'request-7',7,?1,?2,'[\"demo\"]')",
+            rusqlite::params![home.to_str().unwrap(), next.to_str().unwrap()],
+        )
+        .unwrap();
+    assert!(settle_pending(&mut connection, &database, None, true).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(owner.join("notes")).ok().as_deref(),
+        Some("mine"),
+        "the owner's folder stays with its file"
+    );
+    assert!(
+        std::fs::symlink_metadata(&own).is_err(),
+        "the move's own staging folder went"
+    );
+}

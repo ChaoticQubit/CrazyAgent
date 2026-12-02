@@ -31,7 +31,18 @@ fn ended(child: &mut Child, group: Pid) -> bool {
     !matches!(child.try_wait(), Ok(None)) && !group_present(group)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether every process group reads as still present on this thread, for a row whose
+    /// server group must outlive the kill wait.
+    pub(crate) static GROUP_LINGERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) fn group_present(group: Pid) -> bool {
+    #[cfg(test)]
+    if GROUP_LINGERS.with(std::cell::Cell::get) {
+        return true;
+    }
     !matches!(
         rustix::process::test_kill_process_group(group),
         Err(rustix::io::Errno::SRCH)
