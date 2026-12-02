@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 /// them.
 pub mod env_names;
 pub mod file_identity;
+/// The name folds a case-insensitive volume applies, shared by every name compare that must
+/// match such a volume.
+pub mod fold;
 pub mod names;
 pub mod net;
 /// The relay token and local placeholder names a model key value is told by, and the
