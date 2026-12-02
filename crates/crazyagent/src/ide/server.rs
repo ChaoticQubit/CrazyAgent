@@ -108,27 +108,6 @@ pub struct Servers {
     deleting: Mutex<HashMap<ProjectId, usize>>,
 }
 
-/// Keeps a project's IDE refused while its Delete everything runs. Made by
-/// [`Servers::hold_for_delete`]; dropping it ends the refusal, on every way out of the delete.
-pub struct DeleteHold<'a> {
-    servers: &'a Servers,
-    project: ProjectId,
-}
-
-impl Drop for DeleteHold<'_> {
-    fn drop(&mut self) {
-        let mut deleting = locked(&self.servers.deleting);
-        let holds = deleting
-            .get_mut(&self.project)
-            .expect("a live hold is counted");
-        assert!(*holds > 0);
-        *holds -= 1;
-        if *holds == 0 {
-            deleting.remove(&self.project);
-        }
-    }
-}
-
 #[derive(Default)]
 struct Slot {
     start: Arc<tokio::sync::Mutex<()>>,
@@ -137,6 +116,7 @@ struct Slot {
     /// [`Leftovers::names`](leftovers::Leftovers::names), until an open hands it out
     /// ([`Servers::left`]).
     left: Mutex<Option<String>>,
+    lingers: Mutex<Vec<Lingering>>,
 }
 
 struct Running {
@@ -490,16 +470,7 @@ impl Servers {
     /// [`STOP_GRACE`], then its token is removed. Input: the project. Output: whether one
     /// was running.
     pub async fn stop(&self, project: &ProjectId) -> bool {
-        let Some(slot) = locked(&self.slots).get(project).cloned() else {
-            return false;
-        };
-        let _start = slot.start.lock().await;
-        let running = locked(&slot.state).take();
-        let stopped = running.is_some();
-        if let Some(running) = running {
-            finish(&slot, running).await;
-        }
-        stopped
+        self.stopped(project).await.0
     }
 
     /// Hands out, once, what the project's last Full access launch left running after its
@@ -552,7 +523,7 @@ impl Servers {
         };
         let stopped = running.is_some();
         if let Some(running) = running {
-            finish(&slot, running).await;
+            let _ = finish(&slot, running).await;
         }
         stopped
     }
@@ -562,20 +533,6 @@ impl Servers {
     /// start lock. Input: the project. Output: true while a hold lives.
     pub fn deleting(&self, project: &ProjectId) -> bool {
         locked(&self.deleting).contains_key(project)
-    }
-
-    /// Stops a project's server for Delete everything and refuses its opens while the returned
-    /// hold lives, so no server runs inside folders on their way to the Trash. The hold counts
-    /// before the stop waits for the start lock, so an open already starting is stopped here
-    /// and a later one is refused. Input: the project. Output: the hold.
-    pub async fn hold_for_delete(&self, project: &ProjectId) -> DeleteHold<'_> {
-        *locked(&self.deleting).entry(project.clone()).or_default() += 1;
-        let hold = DeleteHold {
-            servers: self,
-            project: project.clone(),
-        };
-        self.stop(project).await;
-        hold
     }
 
     /// Stops every server, as the engine stops, and refuses later opens. Every group gets
@@ -599,7 +556,7 @@ impl Servers {
             let running = locked(&slot.state).take();
             if let Some(mut running) = running {
                 running.followed = None;
-                finish(&slot, running).await;
+                let _ = finish(&slot, running).await;
             }
         }
     }
@@ -742,7 +699,7 @@ async fn reuse(slot: &Slot, policy: IdePolicy) -> Option<ServerInfo> {
         state.take()
     };
     if let Some(unusable) = unusable {
-        finish(slot, unusable).await;
+        let _ = finish(slot, unusable).await;
     }
     None
 }
@@ -830,7 +787,7 @@ fn due(slot: &Slot, launch: u64, idle: Duration, start: Duration) -> Option<bool
 async fn stop_launch(slot: &Slot, launch: u64) {
     let running = locked(&slot.state).take_if(|running| running.launch == launch);
     if let Some(running) = running {
-        finish(slot, running).await;
+        let _ = finish(slot, running).await;
     }
 }
 
@@ -847,14 +804,15 @@ async fn follow(slot: &Slot, launch: u64) {
     }
 }
 
-/// Ends a launch: the proxy, its built-in extension's capability, the process group, its
-/// token and group record, and the temp folder a confined start recorded. A Full access
+/// Ends a launch: the proxy, its built-in extension's capability, the process group by
+/// [`end_launch`], its token, and the temp folder a confined start recorded. A Full access
 /// launch's lineage takes its stop read before the group ends and settles after, off the
-/// async runtime; what still runs then is named in the slot's [`Slot::left`], and a clean
-/// end clears it. Inputs: the slot and its launch.
-async fn finish(slot: &Slot, mut running: Running) {
+/// async runtime; what still runs then is named in the slot's [`Slot::left`]. Inputs: the
+/// slot and its launch. Output: Ok, or the revoke's failure (`ide_terminal_not_ended` for a
+/// pane left), else `ide_server_not_ended` for a group left; the rest still ends.
+async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
     running.proxy.abort();
-    let _ = running.grants.revoke(&running.project);
+    let revoked = hold::revoke(&running.grants, &running.project).await;
     let _ = (&mut running.proxy).await;
     let lineage = match running.followed.take() {
         Some(followed) => Some(
@@ -864,9 +822,8 @@ async fn finish(slot: &Slot, mut running: Running) {
         ),
         None => None,
     };
-    end_group(&mut running.child, running.group).await;
+    let group_ended = end_launch(slot, running.child, running.group, &running.folder).await;
     let _ = token::remove(&running.folder);
-    let _ = fs::remove_file(running.folder.join(GROUP));
     let folder = running.folder.clone();
     let _ = tokio::task::spawn_blocking(move || remove_recorded_tmp(&folder)).await;
     if let Some(lineage) = lineage {
@@ -875,6 +832,7 @@ async fn finish(slot: &Slot, mut running: Running) {
             .unwrap_or(Err(Unstopped::Uncertain));
         *locked(&slot.left) = left_names(settled);
     }
+    revoked.and(group_ended)
 }
 
 /// What a Full access stop leaves for the next open: the names of what its lineage left,
@@ -902,41 +860,6 @@ fn lineage_env(
     command.env(LINEAGE_VARIABLE, token.as_str());
     assert!(command.get_envs().count() <= env::ENV_MAX + 1);
     Ok(Some(token))
-}
-
-/// Ends a server's process group: SIGTERM, then SIGKILL after [`STOP_GRACE`], and reaps
-/// its leader. A signal is sent only while the group still exists, so a reused process id
-/// is never hit. Inputs: the leader and its group.
-async fn end_group(child: &mut Child, group: Pid) {
-    if group_present(group) {
-        let _ = rustix::process::kill_process_group(group, Signal::TERM);
-    }
-    let grace = Instant::now() + STOP_GRACE;
-    while !ended(child, group) && Instant::now() < grace {
-        tokio::time::sleep(STOP_POLL).await;
-    }
-    let wait = Instant::now() + KILL_WAIT;
-    while !ended(child, group) && Instant::now() < wait {
-        let _ = rustix::process::kill_process_group(group, Signal::KILL);
-        tokio::time::sleep(STOP_POLL).await;
-    }
-    if !ended(child, group) {
-        eprintln!(
-            "ide_server_group_lingers group={}",
-            group.as_raw_nonzero().get()
-        );
-    }
-}
-
-fn ended(child: &mut Child, group: Pid) -> bool {
-    !matches!(child.try_wait(), Ok(None)) && !group_present(group)
-}
-
-fn group_present(group: Pid) -> bool {
-    !matches!(
-        rustix::process::test_kill_process_group(group),
-        Err(rustix::io::Errno::SRCH)
-    )
 }
 
 fn checked_build(build: &Path) -> Result<PathBuf, EngineError> {
@@ -1593,6 +1516,11 @@ pub(crate) fn listeners(port: u16) -> Result<Vec<(i32, String)>, EngineError> {
 }
 
 mod editor;
+mod group;
+mod hold;
+
+use group::{Lingering, end_launch, group_present};
+pub use hold::DeleteHold;
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests;

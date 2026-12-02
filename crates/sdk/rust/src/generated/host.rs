@@ -62,6 +62,16 @@ pub trait Host {
         limit: u16,
     ) -> Result<fs::HomeFolders, Refusal>;
 
+    /// Calls fs.move_project (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<fs::Moved, Refusal>;
+
+    /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
         &self,

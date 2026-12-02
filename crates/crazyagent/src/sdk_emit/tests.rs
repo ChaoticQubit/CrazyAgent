@@ -1,4 +1,5 @@
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{self, Permission};
 use kernel_storage::state_log::Draft;
 use rusqlite::Connection;
@@ -769,26 +770,60 @@ fn a_refused_emit_whose_rollback_succeeds_keeps_the_log_usable() {
         .unwrap();
 }
 
-/// Every engine gateway built in shipped code carries the emit sink, so no plugin call path
-/// reaches a gateway that drops events: each `Gateway::new(` in these files chains
-/// `.with_emits(` on the same line.
+/// Every engine gateway built in shipped code chains the emit sink on its `Gateway::new(`
+/// line, so no plugin call path reaches a gateway that drops events. The two folder moves
+/// alone build a bare one: they hold no transaction, their capabilities declare no events,
+/// and a bare gateway refuses every emit, so a move capability that gains an event fails here.
 #[test]
 fn every_prod_gateway_carries_the_emit_sink() {
-    let sources = [
-        ("sdk_deliver.rs", include_str!("../sdk_deliver.rs")),
-        ("sdk_fs.rs", include_str!("../sdk_fs.rs")),
-        ("sdk_projects.rs", include_str!("../sdk_projects.rs")),
-        ("sdk_slice.rs", include_str!("../sdk_slice.rs")),
+    const UNLOGGED: [(&str, &str); 2] = [
+        ("move_with", "fs.move_project"),
+        ("home_move_with", "fs.move_home"),
     ];
-    for (file, source) in sources {
-        let built: Vec<&str> = source
-            .lines()
-            .filter(|line| line.contains("Gateway::new("))
-            .collect();
-        assert_eq!(built.len(), 1, "{file}");
-        assert!(
-            built.iter().all(|line| line.contains(".with_emits(")),
-            "{file}"
-        );
+    let sources = [
+        ("sdk_deliver.rs", include_str!("../sdk_deliver.rs"), 1),
+        ("sdk_fs.rs", include_str!("../sdk_fs.rs"), 3),
+        ("sdk_projects.rs", include_str!("../sdk_projects.rs"), 1),
+        ("sdk_slice.rs", include_str!("../sdk_slice.rs"), 1),
+    ];
+    let mut unlogged = Vec::new();
+    for (file, source, count) in sources {
+        let mut function = "";
+        let mut built = 0;
+        for line in source.lines() {
+            if let Some(name) = declared_function(line) {
+                function = name;
+            }
+            if line.contains("Gateway::new(") {
+                built += 1;
+                if !line.contains(".with_emits(") {
+                    unlogged.push((file, function));
+                }
+            }
+        }
+        assert_eq!(built, count, "{file}");
     }
+    assert_eq!(
+        unlogged,
+        UNLOGGED
+            .map(|(function, _)| ("sdk_fs.rs", function))
+            .to_vec()
+    );
+    for (_, capability) in UNLOGGED {
+        let emits = PERMISSIONS
+            .iter()
+            .find(|permission| permission.name == capability)
+            .map(|permission| permission.emits);
+        assert_eq!(emits, Some(&[] as &[&str]), "{capability}");
+    }
+}
+
+/// The name a top-level function declaration line declares. Input: one source line.
+/// Output: the name, or `None` for any other line.
+fn declared_function(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("pub(crate) fn ")
+        .or_else(|| line.strip_prefix("pub fn "))
+        .or_else(|| line.strip_prefix("fn "))?;
+    rest.split(['(', '<']).next()
 }

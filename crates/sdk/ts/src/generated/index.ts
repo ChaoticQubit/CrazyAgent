@@ -54,6 +54,8 @@ export const CAPABILITIES: readonly Capability[] = [
   editor.SPAWN,
   events.READ,
   fs.WATCH_HOME,
+  fs.MOVE_PROJECT,
+  fs.MOVE_HOME,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,

@@ -1,16 +1,15 @@
-use super::platform::{
-    Held, SourceFolder, Stamp, TargetFolder, is_swapped, open_seen, permission_bits,
-    private_folder, stamp, writable_folder,
-};
+use super::platform::{Tree, is_swapped};
+use super::walk::{self, Copied, Copying, Spot, Verified};
+#[cfg(all(test, unix))]
+use super::walk::{BEFORE_REFILL_FOLDER, BEFORE_WRITABLE_FOLDER};
 use super::{AddMode, holds_owner_home, owner_home, path_text, real_folder, refused};
 use crate::engine::EngineError;
-use std::collections::HashMap;
 use std::fs;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(all(test, unix))]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 /// How many entries and folder levels a copy, its check or a size read goes through
 /// before it stops with `home_copy_too_large`, and whether an add leaves out rebuildable
@@ -34,40 +33,16 @@ pub const FORCED_COPY_BOUNDS: CopyBounds = CopyBounds {
     skip_rebuildable: false,
 };
 
-const ENTRIES_MAX: u64 = COPY_BOUNDS.entries;
-const DEPTH_MAX: usize = COPY_BOUNDS.depth;
-const CHUNK_BYTES: usize = 64 * 1024;
+pub(super) const ENTRIES_MAX: u64 = COPY_BOUNDS.entries;
+pub(super) const DEPTH_MAX: usize = COPY_BOUNDS.depth;
+pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 /// How long before a move's check a source entry may have been modified for its stamp to
 /// count as unproven: longer than a coarse clock tick (up to 10 ms on Linux) and than the
 /// 2 second modify times of FAT volumes, within which a later same-size write keeps the
 /// stamp (DEC-137 G2).
-const STAMP_SETTLE: Duration = Duration::from_secs(4);
+pub(super) const STAMP_SETTLE: Duration = Duration::from_secs(4);
 const DEADLINE_EVERY: u64 = 1024;
 const GITDIR_FILE_BYTES_MAX: u64 = 4096;
-
-/// The slot of one step an intake test runs once inside a walk; None runs nothing.
-#[cfg(all(test, unix))]
-type TestStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
-
-#[cfg(all(test, unix))]
-thread_local! {
-    /// A step an intake test runs once, just before the walk that makes a tree writable first
-    /// opens up an entry it listed below the tree's root, standing in for a process that
-    /// swaps that folder for a link meanwhile.
-    static BEFORE_WRITABLE_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
-    /// A step an intake test runs once, just before a refill first opens a folder of its
-    /// target below the root, standing in for a process that swaps that folder for a link
-    /// meanwhile.
-    static BEFORE_REFILL_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs the test step `step` holds, once. Input: the step's slot.
-#[cfg(all(test, unix))]
-fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
-    if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
-        run();
-    }
-}
 
 /// What one add, project move, delete or New Project reports while it works and the stop it
 /// obeys: whether a project move or a delete still waits for its agents to stop and how many
@@ -80,8 +55,8 @@ fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
 pub struct Tally {
     waiting: AtomicBool,
     agents: AtomicU64,
-    copied: AtomicU64,
-    checked: AtomicU64,
+    pub(super) copied: AtomicU64,
+    pub(super) checked: AtomicU64,
     clearing: AtomicBool,
     stop: AtomicBool,
     trashing: AtomicBool,
@@ -335,6 +310,11 @@ impl AddPlan {
         &self.destination
     }
 
+    /// Whether the folder moves or is copied.
+    pub(super) fn mode(&self) -> AddMode {
+        self.mode
+    }
+
     /// Moves or copies the folder into the home. A move is a rename; across
     /// disks, and out of iCloud Drive, whose folders a launchd agent cannot
     /// rename out (EDEADLK), it copies, checks the copy and only then deletes
@@ -472,13 +452,53 @@ pub struct MovePlan {
     from: PathBuf,
     to: PathBuf,
     folders: Vec<String>,
+    engine_root: Option<PathBuf>,
+    database: Option<PathBuf>,
 }
 
 impl MovePlan {
     pub(super) fn new(from: PathBuf, to: PathBuf, folders: Vec<String>) -> Self {
         assert!(from.is_absolute() && to.is_absolute());
         assert_ne!(from, to);
-        Self { from, to, folders }
+        Self {
+            from,
+            to,
+            folders,
+            engine_root: None,
+            database: None,
+        }
+    }
+
+    /// The plan with the engine data folder its new home was checked against. Input: the
+    /// folder. Output: the plan.
+    pub(super) fn within(mut self, engine_root: &Path) -> Self {
+        self.engine_root = Some(engine_root.to_path_buf());
+        self
+    }
+
+    /// The plan with the engine database the served move reads its pending row from. Input:
+    /// the database path. Output: the plan.
+    pub(crate) fn on(mut self, database: &Path) -> Self {
+        self.database = Some(database.to_path_buf());
+        self
+    }
+
+    /// Moves every folder through the projects plugin's home move, the plugin holding only
+    /// the pick's id. Input: the pick's id. Output: Ok when all moved, else the refusal
+    /// code.
+    pub(crate) fn run_by_plugin(self, pick: u64) -> Result<(), EngineError> {
+        let (Some(database), Some(engine_root)) = (&self.database, &self.engine_root) else {
+            panic!("a served home move plan names its database and engine data folder");
+        };
+        let unavailable = |_| refused("home_move_failed");
+        let db = rusqlite::Connection::open_with_flags(
+            database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(unavailable)?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(unavailable)?;
+        crate::sdk_fs::move_home(&db, engine_root, pick).map(|_| ())
     }
 
     /// The new home every folder moves to.
@@ -557,67 +577,64 @@ fn move_within(source: &Path, destination: &Path, bounds: CopyBounds) -> Result<
     remove_verified(source, destination, &copied.verified, bounds, &copied.left)
 }
 
-/// The source files and links a move's check found equal in the copy, each under a hash of
-/// its path with the stamp it had when checked and whether that stamp is unproven, its
-/// modify time being within [`STAMP_SETTLE`] of the check. The move deletes only entries
-/// still carrying that stamp, so a file iCloud syncs in or changes after the check stays;
-/// an entry with an unproven stamp, or whose change time moved, must also still equal its
-/// landed copy. Two paths sharing a hash keep one stamp, so the other entry stays too.
-#[derive(Debug, Default)]
-struct Verified(HashMap<u64, (Stamp, bool)>);
+/// Opens the folder holding `path` and names its entry there. Input: the path. Output: the
+/// open folder and the name, or the I/O error.
+fn parent_of(path: &Path) -> std::io::Result<(Tree, &std::ffi::OsStr)> {
+    let (Some(up), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    Ok((Tree::open(up)?, name))
+}
 
-impl Verified {
-    fn key(path: &Path) -> u64 {
-        BuildHasherDefault::<DefaultHasher>::default().hash_one(path)
-    }
-
-    fn record(&mut self, path: &Path, metadata: &fs::Metadata) {
-        assert!(!metadata.is_dir() || metadata.file_type().is_symlink());
-        if let Some(checked) = stamp(metadata) {
-            let unproven = checked.modified_since(SystemTime::now(), STAMP_SETTLE);
-            self.0.insert(Self::key(path), (checked, unproven));
+fn copy_into(
+    source: &Path,
+    destination: &Path,
+    how: Copying,
+    bounds: CopyBounds,
+    tally: &Tally,
+) -> Result<Copied, EngineError> {
+    let failed = |e: std::io::Error| copy_failed("copy", &e, true);
+    let (from, from_name) = parent_of(source).map_err(failed)?;
+    let (into, into_name) = parent_of(destination).map_err(failed)?;
+    let left = std::cell::RefCell::new(Vec::new());
+    let look = |path: &Path| fs::symlink_metadata(path);
+    let leave = |below: &Path, folder: bool| {
+        let path = source.join(below);
+        let out = folder
+            && bounds.skip_rebuildable
+            && fs::symlink_metadata(&path).is_ok_and(|metadata| {
+                super::icloud::left_behind(source, &path, &metadata, bounds, &look)
+            });
+        if out {
+            left.borrow_mut().push(below.to_path_buf());
         }
-    }
-
-    /// Tells whether a source entry may be deleted: it is still the entry the check stamped,
-    /// with its size and modify time ([`Stamp::same_entry`]), and when that stamp is
-    /// unproven or the entry's change time moved since, its bytes, or its target for a
-    /// link, still equal the landed copy's, read now. Inputs: the entry, its own metadata
-    /// with links not followed, the source folder and the landed folder. Output: the
-    /// answer; false when anything cannot be read.
-    fn removable(
-        &self,
-        path: &Path,
-        metadata: &fs::Metadata,
-        source: &Path,
-        landed: &Path,
-    ) -> bool {
-        assert!(!metadata.is_dir() || metadata.file_type().is_symlink());
-        assert!(source.is_absolute());
-        let Some((checked, unproven)) = self.0.get(&Self::key(path)) else {
-            return false;
-        };
-        let Some(now) = stamp(metadata) else {
-            return false;
-        };
-        if !now.same_entry(checked) {
-            return false;
-        }
-        if !unproven && now == *checked {
-            return true;
-        }
-        let Ok(below) = path.strip_prefix(source) else {
-            return false;
-        };
-        let copy = landed.join(below);
-        if metadata.file_type().is_symlink() {
-            return fs::read_link(path)
-                .is_ok_and(|target| fs::read_link(&copy).is_ok_and(|kept| kept == target));
-        }
-        fs::symlink_metadata(&copy).is_ok_and(|kept| {
-            kept.is_file() && same_bytes((path, metadata), (copy.as_path(), &kept)).unwrap_or(false)
-        })
-    }
+        out
+    };
+    let standalone = |below: &Path, folder: bool| {
+        left_out(source, &source.join(below), folder) || leave(below, folder)
+    };
+    let skip: &dyn Fn(&Path, bool) -> bool = match how {
+        Copying::Exact => &leave,
+        Copying::Standalone => &standalone,
+    };
+    let source = Spot {
+        folder: &from,
+        name: from_name,
+    };
+    let destination = Spot {
+        folder: &into,
+        name: into_name,
+    };
+    walk::copy_into(
+        source,
+        destination,
+        ADD_STAGING,
+        how,
+        bounds,
+        tally,
+        skip,
+        &left,
+    )
 }
 
 /// Deletes the files and links of a moved source that still carry the stamp its check saw
@@ -635,61 +652,21 @@ fn remove_verified(
     left: &[PathBuf],
 ) -> Result<(), EngineError> {
     assert!(source.is_absolute());
-    let mut folders = vec![source.to_path_buf()];
-    let mut stack = vec![(source.to_path_buf(), 0usize)];
-    let mut entries = 0u64;
-    let mut kept = 0u64;
-    while let Some((folder, depth)) = stack.pop() {
-        let Ok(listing) = fs::read_dir(&folder) else {
-            kept += 1;
-            continue;
-        };
-        for entry in listing {
-            entries += 1;
-            if entries > bounds.entries {
-                return Err(source_left(kept + 1));
-            }
-            let Ok(path) = entry.map(|entry| entry.path()) else {
-                kept += 1;
-                continue;
-            };
-            if left.contains(&path) {
-                continue;
-            }
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                kept += 1;
-                continue;
-            };
-            let inner = metadata.is_dir() && !metadata.file_type().is_symlink();
-            if inner && !super::icloud::dataless(&metadata) && depth < bounds.depth {
-                folders.push(path.clone());
-                stack.push((path, depth + 1));
-            } else if inner
-                || !verified.removable(&path, &metadata, source, landed)
-                || fs::remove_file(&path).is_err()
-            {
-                kept += 1;
-            }
-        }
-    }
-    for folder in folders.iter().rev() {
-        let holds_left = left.iter().any(|stays| stays.starts_with(folder));
-        if !holds_left && fs::remove_dir(folder).is_err() {
-            kept += 1;
-        }
-    }
-    assert!(entries <= bounds.entries);
-    assert_eq!(folders.first().map(PathBuf::as_path), Some(source));
-    if kept > 0 {
-        return Err(source_left(kept));
-    }
-    Ok(())
-}
-
-fn source_left(kept: u64) -> EngineError {
-    assert!(kept > 0);
-    eprintln!("home_move_source_left kept={kept}");
-    refused("home_move_source_left")
+    let (from, from_name) = parent_of(source).map_err(|_| source_left(1))?;
+    let (into, into_name) = parent_of(landed).map_err(|_| source_left(1))?;
+    walk::remove_verified(
+        Spot {
+            folder: &from,
+            name: from_name,
+        },
+        Spot {
+            folder: &into,
+            name: into_name,
+        },
+        verified,
+        bounds,
+        left,
+    )
 }
 
 /// Makes a source whole again after `move_by_copy` landed its checked copy
@@ -697,156 +674,124 @@ fn source_left(kept: u64) -> EngineError {
 /// Input: the complete copy and what is left of the source. Output: Ok once
 /// the source matches the copy again and the copy is gone; otherwise the code
 /// of the step that failed, with nothing taken from the source.
-fn restore(copy: &Path, source: &Path) -> Result<(), EngineError> {
-    fill_tree(copy, source)?;
-    verify_tree(copy, source)?;
-    make_writable(copy)
-        .and_then(|()| fs::remove_dir_all(copy))
-        .map_err(|_| refused("home_move_partial"))
+pub(super) fn restore(copy: &Path, source: &Path) -> Result<(), EngineError> {
+    let failed = |e: std::io::Error| copy_failed("refill", &e, false);
+    let (from, from_name) = parent_of(copy).map_err(failed)?;
+    let (into, into_name) = parent_of(source).map_err(failed)?;
+    walk::restore(
+        Spot {
+            folder: &from,
+            name: from_name,
+        },
+        Spot {
+            folder: &into,
+            name: into_name,
+        },
+    )
 }
 
 /// Copies back every entry of `copy` missing from `target` without following links, each
 /// read through the folder of `copy` it was listed in and made through the folder of
 /// `target` opened from its root with no link followed, only where nothing holds its name,
 /// then gives each folder of `target` its counterpart's permissions through its own handle
-/// (RV-DS241-40, RV-DS241-41, DS-INTAKE). Input: a complete copy and a partly deleted folder
+/// Input: a complete copy and a partly deleted folder
 /// it was copied from. Output: Ok, or the refusal codes of `copy_tree`; entries still in
 /// `target` are kept for `verify_tree` to compare.
+#[cfg(all(test, unix))]
 fn fill_tree(copy: &Path, target: &Path) -> Result<(), EngineError> {
     let failed = |e: std::io::Error| copy_failed("refill", &e, false);
-    if fs::symlink_metadata(target).is_err() {
-        return copy_tree(copy, target);
-    }
-    let root = fs::symlink_metadata(copy).map_err(failed)?;
-    let mut folders = vec![(PathBuf::new(), root.clone())];
-    let mut stack = vec![(PathBuf::new(), 0usize, root)];
-    let mut entries = 0u64;
-    while let Some((below, depth, seen)) = stack.pop() {
-        #[cfg(all(test, unix))]
-        if depth > 0 {
-            run_step(&BEFORE_REFILL_FOLDER);
-        }
-        let folder = SourceFolder::open(copy, &below, &seen).map_err(failed)?;
-        let into = TargetFolder::open(target, &below).map_err(failed)?;
-        let from = copy.join(&below);
-        for name in folder.names().map_err(failed)? {
-            entries += 1;
-            if entries > ENTRIES_MAX {
-                return Err(refused("home_copy_too_large"));
-            }
-            let name = name.map_err(failed)?;
-            let path = from.join(&name);
-            let metadata = fs::symlink_metadata(&path).map_err(failed)?;
-            let kind = metadata.file_type();
-            let held = into.holds(&name).map_err(failed)?;
-            if kind.is_dir() {
-                if held == Held::Other {
-                    continue;
-                }
-                if depth + 1 > DEPTH_MAX {
-                    return Err(refused("home_copy_too_large"));
-                }
-                if held == Held::Nothing {
-                    into.make_folder(&name).map_err(failed)?;
-                }
-                folders.push((below.join(&name), metadata.clone()));
-                stack.push((below.join(&name), depth + 1, metadata));
-            } else if !kind.is_symlink() && !kind.is_file() {
-                return Err(refused("home_copy_special_file"));
-            } else if held != Held::Nothing {
-                continue;
-            } else if kind.is_symlink() {
-                let link = folder.read_link(&name).map_err(failed)?;
-                into.make_link(&name, &path, link).map_err(failed)?;
-            } else {
-                folder.copy_file(&name, &metadata, &into).map_err(failed)?;
-            }
-        }
-    }
-    for (below, wanted) in folders.into_iter().rev() {
-        let folder = TargetFolder::open(target, &below).map_err(failed)?;
-        if permission_bits(&folder.metadata().map_err(failed)?) != permission_bits(&wanted) {
-            folder.set_mode(wanted.permissions()).map_err(failed)?;
-        }
-    }
-    assert!(entries <= ENTRIES_MAX);
-    Ok(())
+    let (from, from_name) = parent_of(copy).map_err(failed)?;
+    let (into, into_name) = parent_of(target).map_err(failed)?;
+    walk::fill_tree(
+        Spot {
+            folder: &from,
+            name: from_name,
+        },
+        Spot {
+            folder: &into,
+            name: into_name,
+        },
+    )
 }
 
-/// How `copy_into` copies: every entry, checked against the source afterwards, for a
-/// move; or as a standalone repository for a Copy, leaving out the git worktree links
-/// that would still tie the copy to the source (see `left_out`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Copying {
-    Exact,
-    Standalone,
+/// Lets the owner delete a whole tree: adds owner read, write and search to its root and to
+/// each folder below, each changed through its parent's handle and then opened from the root
+/// with no link followed, so a folder swapped for a link is left as it is, never walked
+/// through. Input: the tree's root. Output: Ok, or the I/O error.
+#[cfg(all(test, unix))]
+fn make_writable(root: &Path) -> std::io::Result<()> {
+    make_writable_but(root, &[])
 }
 
-/// What a copy into the home did: the source entries its check found equal, empty for a
-/// Copy, and the rebuildable folders it left out at the source.
-#[derive(Debug, Default)]
-struct Copied {
-    verified: Verified,
-    left: Vec<PathBuf>,
+/// [`make_writable`] that leaves the given folders and all below them as they are, the
+/// rebuildable folders a move left at its source. Inputs: the tree's root and the folders.
+/// Output: Ok, or the I/O error.
+fn make_writable_but(root: &Path, left: &[PathBuf]) -> std::io::Result<()> {
+    let (parent, name) = parent_of(root)?;
+    walk::make_writable_but(&parent.below(name)?, left)
 }
 
-fn copy_into(
-    source: &Path,
-    destination: &Path,
-    how: Copying,
-    bounds: CopyBounds,
-    tally: &Tally,
-) -> Result<Copied, EngineError> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| refused("home_copy_failed"))?;
-    let mut token = [0u8; 8];
-    getrandom::fill(&mut token).map_err(|_| refused("home_copy_failed"))?;
-    let staging = parent.join(format!(
-        ".crazyagent-adding-{}",
-        token.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
-    let left = std::cell::RefCell::new(Vec::new());
-    let look = |path: &Path| fs::symlink_metadata(path);
-    let leave = |path: &Path, kind: fs::FileType| {
-        let out = kind.is_dir()
-            && bounds.skip_rebuildable
-            && fs::symlink_metadata(path).is_ok_and(|metadata| {
-                super::icloud::left_behind(source, path, &metadata, bounds, &look)
-            });
-        if out {
-            left.borrow_mut().push(path.to_path_buf());
-        }
-        out
-    };
-    let result = match how {
-        Copying::Exact => copy_entries(source, &staging, &leave, bounds, tally)
-            .and_then(|()| verify_within(source, &staging, bounds, tally, &left.borrow())),
-        Copying::Standalone => copy_entries(
-            source,
-            &staging,
-            &|path, kind| left_out(source, path, kind) || leave(path, kind),
-            bounds,
-            tally,
-        )
-        .map(|()| Verified::default()),
-    }
-    .and_then(|verified| {
-        if fs::symlink_metadata(destination).is_ok() {
-            return Err(refused("home_destination_exists"));
-        }
-        fs::rename(&staging, destination)
-            .map(|()| Copied {
-                verified,
-                left: left.take(),
-            })
-            .map_err(|e| failed_step("place", &e, "home_copy_failed"))
-    });
-    if result.is_err() && fs::symlink_metadata(&staging).is_ok() {
-        let _ = make_writable(&staging);
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
+/// Copies a folder tree without following links.
+/// Input: a real source folder and a target path that does not exist yet.
+/// Output: Ok with files, folders and their permissions copied and every
+/// symlink recreated as the same symlink, never followed out of the source;
+/// `home_copy_special_file` for devices, pipes or sockets, and
+/// `home_copy_too_large` past the entry or depth bound.
+pub fn copy_tree(source: &Path, target: &Path) -> Result<(), EngineError> {
+    let failed = |e: std::io::Error| copy_failed("copy", &e, true);
+    let (from, from_name) = parent_of(source).map_err(failed)?;
+    let (into, into_name) = parent_of(target).map_err(failed)?;
+    walk::copy_entries(
+        Spot {
+            folder: &from,
+            name: from_name,
+        },
+        Spot {
+            folder: &into,
+            name: into_name,
+        },
+        &|_, _| false,
+        COPY_BOUNDS,
+        &Tally::default(),
+    )
+}
+
+/// Checks that a copy matches its source entry by entry.
+/// Input: the source and the copy. Output: Ok when both hold the same names,
+/// kinds, permission bits, symlink targets and file bytes; otherwise
+/// `home_copy_unverified`.
+pub fn verify_tree(source: &Path, copy: &Path) -> Result<(), EngineError> {
+    let unverified = |_| refused("home_copy_unverified");
+    let (from, from_name) = parent_of(source).map_err(unverified)?;
+    let (into, into_name) = parent_of(copy).map_err(unverified)?;
+    walk::verify_within(
+        Spot {
+            folder: &from,
+            name: from_name,
+        },
+        Spot {
+            folder: &into,
+            name: into_name,
+        },
+        COPY_BOUNDS,
+        &Tally::default(),
+        &[],
+    )
+    .map(drop)
+}
+
+/// Removes the staging folders that adds and New Projects cut short by an engine stop left
+/// directly in a folder, links never followed. Run at engine start, before any add or New
+/// Project plans, so none is live. Input: the folder, the projects home. Output: how many
+/// were removed.
+pub fn sweep_staging(folder: &Path) -> usize {
+    Tree::open(folder).map_or(0, |folder| walk::sweep(&folder, &staging_name))
+}
+
+pub(super) fn source_left(kept: u64) -> EngineError {
+    assert!(kept > 0);
+    eprintln!("home_move_source_left kept={kept}");
+    refused("home_move_source_left")
 }
 
 /// The owner line for `home_permission_denied` on macOS, where privacy settings or the
@@ -863,7 +808,7 @@ pub(super) const PERMISSION_DENIED: &str = "CrazyAgent couldn't read or move thi
 /// download it), a folder macOS privacy or its permissions keep CrazyAgent from (EPERM,
 /// EACCES), or else the step's own code. Inputs: the step, the error and that code.
 /// Output: the refusal.
-fn failed_step(step: &str, error: &std::io::Error, other: &'static str) -> EngineError {
+pub(super) fn failed_step(step: &str, error: &std::io::Error, other: &'static str) -> EngineError {
     assert!(!step.is_empty() && other.starts_with("home_"));
     let code = match error.kind() {
         std::io::ErrorKind::Deadlock => "home_icloud_not_downloaded",
@@ -881,7 +826,7 @@ fn failed_step(step: &str, error: &std::io::Error, other: &'static str) -> Engin
 /// met a name its target holds already, a second source name the target folds into one by
 /// case or normalization; else [`failed_step`]'s code. Inputs: the step, the error and
 /// whether a name held already is a fold. Output: the refusal.
-fn copy_failed(step: &str, error: &std::io::Error, fold: bool) -> EngineError {
+pub(super) fn copy_failed(step: &str, error: &std::io::Error, fold: bool) -> EngineError {
     assert!(!step.is_empty());
     let errno = error.raw_os_error().unwrap_or(0);
     let held = error.kind() == std::io::ErrorKind::AlreadyExists;
@@ -899,56 +844,27 @@ fn copy_failed(step: &str, error: &std::io::Error, fold: bool) -> EngineError {
 /// The refusal for a placeholder an add step met: its data lives only in iCloud, and
 /// reading it would fail or fetch it, so nothing of it is copied, checked or deleted.
 /// Input: the step. Output: `home_icloud_not_downloaded`, logged by step, never by path.
-fn still_in_icloud(step: &str) -> EngineError {
+pub(super) fn still_in_icloud(step: &str) -> EngineError {
     assert!(!step.is_empty());
     eprintln!("home_add_step_failed step={step} code=home_icloud_not_downloaded cause=dataless");
     refused("home_icloud_not_downloaded")
 }
 
 /// The most entries of one folder the staging sweep reads.
-const STAGING_SCAN_MAX: usize = 65_536;
+pub(super) const STAGING_SCAN_MAX: usize = 65_536;
 
-/// Removes the staging folders that adds and New Projects cut short by an engine stop left
-/// directly in a folder, links never followed. Run at engine start, before any add or New
-/// Project plans, so none is live. Input: the folder, the projects home. Output: how many
-/// were removed.
-pub fn sweep_staging(folder: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.take(STAGING_SCAN_MAX).flatten() {
-        if !staging_name(&entry.file_name().to_string_lossy()) {
-            continue;
-        }
-        let path = entry.path();
-        let real = fs::symlink_metadata(&path)
-            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
-        if !real {
-            continue;
-        }
-        let _ = make_writable(&path);
-        match fs::remove_dir_all(&path) {
-            Ok(()) => removed += 1,
-            Err(e) => eprintln!(
-                "home_staging_not_removed errno={}",
-                e.raw_os_error().unwrap_or(0)
-            ),
-        }
-    }
-    assert!(removed <= STAGING_SCAN_MAX);
-    removed
-}
+/// The name every copy staging folder starts with; an add's is this and a random token.
+pub(crate) const ADD_STAGING: &str = ".crazyagent-adding-";
 
 /// True for a name only the engine gives a staging folder: an add's `.crazyagent-adding-`
 /// name, or a New Project's `.crazyagent-new-` followed by the engine's 64-hex id. Input:
 /// the entry's name. Output: the answer.
-fn staging_name(name: &str) -> bool {
+pub(super) fn staging_name(name: &str) -> bool {
     assert!(!name.is_empty());
     let id = name.strip_prefix(".crazyagent-new-");
     let new = id.is_some_and(crate::engine::owner::is_hex_id);
     assert!(!new || name.len() == ".crazyagent-new-".len() + 64);
-    new || name.starts_with(".crazyagent-adding-")
+    new || name.starts_with(ADD_STAGING)
 }
 
 /// Where an add an engine stop cut short stands on disk, read without changing anything:
@@ -968,63 +884,13 @@ pub fn add_left(source: &Path, destination: &Path, moving: bool) -> &'static str
     }
 }
 
-/// Lets the owner delete a whole tree: adds owner read, write and search to its root and to
-/// each folder below, each changed through its parent's handle and then opened from the root
-/// with no link followed, so a folder swapped for a link is left as it is, never walked
-/// through (DS-INTAKE). Input: the tree's root. Output: Ok, or the I/O error.
-fn make_writable(root: &Path) -> std::io::Result<()> {
-    make_writable_but(root, &[])
-}
-
-/// [`make_writable`] that leaves the given folders and all below them as they are, the
-/// rebuildable folders a move left at its source. Inputs: the tree's root and the folders.
-/// Output: Ok, or the I/O error.
-fn make_writable_but(root: &Path, left: &[PathBuf]) -> std::io::Result<()> {
-    writable_folder(root)?;
-    let mut stack = vec![PathBuf::new()];
-    while let Some(below) = stack.pop() {
-        let folder = match TargetFolder::open(root, &below) {
-            Err(error) if is_swapped(&error) && !below.as_os_str().is_empty() => continue,
-            opened => opened?,
-        };
-        for name in folder.names()? {
-            let name = name?;
-            #[cfg(all(test, unix))]
-            run_step(&BEFORE_WRITABLE_FOLDER);
-            if left.contains(&root.join(&below).join(&name)) {
-                continue;
-            }
-            if folder.open_up(&name)? {
-                stack.push(below.join(name));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Copies a folder tree without following links.
-/// Input: a real source folder and a target path that does not exist yet.
-/// Output: Ok with files, folders and their permissions copied and every
-/// symlink recreated as the same symlink, never followed out of the source;
-/// `home_copy_special_file` for devices, pipes or sockets, and
-/// `home_copy_too_large` past the entry or depth bound.
-pub fn copy_tree(source: &Path, target: &Path) -> Result<(), EngineError> {
-    copy_entries(
-        source,
-        target,
-        &|_, _| false,
-        COPY_BOUNDS,
-        &Tally::default(),
-    )
-}
-
 /// The skip rule of a standalone copy, asked for each entry below the source root.
 /// Inputs: the source root, the entry and its type. Output: true for a git folder's
 /// `worktrees` admin folder (the main `.git`, a nested repository's or a submodule's)
 /// and for a linked worktree checkout: a folder whose `.git` is a link, or a file not
 /// pointing relatively inside the source at a git folder other than a worktree admin.
-fn left_out(root: &Path, path: &Path, kind: fs::FileType) -> bool {
-    if !kind.is_dir() {
+fn left_out(root: &Path, path: &Path, folder: bool) -> bool {
+    if !folder {
         return false;
     }
     if path.file_name() == Some(std::ffi::OsStr::new("worktrees"))
@@ -1091,201 +957,6 @@ fn gitdir_inside(root: &Path, folder: &Path, file: &Path) -> bool {
             && parent.parent().is_some_and(git_folder)
     });
     named && resolved.starts_with(root) && resolved != root && !admin
-}
-
-/// Copies a folder tree without following links, leaving out each entry `skip` names.
-/// Each source and target folder is opened from its root with no link followed and each
-/// entry is read or made through it, so an entry swapped for a link meanwhile is refused,
-/// never read or written through (RV-DS241-41, DS-INTAKE), and each entry is made only where
-/// nothing holds its name, so a link copied under a name that differs only in case is never
-/// written through (RV-DS241-40). Inputs: a real source folder, a target path that does not
-/// exist yet, the skip rule and the bounds. Output: as `copy_tree`.
-fn copy_entries(
-    source: &Path,
-    target: &Path,
-    skip: &dyn Fn(&Path, fs::FileType) -> bool,
-    bounds: CopyBounds,
-    tally: &Tally,
-) -> Result<(), EngineError> {
-    let failed = |e: std::io::Error| copy_failed("copy", &e, true);
-    let root = fs::symlink_metadata(source).map_err(failed)?;
-    if !root.is_dir() || root.file_type().is_symlink() {
-        return Err(refused("home_source_not_folder"));
-    }
-    if super::icloud::dataless(&root) {
-        return Err(still_in_icloud("copy"));
-    }
-    tally.go_on()?;
-    let mut copied = 0u64;
-    fs::create_dir(target).map_err(failed)?;
-    private_folder(target).map_err(failed)?;
-    let mut folders = vec![(PathBuf::new(), root.permissions())];
-    let mut stack = vec![(PathBuf::new(), 0usize, root)];
-    let mut entries = 0u64;
-    while let Some((below, depth, seen)) = stack.pop() {
-        let folder = SourceFolder::open(source, &below, &seen).map_err(failed)?;
-        let into = TargetFolder::open(target, &below).map_err(failed)?;
-        let from = source.join(&below);
-        for name in folder.names().map_err(failed)? {
-            entries += 1;
-            if entries > bounds.entries {
-                return Err(refused("home_copy_too_large"));
-            }
-            tally.go_on()?;
-            let name = name.map_err(failed)?;
-            let path = from.join(&name);
-            let metadata = fs::symlink_metadata(&path).map_err(failed)?;
-            let kind = metadata.file_type();
-            if skip(&path, kind) {
-                continue;
-            }
-            if super::icloud::dataless(&metadata) {
-                return Err(still_in_icloud("copy"));
-            }
-            if kind.is_symlink() {
-                let link = folder.read_link(&name).map_err(failed)?;
-                into.make_link(&name, &path, link).map_err(failed)?;
-            } else if kind.is_dir() {
-                if depth + 1 > bounds.depth {
-                    return Err(refused("home_copy_too_large"));
-                }
-                into.make_folder(&name).map_err(failed)?;
-                folders.push((below.join(&name), metadata.permissions()));
-                stack.push((below.join(&name), depth + 1, metadata));
-            } else if kind.is_file() {
-                folder.copy_file(&name, &metadata, &into).map_err(failed)?;
-            } else {
-                return Err(refused("home_copy_special_file"));
-            }
-            copied += 1;
-            tally.copied.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    for (below, permissions) in folders.into_iter().rev() {
-        TargetFolder::open(target, &below)
-            .and_then(|folder| folder.set_mode(permissions))
-            .map_err(failed)?;
-    }
-    assert!(entries <= bounds.entries);
-    assert!(copied <= entries);
-    Ok(())
-}
-
-/// Checks that a copy matches its source entry by entry.
-/// Input: the source and the copy. Output: Ok when both hold the same names,
-/// kinds, permission bits, symlink targets and file bytes; otherwise
-/// `home_copy_unverified`.
-pub fn verify_tree(source: &Path, copy: &Path) -> Result<(), EngineError> {
-    verify_within(source, copy, COPY_BOUNDS, &Tally::default(), &[]).map(drop)
-}
-
-/// `verify_tree` within the given bounds, passing over the rebuildable folders the copy left
-/// out. Inputs: the source, the copy, the bounds, the tally and those folders. Output: the
-/// source files and links found equal, or the code of `verify_tree`, or
-/// `home_icloud_not_downloaded` for a source entry whose data lives only in iCloud.
-fn verify_within(
-    source: &Path,
-    copy: &Path,
-    bounds: CopyBounds,
-    tally: &Tally,
-    skipped: &[PathBuf],
-) -> Result<Verified, EngineError> {
-    let differs = || refused("home_copy_unverified");
-    let mut verified = Verified::default();
-    let mut stack = vec![(source.to_path_buf(), copy.to_path_buf(), 0usize)];
-    let mut entries = 0u64;
-    let mut checked = 0u64;
-    while let Some((left, right, depth)) = stack.pop() {
-        tally.go_on()?;
-        checked += 1;
-        tally.checked.fetch_add(1, Ordering::SeqCst);
-        let a = fs::symlink_metadata(&left).map_err(|_| differs())?;
-        let b = fs::symlink_metadata(&right).map_err(|_| differs())?;
-        if super::icloud::dataless(&a) {
-            return Err(still_in_icloud("verify"));
-        }
-        if a.file_type().is_symlink() != b.file_type().is_symlink()
-            || a.is_dir() != b.is_dir()
-            || a.is_file() != b.is_file()
-        {
-            return Err(differs());
-        }
-        if a.file_type().is_symlink() {
-            if fs::read_link(&left).ok() != fs::read_link(&right).ok() {
-                return Err(differs());
-            }
-            verified.record(&left, &a);
-            continue;
-        }
-        if permission_bits(&a) != permission_bits(&b) {
-            return Err(differs());
-        }
-        if a.is_file() {
-            if a.len() != b.len() || !same_bytes((left.as_path(), &a), (right.as_path(), &b))? {
-                return Err(differs());
-            }
-            verified.record(&left, &a);
-            continue;
-        }
-        if depth > bounds.depth {
-            return Err(differs());
-        }
-        let names = |folder: &Path| -> Result<Vec<std::ffi::OsString>, EngineError> {
-            let mut names = Vec::new();
-            for entry in fs::read_dir(folder).map_err(|_| differs())? {
-                names.push(entry.map_err(|_| differs())?.file_name());
-            }
-            names.sort();
-            Ok(names)
-        };
-        let mut left_names = names(&left)?;
-        left_names.retain(|name| !skipped.contains(&left.join(name)));
-        if left_names != names(&right)? {
-            return Err(differs());
-        }
-        for name in left_names {
-            entries += 1;
-            if entries > bounds.entries {
-                return Err(differs());
-            }
-            stack.push((left.join(&name), right.join(&name), depth + 1));
-        }
-    }
-    assert!(verified.0.len() as u64 <= entries + 1);
-    assert_eq!(checked, entries + 1);
-    Ok(verified)
-}
-
-/// Compares the bytes of a source file and its copy, each opened only as the file its
-/// listing showed and never through a link at its path (RV-DS241-41). Inputs: each path
-/// with its listed metadata. Output: whether the bytes match, or `home_copy_unverified`.
-fn same_bytes(
-    left: (&Path, &fs::Metadata),
-    right: (&Path, &fs::Metadata),
-) -> Result<bool, EngineError> {
-    let open = |(path, seen): (&Path, &fs::Metadata)| {
-        open_seen(path, seen).map_err(|_| refused("home_copy_unverified"))
-    };
-    let (mut a, mut b) = (open(left)?, open(right)?);
-    let mut first = vec![0u8; CHUNK_BYTES];
-    let mut second = vec![0u8; CHUNK_BYTES];
-    loop {
-        let read = a
-            .read(&mut first)
-            .map_err(|_| refused("home_copy_unverified"))?;
-        if read == 0 {
-            let mut probe = [0u8; 1];
-            return Ok(b
-                .read(&mut probe)
-                .map_err(|_| refused("home_copy_unverified"))?
-                == 0);
-        }
-        b.read_exact(&mut second[..read])
-            .map_err(|_| refused("home_copy_unverified"))?;
-        if first[..read] != second[..read] {
-            return Ok(false);
-        }
-    }
 }
 
 /// What `folder_size` found in a folder: the bytes of its files, how many of its entries
