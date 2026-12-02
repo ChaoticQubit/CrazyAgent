@@ -358,3 +358,13 @@ fn information(
     }
     Ok(buffer)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pipe_refuses_a_remote_client() {
+        assert_ne!(PIPE_MODE & PIPE_REJECT_REMOTE_CLIENTS, 0);
+    }
+}
