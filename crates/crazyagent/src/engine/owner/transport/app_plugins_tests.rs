@@ -814,10 +814,12 @@ fn no_cancel(
     Ok(())
 }
 
+#[cfg(unix)]
 static CANCELLED_NONCE: std::sync::Mutex<Option<[u8; kernel_security::owner_proof::NONCE_BYTES]>> =
     std::sync::Mutex::new(None);
 
 /// A cancel that records the nonce it was given. Output: Ok.
+#[cfg(unix)]
 fn recorded_cancel(
     _: kernel_security::owner_proof::Peer,
     nonce: &[u8; kernel_security::owner_proof::NONCE_BYTES],
