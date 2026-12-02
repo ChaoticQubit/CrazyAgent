@@ -3,16 +3,17 @@
   Plugins CrazyAgent itself runs, such as the embedding models search ranks     
   with. Each one shows what it reaches before you approve it.                   
   When turned off: Refuse new calls                                             
+  Advanced features: Off                                                        
                                                                                 
     OpenAI embeddings                                            Built in  Off  
-      openai, version 1. Built in.                                              
-      R┌─ Turn off Dock embeddings? ────────────────────────────────────┐       
-      S│ In use by:                                                     │       
-      a│ - Fix the login page                                           │       
-    Oll│ Refuse new calls: running work goes on without it, and each    │n  On  
-      o│ new call is refused.                                           │       
-      R│ This is your setting.                                          │       
-  > Doc└────────────────────────────────────────────────────────────────┘d  On  
+      o┌─ Turn off Dock embeddings? ────────────────────────────────────┐       
+      R│ In use by:                                                     │       
+      S│ - Fix the login page                                           │       
+      a│ Refuse new calls: running work goes on without it, and each    │       
+    Oll│ new call is refused.                                           │n  On  
+      o│ This is your setting.                                          │       
+      R└────────────────────────────────────────────────────────────────┘       
+  > Dock embeddings                                               Approved  On  
       dock-embed, version 1. Added by you.                                      
       Reaches 127.0.0.1 (local, not encrypted)                                  
       api_key: Key you entered                                                  
@@ -20,5 +21,4 @@
       harbor, version 1. Added by you.                                          
       Reaches api.harbor.invalid                                                
       Review this plugin before it runs.                                        
-                                                                                
  y Turn off  Tab Stop runs instead  Esc Keep on                          ? Help 
