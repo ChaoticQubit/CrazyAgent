@@ -41,6 +41,7 @@ fn a_valid_manifest_reads_its_five_keys() {
             capabilities: Vec::new(),
             subscribes: Vec::new(),
             code: None,
+            ui: None,
         })
     );
 }
@@ -860,6 +861,63 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
             line: 6,
         })
     );
+}
+
+/// A `kind = "ui"` manifest text with the given tier, permissions, module and files.
+/// Inputs: the four values as TOML. Output: the text.
+fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
+    format!(
+        "plugin = \"keys-help\"\ntier = {tier}\nkind = \"ui\"\nversion = 1\n\
+         permissions = {permissions}\nmodule = {module}\nfiles = {files}\n"
+    )
+}
+
+#[test]
+fn a_ui_manifest_reads_its_js_module_and_files_and_no_code_part() {
+    let text = ui_text(
+        "\"t3\"",
+        "[]",
+        "\"keys-help.js\"",
+        "[\"keys-help.js\", \"README.md\"]",
+    );
+    let read = manifest::parse(&text).expect("a ui manifest reads");
+    assert_eq!(
+        read.ui,
+        Some(manifest::Ui {
+            module: "keys-help.js".to_owned(),
+            files: vec!["keys-help.js".to_owned(), "README.md".to_owned()],
+        })
+    );
+    assert_eq!(read.code, None);
+    assert_eq!(read.kind, manifest::UI_KIND);
+    let wasm = wasm_text("[]", "\"bin/counter.wasm\"", "[\"bin/counter.wasm\"]");
+    assert_eq!(
+        manifest::parse(&wasm).expect("a wasm manifest reads").ui,
+        None
+    );
+}
+
+#[test]
+fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_any_permission() {
+    let files = "[\"keys-help.js\", \"bin/x.wasm\"]";
+    let refused = |text: &str| {
+        manifest::parse(text)
+            .map(|read| read.ui)
+            .map_err(|no| no.code)
+    };
+    for tier in ["\"t2\"", "\"t1\""] {
+        let text = ui_text(tier, "[]", "\"keys-help.js\"", files);
+        assert_eq!(refused(&text), Err("plugin_manifest_not_allowed"), "{tier}");
+    }
+    let wasm = ui_text("\"t3\"", "[]", "\"bin/x.wasm\"", files);
+    assert_eq!(refused(&wasm), Err("plugin_manifest_invalid"));
+    let held = ui_text("\"t3\"", "[\"projects.read\"]", "\"keys-help.js\"", files);
+    assert_eq!(refused(&held), Err("plugin_manifest_not_allowed"));
+    let net = format!(
+        "{}[net]\nhosts = []\n",
+        ui_text("\"t3\"", "[]", "\"keys-help.js\"", files)
+    );
+    assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
 #[test]
