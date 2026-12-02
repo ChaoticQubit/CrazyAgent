@@ -11,13 +11,19 @@ pub const PERMISSIONS_MAX: usize = 64;
 pub const SERVED_STEMS_MAX: usize = 16;
 
 /// The kernel's grant table: per plugin id, its tier and the permissions it holds, and per
-/// served capability stem, the one plugin that serves it. Built by the host side from what
-/// each plugin asked for; a plugin never writes it.
+/// served capability stem, the one plugin that serves it, and per provider, the stem each
+/// emitted Kind belongs to (none when two or more of its stems emit it). Built by the host
+/// side from what each plugin asked for; a plugin never writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grants {
     by_plugin: BTreeMap<&'static str, (Tier, BTreeSet<&'static str>)>,
     served: BTreeMap<&'static str, &'static str>,
+    kinds: KindStems,
 }
+
+/// Per provider, per emitted Kind, the one served stem that emits it, or none when two or
+/// more of the provider's stems emit it.
+type KindStems = BTreeMap<&'static str, BTreeMap<&'static str, Option<&'static str>>>;
 
 /// The end of a permission that reads another stem's plugin event kinds.
 pub const EVENTS_SUFFIX: &str = ".events";
@@ -32,6 +38,32 @@ fn events_tier(stem: &str, permissions: &[Permission]) -> Option<permission::Tie
         .filter(|p| p.name.split_once('.').map(|(s, _)| s) == Some(stem) && !p.emits.is_empty())
         .map(|p| p.tier)
         .max()
+}
+
+/// The stem each provider's emitted Kinds belong to, from the served stems and the
+/// capabilities that emit. Inputs: the stem to provider map and the capabilities. Output:
+/// per provider, per Kind, its one stem, or none when two or more stems emit it.
+fn kind_stems(
+    served: &BTreeMap<&'static str, &'static str>,
+    permissions: &[Permission],
+) -> KindStems {
+    let mut kinds: KindStems = BTreeMap::new();
+    for (stem, provider) in served {
+        let emitting = permissions
+            .iter()
+            .filter(|p| p.name.split_once('.').map(|(s, _)| s) == Some(*stem));
+        for capability in emitting {
+            for kind in capability.emits {
+                let by_kind = kinds.entry(*provider).or_default();
+                let at = by_kind.entry(*kind).or_insert(Some(*stem));
+                if *at != Some(*stem) {
+                    *at = None;
+                }
+            }
+        }
+    }
+    assert!(kinds.len() <= served.len());
+    kinds
 }
 
 /// The SDK tier of a plugin_host tier, variant for variant in the same order. Input: the
@@ -144,7 +176,12 @@ impl Grants {
         }
         assert_eq!(by_plugin.len(), entries.len());
         let served = Self::serve_stems(&by_plugin, served, permissions)?;
-        Ok(Self { by_plugin, served })
+        let kinds = kind_stems(&served, permissions);
+        Ok(Self {
+            by_plugin,
+            served,
+            kinds,
+        })
     }
 
     /// Checks the served stems and maps each to its provider. A stem is served by one known
@@ -233,7 +270,28 @@ impl Grants {
 
     /// The plugin that serves a capability stem. Input: the stem. Output: its provider's
     /// id, or `None` for a stem no plugin serves.
-    pub(crate) fn provider_of(&self, stem: &str) -> Option<&'static str> {
+    pub fn provider_of(&self, stem: &str) -> Option<&'static str> {
         self.served.get(stem).copied()
+    }
+
+    /// The served stem of a provider that emits a Kind. Inputs: the provider id and the
+    /// bare Kind. Output: the stem, or `None` when none of the provider's stems emits the
+    /// Kind or two or more do.
+    pub fn stem_of_kind(&self, provider: &str, kind: &str) -> Option<&'static str> {
+        self.kinds.get(provider)?.get(kind).copied().flatten()
+    }
+
+    /// Whether a plugin may read one stem's plugin event kinds: it serves the stem, or it
+    /// holds `<stem>.events`. The same answer as [`Grants::event_stems`] holding the stem,
+    /// with no allocation, for a check run once per delivered record. Inputs: the plugin
+    /// id and the stem. Output: the answer, false for a plugin the table does not hold.
+    pub fn reads_events(&self, plugin: &str, stem: &str) -> bool {
+        let Some((_, held)) = self.by_plugin.get(plugin) else {
+            return false;
+        };
+        self.provider_of(stem) == Some(plugin)
+            || held
+                .iter()
+                .any(|held| held.strip_suffix(EVENTS_SUFFIX) == Some(stem))
     }
 }
