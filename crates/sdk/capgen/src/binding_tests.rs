@@ -431,11 +431,12 @@ fn the_generated_subscriber_has_one_method_per_emitted_kind() {
     let mut emitting = 0;
     for (path, text) in crate::rust(&borrowed).expect("the caps generate") {
         let stem = path.strip_suffix(".rs").unwrap_or(&path);
-        let emits =
-            std::fs::read_to_string(sdk("caps").join(format!("{stem}.cap"))).is_ok_and(|cap| {
-                cap.lines()
-                    .any(|line| line.trim_start().starts_with("emits:"))
-            });
+        let emits = caps.iter().any(|(name, file)| {
+            name == stem
+                && file.capabilities.iter().any(|capability| {
+                    capability.tier != crazyagent_cap::Tier::Kernel && !capability.emits.is_empty()
+                })
+        });
         emitting += usize::from(emits);
         assert_eq!(text.contains("Subscriber"), emits, "{path}");
     }
