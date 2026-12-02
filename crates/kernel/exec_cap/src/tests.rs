@@ -35,11 +35,10 @@ fn a_command_not_started_by_the_launcher_is_refused_as_not_confined() {
 #[test]
 #[ignore = "run only by row 4 as its host process"]
 fn host_process() {
-    if std::env::var_os(HOST).is_none() {
-        return;
+    if std::env::var_os(HOST).is_some() {
+        #[cfg(target_os = "macos")]
+        macos::host();
     }
-    #[cfg(target_os = "macos")]
-    macos::host();
 }
 
 #[cfg(target_os = "macos")]
