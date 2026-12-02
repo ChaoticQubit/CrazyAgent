@@ -38,6 +38,9 @@ pub const LISTING_ENTRIES_MAX: usize = 512;
 /// The most bytes of a commit identity's name or email.
 pub const IDENTITY_BYTES_MAX: usize = 256;
 
+/// The words no verb's own fixed words may hold: a prune or a forced write.
+const BANNED_WORDS: [&str; 2] = ["prune", "--force"];
+
 /// The fixed settings every git starts with before its own words: no replace objects,
 /// optional locks or lazy fetch, no hooks, fsmonitor, pager, submodule recursion,
 /// transport, signature program, attributes file or background maintenance.
@@ -205,9 +208,7 @@ pub enum Verb {
     },
     PrivateInfo,
     PrivateWrite,
-    Unstage {
-        paths: Vec<String>,
-    },
+    OwnerInfo,
     CheckAttr {
         tree: String,
     },
@@ -326,11 +327,6 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
     };
     words.extend(tail);
     assert!(words.len() <= 50 + SKIP_PATHS_MAX);
-    assert!(
-        !words
-            .iter()
-            .any(|word| word == "prune" || word == "--force")
-    );
     Ok(words.into_iter().map(OsString::from).collect())
 }
 
@@ -422,8 +418,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::CheckAttr { tree: commit } => all.push(commit.as_bytes()),
         Verb::IsAncestor { older, newer } => all.extend([older.as_bytes(), newer.as_bytes()]),
         Verb::IdentityFile { file, .. } => all.push(path(file)),
-        Verb::IdentityGet { .. } | Verb::PrivateInfo | Verb::PrivateWrite => {}
-        Verb::Unstage { paths } => all.extend(paths.iter().map(String::as_bytes)),
+        Verb::IdentityGet { .. } | Verb::PrivateInfo | Verb::PrivateWrite | Verb::OwnerInfo => {}
     }
     all
 }
@@ -473,7 +468,7 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
             identity,
         } => {
             let reference = format!("refs/heads/{}", branch_name(branch)?);
-            let (new, old) = (object(new)?.to_owned(), object(old)?.to_owned());
+            let (new, old) = (real_object(new)?.to_owned(), object(old)?.to_owned());
             let word = match why {
                 Why::Accept => "accept",
                 Why::Undo => "undo",
@@ -488,7 +483,7 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         }
         Verb::KeepRef { kind, id, new } => {
             let reference = own_ref(*kind, id)?;
-            let new = object(new)?.to_owned();
+            let new = real_object(new)?.to_owned();
             let absent = "0".repeat(new.len());
             let mut tail = fixed(&["update-ref", "--no-deref", "--end-of-options"]);
             tail.extend([reference, new, absent]);
@@ -497,7 +492,7 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         Verb::DropRef { kind, id, old } => {
             let reference = own_ref(*kind, id)?;
             let mut tail = fixed(&["update-ref", "--no-deref", "-d", "--end-of-options"]);
-            tail.extend([reference, object(old)?.to_owned()]);
+            tail.extend([reference, real_object(old)?.to_owned()]);
             tail
         }
         Verb::SwitchFiles {
@@ -511,7 +506,13 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
             tail
         }
         Verb::StagedSame { commit } => {
-            let mut tail = fixed(&["diff-index", "--cached", "--quiet", "--end-of-options"]);
+            let mut tail = fixed(&[
+                "diff-index",
+                "--cached",
+                "--quiet",
+                "--ignore-submodules=none",
+                "--end-of-options",
+            ]);
             tail.extend([object(commit)?.to_owned(), "--".into()]);
             tail
         }
@@ -553,16 +554,7 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         }
         Verb::PrivateInfo => fixed(&["update-index", "-z", "--index-info"]),
         Verb::PrivateWrite => fixed(&["write-tree"]),
-        Verb::Unstage { paths } => {
-            if paths.is_empty() || paths.len() > SKIP_PATHS_MAX {
-                return Err(TOO_MANY);
-            }
-            let mut tail = fixed(&["update-index", "--remove", "--"]);
-            for path in paths {
-                tail.push(inside(path)?.to_owned());
-            }
-            tail
-        }
+        Verb::OwnerInfo => fixed(&["update-index", "-z", "--index-info"]),
         Verb::CheckAttr { tree } => {
             let mut tail = fixed(&["check-attr", "-z", "--stdin"]);
             tail.push(format!("--source={}", object(tree)?));
@@ -571,7 +563,6 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         }
         _ => unreachable!("read verbs build their words in argv"),
     };
-    assert!(!tail.iter().any(|word| word.starts_with("refs/crazyagent/")));
     Ok((lease, tail))
 }
 
@@ -594,6 +585,14 @@ fn signed(identity: &Identity) -> Result<Vec<String>, &'static str> {
         format!("user.name={}", identity.name),
         "-c".into(),
         format!("user.email={}", identity.email),
+        "-c".into(),
+        format!("author.name={}", identity.name),
+        "-c".into(),
+        format!("author.email={}", identity.email),
+        "-c".into(),
+        format!("committer.name={}", identity.name),
+        "-c".into(),
+        format!("committer.email={}", identity.email),
     ])
 }
 
@@ -604,7 +603,10 @@ fn own_ref(kind: RefKind, id: &str) -> Result<String, &'static str> {
         RefKind::Pending => "pending",
         RefKind::Discarded => "discarded",
     };
-    Ok(format!("refs/landing/{kind}/{}", change_id(id)?))
+    let reference = format!("refs/landing/{kind}/{}", change_id(id)?);
+    assert!(reference.starts_with("refs/landing/"));
+    assert_eq!(reference.len(), "refs/landing/".len() + kind.len() + 1 + 32);
+    Ok(reference)
 }
 
 /// A change-set id: 32 lower-case hex. Input: the text. Output: the text, or
@@ -627,6 +629,7 @@ fn identity_key(key: IdentityKey) -> &'static str {
 
 /// Owned copies of fixed words. Input: the words. Output: the copies.
 fn fixed(words: &[&str]) -> Vec<String> {
+    assert!(!words.iter().any(|word| BANNED_WORDS.contains(word)));
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
@@ -733,6 +736,17 @@ fn object(commit: &str) -> Result<&str, &'static str> {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     plain.then_some(commit).ok_or(COMMIT_INVALID)
+}
+
+/// A full object id that names an object: [`object`], and not all zeros, which git reads as
+/// "no object" and would turn a ref update into a delete. Input: the text. Output: the
+/// text, or [`COMMIT_INVALID`].
+fn real_object(commit: &str) -> Result<&str, &'static str> {
+    let commit = object(commit)?;
+    if commit.bytes().all(|byte| byte == b'0') {
+        return Err(COMMIT_INVALID);
+    }
+    Ok(commit)
 }
 
 /// Reads a `worktree list --porcelain -z` output: records of NUL-ended fields, each record
