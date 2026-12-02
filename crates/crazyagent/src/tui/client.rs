@@ -2539,9 +2539,9 @@ mod connection_loss_tests;
 #[cfg(all(test, unix))]
 mod creation_recovery_tests {
     use super::*;
-    use crate::engine::bootstrap::EngineService;
     use crate::engine::owner::{OwnerClientKind, OwnerControl, OwnerDecision, OwnerResult};
-    use crate::protocol::Outcome;
+    use crate::{engine::bootstrap::EngineService, protocol::Outcome};
+    use bus_gateway::endpoint;
     use std::os::unix::fs::PermissionsExt;
 
     struct RealNative {
@@ -2742,11 +2742,7 @@ mod creation_recovery_tests {
             .expect("the engine serves its owner socket in a generation under the root");
         let mut silent = Vec::new();
         for _ in 0..crate::protocol::OWNER_CLIENTS_MAX {
-            silent.push(
-                bus_gateway::endpoint::owner_connect(&owner_socket)
-                    .await
-                    .unwrap(),
-            );
+            silent.push(endpoint::owner_connect(&owner_socket).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let busy = h
@@ -2808,11 +2804,7 @@ mod creation_recovery_tests {
             .expect("the engine serves its owner socket in a generation under the root");
         let mut silent = Vec::new();
         for _ in 0..crate::protocol::OWNER_CLIENTS_MAX {
-            silent.push(
-                bus_gateway::endpoint::owner_connect(&owner_socket)
-                    .await
-                    .unwrap(),
-            );
+            silent.push(endpoint::owner_connect(&owner_socket).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let result = h
