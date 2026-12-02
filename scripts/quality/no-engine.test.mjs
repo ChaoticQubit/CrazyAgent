@@ -141,8 +141,9 @@ test("the allowlist only shrinks", () => {
 
   const three = [...both, "crazyagent-win-sandbox"];
   const over = ratchet(three, SHIPPED, three);
-  assert.equal(over.length, 1);
-  assert.match(over[0], new RegExp(`holds 3 entries, over ALLOW_MAX ${ALLOW_MAX}; the allowlist only shrinks$`));
+  assert.equal(over.length, 2);
+  assert.match(over[0], /^crazyagent-win-sandbox: in .* but not one of ALLOW_NAMES /);
+  assert.match(over[1], new RegExp(`holds 3 entries, over ALLOW_MAX ${ALLOW_MAX}; the allowlist only shrinks$`));
 
   for (const bad of [{ crazyagent: true }, "crazyagent", null, [1], [""]]) {
     const problems = ratchet(both, SHIPPED, bad);
@@ -214,4 +215,18 @@ test("CI runs the check and its script test on Linux after the Rust fetch", asyn
     assert(at(line) > fetch, `${line} runs after the fetch, as cargo tree reads offline`);
   }
   assert(at("run: make no-engine-check") < at("run: make lint"), "the check runs before the lint");
+});
+
+test("an allowlist entry outside the fixed names fails even at the same size", async () => {
+  const { ALLOW_NAMES } = await import("./no-engine.mjs");
+  assert.deepEqual(ALLOW_NAMES, ["crazyagent", "crazyagent-desktop"]);
+  assert.ok(Object.isFrozen(ALLOW_NAMES));
+  const swapped = ["crazyagent", "crazyagent-win-sandbox"];
+  assert.equal(swapped.length, ALLOW_MAX);
+  const problems = ratchet(swapped, SHIPPED, swapped);
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /^crazyagent-win-sandbox: in scripts\/quality\/no-engine-allow\.json but not one of ALLOW_NAMES \(crazyagent, crazyagent-desktop\); the allowlist only shrinks$/,
+  );
 });
