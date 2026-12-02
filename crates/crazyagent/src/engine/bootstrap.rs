@@ -1221,7 +1221,7 @@ impl EngineService {
         )?;
         let stream = tokio::time::timeout(
             self.timeout,
-            crate::ipc::owner_connect(self.anchor.path.join(ordinary)),
+            bus_gateway::endpoint::owner_connect(self.anchor.path.join(ordinary)),
         )
         .await
         .map_err(|_| fail("ordinary_readiness_timeout"))?

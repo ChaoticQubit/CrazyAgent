@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+/// The owner-class endpoints, named by path: the listeners, their clients, the check of the
+/// peer at each end and the bounded frame reader; a Unix socket guarded by its parent folder,
+/// or on Windows a named pipe whose pipes file in that folder pins the serving process.
+pub mod endpoint;
 mod gateway;
 mod grants;
 
