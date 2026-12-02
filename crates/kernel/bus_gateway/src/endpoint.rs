@@ -279,54 +279,205 @@ pub fn private_socket(path: &Path) -> io::Result<(u64, u64)> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
-/// Prepares `path` for a new listener: the parent folder is opened and held (no link
-/// followed) and must be this user's alone; an entry at `path` is removed only when it is
-/// a private socket of this user, a connect to it is refused within `timeout`, and the same
-/// entry is still there, all read and removed through the held folder. Anything else, a
-/// live listener included, is refused with `socket_path_already_exists`. The gap between
-/// the last check and the remove is open only to this user, who alone may change the
-/// folder. Inputs: the socket path and the probe timeout. Output: Ok, or the refusal.
+/// A socket's parent folder, opened and held without following a link and checked as this
+/// user's alone, so every later check, mode change and removal of the socket goes through
+/// the same folder. The engine's bind and the host's bind seal their sockets through it.
 #[cfg(unix)]
-pub async fn replace_dead_socket(path: &Path, timeout: Duration) -> io::Result<()> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    let refused = || io::Error::new(io::ErrorKind::AddrInUse, "socket_path_already_exists");
-    let folder = path
-        .parent()
-        .ok_or_else(|| io::Error::other("socket parent missing"))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("socket name missing"))?;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let held = std::fs::File::from(rustix::fs::open(folder, flags, Mode::empty())?);
-    let metadata = held.metadata()?;
-    let own = rustix::process::getuid().as_raw();
-    folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)?;
-    let entry = |held: &std::fs::File| {
-        let stat = rustix::fs::statat(held, name, AtFlags::SYMLINK_NOFOLLOW)?;
+pub struct SocketFolder {
+    held: std::fs::File,
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+    own: u32,
+}
+
+/// A socket's identity in its folder as the platform stores it: device and inode.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketId {
+    device: rustix::fs::Dev,
+    inode: u64,
+}
+
+#[cfg(unix)]
+impl SocketFolder {
+    /// Opens and holds `folder` (no link followed) and checks it as this user's alone.
+    /// Input: the folder path. Output: the held folder,
+    /// `runtime_directory_requires_owner_mode_0700`, or the error opening it.
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = std::fs::File::from(rustix::fs::open(folder, flags, Mode::empty())?);
+        let metadata = held.metadata()?;
+        let own = rustix::process::getuid().as_raw();
+        folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)?;
+        Ok(Self {
+            held,
+            path: folder.to_path_buf(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            own,
+        })
+    }
+
+    /// The first check of a socket just bound in this folder: a socket of this user with
+    /// one link, any mode. Input: the socket path. Output: its identity,
+    /// `socket_replaced_during_startup`, or the error reading it.
+    pub fn bound(&self, socket: &Path) -> io::Result<SocketId> {
+        use rustix::fs::FileType;
+        let stat = self.stat(socket)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Socket
+            || stat.st_uid != self.own
+            || stat.st_nlink != 1
+        {
+            return Err(io::Error::other("socket_replaced_during_startup"));
+        }
+        Ok(SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        })
+    }
+
+    /// Seals a socket [`Self::bound`] accepted: the folder at its path must still be the
+    /// held one, the socket is set to 0600 through the held folder, the folder is checked as
+    /// this user's alone again, and the socket must be a private socket with the same
+    /// identity. Inputs: the socket path, in this folder, and its identity. Output: Ok,
+    /// `socket_directory_replaced`, `runtime_directory_requires_owner_mode_0700`,
+    /// `socket_replaced_during_startup`, or the error reading or changing it.
+    pub fn seal(&self, socket: &Path, identity: SocketId) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Mode};
+        assert_eq!(socket.parent(), Some(self.path.as_path()));
+        let now = std::fs::symlink_metadata(&self.path)?;
+        if (now.dev(), now.ino()) != (self.device, self.inode) {
+            return Err(io::Error::other("socket_directory_replaced"));
+        }
+        let name = socket_name(socket)?;
+        rustix::fs::chmodat(&self.held, name, Mode::RUSR | Mode::WUSR, AtFlags::empty())?;
+        let folder = self.held.metadata()?;
+        folder_rule(folder.is_dir(), folder.uid(), folder.mode(), self.own)?;
+        let replaced = || io::Error::other("socket_replaced_during_startup");
+        if self.private(socket).map_err(|_| replaced())? != identity {
+            return Err(replaced());
+        }
+        Ok(())
+    }
+
+    /// Removes the entry at `socket` only when it is a dead private socket of this user: a
+    /// connect to it is refused within `timeout` and the same entry is still there; nothing
+    /// there is Ok. Inputs: the socket path and the probe timeout. Output: Ok, or
+    /// `socket_path_already_exists` for anything else, a live listener included.
+    async fn replace_dead(&self, socket: &Path, timeout: Duration) -> io::Result<()> {
+        let taken = || io::Error::new(io::ErrorKind::AddrInUse, "socket_path_already_exists");
+        let identity = match self.private(socket) {
+            Ok(identity) => identity,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(taken()),
+        };
+        let probe = kernel_processes::spawn_gate::connect_unix(socket);
+        match tokio::time::timeout(timeout, probe).await {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            _ => return Err(taken()),
+        }
+        if self.private(socket).map_err(|_| taken())? != identity {
+            return Err(taken());
+        }
+        self.unlink(socket)
+    }
+
+    /// Removes the socket only while the entry there still has `identity`. Inputs: the
+    /// socket path and the identity. Output: Ok, or the error reading or removing it.
+    fn remove_if(&self, socket: &Path, identity: SocketId) -> io::Result<()> {
+        let stat = self.stat(socket)?;
+        if (SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        }) != identity
+        {
+            return Ok(());
+        }
+        self.unlink(socket)
+    }
+
+    /// Checks the entry at `socket` as a private socket of this user through the held
+    /// folder. Input: the socket path. Output: its identity,
+    /// `owner_endpoint_replaced_or_unsafe`, or the error reading it.
+    fn private(&self, socket: &Path) -> io::Result<SocketId> {
+        use rustix::fs::{FileType, Mode};
+        let stat = self.stat(socket)?;
         socket_rule(
             FileType::from_raw_mode(stat.st_mode) == FileType::Socket,
             stat.st_uid,
             Mode::from_raw_mode(stat.st_mode) == Mode::RUSR | Mode::WUSR,
             stat.st_nlink == 1,
-            own,
-        )
-        .map_err(|_| refused())?;
-        Ok::<_, io::Error>((stat.st_dev, stat.st_ino))
-    };
-    let identity = match entry(&held) {
-        Ok(identity) => identity,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    match tokio::time::timeout(timeout, kernel_processes::spawn_gate::connect_unix(path)).await {
-        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {}
-        _ => return Err(refused()),
+            self.own,
+        )?;
+        Ok(SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        })
     }
-    if entry(&held)? != identity {
-        return Err(refused());
+
+    /// Reads the entry at `socket` through the held folder without following a link.
+    /// Input: the socket path, in this folder. Output: its status, or the read error.
+    fn stat(&self, socket: &Path) -> io::Result<rustix::fs::Stat> {
+        assert_eq!(socket.parent(), Some(self.path.as_path()));
+        let name = socket_name(socket)?;
+        Ok(rustix::fs::statat(
+            &self.held,
+            name,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )?)
     }
-    rustix::fs::unlinkat(&held, name, AtFlags::empty())?;
-    Ok(())
+
+    /// Removes the entry at `socket` through the held folder. Input: the socket path.
+    /// Output: Ok, or the remove error.
+    fn unlink(&self, socket: &Path) -> io::Result<()> {
+        let name = socket_name(socket)?;
+        Ok(rustix::fs::unlinkat(
+            &self.held,
+            name,
+            rustix::fs::AtFlags::empty(),
+        )?)
+    }
+}
+
+/// The last part of a socket path. Input: the path. Output: the name, or
+/// `socket name missing`.
+#[cfg(unix)]
+fn socket_name(socket: &Path) -> io::Result<&std::ffi::OsStr> {
+    socket
+        .file_name()
+        .ok_or_else(|| io::Error::other("socket name missing"))
+}
+
+/// Binds an owner-class listener at `path` for `streams` streams through its held parent
+/// folder ([`SocketFolder`]): an owner-only folder, a dead private socket of this user
+/// replaced and anything else refused, then the new socket checked and sealed at 0600. On a
+/// failed seal the listener is dropped and the socket removed while it is still the one
+/// bound. The gaps between a check and the next step are open only to this user, who alone
+/// may change the folder. Inputs: the socket path, the stream bound and the probe timeout.
+/// Output: the listener, or the refusal.
+#[cfg(unix)]
+pub(crate) async fn bind_owner_socket(
+    path: &Path,
+    streams: usize,
+    timeout: Duration,
+) -> io::Result<Listener> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket parent missing"))?;
+    let folder = SocketFolder::open(parent)?;
+    folder.replace_dead(path, timeout).await?;
+    let listener = owner_listener(path, streams)?;
+    let identity = folder.bound(path)?;
+    if let Err(error) = folder.seal(path, identity) {
+        drop(listener);
+        if let Err(cleanup) = folder.remove_if(path, identity) {
+            return Err(io::Error::other(format!("{error}; {cleanup}")));
+        }
+        return Err(error);
+    }
+    Ok(listener)
 }
 
 /// Reads one frame: a big-endian u32 length, then that many bytes. A length of zero or over

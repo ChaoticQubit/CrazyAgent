@@ -6,7 +6,7 @@ use bus_gateway::endpoint::Listener;
 use bus_gateway::endpoint::Stream;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -314,29 +314,14 @@ impl Server {
             _ => return Err(EngineError("socket_path_already_exists".into())),
         }
         let directory = std::fs::symlink_metadata(socket.parent().unwrap()).map_err(io_error)?;
+        let folder = bus_gateway::endpoint::SocketFolder::open(parent).map_err(io_error)?;
         let listener = bus_gateway::endpoint::owner_listener(socket, config.settings.clients_max)
             .map_err(io_error)?;
         let metadata = std::fs::symlink_metadata(socket).map_err(io_error)?;
-        let checked = (|| {
-            if !metadata.file_type().is_socket()
-                || metadata.uid() != rustix::process::getuid().as_raw()
-                || metadata.nlink() != 1
-            {
-                return Err(EngineError("socket_replaced_during_startup".into()));
-            }
-            let parent = std::fs::symlink_metadata(socket.parent().unwrap()).map_err(io_error)?;
-            if parent.ino() != directory.ino() || parent.dev() != directory.dev() {
-                return Err(EngineError("socket_directory_replaced".into()));
-            }
-            std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-                .map_err(io_error)?;
-            verify_endpoint(socket)?;
-            let current = std::fs::symlink_metadata(socket).map_err(io_error)?;
-            if current.ino() != metadata.ino() || current.dev() != metadata.dev() {
-                return Err(EngineError("socket_replaced_during_startup".into()));
-            }
-            Ok(())
-        })();
+        let checked = folder
+            .bound(socket)
+            .and_then(|identity| folder.seal(socket, identity))
+            .map_err(io_error);
         if let Err(error) = checked {
             drop(listener);
             let cleanup = remove_server_socket(
@@ -952,6 +937,7 @@ mod tests {
     mod owner_start_tests;
 
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
 
     /// One project create as a desktop client sends it. Input: the request and project id.
