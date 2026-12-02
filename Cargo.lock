@@ -902,6 +902,7 @@ dependencies = [
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "crazyagent-tui",
  "crazyagent-ui",
  "crazyagent-win-sandbox",
  "crossterm",
@@ -1233,6 +1234,21 @@ dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
  "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-tui"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-security",
+ "crazyagent-ui",
+ "crossterm",
+ "libc",
+ "ratatui",
+ "rquickjs",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

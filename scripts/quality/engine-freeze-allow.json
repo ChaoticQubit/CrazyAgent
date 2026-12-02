@@ -142,9 +142,5 @@
   "crates/crazyagent/src/storage/projects_home/engine_root_windows_tests.rs": 57,
   "crates/crazyagent/src/storage/projects_home/settle_tests.rs": 85,
   "crates/crazyagent/src/storage/projects_home_tests.rs": 1675,
-  "crates/crazyagent/src/tui/js_host/mod.rs": 481,
-  "crates/crazyagent/src/tui/js_host/tests.rs": 362,
-  "crates/crazyagent/src/tui/render/mod.rs": 332,
-  "crates/crazyagent/src/tui/render/tests.rs": 497,
   "crates/crazyagent/src/tui/render_tests.rs": 1409
 }

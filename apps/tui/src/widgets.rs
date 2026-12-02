@@ -46,7 +46,7 @@ impl Drop for TextField {
 
 /// Zeroes a secret text over its whole allocation, the bytes past its length included,
 /// and leaves it empty. Input: the text. Output: none.
-pub(in crate::tui) fn wipe(text: &mut String) {
+pub fn wipe(text: &mut String) {
     let mut bytes = std::mem::take(text).into_bytes();
     kernel_security::secret::wipe_owned(&mut bytes);
 }
@@ -427,9 +427,9 @@ pub fn menu_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::glyphs::{ASCII, UNICODE};
-    use crate::tui::text::plain;
-    use crate::tui::theme::{Appearance, Colors, Depth};
+    use crate::glyphs::{ASCII, UNICODE};
+    use crate::text::plain;
+    use crate::theme::{Appearance, Colors, Depth};
 
     fn theme() -> Theme {
         Theme::new(Depth::NoColor, Colors::Dark, Appearance::Dark)

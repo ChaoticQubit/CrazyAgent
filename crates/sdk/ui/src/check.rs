@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Component, DEPTH_MAX, ID_BYTES_MAX,
-    ITEMS_MAX, KeyHint, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
-    TEXT_BYTES_MAX, UiRefusal, WIDTH_CELLS_MAX,
+    ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
+    DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow,
+    MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
+    SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal,
+    WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -64,8 +66,9 @@ pub fn decode_reply(bytes: &[u8]) -> Result<CheckedReply, UiRefusal> {
 
 /// Checks a page once, in O(nodes): its size and root, each node's own fields, that the child
 /// indexes form one tree under the root no deeper than [`DEPTH_MAX`], that list rows sit in
-/// lists, and that input and action ids are unique and every action input names an input.
-/// Input: the page. Output: the checked page, or the first refusal found in that order.
+/// lists, that input and action ids are unique and every action input names an input, and
+/// that each form holds no form and submits exactly its own inputs. Input: the page. Output:
+/// the checked page, or the first refusal found in that order.
 pub fn check(page: Page) -> Result<CheckedPage, UiRefusal> {
     check_page(&page)?;
     Ok(CheckedPage::passed(page))
@@ -92,13 +95,14 @@ fn check_page(page: &Page) -> Result<(), UiRefusal> {
     }
     check_tree(page)?;
     check_ids(page)?;
+    check_forms(page)?;
     assert!(page.nodes.len() == count);
     Ok(())
 }
 
 /// Checks the fields of one component. Inputs: the component and its node index. Output:
-/// nothing, or `ui_reserved_component`, a text, id or item refusal, `ui_no_choices` or
-/// `ui_selected_out_of_range`.
+/// nothing, or `ui_reserved_component`, a text, id or item refusal, `ui_no_choices`,
+/// `ui_selected_out_of_range`, `ui_bad_ratio` or a table refusal.
 fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     match component {
@@ -114,6 +118,8 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         | Component::Dialog { title: text }
         | Component::Drawer { title: text }
         | Component::DesktopOnly { title: text, .. } => check_text(text, at),
+        Component::Markdown { text } => check_text_within(text, at, MARKDOWN_BYTES_MAX),
+        Component::Diff { path, lines } => check_diff(path, lines, at),
         Component::Icon { name } => check_id(name, at),
         Component::Button { label, action, key } => {
             check_text(label, at)?;
@@ -164,7 +170,91 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             check_items(labels.len(), *selected, at)?;
             labels.iter().try_for_each(|label| check_text(label, at))
         }
+        Component::Split { ratio, .. } => {
+            if (SPLIT_RATIO_MIN..=SPLIT_RATIO_MAX).contains(ratio) {
+                Ok(())
+            } else {
+                Err(refuse("ui_bad_ratio", Some(at)))
+            }
+        }
+        Component::Table { columns, rows } => check_table(columns, rows, at),
+        Component::Kv { rows } => check_kv(rows, at),
+        Component::Form { id, label, submit } => {
+            check_id(id, at)?;
+            check_text(label, at)?;
+            check_action(submit, at)
+        }
     }
+}
+
+/// Checks a table. Inputs: its columns, rows and node index. Output: nothing, or
+/// `ui_no_columns`, `ui_too_many_items` past [`TABLE_COLUMNS_MAX`] columns or [`ITEMS_MAX`]
+/// rows, `ui_bad_width` for a column hint of 0, `ui_table_cells` for a row whose cell count is
+/// not the column count, or a text, id or item refusal of a label, cell or row action.
+fn check_table(columns: &[Column], rows: &[TableRow], at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    if columns.is_empty() {
+        return Err(refuse("ui_no_columns", Some(at)));
+    }
+    if columns.len() > TABLE_COLUMNS_MAX || rows.len() > ITEMS_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
+    for column in columns {
+        if column.width == Some(0) {
+            return Err(refuse("ui_bad_width", Some(at)));
+        }
+        check_text(&column.label, at)?;
+    }
+    for row in rows {
+        if row.cells.len() != columns.len() {
+            return Err(refuse("ui_table_cells", Some(at)));
+        }
+        row.cells.iter().try_for_each(|cell| check_text(cell, at))?;
+        row.action
+            .as_ref()
+            .map_or(Ok(()), |action| check_action(action, at))?;
+    }
+    assert!((1..=TABLE_COLUMNS_MAX).contains(&columns.len()));
+    assert!(rows.iter().all(|row| row.cells.len() == columns.len()));
+    Ok(())
+}
+
+/// Checks a diff: the path and each line text by the text rule and with no line feed, so
+/// each line stays one row, then at most [`DIFF_LINES_MAX`] lines, then at most
+/// [`DIFF_BYTES_MAX`] bytes over all line texts. Inputs: the path, the lines and the node
+/// index. Output: nothing, or a text refusal, `ui_text_control` for a line feed,
+/// `ui_too_many_items` or `ui_text_too_long`.
+fn check_diff(path: &str, lines: &[DiffLine], at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    for text in std::iter::once(path).chain(lines.iter().map(|line| line.text.as_str())) {
+        check_text(text, at)?;
+        if text.contains('\n') {
+            return Err(refuse("ui_text_control", Some(at)));
+        }
+    }
+    if lines.len() > DIFF_LINES_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
+    let bytes: usize = lines.iter().map(|line| line.text.len()).sum();
+    if bytes > DIFF_BYTES_MAX {
+        return Err(refuse("ui_text_too_long", Some(at)));
+    }
+    assert!(lines.len() <= DIFF_LINES_MAX && bytes <= DIFF_BYTES_MAX);
+    Ok(())
+}
+
+/// Checks a key-value list. Inputs: its rows and node index. Output: nothing, or
+/// `ui_too_many_items` past [`ITEMS_MAX`] rows, or a text refusal of a key or value.
+fn check_kv(rows: &[KvRow], at: u16) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    if rows.len() > ITEMS_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
+    for row in rows {
+        check_text(&row.key, at)?;
+        check_text(&row.value, at)?;
+    }
+    Ok(())
 }
 
 /// Checks a key list. Inputs: its title, rows, key column width and node index. Output:
@@ -244,13 +334,19 @@ fn check_width(width: Option<u16>, at: u16) -> Result<(), UiRefusal> {
     Ok(())
 }
 
-/// Checks one text value, which the TUI writes into terminal cells. Inputs: the text and its
-/// node index. Output: nothing, `ui_text_too_long` past [`TEXT_BYTES_MAX`] bytes,
-/// `ui_text_control` for any control character other than a line feed, or `ui_text_bidi`
-/// for a direction control.
+/// Checks one text value, which the TUI writes into terminal cells, against
+/// [`TEXT_BYTES_MAX`]. Inputs: the text and its node index. Output: as [`check_text_within`].
 fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
+    check_text_within(text, at, TEXT_BYTES_MAX)
+}
+
+/// Checks one text value against a byte bound. Inputs: the text, its node index and the
+/// bound. Output: nothing, `ui_text_too_long` past the bound, `ui_text_control` for any
+/// control character other than a line feed, or `ui_text_bidi` for a direction control.
+fn check_text_within(text: &str, at: u16, bytes_max: usize) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
-    if text.len() > TEXT_BYTES_MAX {
+    assert!(bytes_max == TEXT_BYTES_MAX || bytes_max == MARKDOWN_BYTES_MAX);
+    if text.len() > bytes_max {
         return Err(refuse("ui_text_too_long", Some(at)));
     }
     if text.chars().any(is_refused_control) {
@@ -297,8 +393,9 @@ fn check_id(id: &str, at: u16) -> Result<(), UiRefusal> {
 }
 
 /// Checks one node's children against the page: a leaf has none, each index is in range, a
-/// list holds only rows, a row sits only in a list, and tabs have one child per label.
-/// Inputs: the page, the node and its index. Output: nothing, or the refusal.
+/// list holds only rows, a row sits only in a list, tabs have one child per label, and a
+/// split has exactly two. Inputs: the page, the node and its index. Output: nothing, or the
+/// refusal.
 fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < page.nodes.len());
     if !node.component.is_container() && !node.children.is_empty() {
@@ -308,6 +405,9 @@ fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
         && labels.len() != node.children.len()
     {
         return Err(refuse("ui_tabs_mismatch", Some(at)));
+    }
+    if matches!(node.component, Component::Split { .. }) && node.children.len() != 2 {
+        return Err(refuse("ui_split_children", Some(at)));
     }
     let is_list = matches!(node.component, Component::List { .. });
     for &child in &node.children {
@@ -370,34 +470,76 @@ pub(crate) fn check_tree(page: &Page) -> Result<(), UiRefusal> {
     Ok(())
 }
 
-/// Checks the ids of a page: input ids (field, select, segmented, switch, tabs) are unique,
-/// action ids are unique, and every action input names an input of the page. Input: the page.
-/// Output: nothing, or `ui_duplicate_id`, `ui_duplicate_action` or `ui_unknown_input`.
+/// Checks the ids of a page: input ids (field, select, segmented, switch, tabs) and form ids
+/// are unique together, action ids are unique, and every action input names an input of the
+/// page (a form id is not one). Input: the page. Output: nothing, or `ui_duplicate_id`,
+/// `ui_duplicate_action` or `ui_unknown_input`.
 fn check_ids(page: &Page) -> Result<(), UiRefusal> {
     let mut inputs: BTreeSet<&str> = BTreeSet::new();
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
     let mut actions: BTreeSet<&str> = BTreeSet::new();
     for (index, node) in page.nodes.iter().enumerate() {
         let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
-        if let Some(id) = input_id(&node.component)
-            && !inputs.insert(id)
+        let input = input_id(&node.component);
+        let form = match &node.component {
+            Component::Form { id, .. } => Some(id.as_str()),
+            _ => None,
+        };
+        if let Some(id) = input.or(form)
+            && !taken.insert(id)
         {
             return Err(refuse("ui_duplicate_id", Some(at)));
         }
-        if let Some(action) = action_of(&node.component)
-            && !actions.insert(&action.id)
-        {
-            return Err(refuse("ui_duplicate_action", Some(at)));
+        inputs.extend(input);
+        for action in actions_of(&node.component) {
+            if !actions.insert(&action.id) {
+                return Err(refuse("ui_duplicate_action", Some(at)));
+            }
         }
     }
     for (index, node) in page.nodes.iter().enumerate() {
         let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
-        let wanted = action_of(&node.component).map_or(&[][..], |action| &action.inputs[..]);
-        if wanted.iter().any(|input| !inputs.contains(input.as_str())) {
+        let mut wanted = actions_of(&node.component).flat_map(|action| &action.inputs);
+        if wanted.any(|input| !inputs.contains(input.as_str())) {
             return Err(refuse("ui_unknown_input", Some(at)));
         }
     }
-    assert!(inputs.len() <= page.nodes.len());
-    assert!(actions.len() <= page.nodes.len());
+    assert!(inputs.len() <= taken.len() && taken.len() <= page.nodes.len());
+    assert!(actions.len() <= page.nodes.len() * (ITEMS_MAX + 1));
+    Ok(())
+}
+
+/// Checks each form of a page: no form lies under it, and its submit names exactly the
+/// field, select, segmented and switch ids under it, in drawing order (a tabs id is
+/// navigation, not form data). Each node is walked by at most one form, since a nested form
+/// is refused when it is reached. Input: a page that passed [`check_tree`]. Output: nothing,
+/// or `ui_form_in_form` at the nested form, or `ui_form_inputs` at the form.
+fn check_forms(page: &Page) -> Result<(), UiRefusal> {
+    let mut walked = 0_usize;
+    for (index, node) in page.nodes.iter().enumerate() {
+        let Component::Form { submit, .. } = &node.component else {
+            continue;
+        };
+        let at = u16::try_from(index).expect("a page holds at most NODES_MAX nodes");
+        let mut held: Vec<&str> = Vec::new();
+        let mut stack: Vec<u16> = node.children.iter().rev().copied().collect();
+        while let Some(below) = stack.pop() {
+            walked += 1;
+            assert!(walked <= page.nodes.len());
+            let child = &page.nodes[usize::from(below)];
+            if matches!(child.component, Component::Form { .. }) {
+                return Err(refuse("ui_form_in_form", Some(below)));
+            }
+            if !matches!(child.component, Component::Tabs { .. }) {
+                held.extend(input_id(&child.component));
+            }
+            stack.extend(child.children.iter().rev());
+        }
+        let named = submit.inputs.iter().map(String::as_str);
+        if held.is_empty() || !named.eq(held.iter().copied()) {
+            return Err(refuse("ui_form_inputs", Some(at)));
+        }
+    }
     Ok(())
 }
 
@@ -414,13 +556,21 @@ fn input_id(component: &Component) -> Option<&str> {
     }
 }
 
-/// The action of a component that runs one. Input: the component. Output: the action, or None.
-fn action_of(component: &Component) -> Option<&Action> {
-    match component {
-        Component::Button { action, .. } => Some(action),
+/// The actions a component runs: a button's, a row's or card's, a form's submit, or each
+/// table row's. Input: the component. Output: the actions, in row order for a table.
+fn actions_of(component: &Component) -> impl Iterator<Item = &Action> {
+    let single = match component {
+        Component::Button { action, .. } | Component::Form { submit: action, .. } => Some(action),
         Component::ListRow { action } | Component::Card { action } => action.as_ref(),
         _ => None,
-    }
+    };
+    let rows = match component {
+        Component::Table { rows, .. } => &rows[..],
+        _ => &[],
+    };
+    single
+        .into_iter()
+        .chain(rows.iter().filter_map(|row| row.action.as_ref()))
 }
 
 /// Checks the event kinds a reply depends on. Input: the kinds. Output: nothing, or

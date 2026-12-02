@@ -5,26 +5,26 @@ pub(crate) mod clock;
 mod ctx;
 mod dispatch;
 mod frame;
-mod glyphs;
-mod js_host;
+use crazyagent_tui::glyphs;
+use crazyagent_tui::js_host;
 #[cfg(any(test, feature = "test-support"))]
-pub mod keys;
+pub use crazyagent_tui::keys;
 #[cfg(not(any(test, feature = "test-support")))]
-mod keys;
+use crazyagent_tui::keys;
 mod master_session;
 mod prefs;
-mod render;
+use crazyagent_tui::render;
 mod run;
 mod screens;
 mod seam;
 mod shell;
 mod terminal_pane;
 mod text;
-mod theme;
+use crazyagent_tui::theme;
 #[cfg(any(test, feature = "test-support"))]
-pub mod widgets;
+pub use crazyagent_tui::widgets;
 #[cfg(not(any(test, feature = "test-support")))]
-mod widgets;
+use crazyagent_tui::widgets;
 pub use master_session::default_master_open;
 pub use screens::settings::restore::plain as restore_words;
 mod model_access;
@@ -36,6 +36,12 @@ mod key_tests;
 
 #[cfg(all(test, unix))]
 mod project_creation_tests;
+
+#[cfg(test)]
+mod keys_tests;
+
+#[cfg(test)]
+mod plugin_view_tests;
 
 #[cfg(test)]
 pub(in crate::tui) mod render_tests;

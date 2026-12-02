@@ -8,7 +8,7 @@ import { readOnChanges } from "../../engine-changes";
 import type { IntentReceipt } from "../../engine-client";
 import { displayText } from "../conversation";
 import { draftOf, editRequest } from "../new-project/wizard";
-import { MarkdownView } from "./markdown";
+import { MarkdownView } from "../../render/markdown";
 import { ago } from "./research";
 import { RunCommand, type RunMode } from "./run-command";
 import { valueOf, type ProjectData } from "./shared";
