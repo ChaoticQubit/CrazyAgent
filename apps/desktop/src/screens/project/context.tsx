@@ -7,7 +7,7 @@ import { Button, ConfirmDialog, Icon, Segmented, StatusBadge, isMac, thisCompute
 import { displayText } from "../conversation";
 import { formatBytes } from "../new-project/wizard";
 import { useLinkOpener } from "./links";
-import { MarkdownView, headings, parseMarkdown } from "./markdown";
+import { MarkdownView, headings, parseMarkdown } from "../../render/markdown";
 import { folderLabel } from "./overview";
 import { ProjectMemory } from "./memory";
 import { deletable, deleteQuestion, fileIcon, researchJobs, retryPath } from "./research";

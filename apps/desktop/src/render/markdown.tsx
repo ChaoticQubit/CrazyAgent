@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { ConfirmDialog } from "../../ui/overlay";
-import { displayText } from "../conversation";
+import { ConfirmDialog } from "../ui/overlay";
+import { displayText } from "../screens/conversation";
 
 export type Inline =
   | { kind: "text"; text: string }

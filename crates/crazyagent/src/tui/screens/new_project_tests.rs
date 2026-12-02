@@ -1369,3 +1369,11 @@ fn a_catalog_reply_that_replaces_the_team_closes_an_open_harness_picker() {
     assert_eq!(wizard.key(key(KeyCode::Enter)), Reply::Handled);
     assert!(wizard.team.as_ref().unwrap().sub_harnesses.is_empty());
 }
+
+#[test]
+fn printable_shows_tag_and_hidden_characters_and_joins_lines() {
+    assert_eq!(
+        super::new_project_view::printable("tag\u{e0067}\nnext\u{feff}".into()),
+        "tag\\u{e0067} next\\ufeff"
+    );
+}

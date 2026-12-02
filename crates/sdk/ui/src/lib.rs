@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod check;
+mod plain;
 
 pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
+pub use plain::{hidden_char, hidden_text, visible_text, without_hidden};
 
 use serde::{Deserialize, Serialize};
 
