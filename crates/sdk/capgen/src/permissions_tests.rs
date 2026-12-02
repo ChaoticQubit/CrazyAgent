@@ -101,7 +101,10 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;6]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;7]"));
+    assert!(flat.contains(
+        "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
+    ));
     assert!(flat.contains(
         "plugin:\"agent-quit\",tier:Tier::T2,permissions:&[\"settings.write\"],essential:true,"
     ));
@@ -201,8 +204,8 @@ fn a_manifest_refusal_names_its_file_and_line() {
 }
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
-/// generated table carries each file's mark: exactly `agent-quit`, `context`, `model-access`,
-/// `projects` and `workflow`.
+/// generated table carries each file's mark: exactly `agent-quit`, `comms`, `context`,
+/// `model-access`, `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -215,6 +218,7 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
         essential,
         [
             "agent-quit",
+            "comms",
             "context",
             "model-access",
             "projects",

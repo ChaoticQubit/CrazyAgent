@@ -7,7 +7,15 @@ use crate::coord::{
 };
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+use crate::sdk_slice::{CallRecord, EngineRefusals, bundled_grants, engine_refusals};
+use crate::security_caps::Absent;
+use bus_gateway::{Gateway, Grants, Switches};
+use crazyagent_plugin_comms as comms;
 use rusqlite::{Connection, OptionalExtension, params};
+use sdk::Refusal;
+use sdk::generated::message_rows;
+use sdk_host::{Bound, Providers};
+use std::cell::{Cell, RefCell};
 
 /// Names the turn one delivered message went into, by id.
 const DELIVERED_INTO_SQL: &str =
@@ -462,6 +470,608 @@ fn check_key(key: &str) -> Result<(), EngineError> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
     fine.then_some(())
         .ok_or_else(|| failure("coord_key_invalid"))
+}
+
+/// The bundled plugin that holds the message reads and writes.
+pub(crate) const COMMS_PLUGIN: &str = "comms";
+
+/// A comms plugin entry that sends one message through its bound host. Inputs: the host
+/// and the call's inputs. Output: the stored id, or the bus refusal.
+pub(crate) type SendEntry =
+    fn(&dyn sdk::Host, message_rows::NewMessage, u64) -> Result<u64, Refusal>;
+
+/// A comms plugin entry that answers one message through its bound host. Inputs: the
+/// host and the call's inputs. Output: the answer's id, or the bus refusal.
+pub(crate) type ReplyEntry =
+    fn(&dyn sdk::Host, message_rows::Party, u64, String, u64) -> Result<u64, Refusal>;
+
+/// A comms plugin entry that withdraws one message through its bound host. Inputs: the
+/// host and the call's inputs. Output: whether it ended, or the bus refusal.
+pub(crate) type WithdrawEntry = fn(&dyn sdk::Host, u64, u64) -> Result<bool, Refusal>;
+
+/// Sends one message through the bundled comms plugin, the gateway's switch and grant
+/// checks and the message store. Inputs: the database, the message and the time in ms.
+/// Output: the id, the 2.4.4 refusal, or `plugin_call_refused`.
+pub(crate) fn send_through(
+    db: &Connection,
+    message: NewMessage,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    send_with(
+        comms::send,
+        bundled_grants(),
+        crate::app_plugins::switches(),
+        engine_refusals(),
+        db,
+        message,
+        now,
+    )
+}
+
+/// Answers one message through the bundled comms plugin. Inputs: the database, who
+/// answers, the message answered, the text and the time in ms. Output: the answer's id,
+/// the 2.4.4 refusal, or `plugin_call_refused`.
+pub(crate) fn reply_through(
+    db: &Connection,
+    from: Party,
+    to_message: MessageId,
+    body: String,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    reply_with(
+        comms::reply,
+        bundled_grants(),
+        crate::app_plugins::switches(),
+        engine_refusals(),
+        db,
+        from,
+        to_message,
+        body,
+        now,
+    )
+}
+
+/// Ends one open message through the bundled comms plugin. Inputs: the database, the
+/// message and the time in ms. Output: whether it ended, the 2.4.4 refusal, or
+/// `plugin_call_refused`.
+pub(crate) fn withdraw_through(
+    db: &Connection,
+    message: MessageId,
+    now: i64,
+) -> Result<bool, EngineError> {
+    withdraw_with(
+        comms::withdraw,
+        bundled_grants(),
+        crate::app_plugins::switches(),
+        engine_refusals(),
+        db,
+        message,
+        now,
+    )
+}
+
+/// Sends one message through a comms plugin entry with a given grant table, switches and
+/// refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// the message and the time in ms. Output: the id, or the engine refusal.
+pub(crate) fn send_with(
+    entry: SendEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    message: NewMessage,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    let now = engine_time(now);
+    let message = sdk_new_message(message);
+    let id = through(grants, switches, refusals, db, |host| {
+        entry(host, message, now)
+    })?;
+    Ok(engine_id(id))
+}
+
+/// Answers one message through a comms plugin entry with a given grant table, switches
+/// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// who answers, the message answered, the text and the time in ms. Output: the answer's
+/// id, or the engine refusal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_with(
+    entry: ReplyEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    from: Party,
+    to_message: MessageId,
+    body: String,
+    now: i64,
+) -> Result<MessageId, EngineError> {
+    let now = engine_time(now);
+    let from = sdk_party(from);
+    let to_message = sdk_id(to_message);
+    let id = through(grants, switches, refusals, db, |host| {
+        entry(host, from, to_message, body, now)
+    })?;
+    Ok(engine_id(id))
+}
+
+/// Withdraws one message through a comms plugin entry with a given grant table, switches
+/// and refusal sink. Inputs: the entry, the grants, the switches, the sink, the database,
+/// the message and the time in ms. Output: whether it ended, or the engine refusal.
+pub(crate) fn withdraw_with(
+    entry: WithdrawEntry,
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    message: MessageId,
+    now: i64,
+) -> Result<bool, EngineError> {
+    let now = engine_time(now);
+    let message = sdk_id(message);
+    through(grants, switches, refusals, db, |host| {
+        entry(host, message, now)
+    })
+}
+
+/// Runs one comms call with a host bound to comms over the caller's connection and reads
+/// its result as input: a refusal the gateway recorded is `plugin_call_refused`; a call
+/// that reached the store more or less than once is `plugin_call_invalid`; a refusal the
+/// provider gave is the engine error it kept, byte-equal. Inputs: the grants, the
+/// switches, the sink, the database and the call. Output: the call's value or the refusal.
+fn through<T>(
+    grants: &Grants,
+    switches: &dyn Switches,
+    refusals: &EngineRefusals,
+    db: &Connection,
+    call: impl FnOnce(&dyn sdk::Host) -> Result<T, Refusal>,
+) -> Result<T, EngineError> {
+    let provider = MessageRows::new(db);
+    let record = CallRecord {
+        sink: refusals,
+        refused: Cell::new(false),
+    };
+    let gateway = Gateway::new(grants, &record, switches);
+    let providers = Providers {
+        editor: &Absent,
+        events: &Absent,
+        fs: &Absent,
+        net: &Absent,
+        process: &Absent,
+        message_rows: &provider,
+        project_rows: &Absent,
+        sandbox: &Absent,
+        secrets: &Absent,
+        settings: &Absent,
+        service: &Absent,
+        storage: &Absent,
+        update: &Absent,
+    };
+    let host = Bound::new(gateway.bind(COMMS_PLUGIN), &providers);
+    let result = call(&host);
+    if record.refused.get() {
+        return Err(EngineError("plugin_call_refused".to_owned()));
+    }
+    let invalid = || Err(EngineError("plugin_call_invalid".to_owned()));
+    if provider.calls.get() != 1 {
+        return invalid();
+    }
+    match (result, provider.error.take()) {
+        (Ok(value), None) => Ok(value),
+        (Err(Refusal::Rejected { code } | Refusal::Failed { code }), Some(error))
+            if code == error.0 =>
+        {
+            Err(error)
+        }
+        _ => invalid(),
+    }
+}
+
+/// An engine time in ms as the SDK carries it. Input: the time. Output: the same time.
+fn engine_time(now: i64) -> u64 {
+    assert!(now >= 0, "the engine clock is never before 1970: {now}");
+    u64::try_from(now).expect("a time at or after 1970 fits u64")
+}
+
+/// An engine row id as the SDK carries it; SQLite row ids start at 1. Input: the id.
+/// Output: the same id.
+fn sdk_id(id: i64) -> u64 {
+    assert!(id >= 0, "a row id is never negative: {id}");
+    u64::try_from(id).expect("a non-negative id fits u64")
+}
+
+/// An id the provider handed back to the engine, which it took from SQLite. Input: the id.
+/// Output: the same id.
+fn engine_id(id: u64) -> i64 {
+    i64::try_from(id).expect("an id the store gave back fits i64")
+}
+
+/// An engine party as the SDK carries it. Input: the party. Output: the same party.
+fn sdk_party(party: Party) -> message_rows::Party {
+    let (kind, agent) = match party {
+        Party::Owner => (message_rows::PartyKind::Owner, None),
+        Party::Agent(agent) => (message_rows::PartyKind::Agent, Some(sdk_id(agent))),
+        Party::Engine => (message_rows::PartyKind::Engine, None),
+    };
+    message_rows::Party { kind, agent }
+}
+
+/// An engine message to send as the SDK carries it. Input: the message. Output: the same
+/// message, the two question tags split into their own fields.
+fn sdk_new_message(message: NewMessage) -> message_rows::NewMessage {
+    let (question_for, severity) = match message.question {
+        Some((target, severity)) => (Some(sdk_question_for(target)), Some(sdk_severity(severity))),
+        None => (None, None),
+    };
+    message_rows::NewMessage {
+        project: message.project.as_str().to_owned(),
+        from: sdk_party(message.from),
+        to: sdk_party(message.to),
+        kind: sdk_kind(message.kind),
+        question_for,
+        severity,
+        work: message.work.map(sdk_id),
+        reply_to: message.reply_to.map(sdk_id),
+        body: message.body,
+        idempotency_key: message.idempotency_key,
+    }
+}
+
+/// An engine message kind as the SDK names it. Input: the kind. Output: the same kind.
+fn sdk_kind(kind: MessageKind) -> message_rows::MessageKind {
+    match kind {
+        MessageKind::Prompt => message_rows::MessageKind::Prompt,
+        MessageKind::Reply => message_rows::MessageKind::Reply,
+        MessageKind::Question => message_rows::MessageKind::Question,
+        MessageKind::Note => message_rows::MessageKind::Note,
+    }
+}
+
+/// An SDK message kind as the engine names it. Input: the kind. Output: the same kind.
+fn engine_kind(kind: message_rows::MessageKind) -> MessageKind {
+    match kind {
+        message_rows::MessageKind::Prompt => MessageKind::Prompt,
+        message_rows::MessageKind::Reply => MessageKind::Reply,
+        message_rows::MessageKind::Question => MessageKind::Question,
+        message_rows::MessageKind::Note => MessageKind::Note,
+    }
+}
+
+/// An engine question addressee as the SDK names it. Input: the addressee. Output: the
+/// same addressee.
+fn sdk_question_for(target: QuestionFor) -> message_rows::QuestionFor {
+    match target {
+        QuestionFor::Me => message_rows::QuestionFor::Me,
+        QuestionFor::Master => message_rows::QuestionFor::Master,
+        QuestionFor::Lead => message_rows::QuestionFor::Lead,
+    }
+}
+
+/// An SDK question addressee as the engine names it. Input: the addressee. Output: the
+/// same addressee.
+fn engine_question_for(target: message_rows::QuestionFor) -> QuestionFor {
+    match target {
+        message_rows::QuestionFor::Me => QuestionFor::Me,
+        message_rows::QuestionFor::Master => QuestionFor::Master,
+        message_rows::QuestionFor::Lead => QuestionFor::Lead,
+    }
+}
+
+/// An engine severity as the SDK names it. Input: the severity. Output: the same severity.
+fn sdk_severity(severity: Severity) -> message_rows::Severity {
+    match severity {
+        Severity::High => message_rows::Severity::High,
+        Severity::Normal => message_rows::Severity::Normal,
+        Severity::Low => message_rows::Severity::Low,
+    }
+}
+
+/// An SDK severity as the engine names it. Input: the severity. Output: the same severity.
+fn engine_severity(severity: message_rows::Severity) -> Severity {
+    match severity {
+        message_rows::Severity::High => Severity::High,
+        message_rows::Severity::Normal => Severity::Normal,
+        message_rows::Severity::Low => Severity::Low,
+    }
+}
+
+/// An engine receipt as the SDK names it. Input: the receipt. Output: the same receipt.
+fn sdk_receipt(receipt: Receipt) -> message_rows::Receipt {
+    match receipt {
+        Receipt::Sent => message_rows::Receipt::Sent,
+        Receipt::Delivered => message_rows::Receipt::Delivered,
+        Receipt::Typed => message_rows::Receipt::Typed,
+        Receipt::Read => message_rows::Receipt::Read,
+        Receipt::Replied => message_rows::Receipt::Replied,
+        Receipt::Failed => message_rows::Receipt::Failed,
+        Receipt::Expired => message_rows::Receipt::Expired,
+    }
+}
+
+/// An SDK receipt as the engine names it. Input: the receipt. Output: the same receipt.
+fn engine_receipt(receipt: message_rows::Receipt) -> Receipt {
+    match receipt {
+        message_rows::Receipt::Sent => Receipt::Sent,
+        message_rows::Receipt::Delivered => Receipt::Delivered,
+        message_rows::Receipt::Typed => Receipt::Typed,
+        message_rows::Receipt::Read => Receipt::Read,
+        message_rows::Receipt::Replied => Receipt::Replied,
+        message_rows::Receipt::Failed => Receipt::Failed,
+        message_rows::Receipt::Expired => Receipt::Expired,
+    }
+}
+
+/// A stored message as the SDK carries it. Input: the message. Output: the same message.
+fn sdk_message(message: Message) -> message_rows::Message {
+    let (question_for, severity) = match message.question {
+        Some((target, severity)) => (Some(sdk_question_for(target)), Some(sdk_severity(severity))),
+        None => (None, None),
+    };
+    assert!(
+        message.created >= 0,
+        "a stored message time is never before 1970"
+    );
+    message_rows::Message {
+        id: sdk_id(message.id),
+        project: message.project.as_str().to_owned(),
+        from: sdk_party(message.from),
+        to: sdk_party(message.to),
+        kind: sdk_kind(message.kind),
+        question_for,
+        severity,
+        work: message.work.map(sdk_id),
+        reply_to: message.reply_to.map(sdk_id),
+        body: message.body,
+        receipt: sdk_receipt(message.receipt),
+        created: sdk_id(message.created),
+    }
+}
+
+/// The message reads and writes the gateway hands an admitted comms call to, over the
+/// caller's connection, so each write keeps its own change as the engine's direct calls
+/// do. It counts every call and keeps the exact engine refusal for the caller.
+pub(crate) struct MessageRows<'c> {
+    db: &'c Connection,
+    calls: Cell<u32>,
+    error: RefCell<Option<EngineError>>,
+}
+
+impl<'c> MessageRows<'c> {
+    /// A provider over one connection that has served no call. Input: the connection.
+    /// Output: the provider.
+    pub(crate) fn new(db: &'c Connection) -> Self {
+        Self {
+            db,
+            calls: Cell::new(0),
+            error: RefCell::new(None),
+        }
+    }
+
+    /// Counts one call and runs it, keeping a refusal as the engine error and handing it
+    /// to the gateway by its code. Input: the call. Output: its value or the refusal.
+    fn serve<T>(&self, call: impl FnOnce() -> Result<T, EngineError>) -> Result<T, Refusal> {
+        self.calls.set(self.calls.get().saturating_add(1));
+        call().map_err(|error| {
+            let code = error.0.clone();
+            *self.error.borrow_mut() = Some(error);
+            Refusal::Failed { code }
+        })
+    }
+
+    /// Passes one call's checked input on, or counts the call and refuses it, keeping the
+    /// engine error and handing it to the gateway as a rejection by its code. Input: the
+    /// checked input. Output: the input or the rejection.
+    fn admit<T>(&self, input: Result<T, EngineError>) -> Result<T, Refusal> {
+        input.map_err(|error| {
+            self.calls.set(self.calls.get().saturating_add(1));
+            let code = error.0.clone();
+            *self.error.borrow_mut() = Some(error);
+            Refusal::Rejected { code }
+        })
+    }
+}
+
+/// A row id from a plugin, refused when it does not fit SQLite's i64. Input: the id.
+/// Output: the id, or `message_rows_id_invalid`.
+fn row_id(id: u64) -> Result<i64, EngineError> {
+    i64::try_from(id).map_err(|_| EngineError("message_rows_id_invalid".to_owned()))
+}
+
+/// A time in ms from a plugin, refused when it does not fit the engine's i64. Input: the
+/// time. Output: the time, or `message_rows_time_invalid`.
+fn row_time(now: u64) -> Result<i64, EngineError> {
+    i64::try_from(now).map_err(|_| EngineError("message_rows_time_invalid".to_owned()))
+}
+
+/// A party from a plugin, refused when its kind and its agent id disagree. Input: the
+/// party. Output: the engine party, or `message_rows_party_invalid` or
+/// `message_rows_id_invalid`.
+fn row_party(party: message_rows::Party) -> Result<Party, EngineError> {
+    match (party.kind, party.agent) {
+        (message_rows::PartyKind::Owner, None) => Ok(Party::Owner),
+        (message_rows::PartyKind::Engine, None) => Ok(Party::Engine),
+        (message_rows::PartyKind::Agent, Some(agent)) => Ok(Party::Agent(row_id(agent)?)),
+        _ => Err(EngineError("message_rows_party_invalid".to_owned())),
+    }
+}
+
+/// A message to send from a plugin, refused when its project id, a party, an id or its
+/// two question tags are not what the engine accepts. Input: the message. Output: the
+/// engine message or the refusal.
+fn row_new_message(message: message_rows::NewMessage) -> Result<NewMessage, EngineError> {
+    let project = ProjectId::new(message.project)
+        .map_err(|_| EngineError("message_rows_project_invalid".to_owned()))?;
+    let question = match (message.question_for, message.severity) {
+        (Some(target), Some(severity)) => {
+            Some((engine_question_for(target), engine_severity(severity)))
+        }
+        (None, None) => None,
+        _ => return Err(failure("coord_question_tags_invalid")),
+    };
+    Ok(NewMessage {
+        project,
+        from: row_party(message.from)?,
+        to: row_party(message.to)?,
+        kind: engine_kind(message.kind),
+        question,
+        work: message.work.map(row_id).transpose()?,
+        reply_to: message.reply_to.map(row_id).transpose()?,
+        body: message.body,
+        idempotency_key: message.idempotency_key,
+    })
+}
+
+/// A Codex turn id from a plugin, refused unless it is 1 to `TURN_ID_BYTES_MAX` printable
+/// ASCII bytes, the bound the bridge keeps. Input: the id. Output: Ok, or
+/// `message_rows_turn_invalid`.
+fn row_turn(turn: &str) -> Result<(), EngineError> {
+    let fits = !turn.is_empty()
+        && turn.len() <= crate::coord::delivery::codex::TURN_ID_BYTES_MAX
+        && turn.bytes().all(|byte| byte.is_ascii_graphic());
+    if fits {
+        Ok(())
+    } else {
+        Err(EngineError("message_rows_turn_invalid".to_owned()))
+    }
+}
+
+/// The messages one delivery carried into a turn, from a plugin: at most `PENDING_MAX`
+/// ids into one bounded turn id. Inputs: the ids and the turn id. Output: the engine ids,
+/// or `message_rows_carried_too_many`, `message_rows_turn_invalid` or
+/// `message_rows_id_invalid`.
+fn row_carried(carried: Vec<u64>, turn: &str) -> Result<Vec<MessageId>, EngineError> {
+    if carried.len() > PENDING_MAX {
+        return Err(EngineError("message_rows_carried_too_many".to_owned()));
+    }
+    row_turn(turn)?;
+    carried.into_iter().map(row_id).collect()
+}
+
+/// A list of messages handed back to a plugin. Input: the messages. Output: the same
+/// messages as the SDK carries them.
+fn sdk_messages(messages: Vec<Message>) -> Vec<message_rows::Message> {
+    messages.into_iter().map(sdk_message).collect()
+}
+
+impl message_rows::Provide for MessageRows<'_> {
+    fn send(
+        &self,
+        _caller: &'static str,
+        message: message_rows::NewMessage,
+        now: u64,
+    ) -> Result<u64, Refusal> {
+        let (message, now) =
+            self.admit(row_new_message(message).and_then(|message| Ok((message, row_time(now)?))))?;
+        self.serve(|| send(self.db, message, now).map(sdk_id))
+    }
+
+    fn reply(
+        &self,
+        _caller: &'static str,
+        by: message_rows::Party,
+        message: u64,
+        body: String,
+        now: u64,
+    ) -> Result<u64, Refusal> {
+        let (by, message, now) =
+            self.admit(row_party(by).and_then(|by| Ok((by, row_id(message)?, row_time(now)?))))?;
+        self.serve(|| reply(self.db, by, message, body, now).map(sdk_id))
+    }
+
+    fn withdraw(&self, _caller: &'static str, message: u64, now: u64) -> Result<bool, Refusal> {
+        let (message, now) =
+            self.admit(row_id(message).and_then(|message| Ok((message, row_time(now)?))))?;
+        self.serve(|| withdraw(self.db, message, now))
+    }
+
+    fn pending(
+        &self,
+        _caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        let agent = self.admit(row_id(agent))?;
+        self.serve(|| pending(self.db, agent, usize::from(limit)).map(sdk_messages))
+    }
+
+    fn unread(
+        &self,
+        _caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        let agent = self.admit(row_id(agent))?;
+        self.serve(|| unread(self.db, agent, usize::from(limit)).map(sdk_messages))
+    }
+
+    fn unseen(
+        &self,
+        _caller: &'static str,
+        agent: u64,
+        started: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        let (agent, started) =
+            self.admit(row_id(agent).and_then(|agent| Ok((agent, row_time(started)?))))?;
+        self.serve(|| unseen(self.db, agent, started, usize::from(limit)).map(sdk_messages))
+    }
+
+    fn outbox(
+        &self,
+        _caller: &'static str,
+        agent: u64,
+        limit: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        let agent = self.admit(row_id(agent))?;
+        self.serve(|| outbox(self.db, agent, usize::from(limit)).map(sdk_messages))
+    }
+
+    fn mark(
+        &self,
+        _caller: &'static str,
+        message: u64,
+        receipt: message_rows::Receipt,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let (message, now) =
+            self.admit(row_id(message).and_then(|message| Ok((message, row_time(now)?))))?;
+        self.serve(|| mark(self.db, message, engine_receipt(receipt), now))
+    }
+
+    fn message(&self, _caller: &'static str, id: u64) -> Result<message_rows::Message, Refusal> {
+        let id = self.admit(row_id(id))?;
+        self.serve(|| message(self.db, id).map(sdk_message))
+    }
+
+    fn requeue_dead(&self, _caller: &'static str, agent: u64, now: u64) -> Result<u32, Refusal> {
+        let (agent, now) =
+            self.admit(row_id(agent).and_then(|agent| Ok((agent, row_time(now)?))))?;
+        self.serve(|| requeue_dead(self.db, agent, now))
+    }
+
+    fn delivered_into(
+        &self,
+        _caller: &'static str,
+        carried: Vec<u64>,
+        turn: String,
+    ) -> Result<(), Refusal> {
+        let carried = self.admit(row_carried(carried, &turn))?;
+        self.serve(|| delivered_into(self.db, &carried, &turn))
+    }
+
+    fn requeue_aborted(
+        &self,
+        _caller: &'static str,
+        id: u64,
+        agent: u64,
+        turn: String,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let (id, agent, now) = self.admit(
+            row_turn(&turn).and_then(|()| Ok((row_id(id)?, row_id(agent)?, row_time(now)?))),
+        )?;
+        self.serve(|| requeue_aborted(self.db, id, agent, &turn, now))
+    }
 }
 
 #[cfg(test)]
