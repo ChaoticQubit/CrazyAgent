@@ -295,6 +295,7 @@ impl Runs {
         if data.len() > WRITE_BYTES_MAX {
             return Err(WRITE_TOO_LARGE);
         }
+        assert!(data.len() <= WRITE_BYTES_MAX);
         if data.is_empty() {
             queue.closing = true;
         } else {
@@ -435,6 +436,12 @@ fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
         life: Mutex::new(life),
         exited: AtomicBool::new(false),
     });
+    #[cfg(unix)]
+    if exited_early(&child) {
+        let mut life = locked(&run.life);
+        end_group(&mut life);
+        life.reaped = true;
+    }
     let watch = match exit_wait::watch(&mut child) {
         Ok(watch) => watch,
         Err(_) => return Err(abandoned(&run, child, None)),
@@ -457,6 +464,26 @@ fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
     hand.send((child, watch))
         .expect("the waiter thread takes its child");
     Ok(run)
+}
+
+/// Whether the leader has already exited, read without reaping it, so its group is ended
+/// while its number is still held: arming the watch reaps a leader that has exited, after
+/// which the group is never signalled. Input: the child, not yet reaped. Output: true once
+/// it has exited.
+#[cfg(unix)]
+fn exited_early(child: &Child) -> bool {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(Pid::from_raw)
+        .expect("a child's id is a pid above 0");
+    matches!(
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+        ),
+        Ok(Some(_))
+    )
 }
 
 /// Ends and reaps a child whose run could not start all its threads. Inputs: the run, the
