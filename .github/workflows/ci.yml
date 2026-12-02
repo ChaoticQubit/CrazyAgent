@@ -190,6 +190,10 @@ jobs:
         run: npm run build
       - name: Fetch Rust dependencies
         run: cargo fetch --locked
+      - name: Check that no shipped package reaches the 2.4.4 engine
+        run: make no-engine-check
+      - name: Check the no-engine check script
+        run: make test-no-engine-script
       - name: Lint workspace
         run: make lint
       - name: Check the bundled plugins
