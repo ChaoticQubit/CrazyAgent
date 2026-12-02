@@ -1,3 +1,4 @@
+pub mod home;
 /// The one-rename move of a project folder into the projects home, the kernel side of the
 /// `fs.move_project` capability.
 pub mod move_dir;
