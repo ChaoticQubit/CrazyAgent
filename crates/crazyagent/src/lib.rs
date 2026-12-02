@@ -137,6 +137,9 @@ mod sdk_slice;
 /// The `storage.*` and `events.read` provider: a plugin's own namespace and its own served
 /// event kinds, in the owner request that lends its appender.
 pub mod sdk_storage;
+/// The workflow graph files: the TOML reader that checks and encodes a graph for the
+/// workflow plugin, and the bundled `team` and `fix` graphs.
+pub mod sdk_workflow;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
@@ -162,6 +165,12 @@ pub mod verification;
 pub mod watch_feed;
 pub mod worker_dispatch;
 pub mod worktrees;
+
+#[cfg(test)]
+mod workflow_core_tests;
+
+#[cfg(test)]
+mod workflow_serve_tests;
 
 #[cfg(all(test, unix))]
 #[path = "../tests/poll_support/mod.rs"]

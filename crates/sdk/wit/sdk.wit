@@ -567,6 +567,107 @@ interface update {
   set-channel: func(channel: update-channel) -> result<_, refusal>;
 }
 
+interface workflow-types {
+  enum outcome {
+    done,
+    failed,
+    refused,
+  }
+
+  enum block-done {
+    accepted,
+    stale,
+  }
+
+  record run-view {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: option<string>,
+    step: u32,
+    state: list<u8>,
+    paused: option<string>,
+    gaps: u32,
+  }
+
+  record run-item {
+    run: u64,
+    gaps: u32,
+  }
+
+  record run-page {
+    runs: list<run-item>,
+    more: bool,
+  }
+
+  record workflow-run-started {
+    run: u64,
+    project: string,
+    workflow: string,
+  }
+
+  record workflow-block-started {
+    run: u64,
+    step: u32,
+    block: string,
+    kind: string,
+    index: option<u16>,
+    item: option<string>,
+  }
+
+  record workflow-stepped {
+    run: u64,
+    step: u32,
+    block: string,
+    outcome: outcome,
+    item: option<u16>,
+    delta: list<u8>,
+  }
+
+  record workflow-run-ended {
+    run: u64,
+    reason: string,
+    gaps: u32,
+  }
+}
+
+interface workflow {
+  use sdk-types.{refusal};
+  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+
+  start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
+
+  status: func(run: u64) -> result<run-view, refusal>;
+
+  runs: func(after: option<u64>, limit: u16) -> result<run-page, refusal>;
+
+  block-done: func(
+    run: u64,
+    block: string,
+    item: option<u16>,
+    outcome: outcome,
+    output: list<u8>,
+  ) -> result<workflow-block-done, refusal>;
+
+  cancel: func(run: u64) -> result<_, refusal>;
+
+  resume: func() -> result<u32, refusal>;
+}
+
+interface workflow-graphs-types {
+  record loaded-graph {
+    bytes: list<u8>,
+    hash: list<u8>,
+  }
+}
+
+interface workflow-graphs {
+  use sdk-types.{refusal};
+  use workflow-graphs-types.{loaded-graph};
+
+  load: func(name: string) -> result<option<loaded-graph>, refusal>;
+}
+
 world plugin {
   import context;
   import context-rows;
@@ -585,4 +686,6 @@ world plugin {
   import settings;
   import storage;
   import update;
+  import workflow;
+  import workflow-graphs;
 }

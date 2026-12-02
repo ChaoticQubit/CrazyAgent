@@ -164,6 +164,7 @@ fn agent_quit_calling_editor_spawn_is_refused_and_logs_one_call_refused() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let plugin = BUNDLED_GRANTS[0].plugin;
     let host = Bound::new(gateway.bind(plugin), &providers);
@@ -200,6 +201,7 @@ fn a_test_grant_table_reaches_the_editor_provider() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind("editor-test"), &providers);
     assert_eq!(editor::spawn(&host, launch(KNOWN)), Ok(PID));
