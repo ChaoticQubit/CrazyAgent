@@ -39,6 +39,7 @@ use deferral::Deferral;
 use dispatch_fs::dispatch_files;
 #[cfg(unix)]
 use rustix::fs::{Mode, OFlags};
+use stale_runner::clear_stale_runner;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,7 @@ pub(crate) mod recovery;
 pub(crate) mod roadmap;
 mod setup;
 pub(crate) mod sizing;
+mod stale_runner;
 pub(crate) mod terminal;
 pub(crate) mod usage;
 mod watch;
@@ -820,20 +822,6 @@ struct Authority {
     icloud: crate::projects_home::icloud::Downloads,
     intake: intake::Intake,
     drain: Mutex<narrowing::Drain>,
-}
-
-/// Removes what an earlier engine left at a runner folder's place beside the engine's root
-/// (RV-DS241-77): a folder with all it holds, clearing the flags, modes and ACLs its runner
-/// set there when a plain delete stops (G5 sec F1), or a file or link itself, never what a
-/// link names. No runner of this engine owns that place: a new slot takes the next free
-/// index. Takes the folder's path. Returns Ok once nothing has that name, or the failure.
-fn clear_stale_runner(path: &Path) -> Result<(), EngineError> {
-    match std::fs::symlink_metadata(path) {
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(problem) => Err(io_error(problem)),
-        Ok(found) if found.is_dir() => crate::team::cleanup::remove_agent_tree(path),
-        Ok(_) => std::fs::remove_file(path).map_err(io_error),
-    }
 }
 
 impl Authority {
