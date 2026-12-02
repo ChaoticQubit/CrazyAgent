@@ -1,3 +1,7 @@
+import { invariant, isReply, utf8Bytes } from "./ui_shape.ts";
+
+export { utf8Bytes } from "./ui_shape.ts";
+
 /** The most nodes one page may hold. */
 export const NODES_MAX = 2_048;
 /** The most levels from the root to the deepest node, the root counting as one. */
@@ -16,6 +20,12 @@ export const WIDTH_CELLS_MAX = 1_024;
 export const ACTION_NAME_BYTES_MAX = 63;
 /** The most bytes of an engine identity an action id may carry as its target. */
 export const IDENTITY_BYTES_MAX = 128;
+/** The most columns one table may hold. */
+export const TABLE_COLUMNS_MAX = 8;
+/** The smallest share, in percent, a split gives its first child. */
+export const SPLIT_RATIO_MIN = 10;
+/** The largest share, in percent, a split gives its first child. */
+export const SPLIT_RATIO_MAX = 90;
 /** The line the TUI shows in place of a desktop-only view. */
 export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
@@ -46,10 +56,17 @@ export type Action = { readonly id: string; readonly inputs?: readonly string[] 
 export type Choice = { readonly value: string; readonly label: string };
 /** The colour role of a text, chip or notice, mapped by each client to its own theme. */
 export type Tone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
+/** One table column: its header label and an optional TUI-only width hint in cells. */
+export type Column = { readonly label: string; readonly width?: number | null };
+/** One table row: a cell per column in column order, and the action a press runs, if any. */
+export type TableRow = { readonly cells: readonly string[]; readonly action?: Action | null };
+/** One key-value pair: the key, the value and the value's colour role. */
+export type KvRow = { readonly key: string; readonly value: string; readonly tone: Tone };
 
 /** The components a page is built from, mirroring the Rust `ui::Component`. Containers are
- * stack, list, list_row, card, dialog, drawer and tabs. `owner_confirmation` is reserved for
- * the clients and refused in any page. */
+ * stack, list, list_row, card, dialog, drawer, tabs, split and form. `owner_confirmation` is
+ * reserved for the clients and refused in any page. A split holds exactly two children; a form
+ * submits every input under it, in drawing order. */
 export type Component =
   | { readonly kind: "stack"; readonly direction: "row" | "column"; readonly gap: number }
   | { readonly kind: "heading"; readonly text: string }
@@ -75,6 +92,12 @@ export type Component =
   | { readonly kind: "icon"; readonly name: string }
   | { readonly kind: "desktop_only"; readonly feature: "chart" | "terminal" | "graph";
       readonly title: string }
+  | { readonly kind: "split"; readonly direction: "row" | "column"; readonly ratio: number }
+  | { readonly kind: "table"; readonly columns: readonly Column[];
+      readonly rows: readonly TableRow[] }
+  | { readonly kind: "kv"; readonly rows: readonly KvRow[] }
+  | { readonly kind: "form"; readonly id: string; readonly label: string;
+      readonly submit: Action }
   | { readonly kind: "owner_confirmation" };
 
 /** One node: its component, its children's indexes in drawing order, and an optional TUI-only
@@ -107,167 +130,12 @@ export type TuiForm =
   | { readonly form: "drawn" | "nothing" }
   | { readonly form: "line"; readonly line: string };
 
-type Spec =
-  | "text" | "text?" | "id" | "u8" | "u8?" | "u16" | "bool" | "action" | "action?"
-  | "rows" | "choices" | "labels" | readonly string[];
-
-const TONES = ["normal", "muted", "accent", "success", "warning", "danger"] as const;
-const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
-  stack: { direction: ["row", "column"], gap: "u8" },
-  heading: { text: "text" },
-  text: { text: "text", tone: TONES },
-  button: { label: "text", action: "action", key: "text?" },
-  list: { selectable: "bool" },
-  list_row: { action: "action?" },
-  card: { action: "action?" },
-  key_list: { title: "text", rows: "rows", key_width: "u8?" },
-  field: { id: "text", label: "text", value: "text", multiline: "bool" },
-  select: { id: "text", label: "text", choices: "choices", selected: "u16" },
-  segmented: { id: "text", label: "text", choices: "choices", selected: "u16" },
-  switch: { id: "text", label: "text", on: "bool" },
-  dialog: { title: "text" },
-  drawer: { title: "text" },
-  tabs: { id: "text", labels: "labels", selected: "u16" },
-  status_chip: { text: "text", tone: TONES },
-  notice: { text: "text", tone: TONES },
-  empty: { text: "text" },
-  loading: { text: "text" },
-  load_error: { text: "text" },
-  icon: { name: "text" },
-  desktop_only: { feature: ["chart", "terminal", "graph"], title: "text" },
-  owner_confirmation: {},
-};
-const CONTAINERS: ReadonlySet<string> =
-  new Set(["stack", "list", "list_row", "card", "dialog", "drawer", "tabs"]);
+const CONTAINERS: ReadonlySet<string> = new Set(
+  ["stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "form"]);
 const INPUTS: ReadonlySet<string> = new Set(["field", "select", "segmented", "switch", "tabs"]);
-
-/** Throws when a belief the checker relies on is false. Inputs: the belief and its name. */
-function invariant(belief: boolean, name: string): asserts belief {
-  if (!belief) {
-    throw new Error(`ui invariant broken: ${name}`);
-  }
-}
 
 invariant(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX,
   "an action id holds an action name, a colon and an engine identity");
-
-type Bag = { readonly [key: string]: unknown };
-
-/** Whether a value is a plain JSON object. Input: the value. Output: the answer. */
-function isBag(value: unknown): value is Bag {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Whether an object has exactly the wanted keys, the optional ones allowed to be missing.
- * Inputs: the object, the required keys and the optional keys. Output: the answer. */
-function hasKeys(bag: Bag, required: readonly string[], optional: readonly string[]): boolean {
-  const keys = Object.keys(bag);
-  return required.every((key) => key in bag)
-    && keys.every((key) => required.includes(key) || optional.includes(key));
-}
-
-/** The UTF-8 byte length of a string, or -1 when it holds a lone surrogate, which no Rust
- * string can hold. Input: the string. Output: the length or -1. */
-export function utf8Bytes(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const unit = text.charCodeAt(index);
-    if (unit < 0x80) bytes += 1;
-    else if (unit < 0x800) bytes += 2;
-    else if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = text.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return -1;
-      bytes += 4;
-      index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) return -1;
-    else bytes += 3;
-  }
-  invariant(bytes >= text.length, "utf8 length covers every unit");
-  return bytes;
-}
-
-/** Whether a value is a string any Rust string can hold. Input: the value. Output: the answer. */
-function isText(value: unknown): value is string {
-  return typeof value === "string" && utf8Bytes(value) >= 0;
-}
-
-/** Whether a value is an integer in [0, max]. Inputs: the value and the max. Output: answer. */
-function isUint(value: unknown, max: number): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
-}
-
-/** Whether a value is an array with no missing entry whose every item passes a test.
- * `every` visits only present entries, so a count of the visits below the length is a hole.
- * Inputs: the value and the test. Output: the answer. */
-function isArrayOf(value: unknown, item: (each: unknown) => boolean): value is unknown[] {
-  if (!Array.isArray(value)) return false;
-  let visited = 0;
-  const passed = value.every((each) => {
-    visited += 1;
-    return item(each);
-  });
-  invariant(visited <= value.length, "every visits at most the length");
-  return passed && visited === value.length;
-}
-
-/** Whether a value has the shape of an action. Input: the value. Output: the answer. */
-function isAction(value: unknown): boolean {
-  return isBag(value) && hasKeys(value, ["id"], ["inputs"]) && isText(value.id)
-    && (value.inputs === undefined || isArrayOf(value.inputs, isText));
-}
-
-/** Whether one field value has the shape its spec names. Inputs: the value and the spec.
- * Output: the answer. */
-function fits(value: unknown, spec: Spec): boolean {
-  if (typeof spec !== "string") return typeof value === "string" && spec.includes(value);
-  switch (spec) {
-    case "text": case "id": return isText(value);
-    case "text?": return value === undefined || value === null || isText(value);
-    case "u8": return isUint(value, 0xff);
-    case "u8?": return value === undefined || value === null || isUint(value, 0xff);
-    case "u16": return isUint(value, 0xffff);
-    case "bool": return typeof value === "boolean";
-    case "action": return isAction(value);
-    case "action?": return value === undefined || value === null || isAction(value);
-    case "labels": return isArrayOf(value, isText);
-    case "rows": return isArrayOf(value, (row) => isBag(row)
-      && hasKeys(row, ["keys", "meaning"], []) && isText(row.keys) && isText(row.meaning));
-    case "choices": return isArrayOf(value, (choice) => isBag(choice)
-      && hasKeys(choice, ["value", "label"], []) && isText(choice.value) && isText(choice.label));
-  }
-}
-
-/** Whether a value has the shape of a component: a known kind and exactly its fields.
- * Input: the value. Output: the answer. */
-function isComponent(value: unknown): boolean {
-  if (!isBag(value) || typeof value.kind !== "string" || !Object.hasOwn(SPECS, value.kind)) {
-    return false;
-  }
-  const spec = SPECS[value.kind];
-  invariant(spec !== undefined, "a known kind has a spec");
-  const fields = Object.keys(spec);
-  const optional = fields.filter((field) => {
-    const each = spec[field];
-    return each === "text?" || each === "action?" || each === "u8?";
-  });
-  const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
-  return hasKeys(value, required, optional)
-    && fields.every((field) => fits(value[field], spec[field]!));
-}
-
-/** Whether a value has the shape of a reply, as the Rust decoder reads one: no unknown or
- * missing field, every value in its type. Input: the value. Output: the answer. */
-function isReply(value: unknown): value is RenderReply {
-  if (!isBag(value) || !hasKeys(value, ["page", "kinds"], [])) return false;
-  const page = value.page;
-  if (!isBag(page) || !hasKeys(page, ["nodes", "root"], []) || !isUint(page.root, 0xffff)) {
-    return false;
-  }
-  return isArrayOf(value.kinds, isText) && isArrayOf(page.nodes, (node) => isBag(node)
-    && hasKeys(node, ["component"], ["children", "width"]) && isComponent(node.component)
-    && (node.width === undefined || node.width === null || isUint(node.width, 0xffff))
-    && (node.children === undefined || isArrayOf(node.children, (at) => isUint(at, 0xffff))));
-}
 
 /** A refusal thrown inside the checker and turned into a verdict by `checkReply`. */
 class Refused {
@@ -369,6 +237,32 @@ function component(value: Component, at: number): void {
       id(value.id, at);
       items(value.labels.length, value.selected, at);
       return value.labels.forEach((label) => text(label, at));
+    case "split":
+      if (value.ratio < SPLIT_RATIO_MIN || value.ratio > SPLIT_RATIO_MAX) refuse("ui_bad_ratio", at);
+      return;
+    case "table": return table(value.columns, value.rows, at);
+    case "kv":
+      if (value.rows.length > ITEMS_MAX) refuse("ui_too_many_items", at);
+      return value.rows.forEach((row) => { text(row.key, at); text(row.value, at); });
+    case "form": id(value.id, at); text(value.label, at); return action(value.submit, at);
+  }
+}
+
+/** Checks a table, in the Rust checker's order: columns, then each column, then each row's
+ * cell count, cells and action. Inputs: the columns, the rows and the node. */
+function table(columns: readonly Column[], rows: readonly TableRow[], at: number): void {
+  if (columns.length === 0) refuse("ui_no_columns", at);
+  if (columns.length > TABLE_COLUMNS_MAX || rows.length > ITEMS_MAX) {
+    refuse("ui_too_many_items", at);
+  }
+  for (const column of columns) {
+    if (column.width === 0) refuse("ui_bad_width", at);
+    text(column.label, at);
+  }
+  for (const row of rows) {
+    if (row.cells.length !== columns.length) refuse("ui_table_cells", at);
+    row.cells.forEach((cell) => text(cell, at));
+    if (row.action !== undefined && row.action !== null) action(row.action, at);
   }
 }
 
@@ -382,6 +276,7 @@ function children(page: Page, node: Node, at: number): void {
   if (node.component.kind === "tabs" && node.component.labels.length !== below.length) {
     refuse("ui_tabs_mismatch", at);
   }
+  if (kind === "split" && below.length !== 2) refuse("ui_split_children", at);
   for (const child of below) {
     const target = page.nodes[child];
     if (target === undefined) return refuse("ui_child_out_of_range", at);
@@ -423,36 +318,70 @@ function tree(page: Page): void {
   if (orphan >= 0) refuse("ui_orphan_node", orphan);
 }
 
-/** The action of a component that runs one. Input: the component. Output: it, or null. */
-function actionOf(value: Component): Action | null {
-  if (value.kind === "button") return value.action;
-  if (value.kind === "list_row" || value.kind === "card") return value.action ?? null;
-  return null;
+/** The actions a component runs: a button's, a row's or card's, a form's submit, or each table
+ * row's. Input: the component. Output: the actions, in row order for a table. */
+function actionsOf(value: Component): Action[] {
+  if (value.kind === "button") return [value.action];
+  if (value.kind === "form") return [value.submit];
+  if (value.kind === "list_row" || value.kind === "card") return value.action ? [value.action] : [];
+  if (value.kind === "table") return value.rows.flatMap((row) => (row.action ? [row.action] : []));
+  return [];
 }
 
-/** Checks that input ids and action ids are unique and every action input names an input.
- * Input: the page. */
+/** The input id of a component that holds a value, or null. Input: the component. */
+function inputId(value: Component): string | null {
+  return INPUTS.has(value.kind) && "id" in value ? value.id : null;
+}
+
+/** Checks that input and form ids are unique together, action ids are unique, and every action
+ * input names an input (a form id is not one). Input: the page. */
 function ids(page: Page): void {
   const inputs = new Set<string>();
+  const taken = new Set<string>();
   const actions = new Set<string>();
   page.nodes.forEach((node, at) => {
     const value = node.component;
-    if (INPUTS.has(value.kind) && "id" in value) {
-      if (inputs.has(value.id)) refuse("ui_duplicate_id", at);
-      inputs.add(value.id);
+    const input = inputId(value);
+    const held = input ?? (value.kind === "form" ? value.id : null);
+    if (held !== null) {
+      if (taken.has(held)) refuse("ui_duplicate_id", at);
+      taken.add(held);
     }
-    const act = actionOf(value);
-    if (act !== null) {
+    if (input !== null) inputs.add(input);
+    for (const act of actionsOf(value)) {
       if (actions.has(act.id)) refuse("ui_duplicate_action", at);
       actions.add(act.id);
     }
   });
   page.nodes.forEach((node, at) => {
-    const wanted = actionOf(node.component)?.inputs ?? [];
+    const wanted = actionsOf(node.component).flatMap((act) => act.inputs ?? []);
     if (wanted.some((input) => !inputs.has(input))) refuse("ui_unknown_input", at);
   });
-  invariant(inputs.size <= page.nodes.length, "at most one input per node");
-  invariant(actions.size <= page.nodes.length, "at most one action per node");
+  invariant(inputs.size <= taken.size && taken.size <= page.nodes.length, "one id per node");
+}
+
+/** Checks each form: no form under it, and its submit names exactly the field, select,
+ * segmented and switch ids under it in drawing order (a tabs id is navigation, not data).
+ * Input: a page that passed `tree`. */
+function forms(page: Page): void {
+  let walked = 0;
+  page.nodes.forEach((node, at) => {
+    if (node.component.kind !== "form") return;
+    const held: string[] = [];
+    const stack = [...(node.children ?? [])].reverse();
+    for (let below = stack.pop(); below !== undefined; below = stack.pop()) {
+      walked += 1;
+      invariant(walked <= page.nodes.length, "each node is walked by one form at most");
+      const child = page.nodes[below]!;
+      if (child.component.kind === "form") refuse("ui_form_in_form", below);
+      const input = inputId(child.component);
+      if (input !== null && child.component.kind !== "tabs") held.push(input);
+      stack.push(...[...(child.children ?? [])].reverse());
+    }
+    const named = node.component.submit.inputs ?? [];
+    const same = named.length === held.length && named.every((input, index) => input === held[index]);
+    if (held.length === 0 || !same) refuse("ui_form_inputs", at);
+  });
 }
 
 /** Checks a page once, in O(nodes), in the order of the Rust `ui::check`. Input: the page.
@@ -469,6 +398,7 @@ function page(value: Page): void {
   });
   tree(value);
   ids(value);
+  forms(value);
 }
 
 /** Checks what a host is about to hand a plugin's `render`, as the Rust `ui::check_input`
