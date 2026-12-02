@@ -1,4 +1,4 @@
-use super::{Child, Folder, HeldError, Judged, Kind, Name, lock, unlock};
+use super::{Child, Folder, HeldError, Judged, Kind, Name, TREE_NAMES_MAX, lock, unlock};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -850,7 +850,7 @@ fn the_unjudged_and_inherited_calls_trip_on_a_private_tree() {
             let _ = folder.open_dir_unjudged(&name("kept"));
         }),
         ("remove_tree_unjudged", &|folder| {
-            let _ = folder.remove_tree_unjudged(&name("kept"), 1);
+            let _ = folder.remove_tree_unjudged(&name("kept"), TREE_NAMES_MAX);
         }),
     ];
     for (call, run) in calls {
@@ -874,9 +874,8 @@ fn an_inherited_file_and_folder_are_create_only_and_take_the_folder_s_list() {
     link_folder(&root.join("link"), &outside);
     open_to_everyone(&root);
     let held = Folder::root_judged_by(&root, judge_any).unwrap();
-    let (mut file, pin) = held.make_file_inherited(&name("settings.json")).unwrap();
+    let mut file = held.make_file_inherited(&name("settings.json")).unwrap();
     file.write_all(b"{}").unwrap();
-    assert_ne!(pin.inode, 0);
     let folder = held.make_dir_inherited(&name("plugin")).unwrap();
     for taken in ["settings.json", "plugin", "link"] {
         assert_eq!(
@@ -938,40 +937,121 @@ fn a_tree_removal_never_follows_a_link_and_keeps_what_it_names() {
     link_folder(&tree.join("one").join("out"), &outside);
     link_folder(&root.join("linked"), &outside);
     let held = Folder::root_judged_by(&root, judge_any).unwrap();
-    held.remove_tree_unjudged(&name("skills"), 3).unwrap();
+    held.remove_tree_unjudged(&name("skills"), TREE_NAMES_MAX)
+        .unwrap();
     assert!(std::fs::symlink_metadata(&tree).is_err());
-    held.remove_tree_unjudged(&name("linked"), 3).unwrap();
+    held.remove_tree_unjudged(&name("linked"), TREE_NAMES_MAX)
+        .unwrap();
     assert!(std::fs::symlink_metadata(root.join("linked")).is_err());
     assert_eq!(
         std::fs::read_to_string(outside.join("kept.txt")).unwrap(),
         "kept"
     );
     assert_eq!(
-        held.remove_tree_unjudged(&name("skills"), 3).err(),
+        held.remove_tree_unjudged(&name("skills"), TREE_NAMES_MAX)
+            .err(),
         Some(HeldError::Missing)
     );
     assert!(std::fs::read_dir(&root).unwrap().next().is_none());
 }
 
-/// A tree removal is bounded by its depth: folders nested past it are `Full`, and the
-/// deepest file stays, so a tree an agent nests without end never runs the walk on.
+/// A tree removal is bounded by its name budget, each name below the entry it removes
+/// counted: a tree of four names refuses a budget of three with `Full` and keeps its deepest
+/// file, so a tree an agent grows without end never runs the walk on, and a budget of four
+/// takes it whole.
 #[test]
-fn a_tree_removal_stops_at_its_depth_bound() {
+fn a_tree_removal_stops_at_its_name_budget() {
     let (_temp, root) = caller_root();
     let deep = root.join("tree").join("1").join("2").join("3");
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::write(deep.join("deep.md"), "deep").unwrap();
     let held = Folder::root_judged_by(&root, judge_any).unwrap();
     assert_eq!(
-        held.remove_tree_unjudged(&name("tree"), 1).err(),
+        held.remove_tree_unjudged(&name("tree"), 3).err(),
         Some(HeldError::Full)
     );
     assert_eq!(
         std::fs::read_to_string(deep.join("deep.md")).unwrap(),
         "deep"
     );
-    held.remove_tree_unjudged(&name("tree"), 3).unwrap();
+    held.remove_tree_unjudged(&name("tree"), 4).unwrap();
     assert!(!root.join("tree").exists());
+}
+
+/// Makes a chain of `depth` nested folders named `name` below `top`, with one file at its
+/// bottom. Inputs: the top folder, the depth and the folder name. Output: the bottom folder.
+fn chain(top: &Path, depth: usize, name: &str) -> PathBuf {
+    let bottom = (0..depth).fold(top.to_path_buf(), |path, _| path.join(name));
+    std::fs::create_dir_all(&bottom).unwrap();
+    std::fs::write(bottom.join("deep.md"), "deep").unwrap();
+    bottom
+}
+
+/// A tree removal takes a chain of 16 nested folders and one of 17 alike, so no depth an
+/// agent nests blocks the removal.
+#[test]
+fn a_tree_removal_takes_a_chain_deeper_than_sixteen_folders() {
+    let (_temp, root) = caller_root();
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    for depth in [16, 17] {
+        chain(&root.join("tree"), depth, "d");
+        held.remove_tree_unjudged(&name("tree"), TREE_NAMES_MAX)
+            .unwrap_or_else(|error| panic!("{depth}: {error:?}"));
+        assert!(!root.join("tree").exists(), "{depth}");
+    }
+}
+
+/// A tree removal takes a chain 70 folders deep whose path passes the 260-character limit.
+#[test]
+fn a_tree_removal_takes_a_chain_past_the_long_path_limit() {
+    let (_temp, root) = caller_root();
+    let bottom = chain(&root.join("tree"), 70, "folder01");
+    assert!(bottom.as_os_str().len() > 260);
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    held.remove_tree_unjudged(&name("tree"), TREE_NAMES_MAX)
+        .unwrap();
+    assert!(!root.join("tree").exists());
+}
+
+/// A tree removal takes a folder holding more entries than one listing returns.
+#[test]
+fn a_tree_removal_takes_a_folder_wider_than_one_listing() {
+    let (_temp, root) = caller_root();
+    let wide = root.join("tree");
+    std::fs::create_dir(&wide).unwrap();
+    for index in 0..4097 {
+        std::fs::write(wide.join(format!("{index}.md")), "w").unwrap();
+    }
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    held.remove_tree_unjudged(&name("tree"), TREE_NAMES_MAX)
+        .unwrap();
+    assert!(!root.join("tree").exists());
+}
+
+/// A tree removal takes a tree of as many names as its budget, a link among them as itself,
+/// and refuses one name more with `Full`: what the link names keeps every byte.
+#[test]
+fn a_tree_removal_takes_its_name_budget_and_refuses_one_name_more() {
+    let (_temp, root) = caller_root();
+    let outside = root.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("kept.txt"), "kept").unwrap();
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    for (count, removed) in [(10, true), (11, false)] {
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        link_folder(&tree.join("out"), &outside);
+        for index in 1..count {
+            std::fs::write(tree.join(format!("{index}.md")), "n").unwrap();
+        }
+        let result = held.remove_tree_unjudged(&name("tree"), 10);
+        assert_eq!(result.is_ok(), removed, "{count}: {result:?}");
+        assert_eq!(!tree.exists(), removed, "{count}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("kept.txt")).unwrap(),
+            "kept"
+        );
+    }
 }
 
 /// On Windows a file in the tree that another handle holds without delete sharing makes
@@ -991,11 +1071,112 @@ fn a_tree_removal_with_a_held_file_is_in_use_and_keeps_it() {
         .unwrap();
     let held = Folder::root_judged_by(&root, judge_any).unwrap();
     assert_eq!(
-        held.remove_tree_unjudged(&name("tree"), 2).err(),
+        held.remove_tree_unjudged(&name("tree"), TREE_NAMES_MAX)
+            .err(),
         Some(HeldError::InUse)
     );
     assert!(root.join("tree").join("sub").join("busy.md").is_file());
     drop(busy);
-    held.remove_tree_unjudged(&name("tree"), 2).unwrap();
+    held.remove_tree_unjudged(&name("tree"), TREE_NAMES_MAX)
+        .unwrap();
     assert!(!root.join("tree").exists());
+}
+
+/// On Windows a file made sole in a caller-judged folder is create-only and never made
+/// through a link, and while its handle is open no other handle may write it, though one
+/// may read it; once it closes, a writer may open it.
+#[cfg(windows)]
+#[test]
+fn a_sole_inherited_file_refuses_a_second_writer_while_it_is_open() {
+    use std::io::Write;
+    let (_temp, root) = caller_root();
+    let outside = root.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    link_folder(&root.join("link"), &outside);
+    std::fs::write(root.join("taken"), "kept").unwrap();
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    let mut file = held.make_file_sole(&name("made.md")).unwrap();
+    file.write_all(b"sole").unwrap();
+    let writer = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("made.md"))
+    };
+    assert!(writer().is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join("made.md")).unwrap(),
+        "sole"
+    );
+    drop(file);
+    writer().unwrap();
+    for taken in ["taken", "link"] {
+        assert_eq!(
+            held.make_file_sole(&name(taken)).err(),
+            Some(HeldError::Unsafe),
+            "{taken}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(root.join("taken")).unwrap(), "kept");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+/// On Windows a caller-judged folder opens one of its files as itself for reading, bound
+/// to it; a link or a folder at the name is `Unsafe`, and a missing name is `Missing`.
+#[cfg(windows)]
+#[test]
+fn an_unjudged_file_open_reads_a_plain_file_and_refuses_a_link_or_folder() {
+    use std::io::Read;
+    let (_temp, root) = caller_root();
+    let outside = root.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("named.md"), "outside").unwrap();
+    std::fs::write(root.join("plain.md"), "plain").unwrap();
+    std::fs::create_dir(root.join("folder")).unwrap();
+    link_folder(&root.join("link"), &outside);
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    let mut text = String::new();
+    held.open_file_unjudged(&name("plain.md"))
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "plain");
+    for refused in ["folder", "link"] {
+        assert_eq!(
+            held.open_file_unjudged(&name(refused)).err(),
+            Some(HeldError::Unsafe),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        held.open_file_unjudged(&name("missing.md")).err(),
+        Some(HeldError::Missing)
+    );
+}
+
+/// On Windows a file another handle holds without sharing cannot be opened through a
+/// caller-judged folder: the open is `InUse`, as a plain open of it fails with a sharing
+/// violation, and once the hold ends the same open works.
+#[cfg(windows)]
+#[test]
+fn an_unjudged_file_open_of_a_file_held_without_sharing_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARING_VIOLATION: i32 = 32;
+    let (_temp, root) = caller_root();
+    std::fs::write(root.join("busy.md"), "busy").unwrap();
+    let busy = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("busy.md"))
+        .unwrap();
+    assert_eq!(
+        File::open(root.join("busy.md")).unwrap_err().raw_os_error(),
+        Some(SHARING_VIOLATION)
+    );
+    let held = Folder::root_judged_by(&root, judge_any).unwrap();
+    assert_eq!(
+        held.open_file_unjudged(&name("busy.md")).err(),
+        Some(HeldError::InUse)
+    );
+    drop(busy);
+    assert!(held.open_file_unjudged(&name("busy.md")).is_ok());
 }
