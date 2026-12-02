@@ -1018,12 +1018,15 @@ dependencies = [
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
  "crazyagent-kernel-security",
+ "crazyagent-kernel-storage",
  "crazyagent-plugin-context",
  "crazyagent-plugin-model-access",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "rusqlite",
+ "tempfile",
 ]
 
 [[package]]
