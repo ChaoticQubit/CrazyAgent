@@ -271,6 +271,7 @@ const SERVED_TABLE: [BundledGrant; 2] = [
         permissions: &["projects.read"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: crate::sdk_projects::PROJECTS_PLUGIN,
@@ -278,6 +279,7 @@ const SERVED_TABLE: [BundledGrant; 2] = [
         permissions: &["project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     },
 ];
 
