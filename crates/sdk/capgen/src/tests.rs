@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crazyagent_cap::Access;
+
 use super::*;
 
 /// Names a folder of the sdk tree. Input: its path below `crates/sdk`. Output: the folder.
@@ -125,6 +127,7 @@ fn a_rust_reserved_name_is_refused() {
         "type Self { a: u16 }",
         "type Option { a: u16 }",
         "type Host { a: u16 }",
+        "type Access { a: u16 }",
         "enum Mode { gen }",
         "enum Result { a }",
         "type Serialize { a: u16 }",
@@ -1061,4 +1064,121 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
         )]),
         "capgen_name_collision"
     );
+}
+
+/// The reviewed access of every shipped capability, sorted by name: a change of one word
+/// here is a change of what the kernel lets a plugin call while it renders.
+const SHIPPED_ACCESS: [(&str, Access); 40] = [
+    ("context.bundle", Access::Read),
+    ("context.save_settings", Access::Write),
+    ("context_rows.save_settings", Access::Write),
+    ("context_rows.settings", Access::Read),
+    ("context_rows.texts", Access::Read),
+    ("editor.spawn", Access::Write),
+    ("events.read", Access::Read),
+    ("fs.watch_home", Access::Read),
+    ("model.accounts", Access::Read),
+    ("model.pick", Access::Read),
+    ("model.usage", Access::Read),
+    ("model_rows.accounts", Access::Read),
+    ("model_rows.choice", Access::Read),
+    ("model_rows.usage", Access::Read),
+    ("net.request", Access::Write),
+    ("process.install", Access::Write),
+    ("project_rows.page", Access::Read),
+    ("projects.list", Access::Read),
+    ("sandbox.save_settings", Access::Write),
+    ("sandbox.settings", Access::Read),
+    ("secrets.find", Access::Write),
+    ("secrets.forget", Access::Write),
+    ("secrets.put_from_owner", Access::Write),
+    ("service.install", Access::Write),
+    ("service.repair", Access::Write),
+    ("service.status", Access::Read),
+    ("service.uninstall", Access::Write),
+    ("settings.save_quit", Access::Write),
+    ("storage.get", Access::Read),
+    ("storage.keys", Access::Read),
+    ("storage.put", Access::Write),
+    ("storage.remove", Access::Write),
+    ("update.set_channel", Access::Write),
+    ("workflow.block_done", Access::Write),
+    ("workflow.cancel", Access::Write),
+    ("workflow.resume", Access::Write),
+    ("workflow.runs", Access::Read),
+    ("workflow.start", Access::Write),
+    ("workflow.status", Access::Read),
+    ("workflow_graphs.load", Access::Read),
+];
+
+/// Lists every shipped capability with its declared access. Output: the pairs sorted by
+/// name; panics when a shipped `.cap` file does not parse.
+fn shipped_access() -> Vec<(String, Access)> {
+    let loaded = load(&sdk("caps")).expect("every shipped cap parses with its access line");
+    assert_eq!(loaded.len(), cap_stems().len());
+    let mut shipped: Vec<(String, Access)> = loaded
+        .iter()
+        .flat_map(|(_, file)| file.capabilities.iter())
+        .map(|capability| (capability.name.clone(), capability.access))
+        .collect();
+    shipped.sort_by(|left, right| left.0.cmp(&right.0));
+    shipped
+}
+
+#[test]
+fn the_generated_facts_carry_each_capabilitys_access() {
+    let files = rust(&parsed(&[(
+        "x",
+        "capability x.look() -> unit\n  tier: t1\n  needs: x.read\n  access: read\n\
+         capability x.save() -> unit\n  tier: t1\n  needs: x.write\n  access: write\n",
+    )]))
+    .expect("generates");
+    let module = &files
+        .iter()
+        .find(|(path, _)| path == "x.rs")
+        .expect("x.rs is generated")
+        .1;
+    assert!(
+        module.contains("use crate::{Access, Capability, Refusal, Tier};\n"),
+        "{module}"
+    );
+    assert!(
+        module.contains(
+            "pub const LOOK: Capability = Capability {\n    name: \"x.look\",\n    \
+             tier: Tier::T1,\n    needs: \"x.read\",\n    access: Access::Read,\n    \
+             emits: &[],\n};\n"
+        ),
+        "{module}"
+    );
+    assert!(
+        module.contains(
+            "pub const SAVE: Capability = Capability {\n    name: \"x.save\",\n    \
+             tier: Tier::T1,\n    needs: \"x.write\",\n    access: Access::Write,\n    \
+             emits: &[],\n};\n"
+        ),
+        "{module}"
+    );
+}
+
+#[test]
+fn every_shipped_capability_declares_its_access() {
+    let shipped = shipped_access();
+    assert_eq!(shipped.len(), SHIPPED_ACCESS.len());
+    let loaded = load(&sdk("caps")).expect("the caps load");
+    for capability in loaded.iter().flat_map(|(_, file)| file.capabilities.iter()) {
+        assert!(
+            capability.access == Access::Write || capability.emits.is_empty(),
+            "{} reads but emits",
+            capability.name
+        );
+    }
+}
+
+#[test]
+fn the_shipped_capabilities_keep_their_reviewed_access() {
+    let reviewed: Vec<(String, Access)> = SHIPPED_ACCESS
+        .iter()
+        .map(|(name, access)| ((*name).to_owned(), *access))
+        .collect();
+    assert_eq!(shipped_access(), reviewed);
 }
