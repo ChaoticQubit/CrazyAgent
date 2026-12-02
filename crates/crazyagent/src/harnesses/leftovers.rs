@@ -5,10 +5,10 @@ use kernel_sandbox::profile::env::LINEAGE_VARIABLE;
 use kernel_sandbox::profile::env::LineageToken;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+mod end_now;
 
 /// The plain code of a stop that left processes of a Full access agent running.
 pub const LEFT: &str = "harness_full_access_left";

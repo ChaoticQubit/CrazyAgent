@@ -581,6 +581,8 @@ impl Grants {
                 .count(),
             1
         );
+        #[cfg(unix)]
+        terminal::reopen(&self.terminals, project);
         Ok(file)
     }
 
@@ -714,18 +716,23 @@ impl Grants {
         }
     }
 
-    /// Revokes a project's capability: its token stops working, its subscriptions end and
-    /// its file is removed while it is still the file the engine wrote. Revoking a project
-    /// without one is Ok. Input: the project. Output: Ok, or the cleanup failure.
+    /// Revokes a project's capability: its token stops working, its subscriptions and
+    /// terminals end, its file is removed while it is still the file the engine wrote, and
+    /// then its Sandboxed terminal panes are ended before this returns, and it starts none
+    /// until its next grant. Revoking a project without one is Ok. Input: the project.
+    /// Output: Ok, or the cleanup failure, `ide_terminal_not_ended` for a pane left.
     pub(crate) fn revoke(&self, project: &ProjectId) -> Result<(), EngineError> {
         let grant = {
             let mut live = self.live.lock().map_err(|_| failure("ide_unavailable"))?;
             let index = live.iter().position(|grant| &grant.project == project);
             index.map(|index| live.swap_remove(index))
         };
-        grant.map_or(Ok(()), |grant| {
+        let removed = grant.map_or(Ok(()), |grant| {
             remove_capability(&grant.file, grant.identity)
-        })
+        });
+        #[cfg(unix)]
+        let removed = removed.and(terminal::end_project(&self.terminals, project));
+        removed
     }
 
     /// Revokes every capability, as the owner server does when it stops, trying every
@@ -1423,6 +1430,8 @@ mod extensions;
 pub(crate) mod remote_git;
 #[cfg(test)]
 mod residue_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod revoke_tests;
 #[cfg(unix)]
 mod terminal;
 #[cfg(all(test, unix))]

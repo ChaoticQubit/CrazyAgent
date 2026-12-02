@@ -303,7 +303,7 @@ test("a start past the waiting list says several folders wait, and the same fold
   }
   assert.equal(intake.busyLine, undefined, "a busy start no longer names one running job");
   assert.equal(intake.refusalLine, undefined);
-  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake.rs", import.meta.url), "utf8");
+  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake/intake_codes.rs", import.meta.url), "utf8");
   const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
   for (const code of ["job_busy", "job_same_folder"]) assert.ok(listed.includes(`"${code}",`), `${code} reaches the window by name`);
 });
