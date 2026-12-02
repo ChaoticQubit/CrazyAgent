@@ -329,6 +329,7 @@ fn request() -> net::Request {
         bearer: Some(secrets::Secret::from_kernel(SECRET_ID)),
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: Vec::new(),
         capture: Vec::new(),

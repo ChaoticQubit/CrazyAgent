@@ -388,6 +388,11 @@ interface net-types {
     delete,
   }
 
+  enum secret-header {
+    x-api-key,
+    x-goog-api-key,
+  }
+
   record field {
     name: string,
     value: string,
@@ -395,6 +400,11 @@ interface net-types {
 
   record secret-field {
     name: string,
+    secret: secret,
+  }
+
+  record secret-header-field {
+    name: secret-header,
     secret: secret,
   }
 
@@ -410,6 +420,7 @@ interface net-types {
     bearer: option<secret>,
     form: list<field>,
     secret-form: list<secret-field>,
+    secret-headers: list<secret-header-field>,
     json: option<list<u8>>,
     reply-headers: list<string>,
     capture: list<capture>,

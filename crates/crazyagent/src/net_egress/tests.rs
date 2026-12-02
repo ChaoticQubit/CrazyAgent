@@ -252,6 +252,7 @@ fn the_curl_config_is_byte_equal_to_todays_github_request() {
                 bearer: Some(bearer),
                 form: Vec::new(),
                 secret_form: Vec::new(),
+                secret_headers: Vec::new(),
                 json: None,
                 reply_headers: Vec::new(),
                 capture: Vec::new(),
