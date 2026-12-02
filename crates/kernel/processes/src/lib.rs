@@ -6,6 +6,10 @@ pub mod batch;
 /// refuses an unconfined one where this machine requires confinement.
 #[cfg(unix)]
 pub mod editor;
+/// Pipe runs a caller starts, reads from a byte position, writes to and stops: a bounded
+/// table of runs, each kept to its owner, with its output in one ring and its input in a
+/// queue, so no call waits on the child.
+pub mod exec;
 /// Waits on a child's exit as it happens, with no timed poll: a process descriptor on Linux,
 /// a waiter thread elsewhere on Unix, the process handle on Windows, and one reap that
 /// always follows the waiter's answer.
@@ -51,6 +55,6 @@ mod perf_tests;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "../../../crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;
