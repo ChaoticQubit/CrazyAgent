@@ -367,6 +367,7 @@ fn capability_calls() {
         fs: &Noop,
         net: &Noop,
         process: &Noop,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &Noop,
         project_rows: &Noop,
         sandbox: &Noop,

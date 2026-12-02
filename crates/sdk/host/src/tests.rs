@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
+use sdk::generated::message_rows;
 use sdk::net;
 use sdk::secrets::{self, Secret};
 use sdk::settings::{self, LeftRunning, OnQuit, Provide, QuitSettings};
@@ -189,6 +190,105 @@ impl sdk::generated::project_rows::Provide for UnusedProjectRows {
     }
 }
 
+/// The message store provider of every host row, none of which reaches it.
+pub(crate) struct NoMessageRows;
+
+impl message_rows::Provide for NoMessageRows {
+    fn send(
+        &self,
+        caller: &'static str,
+        _: message_rows::NewMessage,
+        _: u64,
+    ) -> Result<u64, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn reply(
+        &self,
+        caller: &'static str,
+        _: message_rows::Party,
+        _: u64,
+        _: String,
+        _: u64,
+    ) -> Result<u64, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn withdraw(&self, caller: &'static str, _: u64, _: u64) -> Result<bool, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn pending(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn unread(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn unseen(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn outbox(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u16,
+    ) -> Result<Vec<message_rows::Message>, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn mark(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: message_rows::Receipt,
+        _: u64,
+    ) -> Result<(), Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn message(&self, caller: &'static str, _: u64) -> Result<message_rows::Message, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn requeue_dead(&self, caller: &'static str, _: u64, _: u64) -> Result<u32, Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn delivered_into(&self, caller: &'static str, _: Vec<u64>, _: String) -> Result<(), Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+
+    fn requeue_aborted(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+        _: String,
+        _: u64,
+    ) -> Result<(), Refusal> {
+        panic!("the message store provider was reached by {caller}");
+    }
+}
+
 /// The sandbox provider of rows that never reach it.
 struct UnusedSandbox;
 
@@ -332,6 +432,7 @@ fn a_granted_call_reaches_the_provider_once() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -366,6 +467,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -406,6 +508,7 @@ fn an_unknown_plugin_is_refused() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -449,6 +552,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -482,6 +586,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -515,6 +620,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -553,6 +659,7 @@ fn each_secrets_call_needs_its_own_grant() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -591,6 +698,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -632,6 +740,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -760,6 +869,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
@@ -806,6 +916,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,

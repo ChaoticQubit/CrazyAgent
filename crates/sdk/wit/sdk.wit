@@ -156,6 +156,105 @@ interface fs {
   watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
 }
 
+interface message-rows-types {
+  enum party-kind {
+    owner,
+    agent,
+    engine,
+  }
+
+  enum message-kind {
+    prompt,
+    reply,
+    question,
+    note,
+  }
+
+  enum question-for {
+    me,
+    master,
+    lead,
+  }
+
+  enum severity {
+    high,
+    normal,
+    low,
+  }
+
+  enum receipt {
+    sent,
+    delivered,
+    typed,
+    read,
+    replied,
+    failed,
+    expired,
+  }
+
+  record party {
+    kind: party-kind,
+    agent: option<u64>,
+  }
+
+  record new-message {
+    project: string,
+    %from: party,
+    to: party,
+    kind: message-kind,
+    question-for: option<question-for>,
+    severity: option<severity>,
+    work: option<u64>,
+    reply-to: option<u64>,
+    body: string,
+    idempotency-key: option<string>,
+  }
+
+  record message {
+    id: u64,
+    project: string,
+    %from: party,
+    to: party,
+    kind: message-kind,
+    question-for: option<question-for>,
+    severity: option<severity>,
+    work: option<u64>,
+    reply-to: option<u64>,
+    body: string,
+    receipt: receipt,
+    created: u64,
+  }
+}
+
+interface message-rows {
+  use sdk-types.{refusal};
+  use message-rows-types.{message as message-rows-message, new-message, party, receipt};
+
+  send: func(message: new-message, now: u64) -> result<u64, refusal>;
+
+  reply: func(by: party, message: u64, body: string, now: u64) -> result<u64, refusal>;
+
+  withdraw: func(message: u64, now: u64) -> result<bool, refusal>;
+
+  pending: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  unread: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  unseen: func(agent: u64, started: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  outbox: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  mark: func(message: u64, receipt: receipt, now: u64) -> result<_, refusal>;
+
+  message: func(id: u64) -> result<message-rows-message, refusal>;
+
+  requeue-dead: func(agent: u64, now: u64) -> result<u32, refusal>;
+
+  delivered-into: func(carried: list<u64>, turn: string) -> result<_, refusal>;
+
+  requeue-aborted: func(id: u64, agent: u64, turn: string, now: u64) -> result<_, refusal>;
+}
+
 interface model-types {
   record account {
     id: u64,
@@ -674,6 +773,7 @@ world plugin {
   import editor;
   import events;
   import fs;
+  import message-rows;
   import model;
   import model-rows;
   import net;
