@@ -311,14 +311,38 @@ test("an https plugin link opens through the host only on a click, never on rend
   ]) assert.equal(md.pluginHref(refused), null, refused);
   const opened = [];
   const link = md.pluginLink("https://example.com/guide", "the guide", (href) => opened.push(href));
-  assert.match(renderToStaticMarkup(link), /href="https:\/\/example\.com\/guide"/u);
+  assert.match(renderToStaticMarkup(link), /title="https:\/\/example\.com\/guide"/u);
   assert.deepEqual(opened, []);
   let prevented = false;
   link.props.onClick({ preventDefault() { prevented = true; } });
   assert.deepEqual(opened, ["https://example.com/guide"]);
   assert.ok(prevented);
   const drawn = drawnMarkdown("See [the guide](https://example.com/guide).");
-  assert.match(drawn.markup, /href="https:\/\/example\.com\/guide"/u);
+  assert.match(drawn.markup, /title="https:\/\/example\.com\/guide"/u);
+  assert.deepEqual(drawn.opened, []);
+});
+
+test("an https plugin link has no href: a click and Enter each open it once, a middle click nothing", () => {
+  const url = "https://example.com/guide";
+  const opened = [];
+  const link = md.pluginLink(url, "the guide", (href) => opened.push(href));
+  const markup = renderToStaticMarkup(link);
+  assert.ok(!markup.includes("href="), markup);
+  assert.match(markup, /role="link"/u);
+  assert.match(markup, /tabindex="0"/u);
+  assert.equal(link.props.href, undefined);
+  assert.deepEqual(Object.keys(link.props).filter((name) => /^on[A-Z]/u.test(name)).sort(), ["onClick", "onKeyDown"]);
+  const event = (fields) => ({ preventDefault() {}, ...fields });
+  link.props.onClick(event({}));
+  assert.deepEqual(opened, [url]);
+  link.props.onKeyDown(event({ key: " " }));
+  link.props.onKeyDown(event({ key: "a" }));
+  assert.deepEqual(opened, [url]);
+  link.props.onKeyDown(event({ key: "Enter" }));
+  assert.deepEqual(opened, [url, url]);
+  const drawn = drawnMarkdown(`See [the guide](${url}).`);
+  assert.ok(!drawn.markup.includes("href="), drawn.markup);
+  assert.match(drawn.markup, /role="link"/u);
   assert.deepEqual(drawn.opened, []);
 });
 
