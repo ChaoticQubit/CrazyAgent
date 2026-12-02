@@ -464,9 +464,9 @@ mod tests;
 mod ts;
 #[cfg(test)]
 mod ts_tests;
+mod wire_call;
 #[cfg(test)]
 mod wire_tests;
-mod wire_call;
 mod wit;
 #[cfg(test)]
 mod wit_tests;
