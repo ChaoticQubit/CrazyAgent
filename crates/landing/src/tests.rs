@@ -711,3 +711,59 @@ fn a_commit_that_is_not_full_hex_is_refused_and_rev_parse_reads_one_id() {
         );
     }
 }
+
+#[test]
+fn a_caller_value_spelled_like_a_git_word_builds() {
+    let paths: Vec<String> = ["prune", "--force", "refs/crazyagent/x", "remove"]
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect();
+    let skipped = words(
+        &prefix(),
+        &Verb::SkipWorktree {
+            lease: lease(),
+            paths: vec![paths[0].clone(), paths[2].clone(), paths[3].clone()],
+        },
+    )
+    .unwrap();
+    let dashes = skipped.iter().position(|word| word == "--").unwrap();
+    assert_eq!(
+        &skipped[dashes + 1..],
+        &[paths[0].clone(), paths[2].clone(), paths[3].clone()][..]
+    );
+    let added = words(
+        &prefix(),
+        &Verb::Add {
+            branch: "prune".to_owned(),
+            path: at("/w/lease"),
+            commit: OID.to_owned(),
+        },
+    )
+    .unwrap();
+    let named = added.iter().position(|word| word == "-b").unwrap();
+    assert_eq!(added[named + 1], "prune");
+    for verb in [
+        Verb::BranchRefs {
+            branch: "prune".to_owned(),
+        },
+        Verb::BranchCommit {
+            branch: "prune".to_owned(),
+        },
+    ] {
+        let built = words(&prefix(), &verb).unwrap();
+        assert!(
+            built
+                .iter()
+                .any(|word| word.starts_with("refs/heads/prune")),
+            "{verb:?}"
+        );
+    }
+    let forced = words(
+        &prefix(),
+        &Verb::SkipWorktree {
+            lease: lease(),
+            paths: vec![paths[1].clone()],
+        },
+    );
+    assert_eq!(forced, Err(OPTION_SHAPED));
+}

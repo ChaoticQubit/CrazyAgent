@@ -142,9 +142,6 @@ fn write_verbs() -> Vec<Verb> {
         },
         Verb::PrivateInfo,
         Verb::PrivateWrite,
-        Verb::Unstage {
-            paths: vec!["gone.txt".to_owned(), "a b/c".to_owned()],
-        },
         Verb::CheckAttr {
             tree: OID.to_owned(),
         },
@@ -303,9 +300,6 @@ fn with_each_field(value: &str) -> Vec<Verb> {
             file: PathBuf::from(value),
         },
         Verb::PrivateRead { tip: text.clone() },
-        Verb::Unstage {
-            paths: vec!["ok.txt".to_owned(), text.clone()],
-        },
         Verb::CheckAttr { tree: text },
     ]
 }
@@ -391,7 +385,7 @@ fn an_option_shaped_value_in_any_write_field_is_refused() {
         assert_eq!(super::index_info(&[entry]), Err(OPTION_SHAPED));
         checked += 2;
     }
-    assert_eq!(checked, 3 * (29 + 2));
+    assert_eq!(checked, 3 * (28 + 2));
     for verb in write_verbs() {
         assert!(words(&verb).is_ok(), "{verb:?}");
     }
@@ -481,13 +475,6 @@ fn discard_restore_and_undo_take_only_explicit_paths_or_a_full_commit() {
     }
 
     let literal = ["*.rs", ":(glob)x", "a b/[c]", "x?"];
-    let unstaged = words(&Verb::Unstage {
-        paths: literal.map(str::to_owned).to_vec(),
-    })
-    .unwrap();
-    assert!(unstaged.contains(&"--literal-pathspecs".to_owned()));
-    let dashes = unstaged.iter().position(|word| word == "--").unwrap();
-    assert_eq!(&unstaged[dashes + 1..], &literal.map(str::to_owned)[..]);
     let listed = super::attr_paths(&literal.map(str::to_owned)).unwrap();
     assert_eq!(listed, b"*.rs\0:(glob)x\0a b/[c]\0x?\0".to_vec());
     let removed = super::index_info(&[IndexEntry {
@@ -500,10 +487,6 @@ fn discard_restore_and_undo_take_only_explicit_paths_or_a_full_commit() {
 
     let not_paths = ["../x", "a/../../x", "/abs", "./x", "a/./b", "", "a\0b"];
     for bad in not_paths {
-        let verb = Verb::Unstage {
-            paths: vec![bad.to_owned()],
-        };
-        assert_eq!(words(&verb), Err(PATH_INVALID), "{bad:?}");
         assert_eq!(super::attr_paths(&[bad.to_owned()]), Err(PATH_INVALID));
         let entry = IndexEntry {
             mode: 0o100644,
@@ -514,9 +497,6 @@ fn discard_restore_and_undo_take_only_explicit_paths_or_a_full_commit() {
     }
     let long = "a".repeat(PATH_BYTES_MAX + 1);
     assert_eq!(super::attr_paths(&[long]), Err(PATH_INVALID));
-    for paths in [vec![], vec!["a".to_owned(); crate::SKIP_PATHS_MAX + 1]] {
-        assert_eq!(words(&Verb::Unstage { paths }), Err(TOO_MANY));
-    }
     assert_eq!(super::attr_paths(&[]), Err(TOO_MANY));
     let many = vec!["a".to_owned(); crate::diff::FILES_MAX + 1];
     assert_eq!(super::attr_paths(&many), Err(TOO_MANY));
@@ -680,6 +660,14 @@ fn every_write_verb_builds_its_exact_words() {
             "user.name=Repo Owner",
             "-c",
             "user.email=owner@example.invalid",
+            "-c",
+            "author.name=Repo Owner",
+            "-c",
+            "author.email=owner@example.invalid",
+            "-c",
+            "committer.name=Repo Owner",
+            "-c",
+            "committer.email=owner@example.invalid",
         ]);
         words.extend(owned(tail));
         words
@@ -760,6 +748,7 @@ fn every_write_verb_builds_its_exact_words() {
                 "diff-index",
                 "--cached",
                 "--quiet",
+                "--ignore-submodules=none",
                 "--end-of-options",
                 OID,
                 "--",
@@ -807,10 +796,6 @@ fn every_write_verb_builds_its_exact_words() {
         (false, owned(&["write-tree"])),
         (
             false,
-            owned(&["update-index", "--remove", "--", "gone.txt", "a b/c"]),
-        ),
-        (
-            false,
             owned(&[
                 "check-attr",
                 "-z",
@@ -851,6 +836,14 @@ fn every_write_verb_builds_its_exact_words() {
             "user.name=CrazyAgent",
             "-c",
             "user.email=engine@crazyagent.invalid",
+            "-c",
+            "author.name=CrazyAgent",
+            "-c",
+            "author.email=engine@crazyagent.invalid",
+            "-c",
+            "committer.name=CrazyAgent",
+            "-c",
+            "committer.email=engine@crazyagent.invalid",
             "commit-tree",
             "--no-gpg-sign",
             "-p",
@@ -1058,7 +1051,7 @@ fn no_write_verb_forces_resets_or_cleans() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 18);
+    assert_eq!(checked, 17);
 }
 
 #[test]
@@ -1092,4 +1085,61 @@ c\0merge\0set\0c\0merge\0unset\0c\0merge\0text\0c\0merge\0binary\0";
         big.extend_from_slice(b"a.rs\0filter\0unspecified\0");
     }
     assert_eq!(configured(&big), Err(ATTR_TOO_LARGE));
+}
+
+#[test]
+fn a_zero_object_never_moves_keeps_or_drops_a_ref() {
+    let mut refused = 0;
+    for zero in ["0".repeat(40), "0".repeat(64)] {
+        let verbs = [
+            Verb::MoveBranch {
+                branch: "main".to_owned(),
+                new: zero.clone(),
+                old: OID.to_owned(),
+                why: Why::Accept,
+                id: ID.to_owned(),
+                identity: owner(),
+            },
+            Verb::KeepRef {
+                kind: RefKind::Pending,
+                id: ID.to_owned(),
+                new: zero.clone(),
+            },
+            Verb::DropRef {
+                kind: RefKind::Discarded,
+                id: ID.to_owned(),
+                old: zero.clone(),
+            },
+        ];
+        for verb in verbs {
+            assert_eq!(words(&verb), Err(COMMIT_INVALID), "{verb:?}");
+            refused += 1;
+        }
+        let removal = super::index_info(&[IndexEntry {
+            mode: 0,
+            oid: zero.clone(),
+            path: "gone.txt".to_owned(),
+        }])
+        .unwrap();
+        assert_eq!(removal, format!("000000 {zero}\tgone.txt\0").into_bytes());
+    }
+    assert_eq!(refused, 6);
+    let almost = format!("{}1", "0".repeat(39));
+    let built = words(&Verb::MoveBranch {
+        branch: "main".to_owned(),
+        new: almost.clone(),
+        old: OID.to_owned(),
+        why: Why::Undo,
+        id: ID.to_owned(),
+        identity: owner(),
+    })
+    .unwrap();
+    assert_eq!(&built[built.len() - 2..], &owned(&[&almost, OID])[..]);
+    let kept = words(&Verb::KeepRef {
+        kind: RefKind::Pending,
+        id: ID.to_owned(),
+        new: NEW.to_owned(),
+    })
+    .unwrap();
+    assert_eq!(kept.last().unwrap(), &"0".repeat(40));
 }
