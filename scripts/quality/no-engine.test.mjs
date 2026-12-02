@@ -141,8 +141,9 @@ test("the allowlist only shrinks", () => {
 
   const three = [...both, "crazyagent-win-sandbox"];
   const over = ratchet(three, SHIPPED, three);
-  assert.equal(over.length, 1);
-  assert.match(over[0], new RegExp(`holds 3 entries, over ALLOW_MAX ${ALLOW_MAX}; the allowlist only shrinks$`));
+  assert.equal(over.length, 2);
+  assert.match(over[0], /^crazyagent-win-sandbox: in .* but not one of ALLOW_NAMES /);
+  assert.match(over[1], new RegExp(`holds 3 entries, over ALLOW_MAX ${ALLOW_MAX}; the allowlist only shrinks$`));
 
   for (const bad of [{ crazyagent: true }, "crazyagent", null, [1], [""]]) {
     const problems = ratchet(both, SHIPPED, bad);
