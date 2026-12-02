@@ -114,12 +114,12 @@ impl<'a, 'c> TxLog<'a, 'c> {
     }
 
     /// Whether the transaction's appender is open. Output: the answer.
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.appender.borrow().is_some()
     }
 
     /// Drops the appender after a rollback undid its open. Output: none.
-    fn forget(&self) {
+    pub(crate) fn forget(&self) {
         *self.appender.borrow_mut() = None;
     }
 
@@ -148,6 +148,18 @@ pub(crate) struct EngineEmits<'l, 'a, 'c> {
     log: &'l TxLog<'a, 'c>,
     at_ms: u64,
     close: Close,
+    floor: Floor<'l>,
+}
+
+/// The prune floor an emit pass stops under: the seq before the oldest record an active
+/// subscription has not yet received, none when nothing is pending. Input: the
+/// transaction. Output: the floor, or the store's refusal.
+pub(crate) type Floor<'l> = &'l dyn Fn(&Transaction<'_>) -> Result<Option<u64>, EngineError>;
+
+/// The floor of the bundled subscriptions under the bundled grants and the app switches.
+/// Input: the transaction. Output: as [`Floor`].
+fn bundled_floor(tx: &Transaction<'_>) -> Result<Option<u64>, EngineError> {
+    crate::sdk_deliver::bundled_floor(tx)
 }
 
 /// Closes the emit's savepoint: releases it after a kept call, rolls back to it and
@@ -172,7 +184,15 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
             log,
             at_ms,
             close: close_savepoint,
+            floor: &bundled_floor,
         }
+    }
+
+    /// The same sink with another prune floor, so a row can name its own subscriptions.
+    /// Input: the floor. Output: the sink.
+    #[cfg(test)]
+    pub(crate) fn with_floor(self, floor: Floor<'l>) -> Self {
+        Self { floor, ..self }
     }
 
     /// The same sink with another savepoint close, so a row can make the close fail.
@@ -220,7 +240,8 @@ impl<'l, 'a, 'c> EngineEmits<'l, 'a, 'c> {
         if admitted == Admitted::FirstOfMinute {
             let tx = self.log.tx();
             let days = plugin_emits::keep_days(tx).map_err(|_| failed("capability_emit_log"))?;
-            plugin_emits::prune(tx, self.at_ms, days, None, plugin_emits::EMIT_PASS)
+            let floor = (self.floor)(tx).map_err(|_| failed("capability_emit_log"))?;
+            plugin_emits::prune(tx, self.at_ms, days, floor, plugin_emits::EMIT_PASS)
                 .map_err(|_| failed("capability_emit_log"))?;
         }
         Ok(())

@@ -39,11 +39,17 @@ const STATE: &str =
 /// started, and every settings table. Output: the connection.
 pub(crate) fn store() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(STATE).unwrap();
-    seed(&db);
-    initialize(&db).unwrap();
-    crate::app_plugins::initialize(&db).unwrap();
+    host(&db);
     db
+}
+
+/// Makes an empty store into the one [`store`] returns, on any connection, a file store
+/// included. Input: the connection. Output: none.
+pub(crate) fn host(db: &Connection) {
+    db.execute_batch(STATE).unwrap();
+    seed(db);
+    initialize(db).unwrap();
+    crate::app_plugins::initialize(db).unwrap();
 }
 
 /// A store no engine host runs: the `state` and `events` tables and every settings table.
