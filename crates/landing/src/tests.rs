@@ -1,0 +1,712 @@
+use super::*;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// A full SHA-1 object id the rows use as a valid commit.
+const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The option-shaped values LQ-R6 names.
+const OPTION_SHAPED_VALUES: [&str; 3] = ["-c x=y", "--upload-pack=touch /tmp/x", "-"];
+
+/// An absolute path on this system from a Unix-shaped one: itself on Unix, under `C:` with
+/// backslashes on Windows. Input: the Unix-shaped path. Output: the native text.
+fn native(unix: &str) -> String {
+    assert!(unix.starts_with('/'));
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// The native absolute path of a Unix-shaped one. Input: the path. Output: the path.
+fn at(unix: &str) -> PathBuf {
+    PathBuf::from(native(unix))
+}
+
+/// The value a hook folder and every signature program are set to on this system.
+fn none() -> String {
+    if cfg!(windows) {
+        "C:/Windows/System32/crazyagent-none".to_owned()
+    } else {
+        "/dev/null".to_owned()
+    }
+}
+
+/// The prefix the rows build every verb with.
+fn prefix() -> Prefix {
+    Prefix {
+        repo: at("/w/repo"),
+        none: none(),
+    }
+}
+
+/// The lease the rows build every lease-scoped verb with.
+fn lease() -> Lease {
+    Lease {
+        gitdir: at("/w/repo/.git/worktrees/lease"),
+        path: at("/w/lease"),
+    }
+}
+
+/// One of every verb, each with valid values.
+fn verbs() -> Vec<Verb> {
+    vec![
+        Verb::Toplevel,
+        Verb::ConfigList,
+        Verb::ConfigWorktreeOn,
+        Verb::Head,
+        Verb::BranchRefs {
+            branch: "feat/x".to_owned(),
+        },
+        Verb::BranchCommit {
+            branch: "feat/x".to_owned(),
+        },
+        Verb::Add {
+            branch: "feat/x".to_owned(),
+            path: at("/w/lease"),
+            commit: OID.to_owned(),
+        },
+        Verb::TreeList {
+            commit: OID.to_owned(),
+        },
+        Verb::CatFileBatch,
+        Verb::List,
+        Verb::ReadTree {
+            lease: lease(),
+            commit: OID.to_owned(),
+        },
+        Verb::SkipWorktree {
+            lease: lease(),
+            paths: vec!["docs/link".to_owned(), "a b/c".to_owned()],
+        },
+        Verb::Refresh { lease: lease() },
+        Verb::DiffFiles { lease: lease() },
+    ]
+}
+
+/// A verb's argv as text. Inputs: the prefix and the verb. Output: the words, or the
+/// refusal code.
+fn words(prefix: &Prefix, verb: &Verb) -> Result<Vec<String>, &'static str> {
+    argv(prefix, verb).map(|built: Vec<OsString>| {
+        built
+            .into_iter()
+            .map(|word| word.into_string().unwrap())
+            .collect()
+    })
+}
+
+/// Every caller value LQ-R6 covers, one verb per field with that field option-shaped:
+/// branch, commit, path, each lease path, each skip path, the repository and the `none`
+/// value. Input: the option-shaped value. Output: the prefixes and verbs.
+fn with_each_field(value: &str) -> Vec<(Prefix, Verb)> {
+    let text = value.to_owned();
+    let path = PathBuf::from(value);
+    let bad_lease = |gitdir: PathBuf, at_path: PathBuf| Lease {
+        gitdir,
+        path: at_path,
+    };
+    vec![
+        (
+            prefix(),
+            Verb::BranchRefs {
+                branch: text.clone(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::BranchCommit {
+                branch: text.clone(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Add {
+                branch: text.clone(),
+                path: at("/w/lease"),
+                commit: OID.to_owned(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Add {
+                branch: "feat/x".to_owned(),
+                path: path.clone(),
+                commit: OID.to_owned(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Add {
+                branch: "feat/x".to_owned(),
+                path: at("/w/lease"),
+                commit: text.clone(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::TreeList {
+                commit: text.clone(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::ReadTree {
+                lease: lease(),
+                commit: text.clone(),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Refresh {
+                lease: bad_lease(path.clone(), at("/w/lease")),
+            },
+        ),
+        (
+            prefix(),
+            Verb::Refresh {
+                lease: bad_lease(at("/w/repo/.git/worktrees/lease"), path.clone()),
+            },
+        ),
+        (
+            prefix(),
+            Verb::SkipWorktree {
+                lease: lease(),
+                paths: vec!["docs/link".to_owned(), text.clone()],
+            },
+        ),
+        (
+            Prefix {
+                repo: path.clone(),
+                none: none(),
+            },
+            Verb::Head,
+        ),
+        (
+            Prefix {
+                repo: at("/w/repo"),
+                none: text.clone(),
+            },
+            Verb::Head,
+        ),
+    ]
+}
+
+/// LQ-R6: an option-shaped value in any caller field of any verb is refused before any
+/// other check, so no caller value can reach git as an option.
+#[test]
+fn an_option_shaped_caller_value_is_refused_or_passed_after_the_separator() {
+    let mut refused = 0;
+    for value in OPTION_SHAPED_VALUES {
+        for (prefix, verb) in with_each_field(value) {
+            assert_eq!(
+                words(&prefix, &verb).unwrap_err(),
+                OPTION_SHAPED,
+                "{value:?} in {verb:?} with {prefix:?}"
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, OPTION_SHAPED_VALUES.len() * 12);
+    for verb in verbs() {
+        let built = words(&prefix(), &verb).unwrap();
+        assert!(
+            built
+                .iter()
+                .all(|word| !OPTION_SHAPED_VALUES.contains(&word.as_str())),
+            "{built:?}"
+        );
+    }
+}
+
+/// A branch name `git check-ref-format` refuses, an empty one and one over the bound are
+/// refused in every verb that takes a branch, and so are the glob characters a
+/// `for-each-ref` pattern would read; a plain name passes.
+#[test]
+fn a_branch_name_git_refuses_is_refused() {
+    let long = "b".repeat(BRANCH_BYTES_MAX + 1);
+    let refused = [
+        "",
+        "@",
+        "a..b",
+        "a@{b",
+        "x.lock",
+        "a/x.lock",
+        "a\u{1}b",
+        "a\u{7f}b",
+        "a b",
+        "a~b",
+        "a^b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a/",
+        "a//b",
+        ".a",
+        "a/.b",
+        "a.",
+        long.as_str(),
+    ];
+    for branch in refused {
+        for verb in [
+            Verb::BranchRefs {
+                branch: branch.to_owned(),
+            },
+            Verb::BranchCommit {
+                branch: branch.to_owned(),
+            },
+            Verb::Add {
+                branch: branch.to_owned(),
+                path: at("/w/lease"),
+                commit: OID.to_owned(),
+            },
+        ] {
+            assert_eq!(
+                words(&prefix(), &verb).unwrap_err(),
+                BRANCH_INVALID,
+                "{branch:?} in {verb:?}"
+            );
+        }
+    }
+    let longest = "b".repeat(BRANCH_BYTES_MAX);
+    for branch in [
+        "main",
+        "feat/x",
+        "a.b",
+        "a-b",
+        "a_b/c.d",
+        "v2.5",
+        longest.as_str(),
+    ] {
+        assert!(
+            words(
+                &prefix(),
+                &Verb::BranchCommit {
+                    branch: branch.to_owned()
+                }
+            )
+            .is_ok(),
+            "{branch:?}"
+        );
+    }
+}
+
+/// A repository, worktree or lease path that is relative, climbs, holds a `.` component, a
+/// NUL or more bytes than the bound is refused, and so is a skip path that is absolute or
+/// climbs, and a skip list over its bound.
+#[test]
+fn a_path_that_is_relative_or_climbs_is_refused() {
+    let long = native(&format!("/w/{}", "p".repeat(PATH_BYTES_MAX)));
+    let refused = [
+        PathBuf::from("repo"),
+        PathBuf::from("w/repo"),
+        PathBuf::from(""),
+        at("/w/../etc"),
+        at("/w/./repo"),
+        PathBuf::from(native("/w/re\0po")),
+        PathBuf::from(long),
+    ];
+    for path in &refused {
+        let cases = [
+            (
+                Prefix {
+                    repo: path.clone(),
+                    none: none(),
+                },
+                Verb::Head,
+            ),
+            (
+                prefix(),
+                Verb::Add {
+                    branch: "feat/x".to_owned(),
+                    path: path.clone(),
+                    commit: OID.to_owned(),
+                },
+            ),
+            (
+                prefix(),
+                Verb::Refresh {
+                    lease: Lease {
+                        gitdir: path.clone(),
+                        path: at("/w/lease"),
+                    },
+                },
+            ),
+            (
+                prefix(),
+                Verb::DiffFiles {
+                    lease: Lease {
+                        gitdir: at("/w/repo/.git/worktrees/lease"),
+                        path: path.clone(),
+                    },
+                },
+            ),
+        ];
+        for (prefix, verb) in cases {
+            assert_eq!(
+                words(&prefix, &verb).unwrap_err(),
+                PATH_INVALID,
+                "{path:?} in {verb:?}"
+            );
+        }
+    }
+    for skip in ["", "/etc/passwd", "../x", "a/../b", "./a", "a/./b", "a\0b"] {
+        let verb = Verb::SkipWorktree {
+            lease: lease(),
+            paths: vec![skip.to_owned()],
+        };
+        assert_eq!(
+            words(&prefix(), &verb).unwrap_err(),
+            PATH_INVALID,
+            "{skip:?}"
+        );
+    }
+    let full = Verb::SkipWorktree {
+        lease: lease(),
+        paths: (0..SKIP_PATHS_MAX).map(|n| format!("l/{n}")).collect(),
+    };
+    assert!(words(&prefix(), &full).is_ok());
+    let over = Verb::SkipWorktree {
+        lease: lease(),
+        paths: (0..=SKIP_PATHS_MAX).map(|n| format!("l/{n}")).collect(),
+    };
+    assert_eq!(words(&prefix(), &over).unwrap_err(), TOO_MANY);
+    let empty = Verb::SkipWorktree {
+        lease: lease(),
+        paths: Vec::new(),
+    };
+    assert_eq!(words(&prefix(), &empty).unwrap_err(), TOO_MANY);
+}
+
+/// Every verb builds the fixed hardening prefix, then its fixed words, then its caller
+/// values after `--` or `--end-of-options` where git takes one, pinned word for word.
+#[test]
+fn every_verb_builds_its_fixed_words_then_the_separator() {
+    let none = none();
+    let repo = native("/w/repo");
+    let git_dir = PathBuf::from(&repo)
+        .join(".git")
+        .into_os_string()
+        .into_string()
+        .unwrap();
+    let mut head: Vec<String> = [
+        "--no-replace-objects",
+        "--no-optional-locks",
+        "--no-lazy-fetch",
+        "-c",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    head.extend([
+        format!("core.hooksPath={none}"),
+        "-c".to_owned(),
+        "core.fsmonitor=false".to_owned(),
+        "-c".to_owned(),
+        "core.pager=cat".to_owned(),
+        "-c".to_owned(),
+        "submodule.recurse=false".to_owned(),
+        "-c".to_owned(),
+        "protocol.allow=never".to_owned(),
+        "-c".to_owned(),
+        format!("gpg.program={none}"),
+        "-c".to_owned(),
+        format!("gpg.x509.program={none}"),
+        "-c".to_owned(),
+        format!("gpg.ssh.program={none}"),
+        "-c".to_owned(),
+        "log.showSignature=false".to_owned(),
+        "-c".to_owned(),
+        format!("core.attributesFile={none}"),
+        "-c".to_owned(),
+        "gc.auto=0".to_owned(),
+        "-c".to_owned(),
+        "maintenance.auto=false".to_owned(),
+        "-c".to_owned(),
+        "core.commitGraph=false".to_owned(),
+        "-c".to_owned(),
+        "advice.graftFileDeprecated=false".to_owned(),
+        "--git-dir".to_owned(),
+        git_dir,
+        "--work-tree".to_owned(),
+        repo,
+    ]);
+    assert_eq!(head.len(), 35);
+    let gitdir = native("/w/repo/.git/worktrees/lease");
+    let path = native("/w/lease");
+    let scoped: Vec<String> = vec![
+        "-c".to_owned(),
+        "core.protectHFS=true".to_owned(),
+        "-c".to_owned(),
+        "core.protectNTFS=true".to_owned(),
+        "--git-dir".to_owned(),
+        gitdir,
+        "--work-tree".to_owned(),
+        path.clone(),
+        "-C".to_owned(),
+        path.clone(),
+    ];
+    let tails: Vec<(bool, Vec<String>)> = [
+        (false, vec!["rev-parse", "--show-toplevel"]),
+        (
+            false,
+            vec!["config", "--local", "--no-includes", "--null", "--list"],
+        ),
+        (
+            false,
+            vec!["config", "--local", "extensions.worktreeConfig", "true"],
+        ),
+        (false, vec!["rev-parse", "--verify", "HEAD^{commit}"]),
+        (
+            false,
+            vec!["for-each-ref", "--format=%(refname)", "refs/heads/feat/x"],
+        ),
+        (
+            false,
+            vec![
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                "refs/heads/feat/x^{commit}",
+            ],
+        ),
+        (
+            false,
+            vec![
+                "worktree",
+                "add",
+                "--no-checkout",
+                "-b",
+                "feat/x",
+                "--",
+                "@PATH",
+                OID,
+            ],
+        ),
+        (false, vec!["ls-tree", "-r", "-z", "-l", OID]),
+        (false, vec!["cat-file", "--batch"]),
+        (false, vec!["worktree", "list", "--porcelain", "-z"]),
+        (true, vec!["read-tree", OID]),
+        (
+            true,
+            vec![
+                "update-index",
+                "--skip-worktree",
+                "--",
+                "docs/link",
+                "a b/c",
+            ],
+        ),
+        (true, vec!["update-index", "-q", "--refresh"]),
+        (true, vec!["diff-files", "--name-only", "-z"]),
+    ]
+    .into_iter()
+    .map(|(leased, tail)| {
+        let tail = tail
+            .into_iter()
+            .map(|word| {
+                if word == "@PATH" {
+                    path.clone()
+                } else {
+                    word.to_owned()
+                }
+            })
+            .collect();
+        (leased, tail)
+    })
+    .collect();
+    let built = verbs();
+    assert_eq!(built.len(), tails.len());
+    for (verb, (leased, tail)) in built.iter().zip(tails) {
+        let mut expected = head.clone();
+        if leased {
+            expected.extend(scoped.iter().cloned());
+        }
+        expected.extend(tail);
+        assert_eq!(words(&prefix(), verb).unwrap(), expected, "{verb:?}");
+    }
+}
+
+/// The `worktree list --porcelain -z` parser reads each record, skips a label it does not
+/// know, refuses a malformed record and refuses input over its byte or entry bound.
+#[test]
+fn the_porcelain_list_parser_reads_entries_and_refuses_oversize_input() {
+    let main = native("/w/repo");
+    let leased = native("/w/lease");
+    let bare = native("/w/bare.git");
+    let text = format!(
+        "worktree {main}\0HEAD {OID}\0branch refs/heads/main\0\0\
+         worktree {leased}\0HEAD {OID}\0detached\0locked held by an agent\0prunable\0\
+         later-label some value\0\0\
+         worktree {bare}\0bare\0\0"
+    );
+    let entries = listing(text.as_bytes()).unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            Entry {
+                path: PathBuf::from(&main),
+                head: Some(OID.to_owned()),
+                branch: Some("main".to_owned()),
+                detached: false,
+                bare: false,
+                locked: false,
+                prunable: false,
+            },
+            Entry {
+                path: PathBuf::from(&leased),
+                head: Some(OID.to_owned()),
+                branch: None,
+                detached: true,
+                bare: false,
+                locked: true,
+                prunable: true,
+            },
+            Entry {
+                path: PathBuf::from(&bare),
+                head: None,
+                branch: None,
+                detached: false,
+                bare: true,
+                locked: false,
+                prunable: false,
+            },
+        ]
+    );
+    assert_eq!(listing(b""), Ok(Vec::new()));
+    let malformed = [
+        format!("HEAD {OID}\0\0"),
+        "worktree relative\0\0".to_owned(),
+        format!("worktree {main}\0HEAD nothex\0\0"),
+        format!("worktree {main}\0branch refs/tags/v1\0\0"),
+        format!("worktree {main}\0branch refs/heads/a..b\0\0"),
+        format!("worktree {main}\0 no label\0\0"),
+        format!("worktree {main}\0HEAD {OID}\0"),
+        format!("worktree {main}\0\0worktree {leased}"),
+        "\u{ff}".to_owned(),
+    ];
+    for bytes in &malformed {
+        assert_eq!(
+            listing(bytes.as_bytes()).unwrap_err(),
+            LISTING_INVALID,
+            "{bytes:?}"
+        );
+    }
+    let record = format!("worktree {main}\0HEAD {OID}\0detached\0\0");
+    assert!(listing(record.repeat(LISTING_ENTRIES_MAX).as_bytes()).is_ok());
+    assert_eq!(
+        listing(record.repeat(LISTING_ENTRIES_MAX + 1).as_bytes()).unwrap_err(),
+        LISTING_TOO_LARGE
+    );
+    let skipped = format!(
+        "worktree {main}\0later {}\0\0",
+        "x".repeat(LISTING_BYTES_MAX)
+    );
+    assert_eq!(listing(skipped.as_bytes()).unwrap_err(), LISTING_TOO_LARGE);
+}
+
+/// No verb runs a prune, a remove or a forced or detached add: start fresh never deletes
+/// or overwrites what it did not create.
+#[test]
+fn no_verb_prunes_or_forces() {
+    let forbidden = [
+        "prune", "remove", "--force", "-f", "-B", "--detach", "--orphan",
+    ];
+    let mut checked = 0;
+    for verb in verbs() {
+        let built = words(&prefix(), &verb).unwrap();
+        for word in &built {
+            assert!(!forbidden.contains(&word.as_str()), "{word} in {verb:?}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 14);
+}
+
+/// A commit that is not 40 or 64 lower-case hex is refused in every verb that takes one,
+/// and the `rev-parse` readers take exactly one id or one absolute folder and a newline.
+#[test]
+fn a_commit_that_is_not_full_hex_is_refused_and_rev_parse_reads_one_id() {
+    let long = "a".repeat(64);
+    let refused = [
+        "".to_owned(),
+        OID[..39].to_owned(),
+        format!("{OID}0"),
+        OID.to_uppercase(),
+        "g".repeat(40),
+        "a".repeat(63),
+        "a".repeat(65),
+        "HEAD".to_owned(),
+        format!("{OID}^{{commit}}"),
+    ];
+    for commit in &refused {
+        for verb in [
+            Verb::TreeList {
+                commit: commit.clone(),
+            },
+            Verb::ReadTree {
+                lease: lease(),
+                commit: commit.clone(),
+            },
+            Verb::Add {
+                branch: "feat/x".to_owned(),
+                path: at("/w/lease"),
+                commit: commit.clone(),
+            },
+        ] {
+            assert_eq!(
+                words(&prefix(), &verb).unwrap_err(),
+                COMMIT_INVALID,
+                "{commit:?} in {verb:?}"
+            );
+        }
+    }
+    for commit in [OID, long.as_str()] {
+        assert!(
+            words(
+                &prefix(),
+                &Verb::TreeList {
+                    commit: commit.to_owned()
+                }
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            object_id(format!("{commit}\n").as_bytes()),
+            Ok(commit.to_owned())
+        );
+    }
+    for bytes in [
+        OID.to_owned(),
+        format!("{OID}\n{OID}\n"),
+        format!("{}\n", OID.to_uppercase()),
+        "\n".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(
+            object_id(bytes.as_bytes()).unwrap_err(),
+            COMMIT_INVALID,
+            "{bytes:?}"
+        );
+    }
+    let folder = native("/w/repo");
+    assert_eq!(
+        toplevel(format!("{folder}\n").as_bytes()),
+        Ok(PathBuf::from(&folder))
+    );
+    let long_folder = native(&format!("/w/{}", "p".repeat(PATH_BYTES_MAX)));
+    for bytes in [
+        folder.clone(),
+        "w/repo\n".to_owned(),
+        format!("{folder}\n{folder}\n"),
+        format!("{long_folder}\n"),
+        "\n".to_owned(),
+    ] {
+        assert_eq!(
+            toplevel(bytes.as_bytes()).unwrap_err(),
+            PATH_INVALID,
+            "{bytes:?}"
+        );
+    }
+}
