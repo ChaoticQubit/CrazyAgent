@@ -64,8 +64,9 @@ mod platform {
 
     /// The Unix move: checks the source entry through its open parent, renames it with no
     /// replace into the open home, then checks the entry that landed is the one checked and
-    /// renames it back as `Link` when it is not. Inputs: the home, the source's parent,
-    /// entry name and path, and the target name. Output: Ok, or the refusal.
+    /// renames it back as `Link` when it is not, or as `Failed("verify")` when it cannot be
+    /// read back; `Failed("swap_left")` when it cannot go back. Inputs: the home, the
+    /// source's parent, entry name and path, and the target name. Output: Ok, or the refusal.
     pub(super) fn move_into(
         home: &Path,
         parent: &Path,
@@ -122,18 +123,24 @@ mod platform {
         };
         #[cfg(not(test))]
         let landed = entry(&home_dir, target);
-        let landed = landed.map_err(|_| MoveRefusal::Failed("verify"))?;
+        let back = || {
+            rustix::fs::renameat_with(
+                &home_dir,
+                target,
+                &parent_dir,
+                source_name,
+                RenameFlags::NOREPLACE,
+            )
+            .map_err(|_| MoveRefusal::Failed("swap_left"))
+        };
+        let Ok(landed) = landed else {
+            back()?;
+            return Err(MoveRefusal::Failed("verify"));
+        };
         if (landed.st_dev, landed.st_ino) == (checked.st_dev, checked.st_ino) {
             return Ok(());
         }
-        rustix::fs::renameat_with(
-            &home_dir,
-            target,
-            &parent_dir,
-            source_name,
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(|_| MoveRefusal::Failed("swap_left"))?;
+        back()?;
         Err(MoveRefusal::Link)
     }
 }
