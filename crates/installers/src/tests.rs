@@ -1,0 +1,289 @@
+use super::*;
+use kernel_processes::install::{InstallRecipe, NPM_FLAGS_ALLOWED, TARGETS, Verb, validate};
+
+/// The macOS and Linux targets, which carry the pinned archives.
+const UNIX_TARGETS: [&str; 4] = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+];
+
+/// The Windows targets, where no installer is offered yet.
+const WINDOWS_TARGETS: [&str; 2] = ["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"];
+
+/// Both verbs a recipe is asked for.
+const VERBS: [Verb; 2] = [Verb::Install, Verb::Update];
+
+/// Whether a text is a SHA-256 in lower-case hex. Input: the text. Output: the answer.
+fn hex64(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Every recipe the table answers passes the kernel's validation, one for each installer,
+/// verb and macOS or Linux target.
+#[test]
+fn every_pinned_recipe_passes_the_kernel_validation() {
+    let mut answered = 0;
+    for installer in INSTALLERS {
+        for verb in VERBS {
+            for target in TARGETS {
+                if let Ok(recipe) = recipe(installer, verb, target) {
+                    assert_eq!(validate(&recipe), Ok(()), "{installer:?} {verb:?} {target}");
+                    answered += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        answered,
+        INSTALLERS.len() * VERBS.len() * UNIX_TARGETS.len()
+    );
+}
+
+/// Each macOS and Linux target downloads uv and node with its own pinned hash, and every
+/// installer on Windows is refused as unavailable, never given a default.
+#[test]
+fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
+    assert_eq!(UNIX_TARGETS.len() + WINDOWS_TARGETS.len(), TARGETS.len());
+    for target in UNIX_TARGETS {
+        for verb in VERBS {
+            let Ok(InstallRecipe::UvRelease {
+                sha256, target: at, ..
+            }) = recipe(Installer::Uv, verb, target)
+            else {
+                panic!("uv on {target} is not a pinned release");
+            };
+            assert!(hex64(&sha256), "{target}");
+            assert_eq!(at, target);
+            let Ok(InstallRecipe::NodeArchive {
+                sha256, target: at, ..
+            }) = recipe(Installer::Node, verb, target)
+            else {
+                panic!("node on {target} is not a pinned archive");
+            };
+            assert!(hex64(&sha256), "{target}");
+            assert_eq!(at, target);
+        }
+    }
+    for target in WINDOWS_TARGETS {
+        for installer in INSTALLERS {
+            for verb in VERBS {
+                assert_eq!(
+                    recipe(installer, verb, target).unwrap_err(),
+                    UNAVAILABLE,
+                    "{installer:?} {target}"
+                );
+            }
+        }
+    }
+}
+
+/// The pinned versions and hashes are the reviewed values, and the two CLIs install their
+/// exact npm package at npm's latest, so a pin change shows in review.
+#[test]
+fn the_pins_are_the_reviewed_versions() {
+    assert_eq!(UV_VERSION, "0.13.5");
+    assert_eq!(NODE_VERSION, "26.13.1");
+    assert_eq!(CLAUDE_CODE_VERSION, "");
+    assert_eq!(CODEX_VERSION, "");
+    assert_eq!(
+        UV_SHA256,
+        [
+            (
+                "aarch64-apple-darwin",
+                "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73"
+            ),
+            (
+                "x86_64-apple-darwin",
+                "b0f52b0e3945b4107d89024ea38e625683011fbfc05a0d98f9fa2d6dcee28c66"
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+            ),
+        ]
+    );
+    assert_eq!(
+        NODE_SHA256,
+        [
+            (
+                "aarch64-apple-darwin",
+                "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
+            ),
+            (
+                "x86_64-apple-darwin",
+                "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f"
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d"
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778"
+            ),
+        ]
+    );
+    for target in UNIX_TARGETS {
+        let Ok(InstallRecipe::UvRelease { version, .. }) =
+            recipe(Installer::Uv, Verb::Install, target)
+        else {
+            panic!("uv on {target}");
+        };
+        assert_eq!(version, UV_VERSION);
+        let Ok(InstallRecipe::NodeArchive { version, .. }) =
+            recipe(Installer::Node, Verb::Install, target)
+        else {
+            panic!("node on {target}");
+        };
+        assert_eq!(version, NODE_VERSION);
+        for (installer, package) in [
+            (Installer::ClaudeCode, "@anthropic-ai/claude-code"),
+            (Installer::Codex, "@openai/codex"),
+        ] {
+            let Ok(InstallRecipe::NpmGlobal {
+                package: named,
+                version,
+                ..
+            }) = recipe(installer, Verb::Install, target)
+            else {
+                panic!("{installer:?} on {target}");
+            };
+            assert_eq!(named, package);
+            assert_eq!(version, "");
+        }
+    }
+}
+
+/// An id outside the four installers, and a target outside the kernel's list, are refused;
+/// each known id reads as its installer.
+#[test]
+fn an_unknown_installer_or_target_is_refused() {
+    for id in [
+        "",
+        "claude",
+        "Codex",
+        "brew",
+        "uv ",
+        "node\n",
+        "claude-code@latest",
+    ] {
+        assert_eq!(installer(id).unwrap_err(), UNKNOWN, "{id:?}");
+    }
+    for (id, known) in [
+        ("claude-code", Installer::ClaudeCode),
+        ("codex", Installer::Codex),
+        ("uv", Installer::Uv),
+        ("node", Installer::Node),
+    ] {
+        assert_eq!(installer(id), Ok(known));
+    }
+    for target in [
+        "",
+        "riscv64gc-unknown-linux-gnu",
+        "aarch64-apple-darwin ",
+        "unknown",
+    ] {
+        assert_eq!(
+            recipe(Installer::Uv, Verb::Install, target).unwrap_err(),
+            TARGET_UNKNOWN,
+            "{target:?}"
+        );
+    }
+    assert_eq!(UNKNOWN, "installer_unknown");
+    assert_eq!(TARGET_UNKNOWN, "installer_target_unknown");
+    assert_eq!(UNAVAILABLE, "installer_unavailable");
+    assert_eq!(PATH_INVALID, "installer_path_invalid");
+    assert_eq!(OUTSIDE_ROOT, "installer_outside_root");
+}
+
+/// Only a program inside the 2.5 install root may be updated, read with every link and
+/// `..` followed; a program outside it, a relative path and a missing one are refused.
+#[test]
+fn an_update_outside_the_2_5_install_root_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let base = folder.path().canonicalize().unwrap();
+    let root = base.join("root");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let inside = root.join("bin").join("claude");
+    let elsewhere = outside.join("claude");
+    std::fs::write(&inside, b"").unwrap();
+    std::fs::write(&elsewhere, b"").unwrap();
+    assert_eq!(updatable(&inside, &root), Ok(inside.clone()));
+    let dotted = root.join(".").join("bin").join(".").join("claude");
+    assert_eq!(updatable(&dotted, &root), Ok(inside.clone()));
+    assert_eq!(updatable(&elsewhere, &root).unwrap_err(), OUTSIDE_ROOT);
+    let climbing = root
+        .join("bin")
+        .join("..")
+        .join("..")
+        .join("outside")
+        .join("claude");
+    assert_eq!(updatable(&climbing, &root).unwrap_err(), OUTSIDE_ROOT);
+    assert_eq!(
+        updatable(std::path::Path::new("bin/claude"), &root).unwrap_err(),
+        PATH_INVALID
+    );
+    assert_eq!(
+        updatable(&root.join("bin").join("missing"), &root).unwrap_err(),
+        PATH_INVALID
+    );
+    assert_eq!(
+        updatable(&inside, std::path::Path::new("root")).unwrap_err(),
+        PATH_INVALID
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("bin").join("linked");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert_eq!(updatable(&link, &root).unwrap_err(), OUTSIDE_ROOT);
+    }
+}
+
+/// The npm recipes of both CLIs name their package at the pinned version with the asked
+/// verb, and carry only flags on the kernel's allowed list.
+#[test]
+fn the_npm_recipes_carry_only_allowed_flags() {
+    for (installer, package, pinned) in [
+        (
+            Installer::ClaudeCode,
+            "@anthropic-ai/claude-code",
+            CLAUDE_CODE_VERSION,
+        ),
+        (Installer::Codex, "@openai/codex", CODEX_VERSION),
+    ] {
+        for target in UNIX_TARGETS {
+            for verb in VERBS {
+                let Ok(InstallRecipe::NpmGlobal {
+                    package: named,
+                    version,
+                    verb: asked,
+                    flags,
+                }) = recipe(installer, verb, target)
+                else {
+                    panic!("{installer:?} on {target} is not an npm install");
+                };
+                assert_eq!(named, package);
+                assert_eq!(version, pinned);
+                assert_eq!(asked, verb);
+                assert!(
+                    flags
+                        .iter()
+                        .all(|flag| NPM_FLAGS_ALLOWED.contains(&flag.as_str())),
+                    "{flags:?}"
+                );
+                assert!(flags.is_empty());
+            }
+        }
+    }
+}

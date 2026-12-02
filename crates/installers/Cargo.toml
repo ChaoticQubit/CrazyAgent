@@ -1,0 +1,16 @@
+[package]
+name = "crazyagent-installers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "installers"
+path = "src/lib.rs"
+
+[dependencies]
+crazyagent-kernel-processes = { path = "../kernel/processes" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
