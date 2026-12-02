@@ -329,11 +329,17 @@ fn a_plugin_title_that_cannot_be_drawn_opens_under_the_host_title() {
         long.as_str(),
     ] {
         let mut shell = shell_at(ready(80, 24), super::super::screens::Place::Home);
-        shell.open_plugin(title, &heading_plugin("\"ok\""), Instant::now());
+        let pending = heading_plugin("await new Promise(() => {})");
+        shell.open_plugin(title, &pending, Instant::now());
+        assert!(shell.plugin_running(), "the render is still pending");
         let rows = render(&mut shell, 80, 24);
         assert!(
             rows.iter()
                 .any(|row| row.contains(super::PLUGIN_TITLE_FALLBACK)),
+            "{rows:#?}"
+        );
+        assert!(
+            title.is_empty() || rows.iter().all(|row| !row.contains(title)),
             "{rows:#?}"
         );
     }

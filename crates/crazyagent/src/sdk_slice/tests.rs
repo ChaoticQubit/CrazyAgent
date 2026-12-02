@@ -263,10 +263,33 @@ fn the_engine_depends_on_plugins_only_from_the_plugins_folder() {
             }
         }
     }
+    let ui_folders: Vec<std::path::PathBuf> = BUNDLED_GRANTS
+        .iter()
+        .map(|grant| {
+            root.join("../../plugins")
+                .join(plugin_check::UI_TIER)
+                .join(grant.plugin)
+        })
+        .filter(|folder| {
+            plugin_check::read_manifest(folder)
+                .is_ok_and(|manifest| manifest.kind == plugin_check::UI_KIND)
+        })
+        .collect();
+    for folder in &ui_folders {
+        assert!(
+            !folder.join("Cargo.toml").exists(),
+            "{folder:?} is a bundle"
+        );
+        assert!(folder.join(plugin_check::UI_BUNDLE).is_file(), "{folder:?}");
+    }
+    assert!(
+        !ui_folders.is_empty(),
+        "the keys help is a bundled UI plugin"
+    );
     assert_eq!(
-        plugins.len(),
+        plugins.len() + ui_folders.len(),
         BUNDLED_GRANTS.len(),
-        "every bundled plugin is an engine path dependency"
+        "every bundled plugin is an engine path dependency or a UI bundle"
     );
     for (tier, folder) in plugins {
         let manifest = plugin_check::read_manifest(&folder).unwrap();
