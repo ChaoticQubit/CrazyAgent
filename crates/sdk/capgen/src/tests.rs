@@ -1074,7 +1074,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 40] = [
+const SHIPPED_ACCESS: [(&str, Access); 52] = [
     ("context.bundle", Access::Read),
     ("context.save_settings", Access::Write),
     ("context_rows.save_settings", Access::Write),
@@ -1083,6 +1083,18 @@ const SHIPPED_ACCESS: [(&str, Access); 40] = [
     ("editor.spawn", Access::Write),
     ("events.read", Access::Read),
     ("fs.watch_home", Access::Read),
+    ("message_rows.delivered_into", Access::Write),
+    ("message_rows.mark", Access::Write),
+    ("message_rows.message", Access::Read),
+    ("message_rows.outbox", Access::Read),
+    ("message_rows.pending", Access::Read),
+    ("message_rows.reply", Access::Write),
+    ("message_rows.requeue_aborted", Access::Write),
+    ("message_rows.requeue_dead", Access::Write),
+    ("message_rows.send", Access::Write),
+    ("message_rows.unread", Access::Read),
+    ("message_rows.unseen", Access::Read),
+    ("message_rows.withdraw", Access::Write),
     ("model.accounts", Access::Read),
     ("model.pick", Access::Read),
     ("model.usage", Access::Read),

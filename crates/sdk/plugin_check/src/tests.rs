@@ -711,7 +711,15 @@ fn ui_plugin(tag: &str, bundle: &str) -> (PathBuf, PathBuf) {
     make_dir(dir.join("dist"));
     write_file(
         dir.join("plugin.toml"),
-        "plugin = \"demo-ui\"\ntier = \"t3\"\nkind = \"ui\"\nversion = 1\npermissions = []\n",
+        concat!(
+            "plugin = \"demo-ui\"\n",
+            "tier = \"t3\"\n",
+            "kind = \"ui\"\n",
+            "version = 1\n",
+            "permissions = []\n",
+            "module = \"dist/plugin.js\"\n",
+            "files = [\"dist/plugin.js\"]\n",
+        ),
     );
     write_file(
         dir.join("src/plugin.ts"),
