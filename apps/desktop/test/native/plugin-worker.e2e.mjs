@@ -160,4 +160,15 @@ describe("plugin worker isolation in the real webview", function () {
   it("a_locked_plugin_worker_cannot_reach_storage_estimate", () => {
     assert.equal(all.locked.found.storage.estimate, false);
   });
+
+  it("cmd_slash_opens_the_keys_help_plugin", async () => {
+    const mac = process.platform === "darwin";
+    await globalThis.browser.keys([mac ? "Meta" : "Control", "/"]);
+    const title = await globalThis.browser.$("dialog h2=Keyboard shortcuts");
+    await title.waitForDisplayed({ timeout: PROBE_MS });
+    const first = await globalThis.browser.$("dialog dl.shortcuts kbd").getText();
+    assert.equal(first, mac ? "Cmd+K" : "Ctrl+K");
+    await globalThis.browser.keys(["Escape"]);
+    await title.waitForDisplayed({ timeout: PROBE_MS, reverse: true });
+  });
 });

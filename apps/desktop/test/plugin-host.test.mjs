@@ -42,7 +42,10 @@ function opened({ url = URL_OK, title = "Keys", dev = false } = {}) {
   const timers = handTimers();
   const shown = [];
   const handle = host.openPlugin(
-    { title, url, start: () => worker, timers, dev, show: (state) => shown.push(state) },
+    {
+      title, url, start: () => worker, timers, dev, modifier: "Cmd",
+      show: (state) => shown.push(state),
+    },
     [{ keys: "Enter", meaning: "Open" }],
   );
   return { worker, timers, shown, handle };
@@ -64,7 +67,12 @@ test("a render reply that passes checkReply is drawn", () => {
   assert.deepEqual(worker.sent[0], {
     type: "render",
     call: 0,
-    input: { client: "desktop", keys: [{ keys: "Enter", meaning: "Open" }] },
+    input: {
+      client: "desktop",
+      keys: [{ keys: "Enter", meaning: "Open" }],
+      arrows: { left: "←", right: "→", up: "↑", down: "↓" },
+      modifier: "Cmd",
+    },
   });
   assert.equal(shown[0].kind, "loading");
   worker.emit({ type: "rendered", call: 0, reply: { page: PAGE, kinds: [] } });
@@ -168,7 +176,8 @@ test("a worker URL that is not a built plugin worker is refused before any worke
     let started = false;
     const shown = [];
     host.openPlugin({
-      title: "Keys", url, dev: false, timers: handTimers(), show: (state) => shown.push(state),
+      title: "Keys", url, dev: false, timers: handTimers(), modifier: "Ctrl",
+      show: (state) => shown.push(state),
       start: () => { started = true; return standIn(); },
     }, []);
     assert.equal(started, false, url);
@@ -222,4 +231,14 @@ test(RELEASE_ROW, { timeout: 120_000 }, async () => {
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("a render input the ui check refuses stops the plugin before the worker sees it", () => {
+  const { worker, shown, handle } = opened();
+  worker.emit({ type: "rendered", call: 0, reply: { page: PAGE, kinds: [] } });
+  const sent = worker.sent.length;
+  assert.equal(handle.render([{ keys: "q", meaning: "Quit \u202e" }]), false);
+  assert.equal(worker.sent.length, sent);
+  assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_text_bidi" });
+  assert.equal(worker.ended, true);
 });

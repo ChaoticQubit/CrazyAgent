@@ -6,6 +6,7 @@ graphify-out
 target/
 node_modules
 dist/
+!plugins/t3/*/dist/
 .DS_Store
 .env*
 .credentials*
