@@ -60,9 +60,10 @@ export function pluginHref(url: string): string | null {
   }
 }
 
-/** One link in a plugin's Markdown: an anchor that hands its target to `open` only on a click
- * and never navigates, when pluginHref accepts it; else its text, with the host it would open
- * when the text names another one, and nothing to click. Inputs: the target, the visible
+/** One link in a plugin's Markdown. When pluginHref accepts it, an element with the link role
+ * and no href hands its target to `open` on a click or Enter, so a cmd-click, middle-click or
+ * drag has nothing to follow; its title shows the target. Else its text, with the host it would
+ * open when the text names another one, and nothing to click. Inputs: the target, the visible
  * text, the opener, and optionally the drawn children and a React key. Output: the element. */
 export function pluginLink(href: string, text: string, open: (href: string) => void,
   children?: ReactNode, key?: number): ReactElement {
@@ -73,8 +74,9 @@ export function pluginLink(href: string, text: string, open: (href: string) => v
     return <span key={key} className="markdown-link-text">{shown}
       {host && <span className="pj-small pj-muted"> ({displayText(host)})</span>}</span>;
   }
-  return <a key={key} href={allowed} title={allowed} rel="noopener noreferrer"
-    onClick={(event) => { event.preventDefault(); open(allowed); }}>{shown}</a>;
+  return <span key={key} role="link" tabIndex={0} title={allowed} className="markdown-plugin-link"
+    onClick={(event) => { event.preventDefault(); open(allowed); }}
+    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); open(allowed); } }}>{shown}</span>;
 }
 
 /** Names the target host when a link's visible text names any host other than the target's,
