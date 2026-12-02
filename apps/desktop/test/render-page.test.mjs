@@ -9,6 +9,7 @@ import { checkReply } from "../../../crates/sdk/ts/src/ui.ts";
 const render = await import("../src/render/page.tsx");
 const keysHelp = await import("../../../plugins/t3/keys-help/dist/plugin.js");
 const keys = await import("../src/ui/keys.ts");
+const md = await import("../src/render/markdown.tsx");
 
 const HOST = { act() {}, close() {}, retry() {} };
 
@@ -258,3 +259,79 @@ test("a form draws its inputs and a submit button whose action names every input
   const verdict = checkReply({ page: missing, kinds: [] });
   assert.equal(verdict.ok ? "ok" : verdict.code, "ui_form_inputs");
 });
+
+/** One markdown node drawn as a plugin page. Input: the Markdown source. Output: the markup
+ * and every URL the page asked its host to open while it drew. */
+function drawnMarkdown(source) {
+  const opened = [];
+  const page = checked({ root: 0, nodes: [{ component: { kind: "markdown", text: source } }] });
+  const host = { ...HOST, open: (href) => opened.push(href) };
+  const markup = renderToStaticMarkup(createElement(render.PageView, { page, host }));
+  return { markup, opened };
+}
+
+test("a markdown node draws its blocks and shows html and image source as text", () => {
+  const { markup } = drawnMarkdown(
+    "# Report\n\n- first\n- second\n\n```\nlet x = 1;\n```\n\n<script>alert(1)</script> ![shot](https://example.com/a.png)",
+  );
+  assert.match(markup, /Report/u);
+  assert.match(markup, /<li/u);
+  assert.match(markup, /first/u);
+  assert.match(markup, /let x = 1;/u);
+  assert.ok(!markup.includes("<script"), markup);
+  assert.ok(markup.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), markup);
+  assert.ok(!markup.includes("<img"), markup);
+});
+
+test("plugin markdown links to javascript, file, data and app schemes draw as text with no href", () => {
+  const { markup, opened } = drawnMarkdown(
+    "[alpha](javascript:alert(1))\n\n[bravo](file:///etc/passwd)\n\n[charlie](data:text/html,x)\n\n[delta](crazyagent://open)",
+  );
+  for (const label of ["alpha", "bravo", "charlie", "delta"]) assert.match(markup, new RegExp(label, "u"));
+  assert.ok(!markup.includes("href="), markup);
+  assert.ok(!markup.includes("<a "), markup);
+  assert.deepEqual(opened, []);
+});
+
+test("a plugin markdown http link draws as text with no href", () => {
+  const { markup, opened } = drawnMarkdown("[echo](http://example.com/guide)");
+  assert.match(markup, /echo/u);
+  assert.ok(!markup.includes("href="), markup);
+  assert.deepEqual(opened, []);
+});
+
+test("an https plugin link opens through the host only on a click, never on render", () => {
+  const atLimit = `https://example.com/${"a".repeat(2048 - "https://example.com/".length)}`;
+  assert.equal(atLimit.length, 2048);
+  for (const allowed of ["https://example.com/guide", atLimit]) assert.equal(md.pluginHref(allowed), allowed);
+  for (const refused of [
+    "http://example.com", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x",
+    "crazyagent://open", "https:///no-host", "https://example.com/a b", "https://example.com/\u0007",
+    `${atLimit}a`,
+  ]) assert.equal(md.pluginHref(refused), null, refused);
+  const opened = [];
+  const link = md.pluginLink("https://example.com/guide", "the guide", (href) => opened.push(href));
+  assert.match(renderToStaticMarkup(link), /href="https:\/\/example\.com\/guide"/u);
+  assert.deepEqual(opened, []);
+  let prevented = false;
+  link.props.onClick({ preventDefault() { prevented = true; } });
+  assert.deepEqual(opened, ["https://example.com/guide"]);
+  assert.ok(prevented);
+  const drawn = drawnMarkdown("See [the guide](https://example.com/guide).");
+  assert.match(drawn.markup, /href="https:\/\/example\.com\/guide"/u);
+  assert.deepEqual(drawn.opened, []);
+});
+
+test("an https plugin link with a user name or password draws as plain text", () => {
+  for (const href of ["https://user@example.com/", "https://user:secret@example.com/"]) {
+    assert.equal(md.pluginHref(href), null, href);
+    const link = md.pluginLink(href, "login", () => assert.fail("a refused link never opens"));
+    assert.equal(link.props.href, undefined);
+    assert.equal(link.props.onClick, undefined);
+  }
+  const { markup, opened } = drawnMarkdown("[login](https://user@example.com/)");
+  assert.match(markup, /login/u);
+  assert.ok(!markup.includes("href="), markup);
+  assert.deepEqual(opened, []);
+});
+

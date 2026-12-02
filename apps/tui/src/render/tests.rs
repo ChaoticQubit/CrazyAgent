@@ -570,3 +570,76 @@ fn every_new_kind_draws_inside_the_screen_at_80_and_120() {
         }
     }
 }
+
+/// A leaf markdown node. Input: the text. Output: the node.
+fn markdown(value: &str) -> Node {
+    node(Component::Markdown { text: value.into() }, Vec::new())
+}
+
+#[test]
+fn a_markdown_node_draws_headings_lists_and_code_inside_the_width_at_80_and_120() {
+    let doc = format!(
+        "# Report\n\n- first item\n- {}\n\n```\nlet x = 1;\n```\n\n{}",
+        "long ".repeat(60),
+        "word ".repeat(80)
+    );
+    let page = in_dialog(vec![markdown(&doc)]);
+    for area_width in [80_u16, 120] {
+        let body = body_at(&page, area_width);
+        let budget = usize::from(area_width) - 4;
+        assert!(body.iter().all(|line| width(line) <= budget), "{body:?}");
+        assert!(
+            body.iter().any(|line| line.trim_end() == "Report"),
+            "{body:?}"
+        );
+        assert!(
+            body.iter().any(|line| line.trim_end() == "- first item"),
+            "{body:?}"
+        );
+        assert!(
+            body.iter().any(|line| line.trim_end() == "let x = 1;"),
+            "{body:?}"
+        );
+        assert!(
+            body.iter().any(|line| line.starts_with("  long")),
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn a_markdown_link_shows_its_text_and_its_host() {
+    let page = in_dialog(vec![markdown(
+        "See [the guide](https://example.com/guide) now",
+    )]);
+    let body = body_at(&page, 80);
+    assert!(
+        body.iter()
+            .any(|line| line.contains("the guide") && line.contains("example.com")),
+        "{body:?}"
+    );
+}
+
+#[test]
+fn a_body_taller_than_the_screen_ends_in_a_cut_marker_above_the_bottom_border() {
+    let doc: String = (0..60).map(|at| format!("line {at}\n")).collect();
+    let page = in_dialog(vec![markdown(&doc)]);
+    let drawn = modal(&page, &plain(), &UNICODE, 80).expect("a dialog root");
+    let rows = boxed_rows(&drawn, 80, 24);
+    let bottom = rows
+        .iter()
+        .rposition(|row| row.contains(UNICODE.bottom_left))
+        .expect("the cut box keeps its bottom border");
+    assert!(bottom > 1);
+    assert!(rows[bottom - 1].contains(UNICODE.ellipsis), "{rows:#?}");
+    assert!(rows.iter().any(|row| row.contains("line 0")), "{rows:#?}");
+    assert!(rows.iter().all(|row| !row.contains("line 59")), "{rows:#?}");
+    let short = in_dialog(vec![text("short")]);
+    let drawn = modal(&short, &plain(), &UNICODE, 80).expect("a dialog root");
+    let rows = boxed_rows(&drawn, 80, 24);
+    assert!(rows.iter().any(|row| row.contains(UNICODE.bottom_left)));
+    assert!(
+        rows.iter().all(|row| !row.contains(UNICODE.ellipsis)),
+        "{rows:#?}"
+    );
+}

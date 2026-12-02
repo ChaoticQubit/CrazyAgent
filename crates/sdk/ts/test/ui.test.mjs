@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, ITEMS_MAX, NODES_MAX, TEXT_BYTES_MAX,
-  checkInput, checkReply, tuiForm,
+  ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, ITEMS_MAX, MARKDOWN_BYTES_MAX, NODES_MAX,
+  TEXT_BYTES_MAX, checkInput, checkReply, plainText, tuiForm,
 } from "../src/ui.ts";
 
 const shared = JSON.parse(
   readFileSync(new URL("../../ui/fixture/replies.json", import.meta.url), "utf8"),
+);
+const plainCases = JSON.parse(
+  readFileSync(new URL("../../ui/fixture/plain.json", import.meta.url), "utf8"),
 );
 
 /** The verdict code of one reply value: "ok" or the refusal code. */
@@ -165,4 +168,32 @@ test("split, table, kv and form are drawn by the TUI", () => {
     { kind: "form", id: "add", label: "Save", submit: { id: "add:save", inputs: [] } },
   ];
   for (const component of kinds) assert.deepEqual(tuiForm(component), { form: "drawn" }, component.kind);
+});
+
+/** A leaf markdown node. */
+function markdown(value) {
+  return { component: { kind: "markdown", text: value } };
+}
+
+test("markdown is bounded by its own cap and text keeps the text cap", () => {
+  assert.ok(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
+  const atCap = "é".repeat(MARKDOWN_BYTES_MAX / 2);
+  assert.equal(verdict(reply([markdown(atCap)])), "ok");
+  assert.deepEqual(checkReply(reply([markdown(`${atCap}a`)])), {
+    ok: false, code: "ui_text_too_long", node: 0,
+  });
+  const longText = "a".repeat(TEXT_BYTES_MAX + 1);
+  assert.equal(verdict(reply([markdown(longText)])), "ok");
+  assert.equal(verdict(reply([text(longText)])), "ui_text_too_long");
+  assert.deepEqual(tuiForm({ kind: "markdown", text: "a" }), { form: "drawn" });
+});
+
+test("the plain text helper gives each shared output and it passes the text rule", () => {
+  assert.ok(plainCases.cases.length >= 15);
+  for (const { name, input, output } of plainCases.cases) {
+    const plain = plainText(input);
+    assert.equal(plain, output, `case: ${name}`);
+    assert.equal(plainText(plain), plain, `case: ${name}`);
+    assert.equal(verdict(reply([text(plain)])), "ok", `case: ${name}`);
+  }
 });

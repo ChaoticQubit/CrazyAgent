@@ -323,3 +323,45 @@ fn a_plugin_title_that_cannot_be_drawn_opens_under_the_host_title() {
     }
     assert_eq!(super::js_host::plugin_title("Keys"), "Keys");
 }
+
+/// Draws the shell on an 80 by 24 test terminal and reads the plugin modal's top-left corner,
+/// three cells before its title. Input: the shell. Output: the corner's symbol and colour.
+fn modal_corner(shell: &mut super::shell::Shell) -> (String, ratatui::style::Color) {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| shell.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let (x, y) = (0..24_u16)
+        .flat_map(|y| (3..75_u16).map(move |x| (x, y)))
+        .find(|(x, y)| {
+            (0..5_u16)
+                .map(|at| buffer[(x + at, *y)].symbol())
+                .collect::<String>()
+                == "Probe"
+        })
+        .expect("the plugin modal shows its title");
+    let corner = &buffer[(x - 3, y)];
+    (corner.symbol().to_owned(), corner.fg)
+}
+
+#[test]
+fn a_plugin_modal_redraws_in_a_new_theme_and_glyph_set() {
+    use super::theme::{Appearance, Colors, Depth, Theme};
+    let mut shell = shell_with_plugin(&heading_plugin("\"Seven keys\""));
+    let dark = Theme::new(Depth::TrueColor, Colors::Dark, Appearance::Dark);
+    let light = Theme::new(Depth::TrueColor, Colors::Light, Appearance::Light);
+    let dark_accent = dark.accent.fg.expect("a true-colour accent");
+    let light_accent = light.accent.fg.expect("a true-colour accent");
+    assert_ne!(dark_accent, light_accent);
+    shell.ctx.theme = dark;
+    shell.ctx.glyphs = &super::glyphs::UNICODE;
+    assert_eq!(
+        modal_corner(&mut shell),
+        (super::glyphs::UNICODE.top_left.to_owned(), dark_accent)
+    );
+    shell.ctx.theme = light;
+    shell.ctx.glyphs = &super::glyphs::ASCII;
+    assert_eq!(
+        modal_corner(&mut shell),
+        (super::glyphs::ASCII.top_left.to_owned(), light_accent)
+    );
+}
