@@ -280,7 +280,10 @@ fn mint_requires_committed_matching_pending() {
     let picks = Picks::new();
     let refuse = |view: &Connection, exchange| {
         assert_eq!(
-            picks.mint_home_target(view, exchange).unwrap_err().to_string(),
+            picks
+                .mint_home_target(view, exchange)
+                .unwrap_err()
+                .to_string(),
             "home_move_not_pending"
         );
         assert_eq!(picks.held(), 0);
@@ -369,7 +372,10 @@ fn mint_home_target_full_refused() {
         .map(|_| picks.mint_home_target(&db, EXCHANGE).unwrap())
         .collect();
     assert_eq!(
-        picks.mint_home_target(&db, EXCHANGE).unwrap_err().to_string(),
+        picks
+            .mint_home_target(&db, EXCHANGE)
+            .unwrap_err()
+            .to_string(),
         "fs_picks_full"
     );
     assert_eq!(picks.held(), PICKS_MAX);
