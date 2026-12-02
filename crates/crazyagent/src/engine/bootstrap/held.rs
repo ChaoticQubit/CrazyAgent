@@ -34,6 +34,7 @@ pub(crate) enum Judged {
 
 /// One file's identity, compared to tell a swapped name from the held entry: device and
 /// inode on Unix, volume serial number and file id on Windows.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pin {
     pub(crate) device: u64,
@@ -66,8 +67,10 @@ pub(crate) struct Child {
 /// up in the held folder, never through a link (DESIGN-0515 D1). On Windows it also keeps
 /// its own plain place, read from the handle, never a caller's path, and binds every child
 /// to it (rv-sec3 #716 C1). It carries how its root was judged (rv-sec3 #725 U1).
+#[derive(Debug)]
 pub(crate) struct Folder {
     file: File,
+    #[cfg(test)]
     pin: Pin,
     judged: Judged,
     #[cfg(windows)]
@@ -127,6 +130,7 @@ fn assert_component(text: &str) {
 
 impl Folder {
     /// The held folder's identity. Output: the pin.
+    #[cfg(test)]
     pub(crate) fn pin(&self) -> Pin {
         self.pin
     }
@@ -222,14 +226,14 @@ impl Folder {
         self.open_file(name, OFlags::RDWR | OFlags::NONBLOCK, Mode::empty())
     }
 
-    /// Lists this folder from its held descriptor, never by path, skipping `.` and `..` and
-    /// an entry gone meanwhile; the kind comes from a no-follow look at each name. Input:
-    /// the most entries allowed. Output: the entries, `Full` past the bound, or `Unsafe`
-    /// for an entry that is none of a file, a folder or a link.
-    pub(crate) fn list(&self, limit_count: usize) -> Result<Vec<Child>, HeldError> {
+    /// Lists the first `count` entries of this folder from its held descriptor, never by path,
+    /// skipping `.` and `..` and an entry gone meanwhile; the kind comes from a no-follow look
+    /// at each name. Input: how many entries at most. Output: the entries, or `Unsafe` for an
+    /// entry that is none of a file, a folder or a link.
+    pub(crate) fn list_first(&self, count: usize) -> Result<Vec<Child>, HeldError> {
         use rustix::fs::{AtFlags, Dir, FileType};
         use std::os::unix::ffi::OsStrExt;
-        assert!(limit_count > 0);
+        assert!(count > 0);
         let mut children = Vec::new();
         for entry in Dir::read_from(&self.file).map_err(errno_cause)? {
             let entry = entry.map_err(errno_cause)?;
@@ -249,15 +253,15 @@ impl Folder {
                 FileType::Symlink => Kind::Link,
                 _ => return Err(HeldError::Unsafe),
             };
-            if children.len() == limit_count {
-                return Err(HeldError::Full);
+            if children.len() == count {
+                break;
             }
             children.push(Child {
                 name: name.to_owned(),
                 kind,
             });
         }
-        assert!(children.len() <= limit_count);
+        assert!(children.len() <= count);
         Ok(children)
     }
 
@@ -379,7 +383,7 @@ fn cause(error: std::io::Error) -> HeldError {
 
 /// Reads an open entry's device and inode. Input: the handle. Output: the pin, or the
 /// error.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn pin_of(file: &File) -> Result<Pin, HeldError> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata().map_err(cause)?;
@@ -396,6 +400,7 @@ impl Folder {
     /// must be the plain spelling (leader 05:2x, LIMITS line 15). The folder keeps the place
     /// read from its handle, not this path (rv-sec3 #716 C1). Input: its absolute plain
     /// path. Output: the held folder, `Missing`, or `Unsafe`.
+    #[cfg(test)]
     pub(crate) fn root(path: &Path) -> Result<Self, HeldError> {
         assert!(plain_drive(path), "{}", path.display());
         let file = private::open_dir(path).map_err(cause)?;
@@ -412,6 +417,7 @@ impl Folder {
     /// Opens and holds one child folder at this folder's place with W1, never creating it,
     /// then binds it to this folder. Input: its name. Output: the held child, `Missing`, or
     /// `Unsafe`.
+    #[cfg(test)]
     pub(crate) fn open_dir(&self, name: &Name) -> Result<Self, HeldError> {
         let path = self.path.join(name.as_os_str());
         let file = private::open_dir(&path).map_err(cause)?;
@@ -428,6 +434,7 @@ impl Folder {
     /// Makes one private child folder with W1, create-only, so an entry already at the name
     /// is `Unsafe` (rv-sec3 #716 C2), writes this folder's entries to disk, then binds the
     /// child to this folder. Input: its name. Output: the held child, or the error.
+    #[cfg(test)]
     pub(crate) fn make_dir(&self, name: &Name) -> Result<Self, HeldError> {
         let path = self.path.join(name.as_os_str());
         let file = private::new_dir(&path).map_err(|error| self.made_cause(name, error))?;
@@ -445,6 +452,7 @@ impl Folder {
     /// Opens one child file for reading with W1, which refuses a link, a second name and any
     /// list other than the private one, then binds it to this folder. Input: its name.
     /// Output: the file and its identity, `Missing`, `InUse`, or `Unsafe`.
+    #[cfg(test)]
     pub(crate) fn open_read(&self, name: &Name) -> Result<(File, Pin), HeldError> {
         let path = self.path.join(name.as_os_str());
         let file = private::read_only(&path).map_err(cause)?;
@@ -456,6 +464,7 @@ impl Folder {
     /// Makes one private child file with W1, create-only, so an entry already at the name is
     /// `Unsafe`, writes this folder's entries to disk, then binds the file to this folder.
     /// Input: its name. Output: the file, open for reading and writing, and its identity.
+    #[cfg(test)]
     pub(crate) fn make_file(&self, name: &Name) -> Result<(File, Pin), HeldError> {
         self.private_file(name, true)
     }
@@ -463,24 +472,25 @@ impl Folder {
     /// Opens one private child file for reading and writing with W1, which refuses a link,
     /// a second name and any list other than the private one, then binds it to this folder.
     /// Input: its name. Output: the file and its identity, `Missing`, `InUse`, or `Unsafe`.
+    #[cfg(test)]
     pub(crate) fn open_write(&self, name: &Name) -> Result<(File, Pin), HeldError> {
         self.private_file(name, false)
     }
 
-    /// Lists this folder by its bound place (rv-sec3 #725 Q2). Before and after the pass
-    /// the held handle must show no reparse point and the same place, so a folder turned
-    /// into a junction meanwhile is `Unsafe` (U4). The kind comes from the find data,
-    /// never followed. Input: the most entries allowed. Output: the entries, or `Full`.
-    pub(crate) fn list(&self, limit_count: usize) -> Result<Vec<Child>, HeldError> {
+    /// Lists the first `count` entries of this folder by its bound place (rv-sec3 #725 Q2).
+    /// Before and after the pass the held handle must show no reparse point and the same
+    /// place, so a folder turned into a junction meanwhile is `Unsafe` (U4). The kind comes
+    /// from the find data, never followed. Input: how many entries at most. Output: them.
+    pub(crate) fn list_first(&self, count: usize) -> Result<Vec<Child>, HeldError> {
         use std::os::windows::fs::MetadataExt;
-        assert!(limit_count > 0);
+        assert!(count > 0);
         self.unmoved()?;
         let mut children = Vec::new();
         for entry in std::fs::read_dir(&self.path).map_err(cause)? {
             let entry = entry.map_err(cause)?;
             let attributes = entry.metadata().map_err(cause)?.file_attributes();
-            if children.len() == limit_count {
-                return Err(HeldError::Full);
+            if children.len() == count {
+                break;
             }
             children.push(Child {
                 name: entry.file_name(),
@@ -488,7 +498,7 @@ impl Folder {
             });
         }
         self.unmoved()?;
-        assert!(children.len() <= limit_count);
+        assert!(children.len() <= count);
         Ok(children)
     }
 
@@ -496,6 +506,7 @@ impl Folder {
     /// delete access, never sharing delete, bound to this folder, compared with the pin and
     /// judged by W1, then deleted through that handle with POSIX semantics. Inputs: its name
     /// and pin. Output: Ok, `Missing`, `InUse` while another handle holds it, or `Unsafe`.
+    #[cfg(test)]
     pub(crate) fn remove(&self, name: &Name, pin: Pin) -> Result<(), HeldError> {
         use crate::platform::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
         use std::os::windows::fs::OpenOptionsExt;
@@ -518,6 +529,7 @@ impl Folder {
     /// entry, the held entry passes W1's check, links included, and its identity is the pin.
     /// Inputs: the name, the held entry, its pin and whether it is a folder. Output: Ok, or
     /// the error, `Unsafe` for any mismatch.
+    #[cfg(test)]
     pub(crate) fn verify(
         &self,
         name: &Name,
@@ -545,6 +557,7 @@ impl Folder {
     /// Makes or opens one private child file with W1 for reading and writing, then binds
     /// it to this folder; a make writes this folder's entries to disk first. Inputs: its
     /// name and whether to create it. Output: the file and its identity, or the error.
+    #[cfg(test)]
     fn private_file(&self, name: &Name, create: bool) -> Result<(File, Pin), HeldError> {
         let path = self.path.join(name.as_os_str());
         let file = private::file(&path, create).map_err(|error| {
@@ -712,16 +725,23 @@ fn plain_drive(path: &Path) -> bool {
 }
 
 /// Reads where an open entry really is from its handle with W1 `place`, in the plain
-/// spelling: the one `\\?\` drive prefix W1 gives is dropped, and any other form, a share
-/// among them, is `Unsafe`. The local strip goes once W3-4a's `one_spelling` arm lands
-/// (DESIGN-0515 D6). Input: the handle. Output: the plain place, or the error.
+/// spelling: checked to be a `\\?\` drive path first, its one prefix is then dropped, and
+/// any other form, a share or a device among them, is `Unsafe`. The local strip goes once
+/// W3-4a's `one_spelling` arm lands (DESIGN-0515 D6). Input: the handle. Output: the plain
+/// place, or the error.
 #[cfg(windows)]
 fn place_of(file: &File) -> Result<PathBuf, HeldError> {
     use std::os::windows::ffi::OsStringExt;
+    use std::path::{Component, Prefix};
     let units = private::place(file).map_err(cause)?;
-    let verbatim = OsString::from_wide(&units);
+    let verbatim = PathBuf::from(OsString::from_wide(&units));
+    let drive = matches!(
+        verbatim.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    );
     let plain = verbatim
         .to_str()
+        .filter(|_| drive)
         .and_then(|text| text.strip_prefix(r"\\?\"))
         .map(PathBuf::from)
         .ok_or(HeldError::Unsafe)?;
@@ -733,7 +753,7 @@ fn place_of(file: &File) -> Result<PathBuf, HeldError> {
 
 /// Reads an open entry's volume serial number and 64-bit file id with W1 `identity`.
 /// Input: the handle. Output: the pin, or the error.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn pin_of(file: &File) -> Result<Pin, HeldError> {
     let (device, inode) = private::identity(file).map_err(cause)?;
     Ok(Pin { device, inode })
@@ -744,6 +764,7 @@ fn pin_of(file: &File) -> Result<Pin, HeldError> {
 /// mandatory, so an exclusive lock also refuses other handles' reads. Inputs: the file and
 /// whether the lock is shared. Output: Ok, `InUse` while a conflicting lock is held, or
 /// `Unavailable`.
+#[cfg(test)]
 pub(crate) fn lock(file: &File, shared: bool) -> Result<(), HeldError> {
     #[cfg(unix)]
     let taken = {
@@ -776,6 +797,7 @@ pub(crate) fn lock(file: &File, shared: bool) -> Result<(), HeldError> {
 /// Releases a lock this handle took, now and not at the handle's close. A failed release
 /// is not reported: the lock still ends when the handle closes, as the custody guards'
 /// own unlocks already do on Unix. Input: the file.
+#[cfg(test)]
 pub(crate) fn unlock(file: &File) {
     #[cfg(unix)]
     let _ = rustix::fs::flock(file, rustix::fs::FlockOperation::Unlock);
@@ -783,80 +805,99 @@ pub(crate) fn unlock(file: &File) {
     let _ = private::unlock(file);
 }
 
-/// The most entries one folder of a tree removal may list, past which the removal is `Full`.
-#[cfg(test)]
-const TREE_ENTRIES_MAX: usize = 4096;
+/// The most names one tree removal may act on, each name it removes, finds gone or opens
+/// counted, past which the removal is `Full`.
+pub(crate) const TREE_NAMES_MAX: usize = 262_144;
 
-/// The deepest a tree removal may be asked to go below the folder it removes.
-#[cfg(test)]
-const TREE_DEPTH_MAX: usize = 16;
+/// The most entries one listing of a tree removal returns before the removal acts on them.
+const TREE_BATCH: usize = 64;
 
-/// How many times a tree removal empties a folder that fills again before it gives up with
-/// `InUse`.
-#[cfg(test)]
-const REFILL_TRIES: usize = 3;
-
-#[cfg(test)]
 impl Folder {
-    /// Removes one entry of a caller-judged tree, a folder with all it holds, bottom up
-    /// through held folders, never following a link: a link anywhere goes as itself, and a
-    /// folder that fills again is emptied again a fixed number of times. Inputs: the name and
-    /// the folders deep below it the removal may go. Output: Ok, `Missing`, `Full` past the
-    /// depth or an entry bound, `InUse`, or the error.
-    pub(crate) fn remove_tree_unjudged(&self, name: &Name, depth: usize) -> Result<(), HeldError> {
-        self.assert_caller_judged();
-        assert!(depth <= TREE_DEPTH_MAX, "{depth}");
-        let kind = self.kind_unjudged(name)?;
-        self.remove_child_unjudged(name, kind, depth)
+    /// Lists this folder whole, as [`Folder::list_first`] lists its first entries. Input: the
+    /// most entries allowed. Output: the entries, `Full` past the bound, or the error.
+    pub(crate) fn list(&self, limit_count: usize) -> Result<Vec<Child>, HeldError> {
+        assert!(limit_count > 0 && limit_count < usize::MAX);
+        let children = self.list_first(limit_count + 1)?;
+        if children.len() > limit_count {
+            return Err(HeldError::Full);
+        }
+        Ok(children)
     }
 
-    /// Removes one listed entry of a caller-judged tree: a file or a link at once, a folder
-    /// once emptied, again while it fills meanwhile. Inputs: the name, its kind and the depth
-    /// left below it. Output: Ok, or the error.
-    fn remove_child_unjudged(
+    /// Removes one entry of a caller-judged tree, a folder with all it holds, bottom up
+    /// through held folders kept on a heap stack, never recursing or following a link: a link
+    /// anywhere goes as itself. Each name acted on spends the budget, so a writer that keeps
+    /// refilling the tree ends the walk with `Full`. Inputs: the name and the budget. Output:
+    /// Ok, `Missing`, `Full`, `InUse`, or the error.
+    pub(crate) fn remove_tree_unjudged(
         &self,
         name: &Name,
-        kind: Kind,
-        depth: usize,
+        names_max: usize,
     ) -> Result<(), HeldError> {
+        self.assert_caller_judged();
+        assert!(names_max > 0 && names_max <= TREE_NAMES_MAX, "{names_max}");
+        let kind = self.kind_unjudged(name)?;
         if kind != Kind::Folder {
             return self.remove_entry_unjudged(name, kind);
         }
-        for _ in 0..REFILL_TRIES {
-            let child = self.open_dir_unjudged(name)?;
-            child.empty_unjudged(depth)?;
-            drop(child);
-            match self.remove_entry_unjudged(name, Kind::Folder) {
-                Err(HeldError::Unavailable) if self.refilled_unjudged(name) => {}
-                removed => return removed,
+        let mut left = names_max;
+        let mut stack = vec![(self.open_dir_unjudged(name)?, name.clone())];
+        while let Some((top, _)) = stack.last() {
+            assert!(stack.len() <= names_max + 1);
+            let batch = top.list_first(TREE_BATCH)?;
+            let mut opened = None;
+            for child in &batch {
+                left = left.checked_sub(1).ok_or(HeldError::Full)?;
+                let child_name = Name::checked(&child.name)?;
+                let acted = if child.kind == Kind::Folder {
+                    top.open_dir_unjudged(&child_name)
+                        .map(|folder| opened = Some((folder, child_name)))
+                } else {
+                    top.remove_entry_unjudged(&child_name, child.kind)
+                };
+                match acted {
+                    Ok(()) | Err(HeldError::Missing) => {}
+                    Err(error) => return Err(error),
+                }
+                if opened.is_some() {
+                    break;
+                }
             }
-        }
-        Err(HeldError::InUse)
-    }
-
-    /// Removes everything in this caller-judged folder, each entry as its listed kind, a
-    /// folder only while depth is left. An entry gone meanwhile counts as removed. Input: the
-    /// depth left below this folder. Output: Ok, `Full`, or the error.
-    fn empty_unjudged(&self, depth: usize) -> Result<(), HeldError> {
-        for child in self.list(TREE_ENTRIES_MAX)? {
-            let name = Name::checked(&child.name)?;
-            if child.kind == Kind::Folder && depth == 0 {
-                return Err(HeldError::Full);
-            }
-            match self.remove_child_unjudged(&name, child.kind, depth.saturating_sub(1)) {
-                Ok(()) | Err(HeldError::Missing) => {}
-                Err(error) => return Err(error),
+            if let Some(frame) = opened {
+                stack.push(frame);
+            } else if batch.is_empty() {
+                self.remove_emptied_unjudged(&mut stack, &mut left)?;
             }
         }
         Ok(())
     }
 
-    /// Whether a folder whose removal failed holds entries again. Input: its name. Output:
-    /// true when it lists one or more entries.
-    fn refilled_unjudged(&self, name: &Name) -> bool {
-        match self.open_dir_unjudged(name).and_then(|child| child.list(1)) {
-            Ok(children) => !children.is_empty(),
-            Err(error) => error == HeldError::Full,
+    /// Removes the emptied folder on top of a tree removal's stack from the folder below it,
+    /// or this folder for the first; a removal refused while it filled again puts it back
+    /// for one more name of the budget. Inputs: the stack and the names left. Output: Ok,
+    /// `Full`, or the error.
+    fn remove_emptied_unjudged(
+        &self,
+        stack: &mut Vec<(Folder, Name)>,
+        left: &mut usize,
+    ) -> Result<(), HeldError> {
+        let (folder, name) = stack
+            .pop()
+            .expect("a tree removal pops only a frame it holds");
+        drop(folder);
+        let parent = stack.last().map_or(self, |(parent, _)| parent);
+        match parent.remove_entry_unjudged(&name, Kind::Folder) {
+            Ok(()) | Err(HeldError::Missing) => Ok(()),
+            Err(HeldError::Unavailable) => {
+                let reopened = parent.open_dir_unjudged(&name)?;
+                if reopened.list_first(1)?.is_empty() {
+                    return Err(HeldError::Unavailable);
+                }
+                *left = left.checked_sub(1).ok_or(HeldError::Full)?;
+                stack.push((reopened, name));
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
     }
 }
@@ -912,15 +953,14 @@ impl Folder {
 
     /// Makes one child file of a caller-judged tree with mode 0600, create-only and never
     /// through a link, then writes this folder's entries to disk. Input: its name. Output:
-    /// the file, open for reading and writing, and its identity, or the error.
-    pub(crate) fn make_file_inherited(&self, name: &Name) -> Result<(File, Pin), HeldError> {
+    /// the file, open for reading and writing, or the error.
+    pub(crate) fn make_file_inherited(&self, name: &Name) -> Result<File, HeldError> {
         use rustix::fs::{Mode, OFlags};
         self.assert_caller_judged();
         let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL;
         let file = self.open_at(name, flags, Mode::from_raw_mode(0o600))?;
-        let pin = pin_of(&file)?;
         self.file.sync_all().map_err(cause)?;
-        Ok((file, pin))
+        Ok(file)
     }
 
     /// Reads what one entry of a caller-judged tree is without following it. Input: its
@@ -952,8 +992,22 @@ impl Folder {
     }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 impl Folder {
+    /// Where the held folder is, read from its handle when it was held: a plain drive path
+    /// with no link in it. Output: the place.
+    pub(crate) fn place(&self) -> &Path {
+        &self.path
+    }
+
+    /// Where the held folder is now, read again from its handle: its place, or `Unsafe` when
+    /// the handle no longer names it there or it became a reparse point. Output: the place,
+    /// or the error.
+    pub(crate) fn place_now(&self) -> Result<&Path, HeldError> {
+        self.unmoved()?;
+        Ok(&self.path)
+    }
+
     /// Holds the first folder of a chain its caller judges: only the plain drive spelling,
     /// opened as itself, never sharing delete, refused as `Unsafe` when it is a reparse point
     /// or not a folder before `judge` runs on the held handle. The folder keeps the place
@@ -969,9 +1023,11 @@ impl Folder {
         if !judge(&file) {
             return Err(HeldError::Unsafe);
         }
+        #[cfg(test)]
         let pin = pin_of(&file)?;
         Ok(Self {
             file,
+            #[cfg(test)]
             pin,
             judged: Judged::Caller,
             path: place,
@@ -988,9 +1044,11 @@ impl Folder {
         let file = open_as_itself(&path, None)?;
         plain_folder(&file)?;
         self.bind(name, &file)?;
+        #[cfg(test)]
         let pin = pin_of(&file)?;
         Ok(Self {
             file,
+            #[cfg(test)]
             pin,
             judged: self.judged,
             path,
@@ -1013,8 +1071,9 @@ impl Folder {
     /// Makes one child file of a caller-judged tree, create-only and never through a link,
     /// taking this folder's inheritable list, so an agent the folder lets read gets it; then
     /// writes this folder's entries to disk and binds the file. Input: its name. Output: the
-    /// file, open for reading and writing, and its identity, or the error.
-    pub(crate) fn make_file_inherited(&self, name: &Name) -> Result<(File, Pin), HeldError> {
+    /// file, open for reading and writing, or the error.
+    #[cfg(test)]
+    pub(crate) fn make_file_inherited(&self, name: &Name) -> Result<File, HeldError> {
         use crate::platform::FILE_FLAG_OPEN_REPARSE_POINT;
         use std::os::windows::fs::OpenOptionsExt;
         self.assert_caller_judged();
@@ -1029,8 +1088,58 @@ impl Folder {
             .map_err(|error| self.made_cause(name, error))?;
         private::sync_folder(&self.path).map_err(cause)?;
         self.bind(name, &file)?;
-        let pin = pin_of(&file)?;
-        Ok((file, pin))
+        Ok(file)
+    }
+
+    /// Makes one child file of a caller-judged tree, create-only and never through a link,
+    /// with this folder's inheritable list; while its handle is open other handles may only
+    /// read it, never write or delete it. Then writes this folder's entries to disk and
+    /// binds the file. Input: its name. Output: the file, open for reading and writing.
+    pub(crate) fn make_file_sole(&self, name: &Name) -> Result<File, HeldError> {
+        use crate::platform::FILE_FLAG_OPEN_REPARSE_POINT;
+        use std::os::windows::fs::OpenOptionsExt;
+        self.assert_caller_judged();
+        self.unmoved()?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join(name.as_os_str()))
+            .map_err(|error| self.made_cause(name, error))?;
+        private::sync_folder(&self.path).map_err(cause)?;
+        self.bind(name, &file)?;
+        Ok(file)
+    }
+
+    /// Opens one child file of a caller-judged tree as itself for reading only, never
+    /// through a link and without backup semantics, so another handle's sharing and the
+    /// file's list hold as for any reader; binds it to this folder. A reparse point or a
+    /// folder at the name is `Unsafe`. Input: its name. Output: the file, `Missing`, or the error.
+    pub(crate) fn open_file_unjudged(&self, name: &Name) -> Result<File, HeldError> {
+        use crate::platform::FILE_FLAG_OPEN_REPARSE_POINT;
+        use std::os::windows::fs::OpenOptionsExt;
+        self.assert_caller_judged();
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join(name.as_os_str()));
+        let file = opened.map_err(|error| match cause(error) {
+            HeldError::Unavailable
+                if matches!(self.kind_unjudged(name), Ok(Kind::Folder | Kind::Link)) =>
+            {
+                HeldError::Unsafe
+            }
+            kind => kind,
+        })?;
+        let facts = private::facts(&file).map_err(cause)?;
+        if facts.reparse || !file.metadata().map_err(cause)?.is_file() {
+            return Err(HeldError::Unsafe);
+        }
+        self.bind(name, &file)?;
+        Ok(file)
     }
 
     /// Deletes one entry of a caller-judged tree through a handle opened as itself with
@@ -1048,7 +1157,7 @@ impl Folder {
 }
 
 /// The access right to write an object's attributes, `FILE_WRITE_ATTRIBUTES`.
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
 
 /// Opens one entry as itself, never through a reparse point, a folder as well as a file,
@@ -1073,7 +1182,7 @@ fn open_as_itself(path: &Path, access: Option<u32>) -> Result<File, HeldError> {
 
 /// Refuses an entry opened as itself that is a reparse point or not a folder. Input: the
 /// open entry. Output: Ok, or `Unsafe`.
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 fn plain_folder(entry: &File) -> Result<(), HeldError> {
     let facts = private::facts(entry).map_err(cause)?;
     let folder = entry.metadata().map_err(cause)?.is_dir();
