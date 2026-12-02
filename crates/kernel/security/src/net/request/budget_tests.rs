@@ -86,6 +86,7 @@ fn kernel_request_times() -> Vec<Duration> {
             bearer: Some(bearer),
             form: Vec::new(),
             secret_form: Vec::new(),
+            secret_headers: Vec::new(),
             json: None,
             reply_headers: Vec::new(),
             capture: Vec::new(),

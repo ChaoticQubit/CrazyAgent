@@ -44,24 +44,24 @@ fn a_host_outside_the_allowlist_is_refused() {
     assert_eq!(egress.allows("local", "http", "127.0.0.1", 9090), refused);
 }
 
-/// A store the reply-header row never opens: the request it makes carries no secret.
+/// A store these rows never open: their requests carry no secret, or only a held one.
 struct Unopened;
 
 impl Store for Unopened {
     fn put(&self, _: &str, _: &str, _: &SecretString) -> Result<SecretRef, StoreError> {
-        unreachable!("a request with no secret needs no store call")
+        unreachable!("a request with no stored secret needs no store call")
     }
 
     fn get(&self, _: &SecretRef) -> Result<SecretString, StoreError> {
-        unreachable!("a request with no secret needs no store call")
+        unreachable!("a request with no stored secret needs no store call")
     }
 
     fn delete(&self, _: &SecretRef) -> Result<(), StoreError> {
-        unreachable!("a request with no secret needs no store call")
+        unreachable!("a request with no stored secret needs no store call")
     }
 
     fn git_credential_helper(&self, _: &SecretRef, _: &str) -> Result<String, StoreError> {
-        unreachable!("a request with no secret needs no store call")
+        unreachable!("a request with no stored secret needs no store call")
     }
 }
 
@@ -88,6 +88,7 @@ fn a_reply_header_other_than_the_scopes_is_refused_before_curl() {
             bearer: None,
             form: Vec::new(),
             secret_form: Vec::new(),
+            secret_headers: Vec::new(),
             json: None,
             reply_headers: vec!["X-OAuth-Scopes".to_owned(), "set-cookie".to_owned()],
             capture: Vec::new(),
@@ -260,4 +261,129 @@ fn a_refused_lookup_never_raises_the_count_past_the_cap() {
     assert_eq!(highest, LOOKUPS_MAX);
     assert_eq!(COUNTED.load(Ordering::SeqCst), LOOKUPS_MAX);
     assert_eq!(RAN.load(Ordering::SeqCst), 0);
+}
+
+/// The secret the loopback row sends: it must reach the server and nowhere else.
+#[cfg(unix)]
+const LOOPBACK_MARKER: &str = "sk-h1-loopback-3e9a0c51d27b84f6";
+
+/// Answers one HTTP request on a loopback listener with `200 {}` and hands back the
+/// request head it read. Input: the listener. Output: the head's lines, or the read error.
+#[cfg(unix)]
+fn answer_once(listener: std::net::TcpListener) -> std::io::Result<Vec<String>> {
+    let (mut stream, _) = kernel_processes::spawn_gate::accept_tcp_std(&listener)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 64 * 1024 {
+        if stream.read(&mut byte)? == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?;
+    Ok(String::from_utf8_lossy(&head)
+        .split("\r\n")
+        .map(str::to_owned)
+        .collect())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_secret_header_reaches_a_loopback_server_and_never_argv_env_or_logs() {
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (done, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(answer_once(listener).map_err(|error| error.kind()));
+    });
+    let host_key = format!("127.0.0.1:{port}");
+    let hosts: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(host_key.clone().into_boxed_str())].into_boxed_slice());
+    let table: &'static [(&'static str, &'static [&'static str])] =
+        Box::leak(vec![("local", hosts)].into_boxed_slice());
+    let scopes = Scopes::new(&[("local", "local")]).unwrap();
+    let handles = Mutex::new(Handles::new());
+    let secrets = Secrets::for_request(
+        &Unopened,
+        "dev.crazyagent.e0123456789ab",
+        &scopes,
+        &handles,
+        None,
+    );
+    let key = secrets
+        .hold(
+            "local",
+            SecretString::new(LOOPBACK_MARKER.as_bytes().to_vec()).unwrap(),
+            std::slice::from_ref(&host_key),
+        )
+        .unwrap();
+    let rules = CaptureRules::new(&[]).unwrap();
+    let egress = Curl::with_hosts(table);
+    let requests = Requests::new(&secrets, &egress, &rules);
+    use kernel_security::net::{SecretHeader, SecretHeaderField};
+    let request = |names: &[SecretHeader]| Request {
+        method: Method::Get,
+        url: format!("http://127.0.0.1:{port}/v1"),
+        headers: Vec::new(),
+        bearer: None,
+        form: Vec::new(),
+        secret_form: Vec::new(),
+        secret_headers: names
+            .iter()
+            .map(|&name| SecretHeaderField { name, secret: key })
+            .collect(),
+        json: None,
+        reply_headers: Vec::new(),
+        capture: Vec::new(),
+    };
+    let reply = requests
+        .request("local", request(&[SecretHeader::XApiKey]))
+        .expect("the loopback request was answered");
+    let head = heard
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the loopback server was reached")
+        .expect("the loopback server read the request head");
+    let expected = format!("x-api-key: {LOOPBACK_MARKER}");
+    assert!(
+        head.iter().filter(|line| **line == expected).count() == 1,
+        "the server read no single x-api-key line"
+    );
+    assert_eq!(
+        head.iter()
+            .filter(|line| line.contains(LOOPBACK_MARKER))
+            .count(),
+        1
+    );
+    assert_eq!(
+        (reply.status, reply.body.as_slice()),
+        (200, b"{}".as_slice())
+    );
+    assert!(!format!("{reply:?}").contains(LOOPBACK_MARKER));
+    let command = curl(true);
+    let argv: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(argv.iter().all(|arg| !arg.contains(LOOPBACK_MARKER)));
+    assert!(
+        argv.iter()
+            .all(|arg| !arg.to_ascii_lowercase().contains("x-api-key"))
+    );
+    let env: Vec<(String, Option<String>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(env, [("PATH".to_owned(), Some("/usr/bin:/bin".to_owned()))]);
+    let refused = requests.request(
+        "local",
+        request(&[SecretHeader::XApiKey, SecretHeader::XApiKey]),
+    );
+    assert_eq!(refused, Err(StoreError::code("net_header_duplicate")));
+    assert!(!format!("{refused:?}").contains(LOOPBACK_MARKER));
 }
