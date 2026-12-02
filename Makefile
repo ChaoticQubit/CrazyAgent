@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check lint test test-rust-selected engine-bins test-node test-bun build check desktop-dist test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script
+.PHONY: help fmt fmt-check lint test test-rust-selected engine-bins test-node test-bun build check desktop-dist test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script no-engine-check test-no-engine-script
 
 NODE_TESTS := $(filter-out $(NODE_TESTS_EXCLUDE),$(shell find apps crates scripts \( -name node_modules -o -name target -o -name dist \) -prune -o \( -name '*.test.mjs' -o -name '*.test.cjs' \) -type f -print | LC_ALL=C sort))
 BUN_TESTS := $(filter-out $(BUN_TESTS_EXCLUDE),$(shell find scripts -name '*.test.ts' -type f -print | LC_ALL=C sort))
@@ -71,6 +71,12 @@ owner-packets-check:
 
 test-owner-packets-script:
 	node --test scripts/quality/owner-packets.test.mjs
+
+no-engine-check:
+	node scripts/quality/no-engine.mjs
+
+test-no-engine-script:
+	node --test scripts/quality/no-engine.test.mjs
 
 test-node:
 	CRAZYAGENT_BUN="$(BUN)" CRAZYAGENT_RCLI_SDK="$(RCLI_SDK)" node --test --test-timeout=15000 $(NODE_TEST_ARGS) $(NODE_TESTS)
