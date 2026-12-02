@@ -27,3 +27,6 @@ crazyagent-sdk-host = { path = "../../crates/sdk/host" }
 
 [dev-dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
+rusqlite = { version = "=0.40.2", default-features = false }
+tempfile = "=3.27.0"

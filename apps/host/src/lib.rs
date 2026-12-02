@@ -9,6 +9,8 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+#[cfg(test)]
+mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the host's executor, with its output redacted and bounded.
 pub mod sdk_install;
