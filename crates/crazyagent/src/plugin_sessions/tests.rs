@@ -41,9 +41,12 @@ impl Switches for AllOn {
 fn absent() -> Providers<'static> {
     let none = &crate::security_caps::Absent;
     Providers {
+        context_rows: none,
         editor: none,
         events: none,
         fs: none,
+        message_rows: none,
+        model_rows: none,
         net: none,
         process: none,
         project_rows: none,
@@ -53,6 +56,7 @@ fn absent() -> Providers<'static> {
         service: none,
         storage: none,
         update: none,
+        workflow_graphs: none,
     }
 }
 
