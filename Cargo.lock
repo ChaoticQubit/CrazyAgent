@@ -1008,6 +1008,14 @@ name = "crazyagent-harnesses"
 version = "2.4.4"
 
 [[package]]
+name = "crazyagent-installers"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "tempfile",
+]
+
+[[package]]
 name = "crazyagent-kernel-common"
 version = "2.4.4"
 dependencies = [

@@ -1,0 +1,161 @@
+#![forbid(unsafe_code)]
+
+use kernel_processes::install::{InstallRecipe, TARGETS, Verb, validate};
+use std::path::{Path, PathBuf};
+
+/// An installer id outside the four this table pins.
+pub const UNKNOWN: &str = "installer_unknown";
+/// A target triple outside the kernel's list.
+pub const TARGET_UNKNOWN: &str = "installer_target_unknown";
+/// A known installer with no pinned method on that target.
+pub const UNAVAILABLE: &str = "installer_unavailable";
+/// A relative program or root path, or one that cannot be read.
+pub const PATH_INVALID: &str = "installer_path_invalid";
+/// A program outside the 2.5 install root, read with every link followed.
+pub const OUTSIDE_ROOT: &str = "installer_outside_root";
+
+/// The uv release every macOS and Linux target downloads.
+pub const UV_VERSION: &str = "0.13.5";
+/// The Node release every macOS and Linux target downloads.
+pub const NODE_VERSION: &str = "26.13.1";
+/// The npm version of the Claude Code CLI; empty asks npm for its latest release.
+pub const CLAUDE_CODE_VERSION: &str = "";
+/// The npm version of the Codex CLI; empty asks npm for its latest release.
+pub const CODEX_VERSION: &str = "";
+
+/// The published SHA-256 of each macOS and Linux uv release archive, by target.
+pub const UV_SHA256: [(&str, &str); 4] = [
+    (
+        "aarch64-apple-darwin",
+        "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73",
+    ),
+    (
+        "x86_64-apple-darwin",
+        "b0f52b0e3945b4107d89024ea38e625683011fbfc05a0d98f9fa2d6dcee28c66",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403",
+    ),
+    (
+        "x86_64-unknown-linux-gnu",
+        "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f",
+    ),
+];
+
+/// The published SHA-256 of each macOS and Linux Node archive, by target.
+pub const NODE_SHA256: [(&str, &str); 4] = [
+    (
+        "aarch64-apple-darwin",
+        "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
+    ),
+    (
+        "x86_64-apple-darwin",
+        "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "80a330b35415382878df18d41afbd106ea89bfb3be0087d6608e289a14c5cc7d",
+    ),
+    (
+        "x86_64-unknown-linux-gnu",
+        "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
+    ),
+];
+
+/// One program the 2.5 setup installs into its own folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installer {
+    ClaudeCode,
+    Codex,
+    Uv,
+    Node,
+}
+
+/// Every installer, in id order.
+pub const INSTALLERS: [Installer; 4] = [
+    Installer::ClaudeCode,
+    Installer::Codex,
+    Installer::Uv,
+    Installer::Node,
+];
+
+/// The installer an id names. Input: the id. Output: the installer, or [`UNKNOWN`].
+pub fn installer(id: &str) -> Result<Installer, &'static str> {
+    match id {
+        "claude-code" => Ok(Installer::ClaudeCode),
+        "codex" => Ok(Installer::Codex),
+        "uv" => Ok(Installer::Uv),
+        "node" => Ok(Installer::Node),
+        _ => Err(UNKNOWN),
+    }
+}
+
+/// The pinned recipe of one installer and verb on one target: uv and Node download their
+/// pinned archive for either verb, the two CLIs run npm with their pinned version only where
+/// Node itself is pinned. Inputs:
+/// the installer, the verb and the target triple. Output: a recipe the kernel validates, or
+/// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
+pub fn recipe(
+    installer: Installer,
+    verb: Verb,
+    target: &str,
+) -> Result<InstallRecipe, &'static str> {
+    if !TARGETS.contains(&target) {
+        return Err(TARGET_UNKNOWN);
+    }
+    let pinned = |table: &[(&str, &'static str); 4]| {
+        table
+            .iter()
+            .find(|(known, _)| *known == target)
+            .map(|(_, sha256)| (*sha256).to_owned())
+            .ok_or(UNAVAILABLE)
+    };
+    let npm = |package: &str, version: &str| {
+        NODE_SHA256
+            .iter()
+            .any(|(known, _)| *known == target)
+            .then(|| InstallRecipe::NpmGlobal {
+                package: package.to_owned(),
+                version: version.to_owned(),
+                verb,
+                flags: Vec::new(),
+            })
+            .ok_or(UNAVAILABLE)
+    };
+    let recipe = match installer {
+        Installer::Uv => InstallRecipe::UvRelease {
+            version: UV_VERSION.to_owned(),
+            target: target.to_owned(),
+            sha256: pinned(&UV_SHA256)?,
+        },
+        Installer::Node => InstallRecipe::NodeArchive {
+            version: NODE_VERSION.to_owned(),
+            target: target.to_owned(),
+            sha256: pinned(&NODE_SHA256)?,
+        },
+        Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION)?,
+        Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,
+    };
+    assert_eq!(validate(&recipe), Ok(()));
+    Ok(recipe)
+}
+
+/// Whether a found program may be updated: it must sit inside the 2.5 install root once
+/// every link and `..` in both paths is followed. Inputs: the program and the root, both
+/// absolute. Output: the program's real path, or [`PATH_INVALID`] or [`OUTSIDE_ROOT`].
+pub fn updatable(found: &Path, root: &Path) -> Result<PathBuf, &'static str> {
+    if !found.is_absolute() || !root.is_absolute() {
+        return Err(PATH_INVALID);
+    }
+    let found = std::fs::canonicalize(found).map_err(|_| PATH_INVALID)?;
+    let root = std::fs::canonicalize(root).map_err(|_| PATH_INVALID)?;
+    assert!(found.is_absolute() && root.is_absolute());
+    if !found.starts_with(&root) {
+        return Err(OUTSIDE_ROOT);
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests;
