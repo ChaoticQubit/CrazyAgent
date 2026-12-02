@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { openLink } from "../api-projects";
 import { PageView } from "../render/page";
 import { isMac, shortcutKey } from "../ui/keys";
 import keysHelpWorker from "./keys-help.plugin-worker.ts?worker&url";
@@ -49,7 +50,7 @@ export function KeysHelp({ open, onClose, opening = keysHelpOpening }: {
     };
   }, [open, opening]);
   if (!open || state === null) return null;
-  const host = { act() {}, close: onClose, retry() {} };
+  const host = { act() {}, close: onClose, retry() {}, open(href: string) { void openLink(href); } };
   return <PageView page={statePage(state)} host={host} />;
 }
 

@@ -28,6 +28,7 @@ members = [
     "plugins/t1/workflow",
     "plugins/t2/agent-quit",
     "apps/desktop/src-tauri",
+    "apps/tui",
 ]
 default-members = ["crates/crazyagent"]
 exclude = ["crates/sdk/plugin_check/tests/fixtures"]

@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod check;
+mod plain;
 
 pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
+pub use plain::{diff_line, hidden_char, hidden_text, plain_text, visible_text, without_hidden};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,12 +28,30 @@ pub const IDENTITY_BYTES_MAX: usize = 128;
 pub const REPLY_BYTES_MAX: usize = 4_194_304;
 /// The widest a node may ask to be, in terminal cells.
 pub const WIDTH_CELLS_MAX: u16 = 1_024;
+/// The most columns one table may hold.
+pub const TABLE_COLUMNS_MAX: usize = 8;
+/// The smallest share, in percent, a split gives its first child.
+pub const SPLIT_RATIO_MIN: u8 = 10;
+/// The largest share, in percent, a split gives its first child.
+pub const SPLIT_RATIO_MAX: u8 = 90;
+/// The most UTF-8 bytes one Markdown document may hold.
+pub const MARKDOWN_BYTES_MAX: usize = 1_048_576;
+/// The most lines one diff may hold.
+pub const DIFF_LINES_MAX: usize = 512;
+/// The most UTF-8 bytes all the line texts of one diff may hold together.
+pub const DIFF_BYTES_MAX: usize = 98_304;
 
 const _: () = assert!(NODES_MAX <= u16::MAX as usize);
 const _: () = assert!(DEPTH_MAX <= NODES_MAX);
 const _: () = assert!(ITEMS_MAX <= u16::MAX as usize);
+const _: () = assert!(TABLE_COLUMNS_MAX <= ITEMS_MAX);
+const _: () =
+    assert!(SPLIT_RATIO_MIN > 0 && SPLIT_RATIO_MIN < SPLIT_RATIO_MAX && SPLIT_RATIO_MAX < 100);
 const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
+const _: () = assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
+const _: () = assert!(MARKDOWN_BYTES_MAX < REPLY_BYTES_MAX / 2);
+const _: () = assert!(TEXT_BYTES_MAX < DIFF_BYTES_MAX && DIFF_BYTES_MAX < MARKDOWN_BYTES_MAX);
 
 /// Which client asks a plugin for a page; a plugin may return different trees to each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +180,55 @@ pub struct Choice {
     pub label: String,
 }
 
-/// The axis a stack lays its children along.
+/// One column of a table: its header label, and an optional TUI-only width hint in cells
+/// (None shares the room left among the unhinted columns).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub label: String,
+    pub width: Option<u8>,
+}
+
+/// One row of a table: one cell per column, in column order, and the action pressing the row
+/// runs, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableRow {
+    pub cells: Vec<String>,
+    pub action: Option<Action>,
+}
+
+/// One pair of a key-value list: the key, the value and the value's colour role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KvRow {
+    pub key: String,
+    pub value: String,
+    pub tone: Tone,
+}
+
+/// The kind of one diff line: a hunk header, an unchanged line, an added or removed line, or
+/// the note that the file ends without a newline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Hunk,
+    Context,
+    Add,
+    Remove,
+    NoNewline,
+}
+
+/// One diff line: its kind, its text after the kind's mark, and whether the text was cut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+    pub clipped: bool,
+}
+
+/// The axis a stack or split lays its children along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -190,9 +258,15 @@ pub enum Feature {
 }
 
 /// The components a page is built from. Containers are stack, list, list row, card, dialog,
-/// drawer and tabs; every other component is a leaf. `OwnerConfirmation` is reserved for the
-/// clients' own drawing and is refused in any page. A key list's `key_width` is a TUI-only
-/// hint for its key column in cells; None means the longest key plus two.
+/// drawer, tabs, split and form; every other component is a leaf. `OwnerConfirmation` is
+/// reserved for the clients' own drawing and is refused in any page. A key list's `key_width`
+/// is a TUI-only hint for its key column in cells; None means the longest key plus two. A
+/// split holds exactly two children and gives the first `ratio` percent of the room. A form
+/// draws its children and a submit button labelled `label`; its submit action names every
+/// input under it in drawing order, so a press sends each value with the action. A
+/// Markdown leaf holds up to [`MARKDOWN_BYTES_MAX`] bytes of checked text; clients draw its
+/// blocks and never raw HTML or images. A Diff leaf holds a path and up to [`DIFF_LINES_MAX`]
+/// lines, each one row with no line feed, whose texts hold at most [`DIFF_BYTES_MAX`] bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -284,6 +358,29 @@ pub enum Component {
         feature: Feature,
         title: String,
     },
+    Split {
+        direction: Direction,
+        ratio: u8,
+    },
+    Table {
+        columns: Vec<Column>,
+        rows: Vec<TableRow>,
+    },
+    Kv {
+        rows: Vec<KvRow>,
+    },
+    Form {
+        id: String,
+        label: String,
+        submit: Action,
+    },
+    Markdown {
+        text: String,
+    },
+    Diff {
+        path: String,
+        lines: Vec<DiffLine>,
+    },
     OwnerConfirmation {},
 }
 
@@ -311,6 +408,8 @@ impl Component {
                 | Self::Dialog { .. }
                 | Self::Drawer { .. }
                 | Self::Tabs { .. }
+                | Self::Split { .. }
+                | Self::Form { .. }
         )
     }
 
