@@ -581,10 +581,12 @@ fn child_process() {
             }
         }
         "group" => {
-            let grandchild = crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
+            let mut grandchild =
+                crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
             writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
             out.flush().unwrap();
             drop(out);
+            let _ = grandchild.wait();
             loop {
                 std::thread::park();
             }

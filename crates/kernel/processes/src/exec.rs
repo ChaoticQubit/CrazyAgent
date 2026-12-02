@@ -1,2 +1,578 @@
+use crate::exit_wait::{self, ExitWatch};
+use crate::spawn_gate;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{PipeReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The most runs one table holds, live and ended together.
+pub const RUNS_MAX: usize = 32;
+
+/// The most runs one owner holds in a table, live and ended together.
+pub const RUNS_PER_OWNER_MAX: usize = 8;
+
+/// The most output one run keeps: the newest bytes, in a ring.
+pub const KEPT_BYTES_MAX: usize = 1024 * 1024;
+
+/// The most output one read returns.
+pub const READ_BYTES_MAX: usize = 64 * 1024;
+
+/// The most input one write takes.
+pub const WRITE_BYTES_MAX: usize = 64 * 1024;
+
+/// The most input one run holds queued for its child.
+pub const INPUT_QUEUED_BYTES_MAX: usize = 64 * 1024;
+
+/// The most output all runs of one table keep together.
+const KEPT_TOTAL_BYTES_MAX: usize = 32 * 1024 * 1024;
+
+/// The most bytes the reader takes from the output pipe, or the writer hands to the input
+/// pipe, in one call.
+const CHUNK_BYTES: usize = 16 * 1024;
+
+/// How long a run's output stays open after its leader was reaped, so a descendant that
+/// left the group and still holds the pipe cannot keep the run from ending.
+const DRAIN_TIME: Duration = Duration::from_secs(2);
+
+/// How far ahead one wait for the exit looks before it waits again.
+const EXIT_WAIT: Duration = Duration::from_secs(3600);
+
+const _: () = assert!(RUNS_PER_OWNER_MAX <= RUNS_MAX);
+const _: () = assert!(RUNS_MAX * KEPT_BYTES_MAX <= KEPT_TOTAL_BYTES_MAX);
+const _: () = assert!(READ_BYTES_MAX <= KEPT_BYTES_MAX);
+const _: () = assert!(WRITE_BYTES_MAX <= INPUT_QUEUED_BYTES_MAX);
+const _: () = assert!(CHUNK_BYTES <= READ_BYTES_MAX);
+
+/// A command that must run confined does not start through the launcher.
+pub const NOT_CONFINED: &str = "exec_not_confined";
+
+/// The command, its pipes, its job or one of its threads did not start.
+pub const SPAWN_FAILED: &str = "exec_spawn_failed";
+
+/// No run of this owner has this id: it never was, was stopped, was evicted or is another
+/// owner's.
+pub const RUN_UNKNOWN: &str = "exec_run_unknown";
+
+/// The owner, or the table, holds its bound of runs and none of the owner's has ended.
+pub const RUNS_FULL: &str = "exec_runs_full";
+
+/// The read position lies past the end of the run's output.
+pub const POSITION_INVALID: &str = "exec_position_invalid";
+
+/// The run's process has exited, so it takes no more input.
+pub const RUN_ENDED: &str = "exec_run_ended";
+
+/// The write does not fit the room left in the run's input queue now.
+pub const INPUT_FULL: &str = "exec_input_full";
+
+/// The run's input was ended by an empty write, or its child closed it.
+pub const INPUT_CLOSED: &str = "exec_input_closed";
+
+/// The write is over `WRITE_BYTES_MAX`, so it can never fit.
+pub const WRITE_TOO_LARGE: &str = "exec_write_too_large";
+
+/// The run is a pipe run, which has no terminal to resize.
+pub const NOT_TERMINAL: &str = "exec_not_terminal";
+
+/// One run's id in its table: from a counter, never reused, so an id whose run is gone is
+/// unknown and never names another run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunId(pub u64);
+
+/// The caller a run belongs to, an opaque key the caller sets; every call names one, and a
+/// run is seen only under its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Owner(pub u64);
+
+/// One read of a run's output: the bytes from the position read, the position after them,
+/// how many bytes before the oldest kept one the read asked for, whether the run has ended
+/// and this read reached the end, and the exit code, none until the exit or after a signal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub data: Vec<u8>,
+    pub next: u64,
+    pub dropped: u64,
+    pub ended: bool,
+    pub exit_code: Option<i32>,
+}
+
+/// The bounded table of pipe runs one host process keeps. Every call names the owner, no
+/// call holds the table across a spawn or process I/O, and dropping the table ends every
+/// run's process group, or job on Windows.
+#[derive(Default)]
+pub struct Runs {
+    table: Mutex<Table>,
+}
+
+/// The runs by id, in start order, and the next id to give.
+#[derive(Default)]
+struct Table {
+    next: u64,
+    slots: BTreeMap<RunId, Slot>,
+}
+
+/// One entry of the table: its owner and its run, none while the run is still starting.
+struct Slot {
+    owner: Owner,
+    run: Option<Arc<Run>>,
+}
+
+/// One run's shared state: its kept output, its input queue, its process hold and whether
+/// its leader was reaped.
+struct Run {
+    output: Mutex<Kept>,
+    drained: Condvar,
+    input: Mutex<Queue>,
+    queued: Condvar,
+    life: Mutex<Life>,
+    exited: AtomicBool,
+}
+
+/// A run's newest output, as a ring whose first byte sits at absolute position `start`;
+/// `closed` once the output is no longer read, and the exit once the run has ended.
+#[derive(Default)]
+struct Kept {
+    ring: VecDeque<u8>,
+    start: u64,
+    reader_done: bool,
+    closed: bool,
+    exit: Option<Option<i32>>,
+}
+
+/// A run's queued input, whether an empty write ended it, and whether nothing will take it
+/// any more.
+#[derive(Default)]
+struct Queue {
+    bytes: VecDeque<u8>,
+    closing: bool,
+    gone: bool,
+}
+
+/// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
+/// on Windows, and whether the leader was reaped, after which nothing is signalled.
+struct Life {
+    reaped: bool,
+    #[cfg(unix)]
+    group: u32,
+    #[cfg(windows)]
+    tree: Option<crazyagent_win_sandbox::ProcessTree>,
+}
+
+/// Locks a mutex, taking the data of one a panicking thread left. Input: the mutex.
+/// Output: the guard.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Runs {
+    /// Starts a pipe run for `owner`: stdin piped, stdout and stderr into one ordered
+    /// output, the child leading its own group (Unix) or held in its own job (Windows).
+    /// Where `required`, a program other than `launcher` is refused before any spawn.
+    /// Output: the run's id, or a refusal code.
+    pub fn start(
+        &self,
+        owner: Owner,
+        command: &mut Command,
+        launcher: &Path,
+        required: bool,
+    ) -> Result<RunId, &'static str> {
+        assert!(launcher.is_absolute());
+        if required && command.get_program() != launcher.as_os_str() {
+            return Err(NOT_CONFINED);
+        }
+        let id = self.reserved(owner)?;
+        let launched = launch(command);
+        let mut table = locked(&self.table);
+        let slot = table
+            .slots
+            .get_mut(&id)
+            .expect("a reserved slot stays until its start fills or frees it");
+        assert!(slot.owner == owner && slot.run.is_none());
+        match launched {
+            Ok(run) => {
+                slot.run = Some(run);
+                Ok(id)
+            }
+            Err(code) => {
+                table.slots.remove(&id);
+                Err(code)
+            }
+        }
+    }
+
+    /// Reserves a slot for `owner`, first evicting only that owner's oldest ended run when
+    /// the owner or the table is at its bound. Input: the owner. Output: the new id, or
+    /// `RUNS_FULL` when the owner or the table holds only live runs it may not evict.
+    fn reserved(&self, owner: Owner) -> Result<RunId, &'static str> {
+        let mut table = locked(&self.table);
+        let mine = table
+            .slots
+            .values()
+            .filter(|slot| slot.owner == owner)
+            .count();
+        let live_mine = table
+            .slots
+            .values()
+            .filter(|slot| slot.owner == owner && slot.live())
+            .count();
+        let live = table.slots.values().filter(|slot| slot.live()).count();
+        assert!(mine <= RUNS_PER_OWNER_MAX && table.slots.len() <= RUNS_MAX);
+        if live_mine >= RUNS_PER_OWNER_MAX || live >= RUNS_MAX {
+            return Err(RUNS_FULL);
+        }
+        if mine >= RUNS_PER_OWNER_MAX || table.slots.len() >= RUNS_MAX {
+            let oldest = table
+                .slots
+                .iter()
+                .find(|(_, slot)| slot.owner == owner && !slot.live())
+                .map(|(id, _)| *id)
+                .ok_or(RUNS_FULL)?;
+            table.slots.remove(&oldest);
+        }
+        let id = RunId(table.next);
+        table.next = table.next.checked_add(1).expect("run ids never run out");
+        table.slots.insert(id, Slot { owner, run: None });
+        assert!(table.slots.len() <= RUNS_MAX);
+        Ok(id)
+    }
+
+    /// The run `id` of `owner`. Inputs: the owner and the id. Output: the run, or
+    /// `RUN_UNKNOWN` for an id that is not that owner's started run.
+    fn found(&self, owner: Owner, id: RunId) -> Result<Arc<Run>, &'static str> {
+        locked(&self.table)
+            .slots
+            .get(&id)
+            .filter(|slot| slot.owner == owner)
+            .and_then(|slot| slot.run.clone())
+            .ok_or(RUN_UNKNOWN)
+    }
+
+    /// Reads a run's output from the absolute position `from`, never waiting for more. A
+    /// position before the oldest kept byte reads from it and counts the gap as dropped.
+    /// Inputs: the owner, the run and the position. Output: at most `READ_BYTES_MAX` bytes,
+    /// or `RUN_UNKNOWN` or `POSITION_INVALID`.
+    pub fn read(&self, owner: Owner, id: RunId, from: u64) -> Result<Output, &'static str> {
+        let run = self.found(owner, id)?;
+        let kept = locked(&run.output);
+        assert!(kept.ring.len() <= KEPT_BYTES_MAX);
+        let end = kept.start + kept.ring.len() as u64;
+        if from > end {
+            return Err(POSITION_INVALID);
+        }
+        let at = from.max(kept.start);
+        let skip = usize::try_from(at - kept.start).expect("a kept offset fits a usize");
+        let take = (kept.ring.len() - skip).min(READ_BYTES_MAX);
+        let data: Vec<u8> = kept.ring.range(skip..skip + take).copied().collect();
+        let next = at + take as u64;
+        assert!(next <= end && data.len() <= READ_BYTES_MAX);
+        Ok(Output {
+            data,
+            next,
+            dropped: at - from,
+            ended: kept.exit.is_some() && next == end,
+            exit_code: kept.exit.flatten(),
+        })
+    }
+
+    /// Queues bytes for a run's input; an empty write ends the input once the queue is
+    /// written. Inputs: the owner, the run and the bytes. Output: none, or `RUN_UNKNOWN`,
+    /// `RUN_ENDED`, `INPUT_CLOSED`, `WRITE_TOO_LARGE` or `INPUT_FULL`, which queues nothing.
+    pub fn write(&self, owner: Owner, id: RunId, data: &[u8]) -> Result<(), &'static str> {
+        let run = self.found(owner, id)?;
+        let mut queue = locked(&run.input);
+        if queue.closing {
+            return Err(INPUT_CLOSED);
+        }
+        if run.exited.load(Ordering::Acquire) {
+            return Err(RUN_ENDED);
+        }
+        if queue.gone {
+            return Err(INPUT_CLOSED);
+        }
+        if data.len() > WRITE_BYTES_MAX {
+            return Err(WRITE_TOO_LARGE);
+        }
+        if data.is_empty() {
+            queue.closing = true;
+        } else {
+            if INPUT_QUEUED_BYTES_MAX - queue.bytes.len() < data.len() {
+                return Err(INPUT_FULL);
+            }
+            queue.bytes.extend(data);
+        }
+        assert!(queue.bytes.len() <= INPUT_QUEUED_BYTES_MAX);
+        run.queued.notify_one();
+        Ok(())
+    }
+
+    /// Resizes a run's terminal; a pipe run has none. Inputs: the owner, the run, and the
+    /// rows and columns asked for. Output: `RUN_UNKNOWN`, or `NOT_TERMINAL` for a pipe run.
+    pub fn resize(
+        &self,
+        owner: Owner,
+        id: RunId,
+        _rows: u16,
+        _cols: u16,
+    ) -> Result<(), &'static str> {
+        self.found(owner, id)?;
+        Err(NOT_TERMINAL)
+    }
+
+    /// Ends a run's whole group, or job on Windows, unless it already ended, then removes
+    /// it, so its id is unknown from then on. Inputs: the owner and the run. Output: none,
+    /// or `RUN_UNKNOWN`.
+    pub fn stop(&self, owner: Owner, id: RunId) -> Result<(), &'static str> {
+        let run = {
+            let mut table = locked(&self.table);
+            let run = table
+                .slots
+                .get(&id)
+                .filter(|slot| slot.owner == owner)
+                .and_then(|slot| slot.run.clone())
+                .ok_or(RUN_UNKNOWN)?;
+            table.slots.remove(&id);
+            run
+        };
+        run.ended_now();
+        Ok(())
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let slots = std::mem::take(&mut locked(&self.table).slots);
+        for run in slots.into_values().filter_map(|slot| slot.run) {
+            run.ended_now();
+        }
+    }
+}
+
+impl Slot {
+    /// Whether this entry counts as live: still starting, or its leader not yet reaped.
+    /// Output: true while live.
+    fn live(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_none_or(|run| !run.exited.load(Ordering::Acquire))
+    }
+}
+
+impl Run {
+    /// Ends the run's group or job while its leader is not reaped, and tells the writer no
+    /// more input is taken. Output: none.
+    fn ended_now(&self) {
+        end_group(&mut locked(&self.life));
+        locked(&self.input).gone = true;
+        self.queued.notify_all();
+    }
+}
+
+/// Kills every process of a run's group, or ends its job, while the leader is not reaped,
+/// so a group number is never signalled once it may lead another group. Input: the run's
+/// process hold. Output: none.
+fn end_group(life: &mut Life) {
+    if life.reaped {
+        return;
+    }
+    #[cfg(unix)]
+    crate::run::signal_group(life.group, rustix::process::Signal::KILL);
+    #[cfg(windows)]
+    if let Some(tree) = life.tree.take() {
+        let _ = tree.ended();
+    }
+}
+
+/// Spawns the command with its output pipe and input, and starts the run's reader, writer
+/// and waiter threads. Input: the command, whose stdio is reset after the spawn so it holds
+/// no pipe end. Output: the run, or `SPAWN_FAILED` with no process left behind.
+fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
+    let (reader, out, err) = spawn_gate::guarded(|| {
+        let (reader, out) = std::io::pipe()?;
+        let err = out.try_clone()?;
+        std::io::Result::Ok((reader, out, err))
+    })
+    .map_err(|_| SPAWN_FAILED)?;
+    command.stdin(Stdio::piped()).stdout(out).stderr(err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::run::CREATE_SUSPENDED | crate::run::CREATE_NO_WINDOW);
+    }
+    let spawned = spawn_gate::spawn(command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = spawned.map_err(|_| SPAWN_FAILED)?;
+    let life = Life {
+        reaped: false,
+        #[cfg(unix)]
+        group: child.id(),
+        #[cfg(windows)]
+        tree: match crazyagent_win_sandbox::ProcessTree::hold(&child) {
+            Ok(tree) => Some(tree),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(SPAWN_FAILED);
+            }
+        },
+    };
+    let stdin = child.stdin.take().expect("stdin was piped");
+    let run = Arc::new(Run {
+        output: Mutex::new(Kept::default()),
+        drained: Condvar::new(),
+        input: Mutex::new(Queue::default()),
+        queued: Condvar::new(),
+        life: Mutex::new(life),
+        exited: AtomicBool::new(false),
+    });
+    let watch = match exit_wait::watch(&mut child) {
+        Ok(watch) => watch,
+        Err(_) => return Err(abandoned(&run, child, None)),
+    };
+    if threads(&run, reader, stdin).is_err() {
+        return Err(abandoned(&run, child, Some(watch)));
+    }
+    let (hand, handed) = std::sync::mpsc::sync_channel::<(Child, ExitWatch)>(1);
+    let waiting = run.clone();
+    let waiter = std::thread::Builder::new()
+        .name("exec-waiter".into())
+        .spawn(move || {
+            if let Ok((child, watch)) = handed.recv() {
+                waited(&waiting, child, watch);
+            }
+        });
+    if waiter.is_err() {
+        return Err(abandoned(&run, child, Some(watch)));
+    }
+    hand.send((child, watch))
+        .expect("the waiter thread takes its child");
+    Ok(run)
+}
+
+/// Ends and reaps a child whose run could not start all its threads. Inputs: the run, the
+/// child and its watch, if armed. Output: `SPAWN_FAILED`.
+fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static str {
+    let mut life = locked(&run.life);
+    end_group(&mut life);
+    let _ = child.kill();
+    match watch {
+        Some(watch) => drop(watch.reap(&mut child)),
+        None => drop(child.wait()),
+    }
+    life.reaped = true;
+    drop(life);
+    run.exited.store(true, Ordering::Release);
+    locked(&run.input).gone = true;
+    run.queued.notify_all();
+    SPAWN_FAILED
+}
+
+/// Starts the reader thread, which keeps the output, and the writer thread, which feeds the
+/// queue into stdin. Inputs: the run, the output pipe's read end and the child's stdin.
+/// Output: none, or the error starting a thread.
+fn threads(run: &Arc<Run>, reader: PipeReader, stdin: ChildStdin) -> std::io::Result<()> {
+    let reading = run.clone();
+    std::thread::Builder::new()
+        .name("exec-reader".into())
+        .spawn(move || kept(&reading, reader))?;
+    let writing = run.clone();
+    std::thread::Builder::new()
+        .name("exec-writer".into())
+        .spawn(move || fed(&writing, stdin))?;
+    Ok(())
+}
+
+/// Reads the output pipe into the run's ring until the end or until the output is closed,
+/// dropping the oldest bytes past `KEPT_BYTES_MAX`. Inputs: the run and the pipe's read end.
+/// Output: none.
+fn kept(run: &Run, mut reader: PipeReader) {
+    let mut chunk = vec![0u8; CHUNK_BYTES];
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let mut output = locked(&run.output);
+        if output.closed {
+            return;
+        }
+        output.ring.extend(&chunk[..count]);
+        let over = output.ring.len().saturating_sub(KEPT_BYTES_MAX);
+        output.ring.drain(..over);
+        output.start += over as u64;
+        assert!(output.ring.len() <= KEPT_BYTES_MAX);
+    }
+    locked(&run.output).reader_done = true;
+    run.drained.notify_all();
+}
+
+/// Writes the run's queued input into the child's stdin, in order, until an empty write
+/// ended it, the child stopped taking it or the run ended. Inputs: the run and the stdin.
+/// Output: none; dropping the stdin ends the child's input.
+fn fed(run: &Run, mut stdin: ChildStdin) {
+    loop {
+        let chunk: Vec<u8> = {
+            let mut queue = locked(&run.input);
+            while queue.bytes.is_empty() && !queue.closing && !queue.gone {
+                queue = run
+                    .queued
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if queue.gone || queue.bytes.is_empty() {
+                return;
+            }
+            let take = queue.bytes.len().min(CHUNK_BYTES);
+            queue.bytes.drain(..take).collect()
+        };
+        if stdin.write_all(&chunk).is_err() {
+            let mut queue = locked(&run.input);
+            queue.gone = true;
+            queue.bytes.clear();
+            return;
+        }
+    }
+}
+
+/// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
+/// output `DRAIN_TIME` to reach its end, then records the exit. Inputs: the run, the child
+/// and its armed watch. Output: none.
+fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
+    while let Ok(false) = watch.exited_by(&child, Instant::now() + EXIT_WAIT) {}
+    let status = {
+        let mut life = locked(&run.life);
+        end_group(&mut life);
+        let status = watch.reap(&mut child);
+        life.reaped = true;
+        status
+    };
+    run.exited.store(true, Ordering::Release);
+    {
+        let mut queue = locked(&run.input);
+        queue.gone = true;
+        queue.bytes.clear();
+    }
+    run.queued.notify_all();
+    let output = locked(&run.output);
+    let (mut output, _) = run
+        .drained
+        .wait_timeout_while(output, DRAIN_TIME, |output| !output.reader_done)
+        .unwrap_or_else(PoisonError::into_inner);
+    output.closed = true;
+    output.exit = Some(status.ok().and_then(|status| status.code()));
+}
+
 #[cfg(test)]
 mod tests;
