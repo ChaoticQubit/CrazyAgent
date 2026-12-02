@@ -30,3 +30,5 @@
 .ui-kv dd { margin: 0; }
 .ui-form { display: grid; gap: var(--space-3); }
 .ui-form-actions { display: flex; justify-content: flex-end; }
+.markdown-plugin-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; cursor: pointer; }
+.markdown-plugin-link:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; border-radius: 2px; }
