@@ -1971,7 +1971,7 @@ async fn check(engine: &Engine, session: &Session) -> Result<NativeAuthFact, Eng
 }
 
 async fn read_custody_frame(
-    reader: &mut crate::ipc::ReadHalf<'_>,
+    reader: &mut bus_gateway::endpoint::ReadHalf<'_>,
     timeout: Duration,
 ) -> Result<(Vec<u8>, Instant), EngineError> {
     let first = [reader.read_u8().await.map_err(io_error)?];
@@ -2184,7 +2184,7 @@ async fn custody_reply(
     engine: &Engine,
     session: &Session,
     request: &Request,
-    reader: &mut crate::ipc::ReadHalf<'_>,
+    reader: &mut bus_gateway::endpoint::ReadHalf<'_>,
 ) -> Result<Reply, EngineError> {
     session.validate()?;
     let retirement = matches!(
@@ -2359,7 +2359,7 @@ impl NativeAuthCustodyChannel {
         let (generation, host, binding) = runner_binding(input)?;
         let root = Root::open(&generation)?;
         let socket = root.socket_identity()?;
-        let mut stream = crate::ipc::owner_connect(root.path.join(SOCKET))
+        let mut stream = bus_gateway::endpoint::owner_connect(root.path.join(SOCKET))
             .await
             .map_err(io_error)?;
         verify_server(&stream)?;

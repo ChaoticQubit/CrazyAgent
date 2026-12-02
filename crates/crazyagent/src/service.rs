@@ -69,7 +69,7 @@ pub fn answering(socket: &Path) -> bool {
 /// the ordinary endpoint path. Output: the answer.
 #[cfg(windows)]
 pub fn answering(socket: &Path) -> bool {
-    crate::ipc::owner_answering(socket)
+    bus_gateway::endpoint::owner_answering(socket)
 }
 
 /// What a client learns when it checks the engine before opening.

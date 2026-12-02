@@ -2,8 +2,8 @@ use super::*;
 use crate::engine::bootstrap::EngineService;
 use crate::engine::owner::{OwnerClient, OwnerClientKind};
 use crate::ide::bridge::{IdeReply, MAGIC, issue, launch_env};
-use crate::ipc::Stream;
 use crate::protocol::FRAME_BYTES_MAX;
+use bus_gateway::endpoint::Stream;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -116,7 +116,7 @@ pub(in crate::ide::bridge) async fn send(
     project: &str,
     call: serde_json::Value,
 ) -> Stream {
-    let mut stream = crate::ipc::owner_connect(socket).await.unwrap();
+    let mut stream = bus_gateway::endpoint::owner_connect(socket).await.unwrap();
     stream.write_all(&packet).await.unwrap();
     let body = serde_json::to_vec(&json!({ "project": project, "call": call })).unwrap();
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();

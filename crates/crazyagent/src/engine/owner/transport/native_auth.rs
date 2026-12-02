@@ -5,8 +5,8 @@ use crate::engine::owner::{
     NativeAuthStart, failure,
 };
 use crate::engine::{Engine, EngineError, io_error, read_frame};
-use crate::ipc::Stream;
 use crate::protocol::encode_frame;
+use bus_gateway::endpoint::Stream;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
