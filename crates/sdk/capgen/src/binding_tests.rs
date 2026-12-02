@@ -428,7 +428,20 @@ fn the_generated_subscriber_has_one_method_per_emitted_kind() {
         .iter()
         .map(|(stem, file)| (stem.as_str(), file.clone()))
         .collect();
+    let mut emitting = 0;
     for (path, text) in crate::rust(&borrowed).expect("the caps generate") {
-        assert!(!text.contains("Subscriber"), "{path}");
+        let stem = path.strip_suffix(".rs").unwrap_or(&path);
+        let emits = caps.iter().any(|(name, file)| {
+            name == stem
+                && file.capabilities.iter().any(|capability| {
+                    capability.tier != crazyagent_cap::Tier::Kernel && !capability.emits.is_empty()
+                })
+        });
+        emitting += usize::from(emits);
+        assert_eq!(text.contains("Subscriber"), emits, "{path}");
     }
+    assert!(
+        emitting > 0,
+        "no shipped cap emits, so the row proves only one side"
+    );
 }
