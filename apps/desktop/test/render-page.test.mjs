@@ -208,7 +208,7 @@ test("a table draws a header and one row per row, pressable only with an action"
     }],
   });
   assert.match(drawn, /<table/u);
-  assert.equal(drawn.match(/<th/gu)?.length, 2);
+  assert.equal(drawn.match(/<th\b/gu)?.length, 2);
   assert.equal(drawn.match(/<tr/gu)?.length, 3);
   assert.equal(drawn.match(/ui-pressable/gu)?.length, 1);
   assert.ok(drawn.includes("claude") && drawn.includes("$1"), drawn);
