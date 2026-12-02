@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -50,6 +50,85 @@ function command(root) {
     return { status: error.status, stderr: String(error.stderr) };
   }
 }
+
+/**
+ * Runs `--write` on a folder and reads the allowlist after it. Input: the folder. Output: its
+ * exit status, stdout, stderr and the allowlist bytes after the run, or null when absent.
+ */
+function writing(root) {
+  const file = path.join(root, ALLOWLIST);
+  const after = () => (existsSync(file) ? readFileSync(file) : null);
+  try {
+    const stdout = execFileSync(process.execPath, [script, "--write", root], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    return { status: 0, stdout, stderr: "", allow: after() };
+  } catch (error) {
+    return { status: error.status, stdout: String(error.stdout), stderr: String(error.stderr), allow: after() };
+  }
+}
+
+test("write refuses a raise and leaves the allowlist unchanged", () => {
+  const root = repository({ [SDK]: lines(201), [RENDER]: lines(5) }, { [SDK]: 200, [RENDER]: 9 });
+  try {
+    const before = readFileSync(path.join(root, ALLOWLIST));
+    const ran = writing(root);
+    assert.equal(ran.status, 1, ran.stdout);
+    assert.ok(ran.stderr.includes(`${SDK}: 201 lines, over its entry 200`), ran.stderr);
+    assert.ok(!ran.stderr.includes(RENDER), ran.stderr);
+    assert.deepEqual(ran.allow, before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("write refuses a new frozen file", () => {
+  const root = repository({ [SDK]: lines(10), [RENDER]: lines(5) }, { [RENDER]: 5 });
+  try {
+    const before = readFileSync(path.join(root, ALLOWLIST));
+    const ran = writing(root);
+    assert.equal(ran.status, 1, ran.stdout);
+    assert.ok(ran.stderr.includes(`${SDK}: a new file in the frozen engine set`), ran.stderr);
+    assert.deepEqual(ran.allow, before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("write lowers a shrunk entry", () => {
+  const root = repository({ [SDK]: lines(150), [RENDER]: lines(5) }, { [SDK]: 200, [RENDER]: 5 });
+  try {
+    const ran = writing(root);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(ran.stdout.includes(`${SDK}: lowered from 200 to 150`), ran.stdout);
+    assert.ok(!ran.stdout.includes(`${RENDER}:`), ran.stdout);
+    assert.deepEqual(JSON.parse(ran.allow), { [RENDER]: 5, [SDK]: 150 });
+    assert.equal(command(root).status, 0);
+
+    rmSync(path.join(root, ALLOWLIST));
+    const fresh = writing(root);
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.deepEqual(JSON.parse(fresh.allow), { [RENDER]: 5, [SDK]: 150 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("write drops a removed file's entry", () => {
+  const free = "crates/crazyagent/src/usage.rs";
+  const root = repository({ [RENDER]: lines(5), [free]: lines(7) }, { [SDK]: 200, [RENDER]: 5, [free]: 7 });
+  try {
+    const ran = writing(root);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(ran.stdout.includes(`${SDK}: dropped, not a tracked file`), ran.stdout);
+    assert.ok(ran.stdout.includes(`${free}: dropped, not under a frozen prefix`), ran.stdout);
+    assert.deepEqual(JSON.parse(ran.allow), { [RENDER]: 5 });
+    assert.equal(command(root).status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("a new file in the frozen set fails", () => {
   const problems = check(new Map([[SDK, 10]]), {});
