@@ -16,6 +16,7 @@ test-support = ["crazyagent-tui/test-support"]
 
 [dependencies]
 crazyagent-bus-gateway = { path = "../kernel/bus_gateway" }
+crazyagent-host = { path = "../../apps/host" }
 crazyagent-kernel-security = { path = "../kernel/security" }
 crazyagent-kernel-storage = { path = "../kernel/storage" }
 crazyagent-kernel-processes = { path = "../kernel/processes" }
@@ -76,6 +77,7 @@ crazyagent-plugin-check = { path = "../sdk/plugin_check" }
 [dev-dependencies]
 crazyagent = { path = ".", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../kernel/bus_gateway", features = ["test-support"] }
+crazyagent-host = { path = "../../apps/host", features = ["test-support"] }
 crazyagent-tui = { path = "../../apps/tui", features = ["test-support"] }
 crazyagent-kernel-storage = { path = "../kernel/storage", features = ["test-support"] }
 crazyagent-kernel-processes = { path = "../kernel/processes", features = ["test-support"] }

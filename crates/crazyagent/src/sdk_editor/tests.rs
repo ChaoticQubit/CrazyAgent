@@ -1,9 +1,9 @@
 use super::*;
 use crate::project_setup::{StoredSetup, TeamPlan};
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 #[cfg(target_os = "macos")]
 use bus_gateway::Grants;
 use bus_gateway::{AllOn, Gateway};
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 #[cfg(target_os = "macos")]
 use sdk::Tier;
@@ -146,26 +146,26 @@ fn no_bundled_plugin_holds_editor_spawn() {
 #[test]
 fn agent_quit_calling_editor_spawn_is_refused_and_logs_one_call_refused() {
     let projects = projects();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = Gateway::new(bundled_grants(), &refusals, &AllOn);
     let provider = EditorCaps::with(&projects, never_run);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &provider,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let plugin = BUNDLED_GRANTS[0].plugin;
     let host = Bound::new(gateway.bind(plugin), &providers);
@@ -184,26 +184,26 @@ fn agent_quit_calling_editor_spawn_is_refused_and_logs_one_call_refused() {
 fn a_test_grant_table_reaches_the_editor_provider() {
     let projects = projects();
     let grants = Grants::new(&[("editor-test", Tier::T1, &["editor.spawn"])]).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let provider = EditorCaps::with(&projects, started);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &provider,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind("editor-test"), &providers);
     assert_eq!(editor::spawn(&host, launch(KNOWN)), Ok(PID));

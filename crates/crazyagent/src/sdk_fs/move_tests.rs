@@ -1,9 +1,9 @@
 use super::{MoveCaps, hold_ticket, move_with};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 use bus_gateway::{AllOn, Grants};
 use crazyagent_plugin_projects as projects;
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use rusqlite::{Connection, params};
@@ -220,7 +220,7 @@ fn a_plugin_with_no_move_grant_is_refused_by_the_gateway() {
         projects::move_project,
         &grants,
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &Unreached,
         &project(),
         PROJECT,
@@ -238,7 +238,7 @@ fn the_plugin_refuses_a_bad_name_before_any_host_call() {
             projects::move_project,
             bundled_grants(),
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             &Unreached,
             &project(),
             name,

@@ -278,7 +278,7 @@ fn events(
         .collect())
 }
 
-/// Writes the engine's `served.rs`: `served()` building the host crate's `Served` with one
+/// Writes the host's `served.rs`: `served()` building the host crate's `Served` with one
 /// field per plugin-served stem, each the `<STEM>` static of the crate of the bundled
 /// plugin serving it. Inputs: the parsed `.cap` files after every check the permissions
 /// mode runs, and the plugins folder. Output: the one file, none when no stem is served,

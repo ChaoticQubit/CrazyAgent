@@ -4,8 +4,8 @@ use crate::sdk_context::CONTEXT_PLUGIN;
 use crate::sdk_context::settings::{
     SaveEntry, SettingsProvider, order, save_settings_with, settings_with,
 };
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 use bus_gateway::{AllOn, Grants, Switches};
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use sdk::Tier;
 use sdk::generated::context_rows::{self, Order, Provide};
@@ -42,7 +42,7 @@ fn saved_through(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let provider = SettingsProvider::save(&tx, project, settings, version);
-    let saved = save_settings_with(entry, grants, switches, &EngineRefusals::new(), &provider);
+    let saved = save_settings_with(entry, grants, switches, &HostRefusals::new(), &provider);
     let calls = provider.calls();
     drop(provider);
     match saved.is_ok() {
@@ -68,7 +68,7 @@ fn read_through(
         crazyagent_plugin_context::settings,
         grants,
         switches,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &provider,
     );
     (provider.calls(), read)

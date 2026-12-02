@@ -885,6 +885,7 @@ dependencies = [
  "crazyagent",
  "crazyagent-bus-gateway",
  "crazyagent-cap",
+ "crazyagent-host",
  "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
@@ -1007,6 +1008,23 @@ dependencies = [
 [[package]]
 name = "crazyagent-harnesses"
 version = "2.4.4"
+
+[[package]]
+name = "crazyagent-host"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-security",
+ "crazyagent-plugin-context",
+ "crazyagent-plugin-model-access",
+ "crazyagent-plugin-projects",
+ "crazyagent-plugin-workflow",
+ "crazyagent-sdk",
+ "crazyagent-sdk-host",
+]
 
 [[package]]
 name = "crazyagent-installers"
