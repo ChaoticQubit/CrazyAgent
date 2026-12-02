@@ -237,15 +237,17 @@ fn guarded_engine_runtime_secrets_stay_unreadable_and_no_read_root_may_hold_them
         sandbox(&case)
             .allow_read(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         sandbox(&case)
-            .guard_engine(&case.runtime)
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
             .unwrap()
             .allow_read(&case.runtime),
     );
-    let sandbox = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let sandbox = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     let profile = case.profiles.join("runtime.sb");
     for secret in [
         case.runtime.join("github.json"),
@@ -295,7 +297,11 @@ fn guard_refuses_agent_roots_inside_engine_secrets() {
         SandboxNetwork::Only(Vec::new()),
     )
     .unwrap();
-    assert!(sandbox.guard_engine(&case.runtime).is_err());
+    assert!(
+        sandbox
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+            .is_err()
+    );
 }
 
 /// CONFIGURED-HOMES-GUARD: an agent guarded on the engine root, as jobs, team agents,
@@ -312,7 +318,9 @@ fn a_guarded_agent_cannot_read_a_configured_sdk_home() {
         .join("config.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, &secret_text).unwrap();
-    let sandbox = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let sandbox = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     assert!(
         sandbox
             .profile()
@@ -524,7 +532,7 @@ fn a_tools_on_agent_cannot_read_another_agents_key_file() {
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(&case.runtime)
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
     .unwrap();
     let own = run(&other, &profile, "/bin/cat", &[second.to_str().unwrap()]);
     assert!(
@@ -683,7 +691,7 @@ fn tools_on_agent_reaches_ip_endpoints_but_no_engine_unix_socket() {
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(&case.runtime)
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
     .unwrap();
     let guarded = open.secret_paths();
     for place in [&terminal, &sockets[1], &generation, &runner] {
@@ -697,9 +705,11 @@ fn tools_on_agent_reaches_ip_endpoints_but_no_engine_unix_socket() {
         sandbox(&case)
             .allow_read(&runner)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
-    let closed = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let closed = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     for (sandbox, name) in [(&open, "open.sb"), (&closed, "closed.sb")] {
         let profile = case.profiles.join(name);
         for socket in &sockets {
@@ -983,7 +993,7 @@ fn a_tools_on_agent_cannot_drive_the_engine_tmux_server() {
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(&case.runtime)
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
     .unwrap();
     let escaped = outside.join("escaped");
     let output = shell(

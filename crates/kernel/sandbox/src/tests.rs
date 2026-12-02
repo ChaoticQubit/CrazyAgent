@@ -495,7 +495,7 @@ fn an_ide_terminal_refuses_a_project_that_is_not_one_folder_name() {
         "", ".", "..", "a/b", "../p", "/p", "p.", "p q", "p\"q", "p\nq", "a..b",
     ] {
         let launch = Launch {
-            root: &root,
+            root: &crate::engine_root::fixture_root(&root).unwrap(),
             project,
             folder: &folder,
             cwd: &folder,

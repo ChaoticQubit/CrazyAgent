@@ -812,14 +812,16 @@ mod owner_git_rows {
     struct Made {
         _temp: tempfile::TempDir,
         root: PathBuf,
+        engine: PathBuf,
         project: PathBuf,
         folder: PathBuf,
         git: PathBuf,
         grants: PathBuf,
     }
 
-    /// A project, an owner-git folder, a grants folder and a stand-in for Git for Windows'
-    /// `cmd\git.exe` beside its `mingw64\bin\git.exe`, all in one temp folder. Output: the folders.
+    /// A project, an engine folder beside it, an owner-git folder, a grants folder and a
+    /// stand-in for Git for Windows' `cmd\git.exe` beside its `mingw64\bin\git.exe`, all in
+    /// one temp folder. Output: the folders.
     fn made() -> Made {
         let temp = tempfile::tempdir().unwrap();
         let root = canonical(temp.path()).unwrap();
@@ -829,8 +831,10 @@ mod owner_git_rows {
             root.join(GRANTS_FOLDER),
         );
         let platform = root.join("Git").join("mingw64").join("bin").join("git.exe");
+        let engine = root.join("engine-root");
         for made in [
             &project,
+            &engine,
             git.parent().unwrap(),
             &grants,
             platform.parent().unwrap(),
@@ -842,6 +846,7 @@ mod owner_git_rows {
         Made {
             _temp: temp,
             root,
+            engine,
             project,
             folder,
             git,
@@ -853,6 +858,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         OwnerGit::install(
             &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             project,
             &made.git,
@@ -956,6 +962,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         let owner = OwnerGit::install(
             &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             &made.project,
             &verbatim,
@@ -995,6 +1002,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             &made.folder,
             &made.project,
             &loose,
@@ -1005,6 +1013,61 @@ mod owner_git_rows {
                 assert!(reason.contains("Git for Windows"), "{reason}")
             }
             other => panic!("expected the install folder refusal, got {other:?}"),
+        }
+        let folder = canonical(&made.folder).unwrap();
+        assert!(!places(&folder, &made.project).profile.exists());
+    }
+
+    /// Owner git for a project folder that is the engine root itself, as after the owner moves
+    /// the engine's data folder onto a project, is refused as a project in the engine folder
+    /// before any profile, since the boundary would grant git write over the engine's files.
+    #[test]
+    fn owner_git_refuses_a_project_that_is_the_engine_root_before_any_profile() {
+        let made = made();
+        fs::write(made.project.join("engine.db"), "engine secret").unwrap();
+        let helper = std::env::current_exe().unwrap();
+        match OwnerGit::install(
+            &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&made.project).unwrap(),
+            &made.folder,
+            &made.project,
+            &made.git,
+            &helper,
+            &made.grants,
+        ) {
+            Err(error) => assert_eq!(
+                crate::lines::invalid_code(&error),
+                crate::lines::PROJECT_IN_ENGINE_FOLDER
+            ),
+            other => panic!("expected the engine root refusal, got {other:?}"),
+        }
+        let folder = canonical(&made.folder).unwrap();
+        assert!(!places(&folder, &made.project).profile.exists());
+    }
+
+    /// Owner git for a project folder that holds the engine folder is refused before any
+    /// profile as a root that holds the engine's secrets: the project is not in the engine
+    /// folder, so the secret walk, not the engine-folder line, refuses it.
+    #[test]
+    fn owner_git_refuses_a_project_that_holds_the_engine_folder_before_any_profile() {
+        let made = made();
+        let engine = made.project.join("engine-inside");
+        fs::create_dir(&engine).unwrap();
+        fs::write(engine.join("engine.db"), "engine secret").unwrap();
+        let helper = std::env::current_exe().unwrap();
+        match OwnerGit::install(
+            &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&engine).unwrap(),
+            &made.folder,
+            &made.project,
+            &made.git,
+            &helper,
+            &made.grants,
+        ) {
+            Err(SandboxError::Invalid(reason)) => {
+                assert_eq!(reason, crate::paths::SECRET_ROOT_REFUSED)
+            }
+            other => panic!("expected the secret root refusal, got {other:?}"),
         }
         let folder = canonical(&made.folder).unwrap();
         assert!(!places(&folder, &made.project).profile.exists());
@@ -1036,6 +1099,7 @@ mod owner_git_rows {
         let helper = std::env::current_exe().unwrap();
         match OwnerGit::install(
             &crate::test_hooks::STAND_IN,
+            &crate::engine_root::fixture_root(&made.engine).unwrap(),
             folder,
             project,
             git,
@@ -1079,6 +1143,7 @@ mod owner_git_rows {
             let helper = std::env::current_exe().unwrap();
             let owner = OwnerGit::install(
                 &crate::test_hooks::STAND_IN,
+                &crate::engine_root::fixture_root(&made.engine).unwrap(),
                 &made.folder,
                 &project,
                 &git,

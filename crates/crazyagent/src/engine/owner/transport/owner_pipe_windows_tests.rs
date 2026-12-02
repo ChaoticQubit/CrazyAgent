@@ -24,7 +24,7 @@ pub(super) async fn engine_and_owner_root() -> (
     let global = plain.join("g");
     std::fs::write(&global, "").unwrap();
     let config = crate::config::resolve_config(&global, &plain.join("p")).unwrap();
-    let engine = Engine::open(&plain.join("db"), config.clone())
+    let engine = Engine::open(&plain.join("engine.db"), config.clone())
         .await
         .unwrap();
     let owners = plain.join("gen");

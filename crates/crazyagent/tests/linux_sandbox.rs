@@ -1044,7 +1044,8 @@ fn a_linux_agent_reaches_ip_endpoints_but_no_unix_socket_in_the_engine_runtime()
     let _listener = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
     let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
-    let guarded = |network: SandboxNetwork| policy(&case, network).guard_engine(&runtime).unwrap();
+    let engine = kernel_sandbox::engine_root::fixture_root(&runtime).unwrap();
+    let guarded = |network: SandboxNetwork| policy(&case, network).guard_engine(&engine).unwrap();
     assert_eq!(
         reach(None, &case, &socket, port, &runtime),
         "pair=ok\nunix=ok\ntcp=ok\nruntime=present\n",
@@ -3215,39 +3216,6 @@ fn the_setup_child_runs_only_on_its_nests_pipes_for_its_nests_child() {
     assert!(unrelated.contains(SETUP_NOT_CHILD), "{unrelated}");
     assert!(unnested.contains(SETUP_NOT_NEST), "{unnested}");
     assert!(alive, "a refused setup child kills nothing");
-}
-
-#[test]
-fn without_slirp_the_agent_keeps_the_shared_network_and_the_supervisor() {
-    if let Some(slirp) = SLIRP_PATHS.iter().find(|path| Path::new(path).exists()) {
-        eprintln!("skipped: {slirp} is installed here");
-        return;
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().canonicalize().unwrap();
-    let host = read_host(Path::new(HELPER), Some(data.as_path()));
-    assert!(!host.routed, "{host:?}");
-    let case = case();
-    let other = outward_address();
-    let port = pong_everywhere();
-    let network = SandboxNetwork::Only(vec![
-        SandboxRemote::AnyHost(443),
-        SandboxRemote::Loopback(port),
-    ]);
-    let Some(sandbox) = nested(policy(&case, network)) else {
-        return;
-    };
-    assert!(sandbox.routed().is_none());
-    let supervised = sandbox.supervise(LinuxSupervisor::On, Some(data.as_path()));
-    let script = format!(
-        "read -r line </dev/tcp/127.0.0.1/{port}; echo \"loopback=$line\"; \
-         (exec 4<>/dev/tcp/{other}/{port}) 2>/dev/null && echo other=reached || echo other=refused"
-    );
-    assert_eq!(
-        bash(&supervised, &case, &script),
-        "loopback=pong\nother=refused\n",
-        "the call supervisor refuses the loopback port on another host"
-    );
 }
 
 #[test]

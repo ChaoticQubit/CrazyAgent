@@ -150,7 +150,7 @@ fn in_terminal_holding(
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-c", script]);
     let launch = ide_shell::Launch {
-        root: &case.root,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
         project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
@@ -220,7 +220,7 @@ fn a_terminal_starts_with_no_shell_startup_file_left_in_its_home() {
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-l", "-c", "echo ran"]);
     let launch = ide_shell::Launch {
-        root: &case.root,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
         project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
@@ -340,7 +340,7 @@ fn an_engine_terminal_launch_at_full_access_is_refused() {
     let case = Case::new();
     let project = ProjectId::new(PROJECT).unwrap();
     let launch = ide_shell::Launch {
-        root: &case.root,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
         project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
@@ -623,7 +623,7 @@ fn pane_first_line(project_access: AgentAccess, level: AgentAccess) -> String {
     let pane = ide_shell::interactive(
         &crate::sandbox::PROFILE_HOOKS,
         &ide_shell::Launch {
-            root: &case.root,
+            root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
             project: project.as_str(),
             folder: &case.folder,
             cwd: &case.folder,
@@ -768,7 +768,7 @@ fn sandboxed_ide_shell_cannot_read_pool_credentials_or_the_ide_token() {
         ),
     ];
     let launch = ide_shell::Launch {
-        root: &case.root,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
         project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
@@ -873,7 +873,7 @@ fn ide_shell_reports_unavailable_where_the_sandbox_is_not_qualified() {
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-c", "echo started"]);
     let launch = ide_shell::Launch {
-        root: &base,
+        root: &kernel_sandbox::engine_root::fixture_root(&base).unwrap(),
         project: project.as_str(),
         folder: &base,
         cwd: &base,

@@ -467,6 +467,7 @@ fn master_turns(master: Master) -> (Value, Vec<(String, String)>) {
         let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
         let place = MasterTurnPlace {
             root: &root,
+            engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
             runtime_ref: &runtime_ref,
             repository: &repository,
             worktree: &worktree,
