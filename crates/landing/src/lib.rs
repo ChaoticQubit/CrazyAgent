@@ -16,6 +16,10 @@ pub const COMMIT_INVALID: &str = "landing_commit_invalid";
 pub const PATH_INVALID: &str = "landing_path_invalid";
 /// A skip list that is empty or longer than [`SKIP_PATHS_MAX`].
 pub const TOO_MANY: &str = "landing_too_many";
+/// A change-set id that is not 32 lower-case hex.
+pub const ID_INVALID: &str = "landing_id_invalid";
+/// A commit identity value that is blank, too long, or holds a control byte, `<` or `>`.
+pub const IDENTITY_INVALID: &str = "landing_identity_invalid";
 /// A `worktree list --porcelain -z` output that is not well formed.
 pub const LISTING_INVALID: &str = "landing_listing_invalid";
 /// A `worktree list --porcelain -z` output over its byte or entry bound.
@@ -31,6 +35,8 @@ pub const SKIP_PATHS_MAX: usize = 64;
 pub const LISTING_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// The most entries of a worktree listing.
 pub const LISTING_ENTRIES_MAX: usize = 512;
+/// The most bytes of a commit identity's name or email.
+pub const IDENTITY_BYTES_MAX: usize = 256;
 
 /// The fixed settings every git starts with before its own words: no replace objects,
 /// optional locks or lazy fetch, no hooks, fsmonitor, pager, submodule recursion,
@@ -64,6 +70,44 @@ pub struct Prefix {
 pub struct Lease {
     pub gitdir: PathBuf,
     pub path: PathBuf,
+}
+
+/// The name and email a commit and a reflog line are made with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
+/// The identity the plugin's own merge and reset commits carry.
+pub fn engine_identity() -> Identity {
+    Identity {
+        name: "CrazyAgent".to_owned(),
+        email: "engine@crazyagent.invalid".to_owned(),
+    }
+}
+
+/// Which identity setting a config read asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityKey {
+    Name,
+    Email,
+}
+
+/// Which of the plugin's own refs a change set's commits are kept under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Pending,
+    Discarded,
+}
+
+/// Why a branch moves, which names its reflog line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Accept,
+    Undo,
+    CommitFirst,
+    Reset,
 }
 
 /// One git command the landing plugin runs, with its caller values typed.
@@ -103,6 +147,70 @@ pub enum Verb {
     DiffFiles {
         lease: Lease,
     },
+    MergeTree {
+        base: String,
+        ours: String,
+        theirs: String,
+    },
+    CommitTree {
+        tree: String,
+        parents: Vec<String>,
+        identity: Identity,
+    },
+    MoveBranch {
+        branch: String,
+        new: String,
+        old: String,
+        why: Why,
+        id: String,
+        identity: Identity,
+    },
+    KeepRef {
+        kind: RefKind,
+        id: String,
+        new: String,
+    },
+    DropRef {
+        kind: RefKind,
+        id: String,
+        old: String,
+    },
+    SwitchFiles {
+        lease: Option<Lease>,
+        from: String,
+        to: String,
+    },
+    StagedSame {
+        commit: String,
+    },
+    IsAncestor {
+        older: String,
+        newer: String,
+    },
+    Subject {
+        commit: String,
+    },
+    Parent {
+        commit: String,
+    },
+    IdentityGet {
+        key: IdentityKey,
+    },
+    IdentityFile {
+        key: IdentityKey,
+        file: PathBuf,
+    },
+    PrivateRead {
+        tip: String,
+    },
+    PrivateInfo,
+    PrivateWrite,
+    Unstage {
+        paths: Vec<String>,
+    },
+    CheckAttr {
+        tree: String,
+    },
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -134,6 +242,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         "--no-replace-objects".into(),
         "--no-optional-locks".into(),
         "--no-lazy-fetch".into(),
+        "--literal-pathspecs".into(),
         "-c".into(),
         format!("core.hooksPath={}", prefix.none),
     ];
@@ -207,6 +316,13 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["diff-files", "--name-only", "-z"])
         }
+        _ => {
+            let (scope, tail) = write_tail(verb)?;
+            if let Some(lease) = scope {
+                words.extend(scoped(lease)?);
+            }
+            tail
+        }
     };
     words.extend(tail);
     assert!(words.len() <= 50 + SKIP_PATHS_MAX);
@@ -254,8 +370,259 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         Verb::Refresh { lease: held } | Verb::DiffFiles { lease: held } => {
             all.extend(lease(held));
         }
+        Verb::MergeTree { base, ours, theirs } => {
+            all.extend([base.as_bytes(), ours.as_bytes(), theirs.as_bytes()]);
+        }
+        Verb::CommitTree {
+            tree,
+            parents,
+            identity,
+        } => {
+            all.push(tree.as_bytes());
+            all.extend(parents.iter().map(String::as_bytes));
+            all.extend([identity.name.as_bytes(), identity.email.as_bytes()]);
+        }
+        Verb::MoveBranch {
+            branch,
+            new,
+            old,
+            id,
+            identity,
+            ..
+        } => all.extend([
+            branch.as_bytes(),
+            new.as_bytes(),
+            old.as_bytes(),
+            id.as_bytes(),
+            identity.name.as_bytes(),
+            identity.email.as_bytes(),
+        ]),
+        Verb::KeepRef {
+            id, new: commit, ..
+        }
+        | Verb::DropRef {
+            id, old: commit, ..
+        } => {
+            all.extend([id.as_bytes(), commit.as_bytes()]);
+        }
+        Verb::SwitchFiles {
+            lease: held,
+            from,
+            to,
+        } => {
+            if let Some(held) = held {
+                all.extend(lease(held));
+            }
+            all.extend([from.as_bytes(), to.as_bytes()]);
+        }
+        Verb::StagedSame { commit }
+        | Verb::Subject { commit }
+        | Verb::Parent { commit }
+        | Verb::PrivateRead { tip: commit }
+        | Verb::CheckAttr { tree: commit } => all.push(commit.as_bytes()),
+        Verb::IsAncestor { older, newer } => all.extend([older.as_bytes(), newer.as_bytes()]),
+        Verb::IdentityFile { file, .. } => all.push(path(file)),
+        Verb::IdentityGet { .. } | Verb::PrivateInfo | Verb::PrivateWrite => {}
+        Verb::Unstage { paths } => all.extend(paths.iter().map(String::as_bytes)),
     }
     all
+}
+
+/// The fixed words and checked values of a write verb, and the lease it runs in, if any.
+/// Every commit is full hex, every ref is built here from a checked branch or change-set
+/// id, and every `update-ref` names the value it replaces. Input: a write verb. Output:
+/// the lease and the words after the prefix, or the refusal code.
+fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str> {
+    let mut lease = None;
+    let tail = match verb {
+        Verb::MergeTree { base, ours, theirs } => {
+            let mut tail = fixed(&[
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                "--name-only",
+                "--no-messages",
+            ]);
+            tail.push(format!("--merge-base={}", object(base)?));
+            tail.push("--end-of-options".into());
+            tail.extend([object(ours)?.to_owned(), object(theirs)?.to_owned()]);
+            tail
+        }
+        Verb::CommitTree {
+            tree,
+            parents,
+            identity,
+        } => {
+            if parents.is_empty() || parents.len() > 2 {
+                return Err(TOO_MANY);
+            }
+            let mut tail = signed(identity)?;
+            tail.extend(fixed(&["commit-tree", "--no-gpg-sign"]));
+            for parent in parents {
+                tail.extend(["-p".into(), object(parent)?.to_owned()]);
+            }
+            tail.extend(["--end-of-options".into(), object(tree)?.to_owned()]);
+            tail
+        }
+        Verb::MoveBranch {
+            branch,
+            new,
+            old,
+            why,
+            id,
+            identity,
+        } => {
+            let reference = format!("refs/heads/{}", branch_name(branch)?);
+            let (new, old) = (object(new)?.to_owned(), object(old)?.to_owned());
+            let word = match why {
+                Why::Accept => "accept",
+                Why::Undo => "undo",
+                Why::CommitFirst => "commit first",
+                Why::Reset => "reset",
+            };
+            let reflog = format!("CrazyAgent: {word} {}", change_id(id)?);
+            let mut tail = signed(identity)?;
+            tail.extend(fixed(&["update-ref", "--no-deref", "-m"]));
+            tail.extend([reflog, "--end-of-options".into(), reference, new, old]);
+            tail
+        }
+        Verb::KeepRef { kind, id, new } => {
+            let reference = own_ref(*kind, id)?;
+            let new = object(new)?.to_owned();
+            let absent = "0".repeat(new.len());
+            let mut tail = fixed(&["update-ref", "--no-deref", "--end-of-options"]);
+            tail.extend([reference, new, absent]);
+            tail
+        }
+        Verb::DropRef { kind, id, old } => {
+            let reference = own_ref(*kind, id)?;
+            let mut tail = fixed(&["update-ref", "--no-deref", "-d", "--end-of-options"]);
+            tail.extend([reference, object(old)?.to_owned()]);
+            tail
+        }
+        Verb::SwitchFiles {
+            lease: held,
+            from,
+            to,
+        } => {
+            lease = held.as_ref();
+            let mut tail = fixed(&["read-tree", "-u", "-m", "--end-of-options"]);
+            tail.extend([object(from)?.to_owned(), object(to)?.to_owned()]);
+            tail
+        }
+        Verb::StagedSame { commit } => {
+            let mut tail = fixed(&["diff-index", "--cached", "--quiet", "--end-of-options"]);
+            tail.extend([object(commit)?.to_owned(), "--".into()]);
+            tail
+        }
+        Verb::IsAncestor { older, newer } => {
+            let mut tail = fixed(&["merge-base", "--is-ancestor", "--end-of-options"]);
+            tail.extend([object(older)?.to_owned(), object(newer)?.to_owned()]);
+            tail
+        }
+        Verb::Subject { commit } => {
+            let mut tail = fixed(&[
+                "show",
+                "-s",
+                "--no-show-signature",
+                "--format=%s",
+                "--end-of-options",
+            ]);
+            tail.push(object(commit)?.to_owned());
+            tail
+        }
+        Verb::Parent { commit } => {
+            let mut tail = fixed(&["rev-parse", "--verify", "-q", "--end-of-options"]);
+            tail.push(format!("{}^1", object(commit)?));
+            tail
+        }
+        Verb::IdentityGet { key } => {
+            let mut tail = fixed(&["config", "--get"]);
+            tail.push(identity_key(*key).into());
+            tail
+        }
+        Verb::IdentityFile { key, file } => {
+            let mut tail = fixed(&["config", "--includes", "--file"]);
+            tail.extend([text_path(file)?, "--get".into(), identity_key(*key).into()]);
+            tail
+        }
+        Verb::PrivateRead { tip } => {
+            let mut tail = fixed(&["read-tree", "--end-of-options"]);
+            tail.push(object(tip)?.to_owned());
+            tail
+        }
+        Verb::PrivateInfo => fixed(&["update-index", "-z", "--index-info"]),
+        Verb::PrivateWrite => fixed(&["write-tree"]),
+        Verb::Unstage { paths } => {
+            if paths.is_empty() || paths.len() > SKIP_PATHS_MAX {
+                return Err(TOO_MANY);
+            }
+            let mut tail = fixed(&["update-index", "--remove", "--"]);
+            for path in paths {
+                tail.push(inside(path)?.to_owned());
+            }
+            tail
+        }
+        Verb::CheckAttr { tree } => {
+            let mut tail = fixed(&["check-attr", "-z", "--stdin"]);
+            tail.push(format!("--source={}", object(tree)?));
+            tail.extend(fixed(&["filter", "merge"]));
+            tail
+        }
+        _ => unreachable!("read verbs build their words in argv"),
+    };
+    assert!(!tail.iter().any(|word| word.starts_with("refs/crazyagent/")));
+    Ok((lease, tail))
+}
+
+/// The settings that make a commit and a reflog line carry an identity: its name and email,
+/// each not blank, at most [`IDENTITY_BYTES_MAX`] bytes and free of control bytes, `<` and
+/// `>`. Input: the identity. Output: the words, or [`IDENTITY_INVALID`].
+fn signed(identity: &Identity) -> Result<Vec<String>, &'static str> {
+    let plain = |value: &str| {
+        !value.trim().is_empty()
+            && value.len() <= IDENTITY_BYTES_MAX
+            && !value
+                .chars()
+                .any(|c| c.is_control() || c == '<' || c == '>')
+    };
+    if !plain(&identity.name) || !plain(&identity.email) {
+        return Err(IDENTITY_INVALID);
+    }
+    Ok(vec![
+        "-c".into(),
+        format!("user.name={}", identity.name),
+        "-c".into(),
+        format!("user.email={}", identity.email),
+    ])
+}
+
+/// One of the plugin's own refs, `refs/landing/<kind>/<id>`. Inputs: the kind and the
+/// change-set id. Output: the ref, or [`ID_INVALID`].
+fn own_ref(kind: RefKind, id: &str) -> Result<String, &'static str> {
+    let kind = match kind {
+        RefKind::Pending => "pending",
+        RefKind::Discarded => "discarded",
+    };
+    Ok(format!("refs/landing/{kind}/{}", change_id(id)?))
+}
+
+/// A change-set id: 32 lower-case hex. Input: the text. Output: the text, or
+/// [`ID_INVALID`].
+fn change_id(id: &str) -> Result<&str, &'static str> {
+    let plain = id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    plain.then_some(id).ok_or(ID_INVALID)
+}
+
+/// The config key of an identity setting. Input: the key. Output: the key text.
+fn identity_key(key: IdentityKey) -> &'static str {
+    match key {
+        IdentityKey::Name => "user.name",
+        IdentityKey::Email => "user.email",
+    }
 }
 
 /// Owned copies of fixed words. Input: the words. Output: the copies.
