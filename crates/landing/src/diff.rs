@@ -527,6 +527,7 @@ fn utf8(rest: &[u8]) -> Result<&str, &'static str> {
 /// prefix taken off. Inputs: the text and the prefix. Output: the path, or
 /// [`PATCH_INVALID`].
 fn marked(text: &[u8], side: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let text = text.strip_suffix(b"	").unwrap_or(text);
     if text == b"/dev/null" {
         return Ok(None);
     }

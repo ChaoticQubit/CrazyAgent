@@ -33,10 +33,12 @@ pub struct IndexEntry {
     pub path: String,
 }
 
-/// A `merge-tree` result: the merged tree and the paths that conflict, in git's order.
+/// A `merge-tree` result: the merged tree, whether git found a conflict, and the paths
+/// that conflict, in git's order; a conflict may name no path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged<'a> {
     pub tree: &'a str,
+    pub conflict: bool,
     pub conflicts: Vec<&'a [u8]>,
 }
 
@@ -102,7 +104,7 @@ pub fn attr_paths(paths: &[String]) -> Result<Vec<u8>, &'static str> {
 
 /// Reads a `merge-tree --write-tree -z --name-only --no-messages` output with its exit
 /// code: the tree, then each conflicting path, NUL-ended, empty fields only at the end.
-/// Code 1 must name a conflict and code 0 none. Inputs: the output and the code. Output:
+/// Code 1 is a conflict, with or without paths; code 0 names none. Inputs: the output and the code. Output:
 /// the result, or [`MERGE_TREE_INVALID`] or [`MERGE_TREE_TOO_LARGE`].
 pub fn merged(stdout: &[u8], code: i32) -> Result<Merged<'_>, &'static str> {
     if stdout.len() > LISTING_BYTES_MAX {
@@ -130,11 +132,15 @@ pub fn merged(stdout: &[u8], code: i32) -> Result<Merged<'_>, &'static str> {
         }
         conflicts.push(field);
     }
-    if (code == 1) == conflicts.is_empty() {
+    if code == 0 && !conflicts.is_empty() {
         return Err(MERGE_TREE_INVALID);
     }
     assert!(conflicts.len() <= FILES_MAX);
-    Ok(Merged { tree, conflicts })
+    Ok(Merged {
+        tree,
+        conflict: code == 1,
+        conflicts,
+    })
 }
 
 /// Reads a `check-attr -z --stdin <...> filter merge` output, NUL-ended triples of path,
