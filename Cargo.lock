@@ -995,6 +995,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-harnesses"
+version = "2.4.4"
+
+[[package]]
 name = "crazyagent-kernel-common"
 version = "2.4.4"
 dependencies = [
