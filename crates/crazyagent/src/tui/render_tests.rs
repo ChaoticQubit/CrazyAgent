@@ -22,6 +22,22 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 
 const DAY_MS: i64 = 86_400_000;
+/// 2025-10-19 00:00 UTC in epoch milliseconds: the day the old project was created.
+const OCT_19_2025_UTC_MS: i64 = 1_760_832_000_000;
+
+/// The old project's creation time: noon of Oct 19 2025 on the local clock the Home card
+/// reads, so the card says "Oct 19" on every later date and at any UTC offset.
+/// Output: epoch milliseconds.
+fn oct_19_local_ms() -> i64 {
+    let offset_s = clock::local_offset();
+    assert!(offset_s.abs() < DAY_MS / 1000);
+    let ms = OCT_19_2025_UTC_MS + DAY_MS / 2 - offset_s * 1000;
+    assert_eq!(
+        (ms / 1000 + offset_s).div_euclid(86_400),
+        OCT_19_2025_UTC_MS / DAY_MS
+    );
+    ms
+}
 
 fn ctx(width: u16, height: u16) -> Ctx {
     let mut ctx = Ctx::new(
@@ -205,7 +221,7 @@ fn card(
     platforms: &[Platform],
     pool: Option<&str>,
     research: ResearchCounts,
-    age_ms: i64,
+    created_ms: i64,
 ) -> ProjectCard {
     ProjectCard {
         id: ProjectId::new(format!(
@@ -221,7 +237,7 @@ fn card(
             CredentialRef::new(format!("pool-{}", name.replace(' ', "-").to_lowercase())).unwrap()
         }),
         research,
-        created_ms: Some(clock::now_ms() - age_ms),
+        created_ms: Some(created_ms),
         activity: Default::default(),
     }
 }
@@ -238,7 +254,7 @@ pub(in crate::tui) fn projects() -> Vec<ProjectCard> {
                 running: 2,
                 ..Default::default()
             },
-            4 * 60_000 + 5_000,
+            clock::now_ms() - (4 * 60_000 + 5_000),
         ),
         card(
             "Ledgerline",
@@ -249,7 +265,7 @@ pub(in crate::tui) fn projects() -> Vec<ProjectCard> {
                 done: 3,
                 ..Default::default()
             },
-            DAY_MS,
+            clock::now_ms() - DAY_MS,
         ),
         card(
             "Fieldnotes Mobile",
@@ -260,7 +276,7 @@ pub(in crate::tui) fn projects() -> Vec<ProjectCard> {
                 needs_pool: 1,
                 ..Default::default()
             },
-            4 * DAY_MS,
+            oct_19_local_ms(),
         ),
     ]
 }
@@ -290,11 +306,9 @@ const BIO_80: [(&str, &str); 2] = [
 ];
 
 pub(in crate::tui) fn old_date() -> String {
-    clock::ago(
-        clock::now_ms() - 4 * DAY_MS,
-        clock::now_ms(),
-        clock::local_offset(),
-    )
+    let old = clock::ago(oct_19_local_ms(), clock::now_ms(), clock::local_offset());
+    assert_eq!(old, "Oct 19");
+    old
 }
 
 pub(in crate::tui) fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
