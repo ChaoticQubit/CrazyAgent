@@ -1,12 +1,14 @@
 use std::io;
 use std::path::Path;
 
+use tokio::io::{AsyncRead, AsyncReadExt};
+
 #[cfg(unix)]
-pub(crate) use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf};
+pub use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf};
 #[cfg(unix)]
-pub(crate) use tokio::net::{UnixListener as Listener, UnixStream as Stream};
+pub use tokio::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
-pub(crate) use windows::{
+pub use windows::{
     OwnedReadHalf, OwnedWriteHalf, PipeListener as Listener, PipeStream as Stream, ReadHalf,
 };
 
@@ -15,7 +17,7 @@ pub(crate) use windows::{
 /// the named pipe of that root and the file name, with `streams + 1` instances (DESIGN-0256
 /// D7-D8). Must run inside a Tokio runtime. Inputs: the endpoint path and the stream bound,
 /// 1 or more. Output: the listener.
-pub(crate) fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Result<Listener> {
+pub fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Result<Listener> {
     assert!(streams > 0, "a listener serves at least one stream");
     #[cfg(unix)]
     {
@@ -30,7 +32,7 @@ pub(crate) fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Resu
 
 /// Accepts one owner-class connection; on Unix the spawn gate is taken only for each accept
 /// attempt. Input: the listener. Output: the stream, whose peer is not checked yet.
-pub(crate) async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
+pub async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
     #[cfg(unix)]
     {
         kernel_processes::spawn_gate::accept_unix(listener)
@@ -46,7 +48,7 @@ pub(crate) async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
 /// Connects to the owner-class endpoint at `path`, whose server is not checked yet; on
 /// Windows the pipe name and the server's pin come from the root's pipes file. Input: the
 /// endpoint path. Output: the stream.
-pub(crate) async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> {
+pub async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> {
     #[cfg(unix)]
     {
         kernel_processes::spawn_gate::connect_unix(path).await
@@ -62,7 +64,7 @@ pub(crate) async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> 
 /// byte to it (V244-WIN-ENGINE-WIRING decision 6): the server must pass the client's whole
 /// check. Input: the endpoint path. Output: the answer; any failure reads false.
 #[cfg(windows)]
-pub(crate) fn owner_answering(path: &Path) -> bool {
+pub fn owner_answering(path: &Path) -> bool {
     endpoint(path).is_ok_and(|(root, purpose)| windows::answering(root, purpose))
 }
 
@@ -71,7 +73,7 @@ pub(crate) fn owner_answering(path: &Path) -> bool {
 /// identity a client compares before and after it connects (V244-WIN-ENGINE-WIRING W3-3).
 /// Input: the endpoint path. Output: the endpoint, or why the file is refused.
 #[cfg(windows)]
-pub(crate) fn owner_endpoint(path: &Path) -> io::Result<Published> {
+pub fn owner_endpoint(path: &Path) -> io::Result<Published> {
     let (root, purpose) = endpoint(path)?;
     windows::read(root, purpose)
 }
@@ -80,7 +82,7 @@ pub(crate) fn owner_endpoint(path: &Path) -> io::Result<Published> {
 /// rather than by path (V244-WIN-ENGINE-WIRING W3-3, rv-sec2 #719 C2). Inputs: the listener
 /// and its endpoint path. Output: the published random part and pin.
 #[cfg(windows)]
-pub(crate) fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Published> {
+pub fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Published> {
     let (_, purpose) = endpoint(path)?;
     listener.published(purpose)
 }
@@ -88,17 +90,15 @@ pub(crate) fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Pub
 /// Closes a Windows listener and deletes its pipes file, reporting a delete that failed
 /// (V244-WIN-ENGINE-WIRING WIRE-2). Input: the listener. Output: Ok, or the delete's error.
 #[cfg(windows)]
-pub(crate) fn owner_close(listener: Listener) -> io::Result<()> {
+pub fn owner_close(listener: Listener) -> io::Result<()> {
     listener.close()
 }
 
 /// Test only: publishes a pipes file at `path`'s root that pins another start of this
 /// process and serves its name from here, as a rogue server would (R1). Input: the endpoint
 /// path. Output: the rogue's first instance.
-#[cfg(all(test, windows))]
-pub(crate) fn serve_unpinned(
-    path: &Path,
-) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+#[cfg(all(any(test, feature = "test-support"), windows))]
+pub fn serve_unpinned(path: &Path) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use std::io::Write;
     let (root, purpose) = endpoint(path)?;
     let own = crazyagent_win_sandbox::pipe::own_pin()?;
@@ -118,8 +118,8 @@ pub(crate) fn serve_unpinned(
 
 /// Test only: the pipe name the pipes file at `path`'s root names. Input: the endpoint
 /// path. Output: the name.
-#[cfg(all(test, windows))]
-pub(crate) fn pipe_name_at(path: &Path) -> io::Result<String> {
+#[cfg(all(any(test, feature = "test-support"), windows))]
+pub fn pipe_name_at(path: &Path) -> io::Result<String> {
     let (root, purpose) = endpoint(path)?;
     let published = windows::read(root, purpose)?;
     windows::name_of(root, purpose, &published.random)
@@ -128,7 +128,7 @@ pub(crate) fn pipe_name_at(path: &Path) -> io::Result<String> {
 /// The server side's check of an accepted stream: its client runs as this user (on Windows
 /// also in no AppContainer, unrestricted and at medium or above). Input: the stream. Output:
 /// Ok, `peer_owner_mismatch`, or the error reading the peer.
-pub(crate) fn verify_client(stream: &Stream) -> io::Result<()> {
+pub fn verify_client(stream: &Stream) -> io::Result<()> {
     #[cfg(unix)]
     {
         same_user(stream)
@@ -142,7 +142,7 @@ pub(crate) fn verify_client(stream: &Stream) -> io::Result<()> {
 /// The client side's check, right after connect and before any byte is written: the server
 /// runs as this user (on Windows it is also the engine start the pipes file pins). Input:
 /// the stream. Output: Ok, `peer_owner_mismatch`, or the error reading the peer.
-pub(crate) fn verify_server(stream: &Stream) -> io::Result<()> {
+pub fn verify_server(stream: &Stream) -> io::Result<()> {
     #[cfg(unix)]
     {
         same_user(stream)
@@ -202,10 +202,42 @@ fn same_user(stream: &Stream) -> io::Result<()> {
         .as_raw();
     #[cfg(not(target_os = "macos"))]
     let uid = stream.peer_cred()?.uid();
-    if uid != rustix::process::getuid().as_raw() {
+    owner_check(uid, rustix::process::getuid().as_raw())
+}
+
+/// The Unix peer rule apart from reading the peer, so a row can judge another user without
+/// a second account: the peer's user must be this process's own. Inputs: the peer's uid and
+/// this process's uid. Output: Ok, or `peer_owner_mismatch`.
+#[cfg(unix)]
+pub(crate) fn owner_check(peer: u32, own: u32) -> io::Result<()> {
+    if peer != own {
         return Err(io::Error::other("peer_owner_mismatch"));
     }
     Ok(())
+}
+
+/// Reads one frame: a big-endian u32 length, then that many bytes. A length of zero or over
+/// `bytes_max` is refused before any byte of the body is read or allocated. Inputs: the
+/// stream and the bound, 1 to `u32::MAX`. Output: the frame with its 4-byte length first, or
+/// `invalid_frame_length`, or the error reading the stream.
+pub async fn read_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    bytes_max: usize,
+) -> io::Result<Vec<u8>> {
+    assert!(bytes_max > 0 && u32::try_from(bytes_max).is_ok());
+    let length = stream.read_u32().await? as usize;
+    if length == 0 || length > bytes_max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid_frame_length",
+        ));
+    }
+    let mut frame = vec![0; length + 4];
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    stream.read_exact(&mut frame[4..]).await?;
+    assert_eq!(frame.len(), length + 4);
+    assert!(frame.len() <= bytes_max + 4);
+    Ok(frame)
 }
 
 #[cfg(all(test, unix))]
@@ -276,7 +308,7 @@ const PIPES_BYTES_MAX: usize = 128;
 /// and the pin, process ID and creation time, of the engine that serves it.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Published {
+pub struct Published {
     pub(crate) random: [u8; 16],
     pub(crate) pid: u32,
     pub(crate) created: u64,

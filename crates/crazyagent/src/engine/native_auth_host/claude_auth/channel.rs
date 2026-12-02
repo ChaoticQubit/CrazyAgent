@@ -446,7 +446,7 @@ impl OwnerClient {
             if self.root.socket_identity()? != self.socket {
                 return Err(failure("owner_socket_replaced"));
             }
-            let mut stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
+            let mut stream = bus_gateway::endpoint::owner_connect(self.root.path.join(SOCKET))
                 .await
                 .map_err(io_error)?;
             verify_server(&stream)?;

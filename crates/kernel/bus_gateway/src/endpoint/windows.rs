@@ -44,7 +44,7 @@ const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 /// renamed or replaced while it lives (rv-sec2 #702 5a). Dropping it stops that task and
 /// deletes the pipes file it still pins; streams handed out live on.
 #[derive(Debug)]
-pub(crate) struct PipeListener {
+pub struct PipeListener {
     accepted: Mutex<mpsc::Receiver<PipeStream>>,
     task: tokio::task::JoinHandle<()>,
     held: Option<Held>,
@@ -61,18 +61,18 @@ struct Held {
 }
 
 /// The owned read half of a Windows pipe stream.
-pub(crate) type OwnedReadHalf = tokio::io::ReadHalf<PipeStream>;
+pub type OwnedReadHalf = tokio::io::ReadHalf<PipeStream>;
 /// The owned write half of a Windows pipe stream.
-pub(crate) type OwnedWriteHalf = tokio::io::WriteHalf<PipeStream>;
+pub type OwnedWriteHalf = tokio::io::WriteHalf<PipeStream>;
 /// The read half of a Windows pipe stream borrowed for one exchange.
-pub(crate) type ReadHalf<'a> = tokio::io::ReadHalf<&'a mut PipeStream>;
+pub type ReadHalf<'a> = tokio::io::ReadHalf<&'a mut PipeStream>;
 /// The write half of a Windows pipe stream borrowed for one exchange.
 pub(crate) type WriteHalf<'a> = tokio::io::WriteHalf<&'a mut PipeStream>;
 
 /// One end of a connected engine pipe: a served client with what D9 read of it when it
 /// connected, or a client with the D10 pin its pipes file named for the server.
 #[derive(Debug)]
-pub(crate) struct PipeStream {
+pub struct PipeStream {
     end: End,
 }
 
@@ -212,13 +212,13 @@ impl PipeStream {
             reason = "the owner terminal pump, its first Windows caller, lands in V244-WIN-OWNER-TERMINAL T1"
         )
     )]
-    pub(crate) fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
+    pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
         tokio::io::split(self)
     }
 
     /// Splits the stream into halves borrowed for one exchange. Output: the read and write
     /// half.
-    pub(crate) fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
+    pub fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
         tokio::io::split(self)
     }
 }

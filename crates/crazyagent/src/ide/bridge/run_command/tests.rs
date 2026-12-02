@@ -165,7 +165,7 @@ mod wire {
     use crate::ide::bridge::IdeReply;
     use crate::ide::bridge::reveal::RevealFocus;
     use crate::ide::bridge::reveal::tests::{Desk, read_reply, send, subscribe};
-    use crate::ipc::Stream;
+    use bus_gateway::endpoint::Stream;
     use serde_json::json;
     use std::path::Path;
     use std::time::Duration;
