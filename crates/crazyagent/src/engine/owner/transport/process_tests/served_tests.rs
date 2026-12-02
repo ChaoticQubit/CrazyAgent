@@ -18,7 +18,8 @@ const READER: &str = "reader";
 /// The test plugin of tier 1 that holds no permission.
 const BARE: &str = "bare";
 
-/// The test plugin of tier 2 that holds `context.settings_write`.
+/// The test plugin of tier 2 that holds no permission: a grant may not hold a permission a
+/// capability above its tier needs, so the tier check alone refuses its save.
 const WRITER_T2: &str = "writer-t2";
 
 /// The test plugin of tier 3 that holds `context.settings_write`.
@@ -44,7 +45,7 @@ const TABLE: [BundledGrant; 5] = [
     BundledGrant {
         plugin: WRITER_T2,
         tier: GrantTier::T2,
-        permissions: &["context.settings_write"],
+        permissions: &[],
         essential: false,
         capabilities: &[],
     },
