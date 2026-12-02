@@ -319,9 +319,9 @@ fn capgen_writes_the_typed_emit_for_a_served_capability() {
     };
     let note = text("note.rs");
     for part in [
-        "pubconstWRITE:Capability=Capability{name:\"note.write\",tier:Tier::T1,needs:\"note.call\",emits:&[\"NoteWritten\"],};",
-        "pubconstCLEAR:Capability=Capability{name:\"note.clear\",tier:Tier::T1,needs:\"note.call\",emits:&[\"NoteCleared\"],};",
-        "pubconstPEEK:Capability=Capability{name:\"note.peek\",tier:Tier::T1,needs:\"note.call\",emits:&[],};",
+        "pubconstWRITE:Capability=Capability{name:\"note.write\",tier:Tier::T1,needs:\"note.call\",access:Access::Write,emits:&[\"NoteWritten\"],};",
+        "pubconstCLEAR:Capability=Capability{name:\"note.clear\",tier:Tier::T1,needs:\"note.call\",access:Access::Write,emits:&[\"NoteCleared\"],};",
+        "pubconstPEEK:Capability=Capability{name:\"note.peek\",tier:Tier::T1,needs:\"note.call\",access:Access::Read,emits:&[],};",
         "#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]#[serde(deny_unknown_fields)]pubstructNoteWritten{pubtext:alloc::string::String,}",
         "#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]#[serde(deny_unknown_fields)]pubstructNoteCleared{pubat:u64,}",
         "pubfnemit_note_written(host:&dynHost,body:&NoteWritten)->Result<(),Refusal>{host.note_emit_note_written(body)}",
