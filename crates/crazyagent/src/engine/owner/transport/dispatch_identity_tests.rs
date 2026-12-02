@@ -1,3 +1,4 @@
+use super::dispatch_fs::{dispatch_config, dispatch_file};
 use super::*;
 use crate::protocol::TaskId;
 use crate::worker_dispatch::{DispatchLeaseSeal, LeaseIdentity};
