@@ -3,3 +3,5 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = []
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]
