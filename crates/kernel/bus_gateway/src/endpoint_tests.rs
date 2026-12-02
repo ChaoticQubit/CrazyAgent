@@ -20,7 +20,9 @@ async fn a_frame_over_the_limit_is_refused_before_it_is_read() {
     let over = u32::try_from(BYTES_MAX + 1).unwrap();
     client.write_all(&over.to_be_bytes()).await.unwrap();
     client.write_all(b"body").await.unwrap();
-    let refused = endpoint::read_frame(&mut server, BYTES_MAX).await.unwrap_err();
+    let refused = endpoint::read_frame(&mut server, BYTES_MAX)
+        .await
+        .unwrap_err();
     assert_eq!(refused.to_string(), "invalid_frame_length");
     let mut unread = [0; 4];
     server.read_exact(&mut unread).await.unwrap();
@@ -32,7 +34,9 @@ async fn a_zero_length_frame_is_refused() {
     let (mut client, mut server) = duplex(64);
     client.write_all(&0_u32.to_be_bytes()).await.unwrap();
     client.write_all(b"next").await.unwrap();
-    let refused = endpoint::read_frame(&mut server, BYTES_MAX).await.unwrap_err();
+    let refused = endpoint::read_frame(&mut server, BYTES_MAX)
+        .await
+        .unwrap_err();
     assert_eq!(refused.to_string(), "invalid_frame_length");
     let mut unread = [0; 4];
     server.read_exact(&mut unread).await.unwrap();
