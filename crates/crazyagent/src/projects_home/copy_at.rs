@@ -182,8 +182,10 @@ enum Went {
 
 /// Moves each named folder from the held old home into the held new home: a rename on one
 /// volume, else a checked copy whose source is cleared only after the check, putting every
-/// moved folder back when one fails. Inputs: both held homes, the folder names and the
-/// tally. Output: Ok when all moved, else the code of 2.4.4's home move.
+/// moved folder back when one fails or when the new home's path no longer names the held
+/// folder, so the home saved after the move is the one the folders landed in. Inputs: both
+/// held homes, the folder names and the tally. Output: Ok when all moved, `fs_scope` for a
+/// new home moved away, else the code of 2.4.4's home move.
 pub(crate) fn move_folders(
     from: &Held,
     to: &Held,
@@ -191,22 +193,51 @@ pub(crate) fn move_folders(
     tally: &Tally,
 ) -> Result<(), EngineError> {
     let mut moved: Vec<(&String, Went)> = Vec::with_capacity(folders.len());
+    let mut failure = None;
     for name in folders {
-        let went = match move_one(from, to, name, tally) {
-            Ok(went) => went,
-            Err(failure) => {
-                for (back, went) in moved.into_iter().rev() {
-                    if put_back(from, to, back, went).is_err() {
-                        return Err(refused("home_move_partial"));
-                    }
-                }
-                return Err(failure);
+        match move_one(from, to, name, tally) {
+            Ok(went) => moved.push((name, went)),
+            Err(error) => {
+                failure = Some(error);
+                break;
             }
-        };
-        moved.push((name, went));
+        }
     }
-    assert_eq!(moved.len(), folders.len());
-    Ok(())
+    let failure = failure.or_else(|| (!in_place(to)).then(|| refused("fs_scope")));
+    let Some(failure) = failure else {
+        assert_eq!(moved.len(), folders.len());
+        return Ok(());
+    };
+    for (back, went) in moved.into_iter().rev() {
+        if put_back(from, to, back, went).is_err() {
+            return Err(refused("home_move_partial"));
+        }
+    }
+    Err(failure)
+}
+
+/// Whether a held folder's path still names it, read with no link followed in its last
+/// part. Input: the held folder. Output: true when the path's device and inode are the
+/// held folder's.
+#[cfg(unix)]
+fn in_place(held: &Held) -> bool {
+    let at_path = rustix::fs::statat(
+        rustix::fs::CWD,
+        &held.path,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    );
+    match (rustix::fs::fstat(&held.fd), at_path) {
+        (Ok(fd), Ok(path)) => folder_id(&fd) == folder_id(&path),
+        _ => false,
+    }
+}
+
+/// Whether a held folder's path still names it on Windows, where a home move holds only
+/// the path and each folder move opens it as itself: always. Input: the held folder.
+/// Output: true.
+#[cfg(windows)]
+fn in_place(_: &Held) -> bool {
+    true
 }
 
 /// Moves one folder between the held homes. Inputs: both homes, the name and the tally.
