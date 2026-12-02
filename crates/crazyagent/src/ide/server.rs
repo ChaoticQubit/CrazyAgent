@@ -116,6 +116,7 @@ struct Slot {
     /// [`Leftovers::names`](leftovers::Leftovers::names), until an open hands it out
     /// ([`Servers::left`]).
     left: Mutex<Option<String>>,
+    lingers: Mutex<Vec<Pid>>,
 }
 
 struct Running {
@@ -803,12 +804,12 @@ async fn follow(slot: &Slot, launch: u64) {
     }
 }
 
-/// Ends a launch: the proxy, its built-in extension's capability, the process group, its
-/// token and group record, and the temp folder a confined start recorded. A Full access
+/// Ends a launch: the proxy, its built-in extension's capability, the process group by
+/// [`end_launch`], its token, and the temp folder a confined start recorded. A Full access
 /// launch's lineage takes its stop read before the group ends and settles after, off the
-/// async runtime; what still runs then is named in the slot's [`Slot::left`], and a clean
-/// end clears it. Inputs: the slot and its launch. Output: Ok, or the capability revoke's
-/// failure, `ide_terminal_not_ended` for a terminal pane left; the rest still ends.
+/// async runtime; what still runs then is named in the slot's [`Slot::left`]. Inputs: the
+/// slot and its launch. Output: Ok, or the revoke's failure (`ide_terminal_not_ended` for a
+/// pane left), else `ide_server_not_ended` for a group left; the rest still ends.
 async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
     running.proxy.abort();
     let revoked = hold::revoke(&running.grants, &running.project).await;
@@ -821,9 +822,8 @@ async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
         ),
         None => None,
     };
-    end_group(&mut running.child, running.group).await;
+    let group_ended = end_launch(slot, &mut running).await;
     let _ = token::remove(&running.folder);
-    let _ = fs::remove_file(running.folder.join(GROUP));
     let folder = running.folder.clone();
     let _ = tokio::task::spawn_blocking(move || remove_recorded_tmp(&folder)).await;
     if let Some(lineage) = lineage {
@@ -832,7 +832,7 @@ async fn finish(slot: &Slot, mut running: Running) -> Result<(), EngineError> {
             .unwrap_or(Err(Unstopped::Uncertain));
         *locked(&slot.left) = left_names(settled);
     }
-    revoked
+    revoked.and(group_ended)
 }
 
 /// What a Full access stop leaves for the next open: the names of what its lineage left,
@@ -1519,7 +1519,7 @@ mod editor;
 mod group;
 mod hold;
 
-use group::{end_group, group_present};
+use group::{end_launch, group_present};
 pub use hold::DeleteHold;
 
 #[cfg(all(test, target_os = "macos"))]
