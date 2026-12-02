@@ -23,9 +23,9 @@ const POLL: Duration = Duration::from_millis(50);
 #[cfg(unix)]
 const PAUSE_MIN: Duration = Duration::from_millis(1);
 #[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
+pub(crate) const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// A plain reason setup could not find or install something, as a stable code such as
 /// `setup_checksum_mismatch`. `plain_reason` turns the code into the sentence setup shows.
@@ -322,7 +322,7 @@ fn stop(pid: u32) {
 /// Sends a signal to a run's whole process group; a group that is already gone is fine.
 /// Inputs: the group leader's id and the signal.
 #[cfg(unix)]
-fn signal_group(pid: u32, signal: rustix::process::Signal) {
+pub(crate) fn signal_group(pid: u32, signal: rustix::process::Signal) {
     if let Some(pid) = i32::try_from(pid)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
