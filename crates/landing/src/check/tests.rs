@@ -275,7 +275,7 @@ fn the_staged_reader_reads_stage_zero_and_refuses_unmerged_or_twice_listed_paths
         format!("100644 {OID} 0 a.txt\0"),
         format!("100664 {OID} 0\ta.txt\0"),
         format!("040000 {OID} 0\ta.txt\0"),
-        format!("100644 0123456 0\ta.txt\0"),
+        "100644 0123456 0\ta.txt\0".to_owned(),
         format!("100644 {} 0\ta.txt\0", OID.to_uppercase()),
         format!("100644 {OID} x\ta.txt\0"),
         format!("100644 {OID}\ta.txt\0"),
