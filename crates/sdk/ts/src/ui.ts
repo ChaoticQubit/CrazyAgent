@@ -1,15 +1,13 @@
-import { BIDI_CONTROL, REFUSED_CONTROL } from "./plain.ts";
+import { BIDI_CONTROL, REFUSED_CONTROL, TEXT_BYTES_MAX } from "./plain.ts";
 import { invariant, isReply, utf8Bytes } from "./ui_shape.ts";
 
-export { plainText } from "./plain.ts";
+export { TEXT_BYTES_MAX, diffLine, plainText } from "./plain.ts";
 export { utf8Bytes } from "./ui_shape.ts";
 
 /** The most nodes one page may hold. */
 export const NODES_MAX = 2_048;
 /** The most levels from the root to the deepest node, the root counting as one. */
 export const DEPTH_MAX = 16;
-/** The most bytes one text value of a node may hold, as UTF-8. */
-export const TEXT_BYTES_MAX = 8_192;
 /** The most items one list inside a node, or the reply's kinds, may hold. */
 export const ITEMS_MAX = 64;
 /** The most characters one of a client's arrow glyphs may hold. */
@@ -30,6 +28,10 @@ export const SPLIT_RATIO_MIN = 10;
 export const SPLIT_RATIO_MAX = 90;
 /** The most UTF-8 bytes one Markdown document may hold. */
 export const MARKDOWN_BYTES_MAX = 1_048_576;
+/** The most lines one diff may hold. */
+export const DIFF_LINES_MAX = 512;
+/** The most UTF-8 bytes all the line texts of one diff may hold together. */
+export const DIFF_BYTES_MAX = 98_304;
 /** The line the TUI shows in place of a desktop-only view. */
 export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
@@ -66,6 +68,11 @@ export type Column = { readonly label: string; readonly width?: number | null };
 export type TableRow = { readonly cells: readonly string[]; readonly action?: Action | null };
 /** One key-value pair: the key, the value and the value's colour role. */
 export type KvRow = { readonly key: string; readonly value: string; readonly tone: Tone };
+/** The kind of one diff line: a hunk header, an unchanged, added or removed line, or the
+ * note that the file ends without a newline. */
+export type DiffKind = "hunk" | "context" | "add" | "remove" | "no_newline";
+/** One diff line: its kind, its text after the kind's mark, and whether the text was cut. */
+export type DiffLine = { readonly kind: DiffKind; readonly text: string; readonly clipped: boolean };
 
 /** The components a page is built from, mirroring the Rust `ui::Component`. Containers are
  * stack, list, list_row, card, dialog, drawer, tabs, split and form. `owner_confirmation` is
@@ -103,6 +110,7 @@ export type Component =
   | { readonly kind: "form"; readonly id: string; readonly label: string;
       readonly submit: Action }
   | { readonly kind: "markdown"; readonly text: string }
+  | { readonly kind: "diff"; readonly path: string; readonly lines: readonly DiffLine[] }
   | { readonly kind: "owner_confirmation" };
 
 /** One node: its component, its children's indexes in drawing order, and an optional TUI-only
@@ -251,7 +259,22 @@ function component(value: Component, at: number): void {
       return value.rows.forEach((row) => { text(row.key, at); text(row.value, at); });
     case "form": id(value.id, at); text(value.label, at); return action(value.submit, at);
     case "markdown": return text(value.text, at, MARKDOWN_BYTES_MAX);
+    case "diff": return diff(value.path, value.lines, at);
   }
+}
+
+/** Checks a diff in the Rust checker's order: the path and each line text by the text rule
+ * and with no line feed, then the line count, then the bytes over all line texts. Inputs: the
+ * path, the lines and the node. */
+function diff(path: string, lines: readonly DiffLine[], at: number): void {
+  for (const value of [path, ...lines.map((line) => line.text)]) {
+    text(value, at);
+    if (value.includes("\n")) refuse("ui_text_control", at);
+  }
+  if (lines.length > DIFF_LINES_MAX) refuse("ui_too_many_items", at);
+  const bytes = lines.reduce((sum, line) => sum + utf8Bytes(line.text), 0);
+  if (bytes > DIFF_BYTES_MAX) refuse("ui_text_too_long", at);
+  invariant(lines.length <= DIFF_LINES_MAX && bytes <= DIFF_BYTES_MAX, "a checked diff is bounded");
 }
 
 /** Checks a table, in the Rust checker's order: columns, then each column, then each row's

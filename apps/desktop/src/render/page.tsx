@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, useRef, useState, type ReactElement } from "react";
 import type {
-  Action, CheckedPage, Column, Component, KvRow, Node, TableRow, Tone,
+  Action, CheckedPage, Column, Component, DiffKind, DiffLine, KvRow, Node, TableRow, Tone,
 } from "../../../../crates/sdk/ts/src/ui.ts";
 import { Button } from "../ui/button";
 import {
@@ -238,6 +238,27 @@ function TableNode({ columns, rows }: {
   </table>;
 }
 
+/** The mark drawn before a diff line of each kind, so the kind never rests on colour alone. */
+const DIFF_MARKS: Readonly<Record<DiffKind, string>> = { hunk: "", context: " ", add: "+", remove: "-", no_newline: "\\" };
+
+/** A diff: its path, then one row per line with its mark, added and removed lines as ins and
+ * del with a hidden label, and a clipped line ending in an ellipsis. Every text is drawn as
+ * text, and nothing in it is a link. Inputs: the path and the lines. */
+function DiffNode({ path, lines }: { path: string; lines: readonly DiffLine[] }) {
+  return <div className="ui-diff" role="group" aria-label={`Diff of ${path}`}>
+    <div className="ui-diff-path">{path}</div>
+    {lines.map((line, index) => {
+      const shown = `${DIFF_MARKS[line.kind]}${line.text}${line.clipped ? "\u2026" : ""}`;
+      switch (line.kind) {
+        case "add": return <ins key={index} className="ui-diff-row added"><span className="visually-hidden">Added: </span>{shown}</ins>;
+        case "remove": return <del key={index} className="ui-diff-row removed"><span className="visually-hidden">Removed: </span>{shown}</del>;
+        case "hunk": return <span key={index} className="ui-diff-row hunk">{shown}</span>;
+        case "context": case "no_newline": return <span key={index} className="ui-diff-row">{shown}</span>;
+      }
+    })}
+  </div>;
+}
+
 /** A key-value list: each key muted, each value in its tone. Input: the rows. */
 function KvNode({ rows }: { rows: readonly KvRow[] }) {
   return <dl className="ui-kv">
@@ -294,6 +315,7 @@ function LeafNode({ component }: { component: Component }) {
     case "key_list": return <KeyListNode title={component.title} rows={component.rows} />;
     case "table": return <TableNode columns={component.columns} rows={component.rows} />;
     case "kv": return <KvNode rows={component.rows} />;
+    case "diff": return <DiffNode path={component.path} lines={component.lines} />;
     case "markdown":
       return <MarkdownView source={component.text} plugin onOpenLink={(href) => live.host.current.open(href)} />;
     case "icon": {

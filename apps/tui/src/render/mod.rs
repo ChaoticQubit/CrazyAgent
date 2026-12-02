@@ -1,6 +1,6 @@
 use ::ui::{
-    CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, Direction, KeyHint, KvRow, Page,
-    TableRow, Tone, WIDTH_CELLS_MAX,
+    CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, DiffKind, DiffLine, Direction,
+    KeyHint, KvRow, Page, TableRow, Tone, WIDTH_CELLS_MAX,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -156,6 +156,7 @@ fn leaf_lines(
         Component::Table { columns, rows } => table(columns, rows, budget, theme, glyphs),
         Component::Kv { rows } => kv(rows, budget, theme, glyphs),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
+        Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
         Component::Icon { .. } => Vec::new(),
         Component::DesktopOnly { .. } => vec![styled(DESKTOP_ONLY_LINE, Role::Muted, theme)],
         Component::Button { label, .. } => vec![buttons(&[&one_line(label)], None, theme)],
@@ -255,6 +256,39 @@ fn markdown_lines(text: &str, budget: usize, theme: &Theme, glyphs: &Glyphs) -> 
             .map(|line| markdown_line(line, theme))
             .collect()
     };
+    assert!(drawn.iter().all(|line| line.width() <= budget));
+    drawn
+}
+
+/// Draws a diff as 2.4.4 does: the path as a muted header row, then one row per line, its
+/// mark and text in the kind's look (hunk accent, add success, remove error, the rest plain).
+/// Each row is cut to the budget with the ellipsis, and a clipped line ends in it. Inputs:
+/// the path, the lines, the budget in cells, the theme and the glyphs. Output: one line more
+/// than the diff has, none wider than the budget.
+fn diff_lines(
+    path: &str,
+    lines: &[DiffLine],
+    budget: usize,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Vec<Line<'static>> {
+    let row = |text: &str, style: Style| {
+        Line::from(Span::styled(cut(text, budget, glyphs.ellipsis), style))
+    };
+    let mut drawn = Vec::with_capacity(lines.len() + 1);
+    drawn.push(row(path, theme.style(Role::Muted)));
+    for line in lines {
+        let (mark, style) = match line.kind {
+            DiffKind::Hunk => ("", theme.style(Role::Accent)),
+            DiffKind::Context => (" ", Style::default()),
+            DiffKind::Add => ("+", theme.style(Role::Success)),
+            DiffKind::Remove => ("-", theme.style(Role::Error)),
+            DiffKind::NoNewline => ("\\", Style::default()),
+        };
+        let end = if line.clipped { glyphs.ellipsis } else { "" };
+        drawn.push(row(&format!("{mark}{}{end}", line.text), style));
+    }
+    assert_eq!(drawn.len(), lines.len() + 1);
     assert!(drawn.iter().all(|line| line.width() <= budget));
     drawn
 }

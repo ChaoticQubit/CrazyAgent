@@ -2,9 +2,11 @@ import type { RenderReply } from "./ui.ts";
 
 type Spec =
   | "text" | "text?" | "id" | "u8" | "u8?" | "u16" | "bool" | "action" | "action?"
-  | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | readonly string[];
+  | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | "diff_lines"
+  | readonly string[];
 
 const TONES = ["normal", "muted", "accent", "success", "warning", "danger"] as const;
+const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"] as const;
 const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   stack: { direction: ["row", "column"], gap: "u8" },
   heading: { text: "text" },
@@ -33,6 +35,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   kv: { rows: "kv_rows" },
   form: { id: "text", label: "text", submit: "action" },
   markdown: { text: "text" },
+  diff: { path: "text", lines: "diff_lines" },
   owner_confirmation: {},
 };
 
@@ -136,6 +139,9 @@ function fits(value: unknown, spec: Spec): boolean {
     case "kv_rows": return isArrayOf(value, (row) => isBag(row)
       && hasKeys(row, ["key", "value", "tone"], []) && isText(row.key) && isText(row.value)
       && fits(row.tone, TONES));
+    case "diff_lines": return isArrayOf(value, (line) => isBag(line)
+      && hasKeys(line, ["kind", "text", "clipped"], []) && fits(line.kind, DIFF_KINDS)
+      && isText(line.text) && typeof line.clipped === "boolean");
   }
 }
 
