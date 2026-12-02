@@ -451,9 +451,12 @@ fn run_call(
         Gateway::new(crate::sdk_slice::bundled_grants(), &record, switches).with_emits(&emits);
     let none = &crate::security_caps::Absent;
     let providers = Providers {
+        context_rows: none,
         editor: none,
         events: none,
         fs: none,
+        message_rows: none,
+        model_rows: none,
         net: none,
         process: none,
         project_rows: none,
@@ -463,6 +466,7 @@ fn run_call(
         service: none,
         storage: none,
         update: none,
+        workflow_graphs: none,
     };
     let result = sessions.call(call, &gateway, &providers);
     log.healthy()?;
