@@ -239,6 +239,8 @@ pub struct Installed {
     handover: Option<crate::harnesses::accounts::Handover>,
     tool_home: Option<PathBuf>,
     _lock: File,
+    #[cfg(windows)]
+    held: Option<crate::engine::bootstrap::held::Folder>,
 }
 
 /// The engine's own MCP server as an ACP launch hands it to its agent in `session/new`:
@@ -305,9 +307,10 @@ fn for_project_skills(
     layout: Layout,
     chosen: Option<&[String]>,
 ) -> Result<AgentContext, LaunchError> {
-    let root = engine_root(connection)?;
+    let engine = crate::sandbox::engine_of(connection)
+        .ok_or_else(|| failure("launch_context_database_unknown"))?;
     let tx = connection.unchecked_transaction().map_err(unavailable)?;
-    let mut plugins = crate::storage::plugins::launch_set(&tx, &root, project)
+    let mut plugins = crate::storage::plugins::launch_set(&tx, &engine, project)
         .map_err(|problem| LaunchError(problem.0, None))?;
     if let Some(names) = chosen {
         let before = plugins.skills.len();
@@ -319,7 +322,7 @@ fn for_project_skills(
     let transcripts = crate::instruction_files::load(&tx, project)
         .map_err(failure)?
         .transcripts;
-    let hooks = crate::storage::plugins::effective_hooks(&tx, &root, project, &plugins)
+    let hooks = crate::storage::plugins::effective_hooks(&tx, engine.path(), project, &plugins)
         .map_err(|problem| LaunchError(problem.0, None))?;
     let off_tools = off_tools(&tx, project, &plugins)?;
     let catch_up_main = crate::team::catch_up_main(&tx, project)
@@ -1124,9 +1127,9 @@ impl AgentContext {
     /// jsonl-rpc drivers and an unknown harness get `launch_harness_unsupported`, and Codex
     /// or Claude Code given an account hand-over `launch_account_handover_mismatch`. On macOS
     /// the files hold the agent's own `getconf`
-    /// ([`kernel_sandbox::toolchains::write_getconf`]). On Windows it is refused with
-    /// `launch_context_unavailable` once H1's check passes, before it takes the lock or
-    /// changes the home, until S9b writes its files handle-relative (CodeRabbit CR-1140).
+    /// ([`kernel_sandbox::toolchains::write_getconf`]). On Windows only Claude Code with tools
+    /// off and no relay installs, every write through the held home; the rest is
+    /// refused with `launch_context_unavailable` before it takes the lock or changes the home.
     /// Output: the guard holding the files and the harness arguments, or `launch_home_busy`
     /// while another launch uses the home.
     pub fn install(
@@ -1153,8 +1156,9 @@ impl AgentContext {
             return Err(failure("launch_account_handover_mismatch"));
         }
         crate::harnesses::launch::validate_home(home)?;
+        #[cfg(windows)]
         if cfg!(windows) {
-            return Err(failure("launch_context_unavailable"));
+            return windows::install(self, home, tools, codex);
         }
         let lock = lock(home)?;
         let state = home.join(STATE);
@@ -1180,6 +1184,8 @@ impl AgentContext {
             handover: None,
             tool_home: None,
             _lock: lock,
+            #[cfg(windows)]
+            held: None,
         };
         remove(&state);
         directory(&state, true)?;
@@ -1219,6 +1225,7 @@ impl AgentContext {
         if codex {
             let config = home.join("config.toml");
             let copies = home.join("skills").join(STATE);
+            #[cfg(unix)]
             remove_copies(home)?;
             let mut developer = self.instructions.clone();
             if tools {
@@ -1479,6 +1486,8 @@ impl AgentContext {
             handover: self.handover.clone(),
             tool_home: self.tool_home.clone(),
             _lock: lock,
+            #[cfg(windows)]
+            held: None,
         };
         let acp = manifest.piped == Some(crate::harnesses::manifest::DriverKind::Acp);
         let servers = self.plugins.servers.iter().filter(|server| {
@@ -1675,20 +1684,21 @@ impl Installed {
     /// Output: the guard, a `launch_account_home_*` code for a home that is no longer a
     /// private agent home, or `launch_home_busy` while another launch uses it.
     pub fn adopt(files: &InstalledFiles) -> Result<Self, LaunchError> {
+        #[cfg(windows)]
+        let mut held = None;
         let lock = if files.listed {
             #[cfg(windows)]
             crate::harnesses::launch::validate_home(&files.home)?;
             lock_listed(&files.home, None)?
         } else {
             #[cfg(windows)]
-            let held = crate::harnesses::launch::hold_home(&files.home)?;
-            #[cfg(windows)]
-            crate::harnesses::launch::validate_held_home(&files.home, &held)?;
+            let root = held.insert(windows::adopt_root(&files.home)?);
             #[cfg(unix)]
             crate::harnesses::launch::validate_home(&files.home)?;
+            #[cfg(unix)]
             let lock = lock(&files.home)?;
             #[cfg(windows)]
-            locked_in(&lock, &held)?;
+            let lock = windows::lock_held(root, false)?;
             lock
         };
         Ok(Self {
@@ -1708,6 +1718,8 @@ impl Installed {
             handover: None,
             tool_home: None,
             _lock: lock,
+            #[cfg(windows)]
+            held,
         })
     }
 
@@ -1715,46 +1727,6 @@ impl Installed {
     /// quits; a later engine adopts them from the pane record. Takes the guard.
     pub fn keep(mut self) {
         self.files = None;
-    }
-}
-
-impl InstalledFiles {
-    /// Lists the generated file and folder paths a launch deletes by path, all inside its
-    /// home; none for a listed harness's private home, whose files go only through a
-    /// no-follow walk from the agent home.
-    fn removals(&self) -> Vec<PathBuf> {
-        if self.listed {
-            return Vec::new();
-        }
-        let mut paths = vec![self.home.join(STATE)];
-        if self.codex {
-            paths.push(self.home.join("config.toml"));
-        }
-        paths
-    }
-}
-
-impl Drop for Installed {
-    /// Deletes the launch's files, then releases the home lock on its open file
-    /// description, so a process that shares it, such as a child another thread is
-    /// starting, can never keep the home busy after the launch ends. Codex skills it cannot
-    /// remove stay for the next Codex launch, which refuses to start with them.
-    fn drop(&mut self) {
-        if let Some(files) = &self.files {
-            for path in files.removals() {
-                remove(&path);
-            }
-            if files.codex {
-                let _ = remove_copies(&files.home);
-            }
-            for path in &files.rendered {
-                crate::harnesses::render::remove(&files.home, path);
-            }
-        }
-        #[cfg(unix)]
-        let _ = rustix::fs::flock(&self._lock, FlockOperation::Unlock);
-        #[cfg(windows)]
-        let _ = crazyagent_win_sandbox::private::unlock(&self._lock);
     }
 }
 
@@ -2719,54 +2691,6 @@ pub(crate) fn sized_json(value: &impl Serialize) -> Result<String, LaunchError> 
     })
 }
 
-/// Confirms on Windows that a launch lock is the lock name directly in the held home
-/// (CodeRabbit CR-1252): both real places are read from their handles, so a lock the home's
-/// path reached in another folder, as after a junction above the home was pointed elsewhere
-/// between the hold and the lock, is refused. Inputs: the lock and the held home. Output:
-/// Ok, or `launch_context_unsafe`.
-#[cfg(windows)]
-fn locked_in(lock: &File, held: &File) -> Result<(), LaunchError> {
-    const SEPARATOR: u16 = b'\\' as u16;
-    let unsafe_lock = |_: std::io::Error| failure("launch_context_unsafe");
-    let mut wanted = crazyagent_win_sandbox::final_name(held).map_err(unsafe_lock)?;
-    if wanted.last() != Some(&SEPARATOR) {
-        wanted.push(SEPARATOR);
-    }
-    wanted.extend(LOCK.encode_utf16());
-    let found = crazyagent_win_sandbox::final_name(lock).map_err(unsafe_lock)?;
-    if found != wanted {
-        return Err(failure("launch_context_unsafe"));
-    }
-    Ok(())
-}
-
-/// Opens and locks the agent home's launch lock through W1 (V244-WIN-MASTER S9a): made a
-/// private file when it is missing, else opened, never through a link, a second name or a
-/// list that is not private, then locked without waiting. A name a launched agent left as a
-/// link, a folder or an open file stays refused until S9b clears it handle-relative; no
-/// Windows launch reuses a home before then (D6, D8). Input: the home H1's check passed.
-/// Output: the locked file, `launch_context_unsafe` or `launch_home_busy`.
-#[cfg(windows)]
-fn lock(home: &Path) -> Result<File, LaunchError> {
-    use crazyagent_win_sandbox::private;
-    const LOCK_VIOLATION: i32 = 33;
-    let path = home.join(LOCK);
-    let file = match private::file(&path, true) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            private::file(&path, false)
-        }
-        made => made,
-    }
-    .map_err(|_| failure("launch_context_unsafe"))?;
-    match private::lock(&file) {
-        Ok(()) => Ok(file),
-        Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => {
-            Err(failure("launch_home_busy"))
-        }
-        Err(_) => Err(failure("launch_context_unsafe")),
-    }
-}
-
 /// Opens and locks the agent home's launch lock, made owner-only and never through a link.
 /// A flag or ACL an earlier run left on the home or on the lock, which would refuse the
 /// open, is cleared once, the ACL by path so one that denies listing or searching goes too,
@@ -3013,6 +2937,8 @@ pub(crate) fn listed_home(harness: &str) -> bool {
 /// lock guard, a `launch_account_home_*` refusal, `launch_manifest_invalid`,
 /// `launch_home_busy` or [`SKILLS_KEPT`].
 pub fn lock_only(home: &Path, harness: &str) -> Result<Installed, LaunchError> {
+    #[cfg(windows)]
+    let mut held = None;
     let (lock, environment) = if listed_home(harness) {
         let listed = crate::harnesses::registry::registry()
             .get(harness)
@@ -3026,16 +2952,16 @@ pub fn lock_only(home: &Path, harness: &str) -> Result<Installed, LaunchError> {
         (lock, asked.environment(home))
     } else {
         #[cfg(windows)]
-        let held = crate::harnesses::launch::hold_home(home)?;
-        #[cfg(windows)]
-        crate::harnesses::launch::validate_held_home(home, &held)?;
+        let root = held.insert(windows::adopt_root(home)?);
         #[cfg(unix)]
         crate::harnesses::launch::validate_home(home)?;
+        #[cfg(unix)]
         let lock = lock(home)?;
         #[cfg(windows)]
-        locked_in(&lock, &held)?;
+        let lock = windows::lock_held(root, drivers::piped(harness) == Ok(Piped::Codex))?;
         (lock, Vec::new())
     };
+    #[cfg(unix)]
     if drivers::piped(harness) == Ok(Piped::Codex) {
         remove_copies(home)?;
     }
@@ -3056,6 +2982,8 @@ pub fn lock_only(home: &Path, harness: &str) -> Result<Installed, LaunchError> {
         handover: None,
         tool_home: None,
         _lock: lock,
+        #[cfg(windows)]
+        held,
     })
 }
 
@@ -3220,14 +3148,6 @@ fn park(home: &Path) -> Option<(PathBuf, std::os::fd::OwnedFd)> {
         }
     }
     None
-}
-
-/// Refuses a Codex launch's skill removal where it is not yet handle-relative, so a Codex
-/// home is never launched with skills an earlier run left; S9b removes them through the
-/// held-folder layer (D8). Input: unused. Output: `launch_context_unavailable`.
-#[cfg(not(unix))]
-fn remove_copies(_home: &Path) -> Result<(), LaunchError> {
-    Err(failure("launch_context_unavailable"))
 }
 
 /// Whether `name` is still in `folder`, read without following a link. A read that fails
@@ -3597,10 +3517,9 @@ mod tests;
 
 #[cfg(all(test, windows))]
 #[path = "launch_context/windows_tests.rs"]
-mod windows_tests;
+pub(crate) mod windows_tests;
 
 #[cfg(test)]
-#[path = "launch_context/sized_json_tests.rs"]
 mod sized_json_tests;
 
 #[cfg(all(test, unix))]
@@ -3613,3 +3532,10 @@ pub use pinned_keys::*;
 
 mod teammate;
 use teammate::teammate_section;
+
+mod installed;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::lock;

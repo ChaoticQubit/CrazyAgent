@@ -7,6 +7,16 @@ use super::{JsPlugin, Limits, Pump, Stop, loading_page, stopped_page};
 /// The most pumps a row waits for a call to settle.
 const PUMPS_MAX: usize = 1_000;
 
+/// The TUI's Unicode arrow glyphs, as a render input carries them. Output: the arrows.
+fn arrows() -> ::ui::Arrows {
+    ::ui::Arrows {
+        left: "←".into(),
+        right: "→".into(),
+        up: "↑".into(),
+        down: "↓".into(),
+    }
+}
+
 /// Caps for rows about the time cap: the standard memory and a short wall clock. Rows about
 /// anything else use the standard caps, so a loaded test machine cannot stop them.
 fn quick() -> Limits {
@@ -58,7 +68,7 @@ fn heading(pump: Pump) -> String {
 fn rendered(source: &str, limits: Limits) -> (JsPlugin, Pump) {
     let mut plugin = JsPlugin::open("probe", source, limits).expect("the plugin opens");
     plugin
-        .start_render(Vec::new(), Instant::now())
+        .start_render(Vec::new(), arrows(), Instant::now())
         .expect("the render starts");
     let pump = settle(&mut plugin);
     (plugin, pump)
@@ -119,7 +129,7 @@ fn a_never_settling_render_is_stopped_at_the_wall_clock_cap() {
     let mut plugin = JsPlugin::open("probe", &heading_plugin(text), quick()).expect("opens");
     let started = Instant::now();
     plugin
-        .start_render(Vec::new(), started)
+        .start_render(Vec::new(), arrows(), started)
         .expect("the render starts");
     assert!(matches!(plugin.pump(started), Pump::Pending));
     let late = started + quick().wall + Duration::from_millis(1);
@@ -137,7 +147,7 @@ fn a_reply_with_a_terminal_control_is_refused_and_stops_the_plugin() {
         matches!(pump, Pump::Stopped(Stop::Refused("ui_text_control"))),
         "{pump:?}"
     );
-    let again = plugin.start_render(Vec::new(), Instant::now());
+    let again = plugin.start_render(Vec::new(), arrows(), Instant::now());
     assert_eq!(again, Err(Stop::Refused("ui_text_control")));
 }
 
@@ -152,7 +162,7 @@ fn the_client_keys_reach_the_render_input() {
         meaning: "Open".into(),
     }];
     plugin
-        .start_render(keys, Instant::now())
+        .start_render(keys, arrows(), Instant::now())
         .expect("the render starts");
     assert_eq!(heading(settle(&mut plugin)), "tui Enter=Open");
 }
@@ -197,9 +207,9 @@ fn a_second_call_while_one_runs_panics() {
     let mut plugin =
         JsPlugin::open("probe", &heading_plugin("\"a\""), Limits::standard()).expect("opens");
     plugin
-        .start_render(Vec::new(), Instant::now())
+        .start_render(Vec::new(), arrows(), Instant::now())
         .expect("the render starts");
-    let _ = plugin.start_render(Vec::new(), Instant::now());
+    let _ = plugin.start_render(Vec::new(), arrows(), Instant::now());
 }
 
 /// A Home shell with a plugin opened and pumped until its page is drawn. Input: the
@@ -274,7 +284,10 @@ fn a_plugin_that_hangs_the_promise_constructor_is_stopped_when_a_call_starts() {
     );
     let mut plugin = JsPlugin::open("probe", &source, quick()).expect("opens");
     let started = Instant::now();
-    assert_eq!(plugin.start_render(Vec::new(), started), Err(Stop::Time));
+    assert_eq!(
+        plugin.start_render(Vec::new(), arrows(), started),
+        Err(Stop::Time)
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!plugin.running());
 }
@@ -316,13 +329,34 @@ fn a_plugin_title_that_cannot_be_drawn_opens_under_the_host_title() {
         long.as_str(),
     ] {
         let mut shell = shell_at(ready(80, 24), super::super::screens::Place::Home);
-        shell.open_plugin(title, &heading_plugin("\"ok\""), Instant::now());
+        let pending = heading_plugin("await new Promise(() => {})");
+        shell.open_plugin(title, &pending, Instant::now());
+        assert!(shell.plugin_running(), "the render is still pending");
         let rows = render(&mut shell, 80, 24);
         assert!(
             rows.iter()
                 .any(|row| row.contains(super::PLUGIN_TITLE_FALLBACK)),
             "{rows:#?}"
         );
+        assert!(
+            title.is_empty() || rows.iter().all(|row| !row.contains(title)),
+            "{rows:#?}"
+        );
     }
     assert_eq!(super::plugin_title("Keys"), "Keys");
+}
+
+#[test]
+fn a_render_input_the_ui_check_refuses_stops_the_plugin_before_it_runs() {
+    let mut plugin =
+        JsPlugin::open("probe", &heading_plugin("\"ok\""), Limits::standard()).expect("opens");
+    let mut bad = arrows();
+    bad.left = "\u{202e}".into();
+    let refused = plugin.start_render(Vec::new(), bad, Instant::now());
+    assert_eq!(refused, Err(Stop::Refused("ui_text_bidi")));
+    assert!(!plugin.running());
+    assert_eq!(
+        plugin.start_render(Vec::new(), arrows(), Instant::now()),
+        refused
+    );
 }

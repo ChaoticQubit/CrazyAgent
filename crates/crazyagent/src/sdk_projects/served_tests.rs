@@ -93,9 +93,11 @@ fn list(
     let gateway = Gateway::new(&grants, &refusals, switches);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &editor,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: rows,
@@ -105,6 +107,7 @@ fn list(
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let served = served();
     let host = Bound::serving(gateway.bind(caller), &providers, &served);

@@ -38,6 +38,7 @@ use crate::research::runner::{
 };
 use crate::terminal::PANES_PER_PROJECT_MAX;
 use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::model_proxy::{ModelHost, ModelProxy};
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
@@ -893,6 +894,7 @@ pub type TerminalProbe = Box<dyn Fn() -> Option<Arc<dyn Host>> + Send>;
 pub struct TeamRuntime {
     connection: Connection,
     root: PathBuf,
+    engine: EngineRoot,
     state: PathBuf,
     executables: BTreeMap<&'static str, PathBuf>,
     lookup: Option<crate::paths::HarnessLookup>,
@@ -1247,6 +1249,7 @@ impl TeamRuntime {
         Ok(Self {
             connection,
             root,
+            engine: EngineRoot::of_database(database).map_err(error)?,
             state: state.to_path_buf(),
             executables,
             lookup: None,
@@ -3473,22 +3476,7 @@ impl TeamRuntime {
     /// project holds itself after a limit its own agents reported (SECAUDIT-RATELIMIT-FORGE).
     /// Takes the project. Returns the connections.
     fn paused(&self, project: &ProjectId) -> Result<BTreeSet<CredentialRef>, EngineError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT connection FROM team_paused_accounts WHERE until_ms > ?1
-                 UNION SELECT connection FROM team_project_pauses
-                 WHERE project = ?2 AND until_ms > ?1",
-            )
-            .map_err(error)?;
-        let paused = statement
-            .query_map(params![now_ms(), project.as_str()], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(error)?
-            .filter_map(|row| row.ok().and_then(|c| CredentialRef::new(c).ok()))
-            .collect();
-        Ok(paused)
+        crate::scheduling::paused_accounts(&self.connection, project, now_ms())
     }
 
     fn step(&mut self, project: &ProjectId, access: &ModelAccess) -> Result<(), EngineError> {
@@ -8363,10 +8351,10 @@ impl TeamRuntime {
     }
 
     /// The sandbox and installed profile the engine's git runs under to make a lead's native
-    /// teammates' worktrees: the lead's own launch profile for its own clone, or for a
-    /// linked lead its teammates' setup profile on the lead's recorded branch, installed
-    /// now (OP-9b, AGENT-REF-ALLOW-NARROW). Takes the project folder, the lead's worktree,
-    /// its git folder and the lead. Returns both, or the plain cause.
+    /// teammates' worktrees, guarded against the engine root's secrets as a launch is: the
+    /// lead's own launch profile for its own clone, or for a linked lead its teammates' setup
+    /// profile on the lead's recorded branch, installed now. Takes the project folder, the
+    /// lead's worktree, its git folder and the lead. Returns both, or the plain cause.
     fn teammates_git(
         &self,
         repository: &Path,
@@ -8374,18 +8362,17 @@ impl TeamRuntime {
         git_dir: &Path,
         lead: i64,
     ) -> Result<(ProjectSandbox, PathBuf), &'static str> {
-        let unavailable = |_| "lead_sandbox_unavailable";
+        let refused = "lead_sandbox_unavailable";
+        let root = repository.canonicalize().map_err(|_| refused)?;
         let sandbox = ProjectSandbox::new(
             &crate::sandbox::PROFILE_HOOKS,
-            &repository
-                .canonicalize()
-                .map(kernel_sandbox::paths::one_spelling)
-                .map_err(|_| "lead_sandbox_unavailable")?,
+            &kernel_sandbox::paths::one_spelling(root),
             &agent_home(&self.state, lead),
             &self.agent_folder(lead).join("tmp"),
             SandboxNetwork::Only(Vec::new()),
         )
-        .map_err(unavailable)?;
+        .and_then(|sandbox| sandbox.guard_engine(&self.engine))
+        .map_err(|_| refused)?;
         if git_dir == crate::agent_git::git_dir(worktree) {
             return Ok((sandbox, agent_profile(&self.state, lead)));
         }
@@ -9085,7 +9072,7 @@ impl TeamRuntime {
             .native_team(&socket, &mates_socket, &callers, &tmux, &mates_home)
             .map_err(|e| {
                 with_code(
-                    "the agent sandbox could not be set up",
+                    &kernel_sandbox::lines::launch_refused_line(&e),
                     Some(sandbox_code(&e)),
                 )
             })?;
@@ -9133,7 +9120,7 @@ impl TeamRuntime {
         }
         let sandboxed = |e: SandboxError| {
             with_code(
-                "the agent sandbox could not be set up",
+                &kernel_sandbox::lines::launch_refused_line(&e),
                 Some(sandbox_code(&e)),
             )
         };
@@ -9343,9 +9330,7 @@ impl TeamRuntime {
             ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)
                 .and_then(|sandbox| sandbox.keep_ports(&kept))
                 .map_err(sandboxed)?;
-        if let Some(runtime) = self.state.parent() {
-            sandbox = sandbox.guard_engine(runtime).map_err(sandboxed)?;
-        }
+        sandbox = sandbox.guard_engine(&self.engine).map_err(sandboxed)?;
         let extra =
             crate::sandbox::access_store::read::load(&self.connection, stored.project_id.as_str())
                 .map_err(|_| {
@@ -13611,7 +13596,7 @@ fn model_hosts(launch: &str, reach: &TeamReach) -> Result<Vec<ModelHost>, String
 /// The plain code for a failed agent sandbox step. Input: the error. Output: the code.
 fn sandbox_code(error: &SandboxError) -> &'static str {
     match error {
-        SandboxError::Invalid(_) => "sandbox_refused",
+        SandboxError::Invalid(_) => kernel_sandbox::lines::invalid_code(error),
         SandboxError::Unavailable(_) if kernel_sandbox::lines::model_loopback_windows(error) => {
             kernel_sandbox::lines::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS
         }

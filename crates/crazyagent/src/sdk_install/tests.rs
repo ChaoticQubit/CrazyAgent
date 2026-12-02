@@ -446,11 +446,13 @@ fn agent_quit_calling_process_install_is_refused_and_logs_one_call_refused() {
     let gateway = Gateway::new(bundled_grants(), &refusals, &AllOn);
     let provider = InstallCaps::with(never_run);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &provider,
+        model_rows: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
         sandbox: &crate::security_caps::Absent,
         secrets: &crate::security_caps::Absent,
@@ -458,6 +460,7 @@ fn agent_quit_calling_process_install_is_refused_and_logs_one_call_refused() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let plugin = BUNDLED_GRANTS[0].plugin;
     let host = Bound::new(gateway.bind(plugin), &providers);
@@ -481,11 +484,13 @@ fn a_test_grant_table_reaches_the_install_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let provider = InstallCaps::with(answered);
     let providers = Providers {
+        context_rows: &crate::security_caps::Absent,
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &provider,
+        model_rows: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
         sandbox: &crate::security_caps::Absent,
         secrets: &crate::security_caps::Absent,
@@ -493,6 +498,7 @@ fn a_test_grant_table_reaches_the_install_provider() {
         service: &crate::security_caps::Absent,
         storage: &crate::security_caps::Absent,
         update: &crate::security_caps::Absent,
+        workflow_graphs: &crate::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind("installer-test"), &providers);
     assert_eq!(

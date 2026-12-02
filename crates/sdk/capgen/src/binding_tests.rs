@@ -51,7 +51,7 @@ fn host_mod_rs_equals_capgen_output() {
 }
 
 /// The stems the prod binding serves through a plugin, not through a kernel provider.
-const SERVED: [&str; 1] = ["projects"];
+const SERVED: [&str; 4] = ["context", "model", "projects", "workflow"];
 
 #[test]
 fn the_host_binding_is_generated_for_every_capability() {
@@ -69,6 +69,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         flat.starts_with(&used) || flat.starts_with(&wrapped),
         "{used} or {wrapped}"
     );
+    assert!(stems.contains(&"model"));
     assert!(stems.contains(&"projects"));
     let provided: Vec<&str> = stems
         .iter()
@@ -81,6 +82,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         .collect();
     let providers = format!("pubstructProviders<'p>{{{fields}}}");
     assert!(flat.contains(&providers), "{providers}");
+    assert!(!flat.contains("pubmodel:&'pdynmodel::Provide"));
     assert!(!flat.contains("pubprojects:&'pdynprojects::Provide"));
     assert!(flat.contains(
         "pubstructBound<'g,'p>{caller:Caller<'g>,providers:&'pProviders<'p>,served:&'pServed<'p>,}"
@@ -127,7 +129,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         "no capability without inputs"
     );
     assert_eq!(flat.matches("self.caller.call(").count(), count);
-    assert_eq!(served, 1);
+    assert_eq!(served, 12);
     assert_eq!(flat.matches("self.caller.serve(").count(), served);
     assert!(flat.contains(
         "fnsettings_save_quit(&self,settings:sdk::generated::settings::QuitSettings,)->Result<(),Refusal>{self.caller.call(&settings::SAVE_QUIT,settings,settings::check_save_quit_input,|settings|{self.providers.settings.save_quit(self.caller.plugin(),settings)},settings::check_save_quit_output,)}"
@@ -216,15 +218,35 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
     }
     let prod: String = binding_from_caps()[0].1.split_whitespace().collect();
     assert!(
-        prod.contains("pubstructServed<'p>{pubprojects:&'pdynprojects::Serve,}"),
+        prod.contains(
+            "pubstructServed<'p>{pubcontext:&'pdyncontext::Serve,pubmodel:&'pdynmodel::Serve,pubprojects:&'pdynprojects::Serve,pubworkflow:&'pdynworkflow::Serve,}"
+        ),
         "{prod}"
     );
-    assert!(prod.contains("pubconstNONE:Served<'static>=Served{projects:&Unserved,};"));
+    assert!(
+        prod.contains(
+            "pubconstNONE:Served<'static>=Served{context:&Unserved,model:&Unserved,projects:&Unserved,workflow:&Unserved,};"
+        )
+    );
+    for capability in ["ACCOUNTS", "PICK", "USAGE"] {
+        assert_eq!(
+            prod.matches(&format!("self.caller.serve(&model::{capability},"))
+                .count(),
+            1
+        );
+    }
     assert_eq!(
         prod.matches("self.caller.serve(&projects::LIST,").count(),
         1
     );
-    assert_eq!(prod.matches("self.caller.serve(").count(), 1);
+    for call in ["context::BUNDLE", "context::SAVE_SETTINGS"] {
+        assert_eq!(
+            prod.matches(&format!("self.caller.serve(&{call},")).count(),
+            1,
+            "{call}"
+        );
+    }
+    assert_eq!(prod.matches("self.caller.serve(").count(), 12);
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     assert!(
         flat.starts_with(

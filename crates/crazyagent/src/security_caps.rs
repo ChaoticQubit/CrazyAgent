@@ -1,7 +1,10 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, events, fs, project_rows, sandbox, service, storage, update};
+use sdk::generated::{
+    context_rows, editor, events, fs, model_rows, project_rows, sandbox, service, storage, update,
+    workflow_graphs,
+};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -168,6 +171,31 @@ impl secrets::Provide for Absent {
     }
 }
 
+impl context_rows::Provide for Absent {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<u64>,
+    ) -> Result<context_rows::Texts, Refusal> {
+        Err(absent())
+    }
+
+    fn settings(&self, _: &'static str, _: String) -> Result<context_rows::StoredOrder, Refusal> {
+        Err(absent())
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: String,
+        _: context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
 impl editor::Provide for Absent {
     fn spawn(&self, _: &'static str, _: editor::EditorLaunch) -> Result<u32, Refusal> {
         Err(absent())
@@ -258,6 +286,30 @@ impl project_rows::Provide for Absent {
     }
 }
 
+impl model_rows::Provide for Absent {
+    fn accounts(
+        &self,
+        _: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<model_rows::AccountRowPage, Refusal> {
+        Err(absent())
+    }
+
+    fn choice(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<model_rows::ChoiceRows, Refusal> {
+        Err(absent())
+    }
+
+    fn usage(&self, _: &'static str, _: u64, _: u64) -> Result<model_rows::UsageSums, Refusal> {
+        Err(absent())
+    }
+}
+
 impl update::Provide for Absent {
     fn set_channel(&self, _: &'static str, _: update::UpdateChannel) -> Result<(), Refusal> {
         Err(absent())
@@ -287,6 +339,16 @@ impl storage::Provide for Absent {
 
 impl events::Provide for Absent {
     fn read(&self, _: &'static str, _: u64, _: Vec<String>) -> Result<events::EventPage, Refusal> {
+        Err(absent())
+    }
+}
+
+impl workflow_graphs::Provide for Absent {
+    fn load(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Option<workflow_graphs::LoadedGraph>, Refusal> {
         Err(absent())
     }
 }

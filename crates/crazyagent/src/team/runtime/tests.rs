@@ -69,6 +69,8 @@ fn reference(value: &str) -> CredentialRef {
 pub(super) struct Fixture {
     _root: tempfile::TempDir,
     pub(super) base: PathBuf,
+    _projects: tempfile::TempDir,
+    pub(super) project: PathBuf,
     tmux: PathBuf,
     pub(super) connection: Connection,
     pub(super) setup: StoredSetup,
@@ -91,7 +93,8 @@ impl Fixture {
         owner.commit().unwrap();
         super::super::initialize(&connection).unwrap();
         crate::project_setup::initialize(&connection).unwrap();
-        let folder = base.join("project");
+        let projects = crate::temp_support::private_tmp("ca-team-panes-project-");
+        let folder = projects.path().join("project");
         std::fs::create_dir(&folder).unwrap();
         let setup = StoredSetup {
             project_id: ProjectId::new(PROJECT).unwrap(),
@@ -166,6 +169,8 @@ impl Fixture {
         Self {
             _root: root,
             base,
+            _projects: projects,
+            project: folder,
             tmux,
             connection,
             setup,
@@ -768,7 +773,7 @@ fn an_agent_stopped_for_an_unreadable_or_no_longer_allowed_toolchain_is_told_why
 
     crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &sandboxed).unwrap();
     assert!(
-        !Toolchain::Rust.used_by(&fixture.base.join("project")),
+        !Toolchain::Rust.used_by(&fixture.project),
         "the project has no Cargo.toml"
     );
     let detected = fixture.agent(AgentRole::Master, "codex", AgentStatus::Idle);
@@ -1901,7 +1906,7 @@ fn a_worker_writes_only_its_own_worktree_home_and_tmp() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("owner.txt"), "owner\n").unwrap();
     let access = fixture.access.clone();
     let runtime = TeamRuntime::open(
@@ -2033,7 +2038,7 @@ fn a_new_agent_s_worktree_starts_from_the_land_on_branch_tip() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let home = fixture.base.join("git-home");
     std::fs::create_dir(&home).unwrap();
     let git = |folder: &Path, arguments: &[&str]| {
@@ -2148,7 +2153,7 @@ fn a_deleted_land_on_branch_refuses_a_new_agent_s_start_naming_the_setting() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let home = fixture.base.join("git-home");
     std::fs::create_dir(&home).unwrap();
     let git = |arguments: &[&str]| {
@@ -2624,57 +2629,6 @@ fn a_turn_ended_at_an_engine_bound_leaves_its_code_on_the_agent() {
     );
     assert_eq!(turn_problem(TurnEnd::Success, None), None);
     assert_eq!(turn_problem(TurnEnd::Interrupted, None), None);
-}
-
-#[test]
-fn a_launch_error_that_closes_an_agent_names_its_plain_code_on_the_agent_and_its_task() {
-    assert_eq!(
-        launch_end(LaunchError("launch_deadline".into(), None)),
-        (TurnEnd::TimedOut, Some("launch_deadline".to_owned()))
-    );
-    let (end, cause) = launch_end(LaunchError("launch_protocol_failed".into(), None));
-    assert_eq!(end, TurnEnd::Closed);
-    assert_eq!(
-        with_code(PROCESS_CLOSED, cause.as_deref()),
-        "The agent process closed. (launch_protocol_failed)"
-    );
-    assert_eq!(
-        with_code(
-            "The agent could not start",
-            Some("No such file: /Users/mira/key")
-        ),
-        "The agent could not start. (engine_text_withheld)"
-    );
-    assert_eq!(with_code(PROCESS_CLOSED, None), PROCESS_CLOSED);
-    assert_eq!(
-        with_code(
-            "The master stopped before it replied.",
-            Some("launch_input_closed")
-        ),
-        "The master stopped before it replied. (launch_input_closed)"
-    );
-    let fixture = Fixture::new(1);
-    let mut team = fixture.runtime();
-    fixture
-        .connection
-        .execute(
-            "INSERT INTO team_tasks(project,source,harness,tools,prompt,status,created_ms) VALUES (?1,'master','codex',0,'Write the page','running',1)",
-            [PROJECT],
-        )
-        .unwrap();
-    let task = fixture.connection.last_insert_rowid();
-    team.finish_task(task, "", TurnEnd::Closed, Some("launch_input_closed"))
-        .unwrap();
-    let problem: String = fixture
-        .connection
-        .query_row("SELECT error FROM team_tasks WHERE id=?1", [task], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(
-        problem,
-        "The sub-agent stopped unexpectedly. (launch_input_closed)"
-    );
 }
 
 /// The owner stops a sub-agent while its harness has not drawn its screen yet, which a
@@ -3280,7 +3234,7 @@ fn a_team_agent_never_gets_a_delegate_engine_inside_a_folder_it_can_write() {
             .is_ok()
     );
     drop(runtime);
-    let objects = fixture.base.join("project").join(".git").join("objects");
+    let objects = fixture.project.join(".git").join("objects");
     let engine = objects.join("crazyagent");
     engine_file(&engine);
     let runtime = open().with_delegation_tool(&engine).unwrap();
@@ -3901,9 +3855,8 @@ fn a_clone_launch_that_fails_after_making_the_clone_leaves_no_clone_behind() {
         )
     };
     assert!(prepare(1, crate::agent_git::Layout::Linked).is_ok());
-    let worktrees =
-        crate::projects_home::state_folder(&fixture.base.join("project").canonicalize().unwrap())
-            .join("worktrees");
+    let worktrees = crate::projects_home::state_folder(&fixture.project.canonicalize().unwrap())
+        .join("worktrees");
     assert!(worktrees.join("agent-1").is_dir());
 
     let Err(refused) = prepare(2, crate::agent_git::Layout::Clone) else {
@@ -3948,7 +3901,7 @@ fn a_team_agent_on_linux_stops_with_the_plain_unavailable_line() {
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].status, AgentStatus::Failed);
     assert_eq!(agents[0].problem.as_deref(), Some(line));
-    assert!(!fixture.base.join("project").join(".git").exists());
+    assert!(!fixture.project.join(".git").exists());
     assert!(team.shutdown().unwrap().is_empty());
 }
 
@@ -4028,7 +3981,7 @@ fn page_writer(fixture: &Fixture) -> (TeamRuntime, i64, Arc<Agents>) {
             |row| row.get(0),
         )
         .unwrap();
-    let page = fixture.base.join("project").join(&worktree).join("page.md");
+    let page = fixture.project.join(&worktree).join("page.md");
     let deadline = Instant::now() + WAIT;
     while !page.is_file() {
         assert!(
@@ -4476,7 +4429,7 @@ fn a_sub_agent_task_that_edits_a_file_ends_with_a_pending_change_set_and_a_team_
 #[test]
 fn an_owner_stop_of_a_clashing_sub_agent_leaves_its_set_for_the_owner() {
     let fixture = Fixture::new(1);
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let owner_git = |arguments: &[&str]| {
         let done = level_git(&project, &fixture.base, arguments);
         assert!(done.status.success(), "{done:?}");
@@ -4598,11 +4551,7 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
             |row| row.get(0),
         )
         .unwrap();
-    let runs = fixture
-        .base
-        .join("project")
-        .join(&worktree)
-        .join("runs.txt");
+    let runs = fixture.project.join(&worktree).join("runs.txt");
     let ran = |times: usize| {
         let deadline = Instant::now() + WAIT;
         while std::fs::read_to_string(&runs)
@@ -4627,7 +4576,7 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
         f.agent_status(member.id).0 == AgentStatus::Stopped
     });
 
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("OWNER.md"), "Written by the owner.\n").unwrap();
     for arguments in [&["add", "OWNER.md"][..], &["commit", "-qm", "Owner notes"]] {
         let status = kernel_processes::spawn_gate::spawn(
@@ -4729,8 +4678,7 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
         "no other sub-agent was started for the resolve task"
     );
     let worktrees = fixture
-        .base
-        .join("project")
+        .project
         .join(&worktree)
         .parent()
         .unwrap()
@@ -7877,8 +7825,7 @@ fn master_question_box_leaves(owner_keyed: bool) {
     committed_project(&fixture);
     std::fs::create_dir_all(
         fixture
-            .base
-            .join("project")
+            .project
             .join(kernel_common::names::CRAZYAGENT_DIRECTORY),
     )
     .unwrap();
@@ -7945,8 +7892,7 @@ fn master_question_box_leaves(owner_keyed: bool) {
         "a box still on screen is logged once"
     );
     let page = fixture
-        .base
-        .join("project")
+        .project
         .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("questions.md");
     assert!(
@@ -12477,7 +12423,7 @@ fn a_held_task_that_ends_posts_its_change_set_with_its_background_work_and_no_st
         )
         .unwrap();
     let changed = level_git(
-        &fixture.base.join("project").join(&worktree),
+        &fixture.project.join(&worktree),
         &fixture.base,
         &["diff", "--name-only", &sets[0].base, &sets[0].head],
     );
@@ -12552,7 +12498,7 @@ fn a_held_own_branch_task_posts_the_commit_its_agent_made() {
             |row| row.get(0),
         )
         .unwrap();
-    let folder = fixture.base.join("project").join(&worktree);
+    let folder = fixture.project.join(&worktree);
     assert!(
         std::fs::symlink_metadata(folder.join(".git")).is_ok_and(|found| found.is_dir()),
         "an Own branch agent works in its own clone"
@@ -14815,7 +14761,7 @@ fn instructions_file(fixture: &Fixture, master: i64) -> Option<String> {
 /// and the brief text.
 #[cfg(target_os = "macos")]
 fn write_brief(fixture: &Fixture, text: &str) {
-    let context = fixture.base.join("project").join("context");
+    let context = fixture.project.join("context");
     std::fs::create_dir_all(&context).unwrap();
     std::fs::write(context.join("brief.md"), text).unwrap();
 }
@@ -15283,7 +15229,7 @@ fn agent_at_level_running(
         )
         .unwrap();
     let host = fixture.host();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::create_dir(project.join("src")).unwrap();
     std::fs::write(
         project.join("Cargo.toml"),
@@ -15454,7 +15400,7 @@ fn worked_run(
             |row| row.get(0),
         )
         .unwrap();
-    let worktree = fixture.base.join("project").join(worktree);
+    let worktree = fixture.project.join(worktree);
     let file = worktree.join("codes.txt");
     let deadline = Instant::now() + Duration::from_secs(180);
     let text = loop {
@@ -15771,7 +15717,7 @@ fn an_own_branch_agent_lowered_to_sandboxed_is_stopped_and_never_woken_in_its_cl
             *id != member
                 && worktree
                     .as_deref()
-                    .is_none_or(|path| run.fixture.base.join("project").join(path) != run.worktree)
+                    .is_none_or(|path| run.fixture.project.join(path) != run.worktree)
         }),
         "nothing runs the clone at Sandboxed: {working:?}"
     );
@@ -16215,7 +16161,7 @@ fn an_own_branch_agent_commits_and_builds_and_accept_lands_its_commit() {
         std::fs::symlink_metadata(run.worktree.join(".git")).is_ok_and(|found| found.is_dir()),
         "an Own branch agent works in its own clone"
     );
-    let project = run.fixture.base.join("project");
+    let project = run.fixture.project.clone();
     let home = run.fixture.base.join("owner-home");
     let before = level_git(&project, &home, &["rev-parse", "HEAD"]);
     run.stop();
@@ -20634,7 +20580,7 @@ fn harness_lead_in_its_own_clone(
     let project = ProjectId::new(PROJECT).unwrap();
     set_mode(&fixture.connection, &project, kind, mode).unwrap();
     committed_project(fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let lead = fixture.agent(AgentRole::Sub, harness, AgentStatus::Starting);
     assert_eq!(
         super::super::lead_mode(&fixture.connection, &project, lead).unwrap(),
@@ -20843,7 +20789,7 @@ fn native_lead_clone_in_the_project(fixture: &Fixture) -> (i64, String, PathBuf)
     )
     .unwrap();
     committed_project(fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     std::fs::create_dir(repository.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let lead = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Working);
     let db = crate::landing::open(&fixture.base).unwrap();
@@ -21070,7 +21016,7 @@ fn a_linked_teammate_s_turn_git_could_not_commit_is_tried_again() {
     let mut team = fixture.runtime();
     let linked = LinkedTeam::new(&fixture, &mut team);
     let start = linked.tip(&linked.branch);
-    let records = fixture.base.join("project").join(".git").join("worktrees");
+    let records = fixture.project.join(".git").join("worktrees");
     for name in ["greet", "check"] {
         std::fs::write(linked.teammate(name).join(format!("{name}.txt")), "Work.\n").unwrap();
         std::fs::write(records.join(name).join("index.lock"), "").unwrap();
@@ -21162,7 +21108,7 @@ fn a_linked_teammate_s_update_merges_its_lead_s_branch() {
     let fixture = Fixture::new(1);
     let mut team = fixture.runtime();
     let linked = LinkedTeam::new(&fixture, &mut team);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     std::fs::write(repository.join("owner.txt"), "Owner.\n").unwrap();
     for arguments in [
         &["add", "owner.txt"][..],
@@ -21229,7 +21175,7 @@ fn a_linked_lead_with_unlanded_teammate_work_is_never_retired_whatever_hides_its
     let mut unrecorded = Vec::new();
     for source in ["project", "exclude", "lead", "teammate"] {
         let fixture = Fixture::new(1);
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         if source == "project" {
             std::fs::write(repository.join(".gitignore"), ".worktrees/\n").unwrap();
         }
@@ -21323,7 +21269,7 @@ fn a_linked_lead_s_turn_is_committed_whatever_hides_its_teammates_folder() {
     let mut wrong = Vec::new();
     for source in ["project", "exclude", "lead"] {
         let fixture = Fixture::new(1);
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         if source == "project" {
             std::fs::write(repository.join(".gitignore"), ".worktrees/\n").unwrap();
         }
@@ -21486,7 +21432,7 @@ impl LinkedTeam {
         db: &rusqlite::Connection,
         prompt: &str,
     ) -> Result<Option<crate::landing::ChangeSetId>, crate::engine::EngineError> {
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         let git_dir = repository
             .join(".git")
             .join("worktrees")
@@ -22181,11 +22127,10 @@ fn a_linked_teammate_s_conflicting_work_stays_on_its_branch_and_the_lead_is_told
                 id: linked.lead.to_string(),
                 label: format!("Sub-agent {}", linked.lead),
             },
-            repository: fixture.base.join("project"),
+            repository: fixture.project.clone(),
             worktree: linked.worktree.clone(),
             git_dir: fixture
-                .base
-                .join("project")
+                .project
                 .join(".git")
                 .join("worktrees")
                 .join(format!("agent-{}", linked.lead)),
@@ -22418,7 +22363,7 @@ fn native_lead_linked_in_the_project(fixture: &Fixture) -> (i64, String, PathBuf
     )
     .unwrap();
     let git_home = committed_project(fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     std::fs::create_dir(repository.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let lead = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Working);
     let worktrees = crate::projects_home::state_folder(&repository).join("worktrees");
@@ -22539,7 +22484,7 @@ fn the_engine_makes_each_native_teammate_s_linked_worktree_on_its_own_branch() {
 
     team.make_teammate_worktrees(&project, lead).unwrap();
 
-    let common = fixture.base.join("project").join(".git");
+    let common = fixture.project.join(".git");
     let folder = |name: &str| worktree.join(crate::agent_git::TEAMMATES_FOLDER).join(name);
     for (name, tip) in [("greet", &start), ("check", &earlier)] {
         assert!(
@@ -22597,7 +22542,7 @@ fn a_worker_s_task_prompt_names_its_branch_and_its_lead_s_merge_not_a_lead_line(
     let fixture = Fixture::new(1);
     let (lead, branch) =
         lead_in_its_own_clone(&fixture, crate::coord::settings::SubagentMode::Native);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let lead_worktree = fixture.base.join(format!("agent-{lead}"));
     let worker = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Starting);
     fixture
@@ -22655,7 +22600,7 @@ fn a_linked_lead_s_task_prompt_says_the_engine_commits_its_edits_in_either_mode(
     let fixture = Fixture::new(1);
     let project = ProjectId::new(PROJECT).unwrap();
     let home = committed_project(&fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let db = crate::landing::open(&fixture.base).unwrap();
     let mut leads = Vec::new();
     for (mode, name) in [
@@ -24026,7 +23971,7 @@ fn native_plan_gives_team_context() {
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         home
     };
-    let worktree = fixture.base.join("project");
+    let worktree = fixture.project.clone();
     let native = Plan {
         working_dir: worktree.clone(),
         native: true,
@@ -27088,7 +27033,7 @@ done
 /// owner added. Takes the fixture. Returns the owner's git home.
 #[cfg(target_os = "macos")]
 fn committed_project(fixture: &Fixture) -> PathBuf {
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("notes.txt"), "Notes app.\n").unwrap();
     let home = fixture.base.join("owner-home");
     std::fs::create_dir(&home).unwrap();
@@ -27143,10 +27088,7 @@ fn commit_in(worktree: &Path, home: &Path, file: &str) -> String {
 /// The folder an agent works in, as the runtime stored it. Takes the fixture and the agent.
 #[cfg(target_os = "macos")]
 fn worktree_of(fixture: &Fixture, agent: i64) -> PathBuf {
-    fixture
-        .base
-        .join("project")
-        .join(agent_worktree(fixture, agent))
+    fixture.project.join(agent_worktree(fixture, agent))
 }
 
 /// Calls `spawn` as the sub-agent `lead` does through its team tools, on a database
@@ -27264,7 +27206,7 @@ fn a_lead_delegates_and_its_worker_starts_at_the_lead_commit() {
         }
         let host = fixture.host();
         let mut team = limited_runtime(&fixture, &host, LEAD_CODEX, TeamLimits::default());
-        let start = head_of(&fixture.base.join("project"), &home);
+        let start = head_of(&fixture.project, &home);
         let (lead, tip, _, worker) = lead_with_worker(&fixture, &mut team, &home);
         assert_ne!(tip, start, "{access:?}");
         assert_ne!(worker, lead, "{access:?}");
@@ -30068,7 +30010,7 @@ fn lead_worker_change_set(lands: Option<&str>) -> (Vec<String>, bool) {
         )
         .unwrap();
     assert_eq!(parent, Some(lead));
-    let page = fixture.base.join("project").join(&worktree).join("page.md");
+    let page = fixture.project.join(&worktree).join("page.md");
     let deadline = Instant::now() + WAIT;
     while !page.is_file() {
         assert!(Instant::now() < deadline, "the worker never wrote its page");
@@ -30491,8 +30433,8 @@ fn a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends() 
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
@@ -30512,7 +30454,7 @@ fn a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends() 
         ),
         0
     );
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     assert!(!project.join("worktrees").exists() && !project.join(".crazyagent").exists());
     fixture
         .connection
@@ -30725,8 +30667,8 @@ fn a_start_a_home_move_holds_back_waits_without_failing_the_task_or_turning_keep
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
@@ -32008,57 +31950,6 @@ fn own_branch_access(fixture: &Fixture) {
     .unwrap();
 }
 
-/// AGENT-REF-ALLOW-NARROW r1 L1: the runtime hands both teammate ref rules the lead's branch
-/// as the engine records it. A native lead in its own clone has its claimed task branch
-/// named in its teammates' profile, and the setup git for a linked lead's teammates names
-/// that lead's branch; neither profile keeps the old any-task teammate pattern.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_teammate_ref_rules_name_the_lead_s_recorded_branch() {
-    let fixture = Fixture::new(1);
-    own_branch_access(&fixture);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Clone, false);
-    let branch = crate::landing::agent_branch(
-        &fixture.connection,
-        &plan.working_dir,
-        &crate::agent_git::git_dir(&plan.working_dir),
-    )
-    .unwrap()
-    .expect("the clone lead's task branch is recorded");
-    assert!(
-        crate::agent_git::is_agent_branch(&branch) && branch.starts_with("crazyagent/"),
-        "{branch}"
-    );
-    let teammates = std::fs::read_to_string(agent_teammates_profile(&runtime.state, id)).unwrap();
-    assert!(
-        teammates.contains(&format!("refs/heads/{branch}--[a-z0-9-]+(\\.lock)?$")),
-        "the teammates' profile names {branch}"
-    );
-    assert!(!teammates.contains("refs/heads/crazyagent/[a-z0-9-]+--"));
-
-    let fixture = Fixture::new(1);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Linked, false);
-    let link = std::fs::read_to_string(plan.working_dir.join(".git")).unwrap();
-    let git_dir = PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
-    let branch = crate::landing::agent_branch(&fixture.connection, &plan.working_dir, &git_dir)
-        .unwrap()
-        .expect("the linked lead's branch is named");
-    assert!(crate::agent_git::is_agent_branch(&branch), "{branch}");
-    let repository = fixture.base.join("project").canonicalize().unwrap();
-    let (_, profile) = runtime
-        .teammates_git(&repository, &plan.working_dir, &git_dir, id)
-        .unwrap();
-    assert_eq!(profile, agent_teammates_setup_profile(&runtime.state, id));
-    let setup = std::fs::read_to_string(&profile).unwrap();
-    assert!(
-        setup.contains(&format!(
-            "refs/heads/(crazyagent|{branch}--[a-z0-9-]+(\\.lock)?)$"
-        )),
-        "the setup profile names {branch}"
-    );
-    assert!(!setup.contains("refs/heads/crazyagent(/[a-z0-9-]+--"));
-}
-
 /// AGENT-REF-ALLOW-NARROW r1 L1: a native lead adopted in its own clone with no recorded
 /// agent branch, as a clone made before task branches were on `agent/<folder>`, leaves its
 /// teammates no ref write at all: their profile has no teammate ref exemption. The old clone
@@ -32070,7 +31961,7 @@ fn a_clone_lead_with_no_recorded_agent_branch_gives_its_teammates_no_ref_write()
     let fixture = Fixture::new(1);
     own_branch_access(&fixture);
     drop(crate::landing::open(&fixture.base).unwrap());
-    let root = fixture.base.join("project").canonicalize().unwrap();
+    let root = fixture.project.canonicalize().unwrap();
     let git_home = fixture.base.join("repository-home");
     std::fs::create_dir(&git_home).unwrap();
     ensure_repository(&root, &git_home).unwrap();
@@ -34985,8 +34876,13 @@ fn only_codex_and_claude_code_name_model_hosts_for_a_signed_in_agent_with_no_net
 #[path = "launch_home_hooks_tests.rs"]
 mod launch_home_hooks_tests;
 
+#[path = "tests/launch_codes.rs"]
+mod launch_codes;
 #[cfg(target_os = "macos")]
 #[path = "tests/run_time.rs"]
 mod run_time;
 #[path = "tests/status_log.rs"]
 mod status_log;
+#[cfg(target_os = "macos")]
+#[path = "tests/teammates_git.rs"]
+mod teammates_git;

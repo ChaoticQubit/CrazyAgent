@@ -232,13 +232,25 @@ test("the tags read the engine's one-line description when the catalog carries i
 test("every engine refusal a Process action can show has a plain sentence", () => {
   const engine = readFileSync(new URL("../../../crates/crazyagent/src/engine/owner/transport/process.rs", import.meta.url), "utf8");
   const listed = engine.slice(engine.indexOf("PROCESS_CODES: &[&str] = &["), engine.indexOf("];"));
-  const codes = [...listed.matchAll(/"((?:process|agent_instructions|instruction_settings|instructions_cleanup)_[a-z_]+)"/g)].map((match) => match[1]);
+  const codes = [...listed.matchAll(/"((?:process|agent_instructions|instruction_settings|instructions_cleanup|plugin_call)_[a-z_]+)"/g)].map((match) => match[1]);
   for (const code of client.PROCESS_REFUSALS) assert.ok(codes.includes(code), `${code} is not an engine code`);
   for (const code of ["process_text_too_large", "process_text_invalid", "process_text_unsafe", "process_project_folder_missing", "process_import_missing"]) {
     assert.ok(client.PROCESS_REFUSALS.includes(code), code);
     assert.doesNotMatch(client.processMessage({ kind: "error", code, message: "" }), /process_/);
   }
   assert.equal(client.processMessage({ kind: "not_ready" }), "Instructions aren't ready in this build yet.");
+});
+
+test("the Context plugin switched off says so in one sentence, as the TUI does", () => {
+  const tui = readFileSync(new URL("../../../crates/crazyagent/src/tui/screens/process.rs", import.meta.url), "utf8");
+  const engine = readFileSync(new URL("../../../crates/crazyagent/src/engine/owner/transport/process.rs", import.meta.url), "utf8");
+  const listed = engine.slice(engine.indexOf("PROCESS_CODES: &[&str] = &["), engine.indexOf("];"));
+  assert.ok(listed.includes('"plugin_call_refused"'), "the engine lets the switched-off refusal through");
+  assert.ok(!listed.includes('"plugin_call_invalid"'), "an invalid plugin answer stays an unknown outcome");
+  assert.ok(client.PROCESS_REFUSALS.includes("plugin_call_refused"));
+  const text = client.processMessage({ kind: "error", code: "plugin_call_refused", message: "" });
+  assert.equal(text, "The Context plugin is off. Turn it on in Advanced to see or change these settings.");
+  assert.ok(tui.includes(`"plugin_call_refused" => "${text}"`), "the TUI says the same");
 });
 
 test("a save the engine store keeps busy says nothing was saved and to save again, as the TUI does", () => {
@@ -664,31 +676,6 @@ test("a save the engine refuses because agents would get no instructions says so
   assert.equal(refused, "That would leave agents with no instructions, so nothing was saved; write the instructions they should get first.");
   assert.ok(client.PROCESS_REFUSALS.includes("process_instructions_would_be_empty"));
   assert.match(agentSettings({ failure: refused }), /class="notice danger" role="alert">.*That would leave agents with no instructions, so nothing was saved; write the instructions they should get first\./s);
-});
-
-test("the line diff marks removed and added lines and keeps the rest", () => {
-  assert.deepEqual(client.lineDiff("a\nb\nc\n", "a\nc\nd\n"), [
-    { kind: "same", text: "a" }, { kind: "removed", text: "b" }, { kind: "same", text: "c" }, { kind: "added", text: "d" },
-  ]);
-  assert.deepEqual(client.lineDiff("a\nb\n", "a\nb"), [{ kind: "same", text: "a" }, { kind: "same", text: "b" }], "a last line break is not a line");
-  assert.deepEqual(client.lineDiff("", "a\n"), [{ kind: "added", text: "a" }]);
-  assert.deepEqual(client.lineDiff("a\n\nb\n", "b\n"), [{ kind: "removed", text: "a" }, { kind: "removed", text: "" }, { kind: "same", text: "b" }], "a blank line is a line");
-  assert.deepEqual(client.lineDiff("x\na\nb\ny\n", "x\nb\na\ny\n").map((row) => row.kind).filter((kind) => kind !== "same").sort(), ["added", "removed"], "a swap is one line out and one in");
-  for (const [before, after] of [["a\nb\nc\nd\n", "d\nc\nb\na\n"], ["one\ntwo\n", ""], ["k\nk\nk\n", "k\n"]]) {
-    const rows = client.lineDiff(before, after);
-    assert.equal(rows.filter((row) => row.kind !== "added").map((row) => `${row.text}\n`).join(""), before, "same and removed rows give the old text");
-    assert.equal(rows.filter((row) => row.kind !== "removed").map((row) => `${row.text}\n`).join(""), after, "same and added rows give the new text");
-  }
-});
-
-test("the line diff gives up past its bound, per side, instead of freezing the page", () => {
-  assert.equal(client.DIFF_LINES_MAX, 2000);
-  const full = "x\n".repeat(client.DIFF_LINES_MAX);
-  assert.equal(client.lineDiff(full, "y\n").length, client.DIFF_LINES_MAX + 1, "the bound itself is diffed");
-  assert.equal(client.lineDiff(`${full}x\n`, "y\n"), null);
-  assert.equal(client.lineDiff("y\n", `${full}x\n`), null);
-  const shared = "s\n".repeat(client.DIFF_LINES_MAX);
-  assert.equal(client.lineDiff(`${shared}a\n`, `${shared}b\n`), null, "the bound counts whole texts, not only the changed middle");
 });
 
 test("Accept saves the proposal at the version it was made from", async () => {

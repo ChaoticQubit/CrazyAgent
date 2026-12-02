@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn a_launch_that_left_context_mode_out_says_why_in_its_tools_section() {
+    plugin_switches_loaded();
     use crate::plugins::ContextModeOff;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();

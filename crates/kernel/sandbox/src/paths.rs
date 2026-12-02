@@ -115,16 +115,44 @@ pub fn windows_clean_text(text: &str) -> bool {
     {
         return false;
     }
-    text[3..].split('\\').all(|part| {
-        !part.is_empty()
-            && part != "."
-            && part != ".."
-            && !part.ends_with(' ')
-            && !part.ends_with('.')
-            && !part.chars().any(|c| {
-                c.is_control() || matches!(c, '"' | '\'' | '/' | ':' | '<' | '>' | '|' | '?' | '*')
-            })
-    })
+    let mut start = 3;
+    for at in 3..=bytes.len() {
+        if at < bytes.len() && bytes[at] != b'\\' {
+            if !windows_name_byte(bytes, at) {
+                return false;
+            }
+            continue;
+        }
+        if !windows_part_name(&bytes[start..at]) {
+            return false;
+        }
+        start = at + 1;
+    }
+    assert_eq!(start, bytes.len() + 1);
+    true
+}
+
+/// Tells whether the byte at `at` may sit in a Windows name: not a C0 control, DEL or a
+/// character Windows forbids, and not the lead of a C1 control (`0xC2` then `0x80..=0x9F`
+/// in UTF-8). Inputs: the text's bytes and the position. Output: true when allowed.
+fn windows_name_byte(bytes: &[u8], at: usize) -> bool {
+    let byte = bytes[at];
+    if byte == 0xC2 {
+        let next = bytes[at + 1];
+        return !(0x80..=0x9F).contains(&next);
+    }
+    !(byte < 0x20
+        || byte == 0x7F
+        || matches!(
+            byte,
+            b'"' | b'\'' | b'/' | b':' | b'<' | b'>' | b'|' | b'?' | b'*'
+        ))
+}
+
+/// Tells whether one `\`-free part is a Windows folder name: not empty, not `.` or `..`, and
+/// not ending in a space or dot. Input: the part's bytes. Output: true when allowed.
+fn windows_part_name(part: &[u8]) -> bool {
+    !part.is_empty() && part != b"." && part != b".." && !matches!(part.last(), Some(b' ' | b'.'))
 }
 
 /// The owner's home folder from the user profile, canonical when it resolves, which
@@ -270,6 +298,16 @@ pub fn owner_secrets(owner: &Path, harnesses: &[&'static str]) -> impl Iterator<
                 .fold(owner.to_path_buf(), |at, part| at.join(part))
         })
         .chain(SYSTEM_SECRET_PATHS.iter().map(PathBuf::from))
+}
+
+/// Tells whether a root equals or sits inside a folder, comparing entries on the volume
+/// ([`Walk::sits_in`]) so another spelling of the folder or a link on the way counts too.
+/// Inputs: the root and the folder. Output: the answer, or the error of a metadata read
+/// that fails other than not found.
+pub(crate) fn sits_in_folder(root: &Path, folder: &Path) -> Result<bool, SandboxError> {
+    let mut reads = Reads::default();
+    let root = Walk::read(root, &mut reads)?;
+    Ok(root.sits_in(&Walk::read(folder, &mut reads)?))
 }
 
 /// The identity of one entry on its volume: device and inode on unix, volume serial number
@@ -904,6 +942,38 @@ impl Kept {
         clear_of_walked(&walk, self.walked.secrets_at(&found))?;
         self.keep(walk, &found);
         Ok(())
+    }
+
+    /// Tells whether a project root equals or sits in the engine folder, by entry, from walks
+    /// this build holds: the project's kept walk and, for the folder, the parts up to the
+    /// canonical engine path of the walk of one of its secrets, so no read is made beyond the
+    /// secrets' own. With no held part naming the folder it answers true, so the caller
+    /// refuses. Inputs: the project root, the canonical engine and its secrets. Output: the answer.
+    pub(crate) fn sits_in_engine(
+        &mut self,
+        project: &Path,
+        engine: &Path,
+        secrets: &[PathBuf],
+    ) -> Result<bool, SandboxError> {
+        let found = self.walk_secrets(secrets)?;
+        let depth = engine.components().count();
+        let held = self
+            .walked
+            .secrets_at(&found)
+            .find(|walk| walk.path.starts_with(engine) && walk.ids.len() > depth);
+        let Some(secret) = held else {
+            return Ok(true);
+        };
+        let Some(Some(_)) = secret.ids.get(depth - 1) else {
+            return Ok(true);
+        };
+        let folder = Walk {
+            path: engine.to_path_buf(),
+            ids: secret.ids[..depth].to_vec(),
+            reached: Vec::new(),
+        };
+        assert_eq!(folder.ids.len(), folder.path.components().count());
+        Ok(self.walk_of(project)?.sits_in(&folder))
     }
 
     /// Walks again every kept path and every secret one was checked against, each once,

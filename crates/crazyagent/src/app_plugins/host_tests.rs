@@ -179,11 +179,14 @@ fn the_owner_read_lists_plugin_grants() {
         ids,
         [
             "agent-quit",
+            "context",
+            "keys-help",
             "model-access",
             "ollama",
             "openai",
             "projects",
-            "voyage"
+            "voyage",
+            "workflow"
         ]
     );
     assert_eq!(plugins[0].capabilities[0].name, "settings.save_quit");

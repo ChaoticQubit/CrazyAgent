@@ -1,10 +1,38 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Action, CheckedPage, CheckedReply, Choice, Component, DEPTH_MAX, ID_BYTES_MAX, ITEMS_MAX,
-    KeyHint, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderReply, TEXT_BYTES_MAX, UiRefusal,
-    WIDTH_CELLS_MAX,
+    ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Component, DEPTH_MAX, ID_BYTES_MAX,
+    ITEMS_MAX, KeyHint, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
+    TEXT_BYTES_MAX, UiRefusal, WIDTH_CELLS_MAX,
 };
+
+/// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
+/// reply, so nothing the plugin echoes back can be refused only later. Input: the input.
+/// Output: nothing, `ui_too_many_items` past [`ITEMS_MAX`] keys, `ui_bad_arrow` for an
+/// arrow of 0 or more than [`ARROW_CHARS_MAX`] characters, or a text refusal (no node).
+pub fn check_input(input: &RenderInput) -> Result<(), UiRefusal> {
+    if input.keys.len() > ITEMS_MAX {
+        return Err(refuse("ui_too_many_items", None));
+    }
+    let keys = input
+        .keys
+        .iter()
+        .flat_map(|hint| [&hint.keys, &hint.meaning]);
+    let arrows = &input.arrows;
+    let glyphs = [&arrows.left, &arrows.right, &arrows.up, &arrows.down];
+    for arrow in glyphs {
+        let chars = arrow.chars().count();
+        if chars == 0 || chars > ARROW_CHARS_MAX {
+            return Err(refuse("ui_bad_arrow", None));
+        }
+    }
+    for text in keys.chain(glyphs) {
+        check_text(text, 0).map_err(|refusal| refuse(refusal.code, None))?;
+    }
+    assert!(input.keys.len() <= ITEMS_MAX);
+    assert!(glyphs.iter().all(|arrow| !arrow.is_empty()));
+    Ok(())
+}
 
 /// Builds a refusal. Inputs: the code and the node it was found at, if any. Output: the
 /// refusal.

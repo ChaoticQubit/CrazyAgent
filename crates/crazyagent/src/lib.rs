@@ -106,6 +106,9 @@ pub mod routing;
 pub mod sandbox;
 pub mod sandbox_settings;
 pub mod scheduling;
+/// The engine side of the context plugin: the rows that hold the context plugin's text
+/// moves to the instruction join and change block they replaced.
+mod sdk_context;
 /// The `editor.spawn` provider: a plugin names one project the engine knows, and gets back
 /// only the pid of the editor server the engine's spawner started for it.
 mod sdk_editor;
@@ -118,6 +121,9 @@ mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the engine's executor, with its output redacted and bounded.
 mod sdk_install;
+/// The `model_rows.*` reads: registered accounts, the account choice and one account's
+/// usage, read from stored state in the caller's transaction for the model access plugin.
+mod sdk_model;
 /// The capability SDK slice: the owner's quit save runs through the generated SDK, the bus
 /// gateway's grant check and the bundled agent-quit plugin.
 pub mod sdk_processes;
@@ -131,6 +137,9 @@ mod sdk_slice;
 /// The `storage.*` and `events.read` provider: a plugin's own namespace and its own served
 /// event kinds, in the owner request that lends its appender.
 pub mod sdk_storage;
+/// The workflow graph files: the TOML reader that checks and encodes a graph for the
+/// workflow plugin, and the bundled `team` and `fix` graphs.
+pub mod sdk_workflow;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
@@ -157,6 +166,12 @@ pub mod watch_feed;
 pub mod worker_dispatch;
 pub mod worktrees;
 
+#[cfg(test)]
+mod workflow_core_tests;
+
+#[cfg(test)]
+mod workflow_serve_tests;
+
 #[cfg(all(test, unix))]
 #[path = "../tests/poll_support/mod.rs"]
 mod poll_support;
@@ -174,3 +189,6 @@ mod perf_tests;
 
 #[cfg(all(test, unix))]
 mod budget_processes_tests;
+
+#[cfg(all(test, unix))]
+mod temp_support;

@@ -56,6 +56,47 @@ const STATE: service::ServiceState = service::ServiceState {
 /// provider and the output bound check.
 struct Noop;
 
+impl sdk::generated::context_rows::Provide for Noop {
+    fn texts(
+        &self,
+        _: &'static str,
+        project: alloc::string::String,
+        _: Option<u64>,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        black_box(project);
+        unreachable!("the perf rows call no context capability")
+    }
+
+    fn settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        unreachable!("the perf rows call no context capability");
+    }
+}
+
+impl sdk::generated::workflow_graphs::Provide for Noop {
+    fn load(
+        &self,
+        _: &'static str,
+        name: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        black_box(name);
+        Ok(None)
+    }
+}
+
 impl storage::Provide for Noop {
     fn get(&self, _: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
         black_box(key);
@@ -120,6 +161,35 @@ impl fs::Provide for Noop {
 
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
         unreachable!("no perf row calls an fs capability")
+    }
+}
+
+impl sdk::generated::model_rows::Provide for Noop {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        unreachable!("the perf rows call no model rows read by {caller}");
     }
 }
 
@@ -299,11 +369,13 @@ fn capability_calls() {
     let grants = Grants::new(&[(PLUGIN, Tier::T2, &PERMISSIONS)]).unwrap();
     let gateway = Gateway::new(&grants, &Unreached, &AllOn);
     let providers = Providers {
+        context_rows: &Noop,
         editor: &Noop,
         events: &Noop,
         fs: &Noop,
         net: &Noop,
         process: &Noop,
+        model_rows: &Noop,
         project_rows: &Noop,
         sandbox: &Noop,
         secrets: &Noop,
@@ -311,6 +383,7 @@ fn capability_calls() {
         settings: &Noop,
         storage: &Noop,
         update: &Noop,
+        workflow_graphs: &Noop,
     };
     let host = Bound::new(gateway.bind(PLUGIN), &providers);
     let secret = secrets::Secret::from_kernel(SECRET_ID);

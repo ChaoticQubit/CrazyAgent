@@ -23,8 +23,10 @@ crazyagent-kernel-common = { path = "../kernel/common" }
 crazyagent-kernel-plugin-host = { path = "../kernel/plugin_host" }
 crazyagent-kernel-sandbox = { path = "../kernel/sandbox" }
 crazyagent-plugin-agent-quit = { path = "../../plugins/t2/agent-quit" }
+crazyagent-plugin-context = { path = "../../plugins/t1/context" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
+crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
 crazyagent-sdk = { path = "../sdk/rust" }
 crazyagent-sdk-host = { path = "../sdk/host" }
 crazyagent-ui = { path = "../sdk/ui" }

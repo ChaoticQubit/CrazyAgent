@@ -44,6 +44,10 @@ use owner_page::page_next;
 pub(crate) mod plugins;
 pub(crate) mod reinstall;
 pub(crate) mod setup;
+/// The project setup reads an owner read answers with: the stored setup, or why there is
+/// none.
+mod setup_reads;
+use setup_reads::{no_setup_code, stored_setup};
 pub(crate) mod trash;
 #[cfg(unix)]
 pub(crate) use native_auth::CUSTODIAN_CODES;
@@ -2305,6 +2309,7 @@ fn apply(
             | Command::OwnerAgentQuit { .. }
             | Command::OwnerProviderRetry { .. }
             | Command::OwnerLogCompaction { .. }
+            | Command::OwnerPluginEventsKeep { .. }
             | Command::OwnerMasterSteps { .. }
             | Command::OwnerMasterTime { .. }
             | Command::OwnerMasterFrames { .. }
@@ -2510,6 +2515,7 @@ fn execute(
         | Command::OwnerAgentQuit { .. }
         | Command::OwnerProviderRetry { .. }
         | Command::OwnerLogCompaction { .. }
+        | Command::OwnerPluginEventsKeep { .. }
         | Command::OwnerMasterSteps { .. }
         | Command::OwnerMasterTime { .. }
         | Command::OwnerMasterFrames { .. } => crate::settings_log::owner(tx, command, revision),
@@ -3370,6 +3376,9 @@ fn owner_apply_request(
     assert_eq!(next > revision, changed);
     assert!(redacted == 0 || changed, "only an applied removal redacts");
     crate::project_setup::removed::checkpoint_after(db, redacted, changed, &request.operation);
+    if let Err(refused) = kernel_storage::plugin_emits::settle(db) {
+        eprintln!("plugin_events_checkpoint_failed: {}", refused.0);
+    }
     if changed
         && let OwnerOperation::Apply {
             mutation: OwnerMutation::CreateDemo { project_id, .. },
@@ -4015,34 +4024,6 @@ fn owner_read(
         return Err(error("owner_response_bounds"));
     }
     Ok(reply)
-}
-
-fn stored_setup(
-    tx: &Transaction<'_>,
-    project_id: &ProjectId,
-) -> Result<crate::project_setup::StoredSetup, EngineError> {
-    crate::project_setup::load_setup(tx, project_id)?.ok_or_else(|| error("project_setup_missing"))
-}
-
-/// Names why a project has no setup to read. Takes the transaction and the project. Returns
-/// `project_setup_missing` for a project the store holds, made before project setup, and
-/// `invalid_project` for one it does not hold.
-fn no_setup_code(
-    tx: &Transaction<'_>,
-    project_id: &ProjectId,
-) -> Result<&'static str, EngineError> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
-            [project_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(error)?;
-    Ok(if exists {
-        "project_setup_missing"
-    } else {
-        "invalid_project"
-    })
 }
 
 /// Whether a native managed connection's latest sign-in ended authenticated. Takes the store

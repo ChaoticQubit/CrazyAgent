@@ -46,6 +46,38 @@ impl sdk::secrets::Provide for NoSecrets {
 /// A net provider the row never reaches: it times only the quit save.
 struct NoNet;
 
+/// The context rows provider of the overhead rows, which never call it.
+struct NoContextRows;
+
+impl sdk::generated::context_rows::Provide for NoContextRows {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+        _: Option<u64>,
+    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
+        unreachable!("the overhead rows call no context capability")
+    }
+
+    fn settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
+        unreachable!("the overhead rows call no context capability");
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: alloc::string::String,
+        _: sdk::generated::context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
+        unreachable!("the overhead rows call no context capability");
+    }
+}
+
 /// The editor provider of the overhead rows, which never call it.
 struct NoEditor;
 
@@ -103,6 +135,38 @@ impl sdk::generated::fs::Provide for NoFs {
     }
 }
 
+/// The model rows provider of the overhead rows, which never call it.
+struct NoModelRows;
+
+impl sdk::generated::model_rows::Provide for NoModelRows {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        _: Option<u64>,
+        _: u16,
+    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: Option<String>,
+    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        _: u64,
+        _: u64,
+    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
+        unreachable!("the overhead rows call no model rows read by {caller}");
+    }
+}
+
 /// The projects read provider of the overhead rows, which never call it.
 struct NoProjectRows;
 
@@ -125,6 +189,16 @@ impl sdk::net::Provide for NoNet {
 
 /// A storage provider the row never reaches: it times only the quit save.
 struct NoStorage;
+
+impl sdk::generated::workflow_graphs::Provide for NoStorage {
+    fn load(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<Option<sdk::generated::workflow_graphs::LoadedGraph>, Refusal> {
+        unreachable!("the overhead row calls only settings.save_quit")
+    }
+}
 
 impl sdk::generated::storage::Provide for NoStorage {
     fn get(&self, _: &'static str, _: String) -> Result<Option<Vec<u8>>, Refusal> {
@@ -283,11 +357,13 @@ fn overhead_per_sdk_call() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -295,6 +371,7 @@ fn overhead_per_sdk_call() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let input = QuitSettings {
@@ -370,11 +447,13 @@ fn gateway_secrets_call_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &Found,
@@ -382,6 +461,7 @@ fn gateway_secrets_call_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call = || {
@@ -428,11 +508,13 @@ fn gateway_update_set_channel_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -440,6 +522,7 @@ fn gateway_update_set_channel_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &Saved,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call =
@@ -501,11 +584,13 @@ fn gateway_service_status_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &NoSandbox,
         secrets: &NoSecrets,
@@ -513,6 +598,7 @@ fn gateway_service_status_p95() {
         service: &Reported,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let mut direct_call = || {
@@ -569,11 +655,13 @@ fn gateway_sandbox_save_settings_p95() {
     let refusals = Unreached;
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
         process: &NoProcess,
+        model_rows: &NoModelRows,
         project_rows: &NoProjectRows,
         sandbox: &SavedSandbox,
         secrets: &NoSecrets,
@@ -581,6 +669,7 @@ fn gateway_sandbox_save_settings_p95() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     let settings = SandboxSettings {
@@ -650,9 +739,11 @@ fn projects_page_overhead() {
         more: true,
     });
     let providers = Providers {
+        context_rows: &NoContextRows,
         editor: &NoEditor,
         events: &NoEvents,
         fs: &NoFs,
+        model_rows: &NoModelRows,
         net: &NoNet,
         process: &NoProcess,
         project_rows: &fixed,
@@ -662,6 +753,7 @@ fn projects_page_overhead() {
         service: &NoService,
         storage: &NoStorage,
         update: &NoUpdate,
+        workflow_graphs: &NoStorage,
     };
     let bound = Bound::new(gateway.bind(PLUGIN), &providers);
     assert_eq!(project_rows::page(&bound, None, 16), Ok(fixed.0.clone()));

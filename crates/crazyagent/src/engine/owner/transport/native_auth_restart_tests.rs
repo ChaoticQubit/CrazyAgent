@@ -79,6 +79,7 @@ struct Run {
 
 struct Restart {
     root: tempfile::TempDir,
+    team_project: tempfile::TempDir,
     global: PathBuf,
     project: PathBuf,
     claude: PathBuf,
@@ -132,11 +133,7 @@ impl Restart {
     /// Inputs: the catalog and the installed Claude Code, or none for the shell stand-in.
     /// Output: the case.
     fn case(catalog: &str, installed: Option<PathBuf>) -> Self {
-        let root = tempfile::Builder::new()
-            .prefix("ca-rst-")
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = crate::temp_support::private_tmp("ca-rst-");
         let global = root.path().join("g.toml");
         std::fs::write(&global, catalog).unwrap();
         std::fs::set_permissions(&global, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -150,6 +147,7 @@ impl Restart {
         Self {
             project: root.path().join("p.toml"),
             root,
+            team_project: crate::temp_support::private_tmp("ca-rst-team-project-"),
             global,
             claude,
             installed: live,
@@ -463,8 +461,7 @@ impl Restart {
             std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
             executable
         };
-        let folder = self.root.path().join("team-project");
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = self.team_project.path().to_path_buf();
         let setup = crate::project_setup::StoredSetup {
             project_id: ProjectId::new("project-z").unwrap(),
             name: "Team".into(),

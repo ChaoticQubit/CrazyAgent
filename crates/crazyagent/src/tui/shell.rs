@@ -25,7 +25,7 @@ use super::screens::usage::extras::{ResetWatch, reset_notice};
 use super::screens::{DRAFT_LOSS, Flow, Place, ProjectTab, Screen, SettingsSection, open};
 use super::screens::{intake, intake_job};
 use super::seam::{Arrival, ProjectCard, Request, account_labels};
-use super::text::{cells, cut, join, list_row, pad, styled};
+use super::text::{cells, cut, join, list_row, styled};
 use super::theme::{Role, Theme};
 use super::widgets::{TextField, buttons};
 use crate::harnesses::HarnessStatus;
@@ -44,7 +44,6 @@ use std::time::{Duration, Instant};
 const STACK_MAX: usize = 32;
 const GO_TO_ROWS_MAX: usize = 8;
 const GO_TO_QUERY_MAX: usize = 100;
-const HELP_WIDTH: u16 = 74;
 const GO_TO_WIDTH: u16 = 58;
 const GO_TO_TOP: u16 = 5;
 const GO_TO_LABEL_CELLS: usize = 32;
@@ -374,7 +373,6 @@ struct QuitAsk {
 }
 
 enum Overlay {
-    Help,
     GoTo(Box<GoTo>),
     Quit(QuitAsk),
     Plugin(Box<plugin::PluginView>),
@@ -783,7 +781,7 @@ impl Shell {
                 return;
             }
             Some(Global::Help) if !modal => {
-                self.overlay = Some(Overlay::Help);
+                self.open_keys_help(Instant::now());
                 return;
             }
             Some(Global::PreviousSection | Global::NextSection) if !modal => {
@@ -826,15 +824,6 @@ impl Shell {
 
     fn overlay_key(&mut self, overlay: Overlay, key: &Key) {
         match overlay {
-            Overlay::Help => {
-                if !matches!(key, Key::Esc | Key::Char('?') | Key::Enter) {
-                    if matches!(key, Key::Ctrl('q' | 'c')) {
-                        self.ask_quit();
-                        return;
-                    }
-                    self.overlay = Some(Overlay::Help);
-                }
-            }
             Overlay::Quit(mut ask) => match key {
                 Key::Esc => {}
                 Key::Left | Key::Right | Key::Tab | Key::BackTab => {
@@ -871,6 +860,7 @@ impl Shell {
             },
             Overlay::Plugin(view) => match key {
                 Key::Esc => {}
+                Key::Char('?') | Key::Enter if view.keys_help => {}
                 Key::Ctrl('q' | 'c') => self.ask_quit(),
                 _ => self.overlay = Some(Overlay::Plugin(view)),
             },
@@ -1130,7 +1120,9 @@ impl Shell {
         let arrows = format!("{}{}", self.ctx.glyphs.left, self.ctx.glyphs.right);
         let vertical = format!("{}{}", self.ctx.glyphs.up, self.ctx.glyphs.down);
         match &self.overlay {
-            Some(Overlay::Help) => Some(vec![hint("Esc", "Close"), hint("?", "Close")]),
+            Some(Overlay::Plugin(view)) if view.keys_help => {
+                Some(vec![hint("Esc", "Close"), hint("?", "Close")])
+            }
             Some(Overlay::Plugin(_)) => Some(vec![hint("Esc", "Close")]),
             Some(Overlay::GoTo(_)) => Some(vec![
                 hint(&vertical, "Move"),
@@ -1146,78 +1138,11 @@ impl Shell {
         }
     }
 
-    /// The Keys modal as the shell builds it and the top screen's keys it lists. Output: both.
+    /// The top screen's keys, as the keys help lists them under "This screen". Output: the
+    /// keys.
     #[cfg(test)]
-    pub(in crate::tui) fn help_parts(&self) -> (Modal, Vec<Hint>) {
-        (self.help_modal(), self.top().keys(&self.ctx))
-    }
-
-    fn help_modal(&self) -> Modal {
-        let ctx = &self.ctx;
-        let theme = &ctx.theme;
-        let glyphs = ctx.glyphs;
-        let key = |name: &str, label: &str, width: usize| {
-            join([
-                pad(styled(name.to_owned(), Role::Muted, theme), width, glyphs),
-                Line::raw(label.to_owned()),
-            ])
-        };
-        let arrows = format!("{}{}", glyphs.left, glyphs.right);
-        let vertical = format!("{}{}", glyphs.up, glyphs.down);
-        let left = vec![
-            styled("Everywhere", Role::Heading, theme),
-            key("Ctrl-K", "Go to anything", 13),
-            key("Esc", "Back or cancel", 13),
-            key("Tab", "Next field or panel", 13),
-            key("Shift-Tab", "Previous", 13),
-            key(&format!("Shift-{arrows}"), "Next tab", 13),
-            key("?", "This help", 13),
-            key("Ctrl-Q", "Quit", 13),
-            Line::default(),
-            styled("Text fields", Role::Heading, theme),
-            key(&arrows, "Move the cursor", 13),
-            key("Ctrl-A E", "Start, end", 13),
-            key("Ctrl-W", "Delete a word", 13),
-            key("Ctrl-U", "Clear the field", 13),
-            key("Ctrl-J", "New line", 13),
-            key("Shift-Enter", "New line, if supported", 13),
-        ];
-        let mut right = vec![
-            styled("Lists", Role::Heading, theme),
-            key(&vertical, "Move", 10),
-            key("PgUp PgDn", "Page", 10),
-            key("Home End", "First, last", 10),
-            key("/", "Filter", 10),
-            key("Space", "Select", 10),
-            key("Enter", "Open", 10),
-            Line::default(),
-            Line::default(),
-            styled("This screen", Role::Heading, theme),
-        ];
-        for item in self.top().keys(ctx) {
-            right.push(key(&item.key, &item.label, 10));
-        }
-        let rows = left.len().max(right.len());
-        let mut body: Vec<Line<'static>> = (0..rows)
-            .map(|index| {
-                join([
-                    pad(left.get(index).cloned().unwrap_or_default(), 36, glyphs),
-                    pad(right.get(index).cloned().unwrap_or_default(), 32, glyphs),
-                ])
-            })
-            .collect();
-        body.push(Line::default());
-        body.push(styled(
-            "Letter keys work outside fields. In tmux, use Ctrl-J for a new line.",
-            Role::Muted,
-            theme,
-        ));
-        Modal {
-            width: HELP_WIDTH,
-            title: "Keys".into(),
-            body,
-            top: None,
-        }
+    pub(in crate::tui) fn screen_keys(&self) -> Vec<Hint> {
+        self.top().keys(&self.ctx)
     }
 
     fn go_to_modal(&self, go: &GoTo) -> (Modal, Position) {
@@ -1374,10 +1299,6 @@ impl Shell {
             modal.draw(frame.buffer_mut(), area, &theme, glyphs);
         }
         match &self.overlay {
-            Some(Overlay::Help) => {
-                self.help_modal()
-                    .draw(frame.buffer_mut(), area, &theme, glyphs);
-            }
             Some(Overlay::GoTo(go)) => {
                 let (modal, at) = self.go_to_modal(go);
                 let inner = modal.draw(frame.buffer_mut(), area, &theme, glyphs);

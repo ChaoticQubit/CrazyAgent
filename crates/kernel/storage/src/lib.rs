@@ -20,6 +20,9 @@ pub mod plugin_emits;
 #[cfg(unix)]
 pub mod restore;
 pub mod state_log;
+/// The subscriber cursors: one row per plugin and subscribed stem, the last seq delivered
+/// or passed, and the records passed without a delivery.
+pub mod subscriptions;
 /// The engine.db upgrade runner: the version of record, the forward steps run in one
 /// transaction after a checked backup, and the recovery when a step fails.
 pub mod upgrade;

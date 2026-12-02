@@ -17,8 +17,10 @@ members = [
     "crates/kernel/sandbox",
     "crates/kernel/plugin_host",
     "crates/sdk/plugin_check",
+    "plugins/t1/context",
     "plugins/t1/model-access",
     "plugins/t1/projects",
+    "plugins/t1/workflow",
     "plugins/t2/agent-quit",
     "apps/desktop/src-tauri",
 ]

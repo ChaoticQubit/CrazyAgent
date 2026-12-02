@@ -1,7 +1,27 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 24] = [
+pub const WORDS: [(&str, &str); 43] = [
+    (
+        "context.bundle",
+        "Read the instructions an agent of your project is given",
+    ),
+    (
+        "context.save_settings",
+        "Change your project's instruction settings",
+    ),
+    (
+        "context_rows.save_settings",
+        "Save your project's instruction settings",
+    ),
+    (
+        "context_rows.settings",
+        "Read your project's instruction settings",
+    ),
+    (
+        "context_rows.texts",
+        "Read your app and project instructions",
+    ),
     (
         "editor.spawn",
         "Open one of your projects in the code editor",
@@ -16,6 +36,24 @@ pub const WORDS: [(&str, &str); 24] = [
         "Move your projects folder to a place you pick",
     ),
     ("fs.watch_home", "See the folders in your projects folder"),
+    (
+        "model.accounts",
+        "See your model accounts and whether each is at a limit",
+    ),
+    ("model.pick", "Choose the model account a task runs on"),
+    ("model.usage", "See how much one model account has used"),
+    (
+        "model_rows.accounts",
+        "Read your saved model accounts and their limits",
+    ),
+    (
+        "model_rows.choice",
+        "Read the account schedule for a project's pools",
+    ),
+    (
+        "model_rows.usage",
+        "Read the token and cost totals of one model account",
+    ),
     (
         "net.request",
         "Send requests to the internet addresses it lists",
@@ -58,6 +96,23 @@ pub const WORDS: [(&str, &str); 24] = [
     (
         "update.set_channel",
         "Change which update channel the app follows",
+    ),
+    (
+        "workflow.block_done",
+        "Report that a step of a workflow run finished",
+    ),
+    ("workflow.cancel", "Stop a workflow run"),
+    ("workflow.events", "Follow your workflows as they run"),
+    (
+        "workflow.resume",
+        "Send workflow updates that were held back",
+    ),
+    ("workflow.runs", "List your workflow runs"),
+    ("workflow.start", "Start a workflow on one of your projects"),
+    ("workflow.status", "See where a workflow run stands"),
+    (
+        "workflow_graphs.load",
+        "Read the workflows the app ships with",
     ),
 ];
 
