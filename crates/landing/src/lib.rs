@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod diff;
+pub mod tree;
 pub mod write;
 
 use std::ffi::OsString;
