@@ -101,6 +101,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<fs::WatchHomeInput>(input)?.into_parts();
             crate::wire::call_output(host.fs_watch_home(p0, p1).map(fs::WatchHomeOutput::from))
         }
+        "fs.move_project" => {
+            let (p0, p1) = crate::wire::call_input::<fs::MoveProjectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.fs_move_project(p0, p1)
+                    .map(fs::MoveProjectOutput::from),
+            )
+        }
+        "fs.move_home" => {
+            let (p0,) = crate::wire::call_input::<fs::MoveHomeInput>(input)?.into_parts();
+            crate::wire::call_output(host.fs_move_home(p0).map(fs::MoveHomeOutput::from))
+        }
         "message_rows.send" => {
             let (p0, p1) = crate::wire::call_input::<message_rows::SendInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -375,6 +386,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "editor.spawn" => Some(&super::editor::SPAWN),
         "events.read" => Some(&super::events::READ),
         "fs.watch_home" => Some(&super::fs::WATCH_HOME),
+        "fs.move_project" => Some(&super::fs::MOVE_PROJECT),
+        "fs.move_home" => Some(&super::fs::MOVE_HOME),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),
         "message_rows.withdraw" => Some(&super::message_rows::WITHDRAW),

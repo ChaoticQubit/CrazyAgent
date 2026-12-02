@@ -53,7 +53,6 @@ impl Case {
             engine,
         }
     }
-
     /// Records the engine's pending home move into `target` under `EXCHANGE`. Input: the
     /// target.
     fn pending(&self, target: &Path) {
@@ -362,6 +361,7 @@ fn a_plugin_with_no_move_grant_is_refused_by_the_gateway() {
         permissions: &["fs.watch", "project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     }];
     let case = Case::new();
     case.pending(&case.next);

@@ -319,10 +319,9 @@ impl fs::Provide for MoveCaps<'_> {
     }
 }
 
-/// Moves a project's folder into the home through a plugin entry with a given grant table,
-/// plugin switches, refusal sink and provider. Inputs: the entry, the grants, the switches,
-/// the sink, the provider, the project and the folder name. Output: Ok once moved, or the
-/// refusal code as the engine error, `plugin_call_refused` for a gateway refusal.
+/// Moves a project folder into the home through the plugin entry.
+/// Inputs: the entry, grants, switches, refusal sink, provider, project and folder name.
+/// Output: success, the move refusal code, or `plugin_call_refused` for a gateway refusal.
 pub(crate) fn move_with(
     entry: MoveEntry,
     grants: &Grants,
@@ -342,6 +341,7 @@ pub(crate) fn move_with(
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: provider,
+        message_rows: &crate::security_caps::Absent,
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
@@ -389,11 +389,10 @@ pub(crate) fn move_project(
     )
 }
 
-/// Moves the saved home's folders to the owner's new home through a plugin entry with a
-/// given grant table, plugin switches, refusal sink and provider, the plugin holding only
-/// the pick's id. Inputs: the entry, the grants, the switches, the sink, the provider and
-/// the pick's id. Output: the folders moved, or the refusal code as the engine error,
-/// `plugin_call_refused` for a gateway refusal.
+/// Moves the saved home's folders to the owner's new home through the plugin entry.
+/// Inputs: the entry, grants, switches, refusal sink, provider and the pick's id.
+/// The plugin receives only the pick's id.
+/// Output: folders moved, the move refusal code, or `plugin_call_refused` for a gateway refusal.
 pub(crate) fn home_move_with(
     entry: HomeMoveEntry,
     grants: &Grants,
@@ -412,6 +411,7 @@ pub(crate) fn home_move_with(
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: provider,
+        message_rows: &crate::security_caps::Absent,
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
