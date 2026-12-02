@@ -830,9 +830,22 @@ fn another_tree_link_through_a_changed_link_is_refused_and_a_non_ascii_link_fold
             "{tree:?} {changed:?}"
         );
     }
-    let owner_out = [("t", "/private/tmp"), ("u", "../../x"), ("n", "README")];
-    assert_eq!(outcome(&owner_out, &["n"], &AGENTS), Ok(()));
-    assert_eq!(outcome(&owner_out, &[], &AGENTS), Ok(()));
+    let unread: [&str; 3] = ["/private/tmp", "a\0b", "../../x"];
+    let mut wrong: Vec<String> = Vec::new();
+    for target in unread {
+        let tree = [("o", target), ("n", "README")];
+        if outcome(&tree, &["n"], &AGENTS) != Err(LINK_OUTSIDE) {
+            wrong.push(format!("{target:?}"));
+        }
+        assert_eq!(outcome(&tree, &[], &AGENTS), Ok(()), "{target:?}");
+    }
+    let non_utf8: [(&str, &[u8]); 2] = [("o", b"\xff/x"), ("n", b"README")];
+    let changed: [&[u8]; 1] = [b"n"];
+    if linked(&non_utf8, &changed, &AGENTS) != Err(LINK_OUTSIDE) {
+        wrong.push("b\"\\xff/x\"".to_owned());
+    }
+    assert_eq!(linked(&non_utf8, &[], &AGENTS), Ok(()));
+    assert_eq!(wrong, Vec::<String>::new());
     let owner_ends_at = [("o", "n"), ("n", "README")];
     assert_eq!(outcome(&owner_ends_at, &["n"], &AGENTS), Err(LINK_OUTSIDE));
 }
@@ -850,6 +863,11 @@ fn a_changed_link_with_a_non_ascii_path_a_long_or_non_utf8_target_or_absent_from
     let bad_target: [(&str, &[u8]); 1] = [("n", b"a\xff")];
     let changed: [&[u8]; 1] = [b"n"];
     assert_eq!(linked(&bad_target, &changed, &AGENTS), Err(LINK_OUTSIDE));
+    let nul: Vec<&str> = [".git\0x", "a\0b"]
+        .into_iter()
+        .filter(|target| outcome(&[("n", *target)], &["n"], &AGENTS) != Err(LINK_OUTSIDE))
+        .collect();
+    assert_eq!(nul, Vec::<&str>::new());
     assert_eq!(outcome(&[("n", "")], &["n"], &AGENTS), Err(LINK_OUTSIDE));
 
     let at_bound = "a".repeat(PATH_BYTES_MAX);
