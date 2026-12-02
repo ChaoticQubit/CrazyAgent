@@ -19,7 +19,7 @@ crazyagent-sdk = { path = "../../sdk/rust" }
 tokio = { version = "=1.53.2", features = ["net", "io-util", "time", "sync", "rt"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["process"] }
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "=0.28.0", default-features = false, features = ["socket", "user"] }

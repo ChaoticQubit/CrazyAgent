@@ -6,6 +6,10 @@
 pub mod endpoint;
 mod gateway;
 mod grants;
+/// The host's accept loop over the endpoint: its client limits, the bound listener over an
+/// owner-only folder, the bounded serve with the peer check before any read, and the client
+/// connector that checks the host's user.
+pub mod listener;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use gateway::AllOn;
