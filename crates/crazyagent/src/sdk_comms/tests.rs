@@ -1131,9 +1131,11 @@ fn the_reads_through_comms_equal_the_direct_reads() {
         &AllOn,
         &sink,
         &connection,
-        id,
-        Receipt::Read,
-        NOW,
+        MarkCall {
+            message: id,
+            receipt: Receipt::Read,
+            now: NOW,
+        },
     )
     .unwrap();
     assert_eq!(
@@ -1198,9 +1200,11 @@ fn a_switched_off_comms_refuses_every_read_and_marks_nothing() {
             &CommsOff,
             &sink,
             &connection,
-            id,
-            Receipt::Read,
-            NOW,
+            MarkCall {
+                message: id,
+                receipt: Receipt::Read,
+                now: NOW,
+            },
         )
         .unwrap_err()
         .0,
