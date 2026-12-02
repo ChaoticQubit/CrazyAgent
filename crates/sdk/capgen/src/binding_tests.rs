@@ -108,12 +108,18 @@ fn the_host_binding_is_generated_for_every_capability() {
                     format!("self.providers.{stem}.{function}(self.caller.plugin(),"),
                 )
             };
+            let checked_output = match capability.output.as_ref() {
+                Some(ty) if !crate::rust::as_reference(ty) => {
+                    format!("|output|{stem}::check_{function}_output(output),)")
+                }
+                _ => format!("{stem}::check_{function}_output,)"),
+            };
             for part in [
                 signature,
                 format!("self.caller.call(&{stem}::{constant},"),
                 format!("{stem}::check_{function}_input"),
                 provided,
-                format!("{stem}::check_{function}_output,)"),
+                checked_output,
             ] {
                 assert!(flat.contains(&part), "{part}");
             }

@@ -320,7 +320,7 @@ fn bridge(
         Bridged::Delivered(turn, newer) => {
             mark_all(db, &carried, Receipt::Delivered, now)?;
             if let Some(turn) = turn {
-                super::messages::delivered_into(db, &carried, &turn)?;
+                super::delivered_into(db, &carried, &turn)?;
             }
             match newer {
                 Some(newer) => {

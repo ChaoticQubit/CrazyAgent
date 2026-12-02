@@ -12,16 +12,16 @@ use super::*;
 use rusqlite::{Connection, params};
 
 #[cfg(unix)]
-const PROJECT: &str = "coord-units";
+pub(crate) const PROJECT: &str = "coord-units";
 #[cfg(unix)]
-const OTHER: &str = "coord-other";
+pub(crate) const OTHER: &str = "coord-other";
 #[cfg(unix)]
-const NOW: i64 = 1_000_000_000;
+pub(crate) const NOW: i64 = 1_000_000_000;
 #[cfg(unix)]
 const MINUTE: i64 = 60_000;
 
 #[cfg(unix)]
-fn db() -> Connection {
+pub(crate) fn db() -> Connection {
     let connection = Connection::open_in_memory().unwrap();
     crate::storage::initialize_authority_schemas(&connection).unwrap();
     for project in [PROJECT, OTHER] {
@@ -43,12 +43,12 @@ fn db() -> Connection {
 }
 
 #[cfg(unix)]
-fn project() -> ProjectId {
+pub(crate) fn project() -> ProjectId {
     ProjectId::new(PROJECT).unwrap()
 }
 
 #[cfg(unix)]
-fn agent_in(
+pub(crate) fn agent_in(
     connection: &Connection,
     project: &str,
     role: &str,
@@ -65,16 +65,16 @@ fn agent_in(
 }
 
 #[cfg(unix)]
-fn agent(connection: &Connection, role: &str, parent: Option<AgentId>) -> AgentId {
+pub(crate) fn agent(connection: &Connection, role: &str, parent: Option<AgentId>) -> AgentId {
     agent_in(connection, PROJECT, role, parent, "working")
 }
 
-fn code(result: Result<impl std::fmt::Debug, crate::engine::EngineError>) -> String {
+pub(crate) fn code(result: Result<impl std::fmt::Debug, crate::engine::EngineError>) -> String {
     result.unwrap_err().0
 }
 
 #[cfg(unix)]
-fn note(from: Party, to: Party, kind: MessageKind, body: &str) -> NewMessage {
+pub(crate) fn note(from: Party, to: Party, kind: MessageKind, body: &str) -> NewMessage {
     NewMessage {
         project: project(),
         from,
@@ -89,7 +89,12 @@ fn note(from: Party, to: Party, kind: MessageKind, body: &str) -> NewMessage {
 }
 
 #[cfg(unix)]
-fn question(from: AgentId, target: QuestionFor, severity: Severity, body: &str) -> NewMessage {
+pub(crate) fn question(
+    from: AgentId,
+    target: QuestionFor,
+    severity: Severity,
+    body: &str,
+) -> NewMessage {
     NewMessage {
         question: Some((target, severity)),
         ..note(
@@ -99,497 +104,6 @@ fn question(from: AgentId, target: QuestionFor, severity: Severity, body: &str) 
             body,
         )
     }
-}
-
-#[cfg(unix)]
-fn routed(connection: &Connection, message: NewMessage) -> Party {
-    let id = send(connection, message, NOW).unwrap();
-    super::message(connection, id).unwrap().to
-}
-
-#[cfg(unix)]
-#[test]
-fn a_prompt_goes_to_its_agent_and_only_reply_answers_it() {
-    let connection = db();
-    let sub = agent(&connection, "sub", None);
-    let id = send(
-        &connection,
-        note(
-            Party::Owner,
-            Party::Agent(sub),
-            MessageKind::Prompt,
-            "Write the docs.",
-        ),
-        NOW,
-    )
-    .unwrap();
-    let sent = super::message(&connection, id).unwrap();
-    assert_eq!(
-        (sent.from, sent.to, sent.kind, sent.receipt),
-        (
-            Party::Owner,
-            Party::Agent(sub),
-            MessageKind::Prompt,
-            Receipt::Sent
-        )
-    );
-    assert_eq!(pending(&connection, sub, 10).unwrap(), vec![sent]);
-    assert_eq!(
-        code(send(
-            &connection,
-            note(Party::Agent(sub), Party::Owner, MessageKind::Reply, "Done."),
-            NOW
-        )),
-        "coord_reply_invalid"
-    );
-    let answer = reply(&connection, Party::Agent(sub), id, "Done.".into(), NOW + 1).unwrap();
-    let answered = super::message(&connection, answer).unwrap();
-    assert_eq!(
-        (answered.to, answered.kind, answered.reply_to),
-        (Party::Owner, MessageKind::Reply, Some(id))
-    );
-    assert_eq!(
-        super::message(&connection, id).unwrap().receipt,
-        Receipt::Replied
-    );
-    let noted = send(
-        &connection,
-        note(Party::Owner, Party::Agent(sub), MessageKind::Note, "FYI."),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        code(reply(
-            &connection,
-            Party::Agent(sub),
-            noted,
-            "Ok.".into(),
-            NOW
-        )),
-        "coord_reply_invalid"
-    );
-    let other = agent(&connection, "sub", None);
-    assert_eq!(
-        code(reply(
-            &connection,
-            Party::Agent(other),
-            id,
-            "Me too.".into(),
-            NOW
-        )),
-        "coord_reply_not_addressed"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_question_for_the_owner_is_answered_only_by_the_owner() {
-    let connection = db();
-    let lead = agent(&connection, "sub", None);
-    let sub = agent(&connection, "sub", Some(lead));
-    let asked = question(sub, QuestionFor::Me, Severity::Normal, "May I delete it?");
-    assert_eq!(routed(&connection, asked.clone()), Party::Owner);
-    let id = send(&connection, asked, NOW).unwrap();
-    assert_eq!(
-        code(reply(
-            &connection,
-            Party::Agent(lead),
-            id,
-            "Yes.".into(),
-            NOW
-        )),
-        "coord_question_for_owner"
-    );
-    let answer = reply(&connection, Party::Owner, id, "Yes.".into(), NOW).unwrap();
-    assert_eq!(
-        super::message(&connection, answer).unwrap().to,
-        Party::Agent(sub)
-    );
-    assert_eq!(
-        super::message(&connection, id).unwrap().receipt,
-        Receipt::Replied
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_question_for_the_lead_goes_up_the_team_and_for_the_master_needs_one() {
-    let connection = db();
-    let lead = agent(&connection, "sub", None);
-    let sub = agent(&connection, "sub", Some(lead));
-    assert_eq!(
-        code(send(
-            &connection,
-            question(lead, QuestionFor::Master, Severity::Low, "Which branch?"),
-            NOW
-        )),
-        "coord_master_absent"
-    );
-    let stopped = agent_in(&connection, PROJECT, "master", None, "stopped");
-    assert_eq!(
-        code(send(
-            &connection,
-            question(lead, QuestionFor::Lead, Severity::Low, "Which branch?"),
-            NOW
-        )),
-        "coord_master_absent",
-        "a stopped master {stopped} is no master"
-    );
-    let master = agent(&connection, "master", None);
-    assert_eq!(
-        routed(
-            &connection,
-            question(sub, QuestionFor::Lead, Severity::Low, "Q1")
-        ),
-        Party::Agent(lead)
-    );
-    assert_eq!(
-        routed(
-            &connection,
-            question(lead, QuestionFor::Lead, Severity::Low, "Q2")
-        ),
-        Party::Agent(master)
-    );
-    assert_eq!(
-        routed(
-            &connection,
-            question(sub, QuestionFor::Master, Severity::Low, "Q3")
-        ),
-        Party::Agent(master)
-    );
-    assert_eq!(
-        routed(
-            &connection,
-            question(master, QuestionFor::Lead, Severity::Low, "Q4")
-        ),
-        Party::Owner
-    );
-    assert_eq!(
-        routed(
-            &connection,
-            question(master, QuestionFor::Master, Severity::Low, "Q5")
-        ),
-        Party::Owner
-    );
-    settings::write(
-        &connection,
-        &project(),
-        &CoordSettings {
-            questions_to: QuestionsTo::Me,
-            ..CoordSettings::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        routed(
-            &connection,
-            question(sub, QuestionFor::Lead, Severity::Low, "Q6")
-        ),
-        Party::Owner
-    );
-    assert_eq!(
-        routed(
-            &connection,
-            question(lead, QuestionFor::Lead, Severity::Low, "Q7")
-        ),
-        Party::Agent(master)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_question_passed_up_keeps_its_severity_and_its_addressee() {
-    let connection = db();
-    let master = agent(&connection, "master", None);
-    let lead = agent(&connection, "sub", None);
-    let sibling = agent(&connection, "sub", None);
-    let sub = agent(&connection, "sub", Some(lead));
-    let first = send(
-        &connection,
-        question(
-            sub,
-            QuestionFor::Lead,
-            Severity::High,
-            "Can I drop the table?",
-        ),
-        NOW,
-    )
-    .unwrap();
-    let passed = |from: AgentId, severity: Severity, earlier: MessageId| NewMessage {
-        reply_to: Some(earlier),
-        ..question(from, QuestionFor::Master, severity, "Passed up.")
-    };
-    assert_eq!(
-        code(send(
-            &connection,
-            passed(lead, Severity::Normal, first),
-            NOW
-        )),
-        "coord_question_severity_lowered"
-    );
-    assert_eq!(
-        code(send(
-            &connection,
-            passed(sibling, Severity::High, first),
-            NOW
-        )),
-        "coord_question_forward_invalid"
-    );
-    assert_eq!(
-        routed(&connection, passed(lead, Severity::High, first)),
-        Party::Agent(master)
-    );
-    let mine = send(
-        &connection,
-        question(sub, QuestionFor::Me, Severity::Low, "Owner only."),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        code(send(&connection, passed(lead, Severity::Low, mine), NOW)),
-        "coord_question_for_owner"
-    );
-    let prompt = send(
-        &connection,
-        note(
-            Party::Owner,
-            Party::Agent(lead),
-            MessageKind::Prompt,
-            "Do it.",
-        ),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        code(send(&connection, passed(lead, Severity::Low, prompt), NOW)),
-        "coord_question_forward_invalid"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_message_is_checked_and_a_repeated_key_returns_the_first_id() {
-    let connection = db();
-    let sub = agent(&connection, "sub", None);
-    let elsewhere = agent_in(&connection, OTHER, "sub", None, "working");
-    let keyed = |from: Party, to: Party, key: &str| NewMessage {
-        idempotency_key: Some(key.into()),
-        ..note(from, to, MessageKind::Note, "Once.")
-    };
-    let first = send(
-        &connection,
-        keyed(Party::Agent(sub), Party::Owner, "k-1"),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        send(
-            &connection,
-            keyed(Party::Agent(sub), Party::Owner, "k-1"),
-            NOW
-        )
-        .unwrap(),
-        first
-    );
-    let owner = send(
-        &connection,
-        keyed(Party::Owner, Party::Agent(sub), "k-1"),
-        NOW,
-    )
-    .unwrap();
-    assert_ne!(owner, first);
-    assert_eq!(
-        send(
-            &connection,
-            keyed(Party::Owner, Party::Agent(sub), "k-1"),
-            NOW
-        )
-        .unwrap(),
-        owner
-    );
-    for key in ["", "has space", "k".repeat(KEY_BYTES_MAX + 1).as_str()] {
-        assert_eq!(
-            code(send(
-                &connection,
-                keyed(Party::Owner, Party::Agent(sub), key),
-                NOW
-            )),
-            "coord_key_invalid"
-        );
-    }
-    let tagged = NewMessage {
-        question: Some((QuestionFor::Me, Severity::Low)),
-        ..note(Party::Agent(sub), Party::Owner, MessageKind::Note, "Tags.")
-    };
-    assert_eq!(
-        code(send(&connection, tagged, NOW)),
-        "coord_question_tags_invalid"
-    );
-    assert_eq!(
-        code(send(
-            &connection,
-            note(
-                Party::Agent(sub),
-                Party::Owner,
-                MessageKind::Question,
-                "No tags?"
-            ),
-            NOW
-        )),
-        "coord_question_tags_missing"
-    );
-    assert_eq!(
-        code(send(
-            &connection,
-            note(
-                Party::Agent(sub),
-                Party::Agent(sub),
-                MessageKind::Note,
-                "Me."
-            ),
-            NOW
-        )),
-        "coord_message_self"
-    );
-    assert_eq!(
-        code(send(
-            &connection,
-            note(
-                Party::Agent(sub),
-                Party::Engine,
-                MessageKind::Note,
-                "Engine."
-            ),
-            NOW
-        )),
-        "coord_recipient_invalid"
-    );
-    assert_eq!(
-        code(send(
-            &connection,
-            note(
-                Party::Owner,
-                Party::Agent(elsewhere),
-                MessageKind::Note,
-                "Far."
-            ),
-            NOW
-        )),
-        "coord_agent_unknown"
-    );
-    for body in [
-        String::new(),
-        "  ".into(),
-        "bell\u{7}".into(),
-        "x".repeat(BODY_BYTES_MAX + 1),
-    ] {
-        assert_eq!(
-            code(send(
-                &connection,
-                note(Party::Owner, Party::Agent(sub), MessageKind::Note, &body),
-                NOW
-            )),
-            "coord_text_invalid"
-        );
-    }
-    let unknown_work = NewMessage {
-        work: Some(999),
-        ..note(Party::Owner, Party::Agent(sub), MessageKind::Note, "Work.")
-    };
-    assert_eq!(
-        code(send(&connection, unknown_work, NOW)),
-        "coord_work_unknown"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_receipt_only_moves_forward_and_a_dead_agent_s_unread_mail_is_requeued() {
-    let connection = db();
-    let sub = agent(&connection, "sub", None);
-    let post = |body: &str| {
-        send(
-            &connection,
-            note(Party::Owner, Party::Agent(sub), MessageKind::Prompt, body),
-            NOW,
-        )
-        .unwrap()
-    };
-    let receipt = |id| super::message(&connection, id).unwrap().receipt;
-    let walked = post("Walk.");
-    for next in [
-        Receipt::Delivered,
-        Receipt::Delivered,
-        Receipt::Read,
-        Receipt::Replied,
-    ] {
-        mark(&connection, walked, next, NOW).unwrap();
-        assert_eq!(receipt(walked), next);
-    }
-    let read = post("Read.");
-    mark(&connection, read, Receipt::Read, NOW).unwrap();
-    assert_eq!(
-        code(mark(&connection, read, Receipt::Delivered, NOW)),
-        "coord_receipt_stale"
-    );
-    assert_eq!(
-        code(mark(&connection, read, Receipt::Failed, NOW)),
-        "coord_receipt_stale"
-    );
-    let failed = post("Failed.");
-    mark(&connection, failed, Receipt::Failed, NOW).unwrap();
-    assert_eq!(
-        code(mark(&connection, failed, Receipt::Read, NOW)),
-        "coord_receipt_stale"
-    );
-    let delivered = post("Delivered.");
-    mark(&connection, delivered, Receipt::Delivered, NOW).unwrap();
-    let typed = post("Typed.");
-    mark(&connection, typed, Receipt::Typed, NOW).unwrap();
-    let waiting = post("Waiting.");
-    assert_eq!(requeue_dead(&connection, sub, NOW + 1).unwrap(), 2);
-    for (id, expected) in [
-        (delivered, Receipt::Sent),
-        (typed, Receipt::Sent),
-        (waiting, Receipt::Sent),
-        (read, Receipt::Read),
-        (walked, Receipt::Replied),
-        (failed, Receipt::Failed),
-    ] {
-        assert_eq!(receipt(id), expected, "{id}");
-    }
-    assert!(Receipt::Sent.unread() && Receipt::Typed.unread() && !Receipt::Read.unread());
-}
-
-#[cfg(unix)]
-#[test]
-fn pending_lists_only_sent_mail_oldest_first_up_to_its_cap() {
-    let connection = db();
-    let sub = agent(&connection, "sub", None);
-    let ids: Vec<MessageId> = (0..PENDING_MAX + 6)
-        .map(|n| {
-            send(
-                &connection,
-                note(
-                    Party::Owner,
-                    Party::Agent(sub),
-                    MessageKind::Note,
-                    &format!("n{n}"),
-                ),
-                NOW,
-            )
-            .unwrap()
-        })
-        .collect();
-    mark(&connection, ids[0], Receipt::Delivered, NOW).unwrap();
-    let listed: Vec<MessageId> = pending(&connection, sub, usize::MAX)
-        .unwrap()
-        .into_iter()
-        .map(|message| message.id)
-        .collect();
-    assert_eq!(listed, ids[1..=PENDING_MAX].to_vec());
-    assert_eq!(pending(&connection, sub, 3).unwrap().len(), 3);
-    assert_eq!(unread(&connection, sub, usize::MAX).unwrap()[0].id, ids[0]);
 }
 
 #[cfg(unix)]

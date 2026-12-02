@@ -607,7 +607,7 @@ fn bound_method(text: &mut String, call: &Call<'_>, served: bool, root: &Root) {
 /// Whether a check takes a value of this type as a plain reference to the owned type, so
 /// the check itself is passed where a closure would only forward its argument. Input: the
 /// type. Output: false for text, bytes and lists, which a check takes as a slice.
-fn as_reference(ty: &TypeRef) -> bool {
+pub(crate) fn as_reference(ty: &TypeRef) -> bool {
     !matches!(ty, TypeRef::Text | TypeRef::Bytes | TypeRef::List(_))
 }
 
