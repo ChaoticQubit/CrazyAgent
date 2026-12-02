@@ -15,7 +15,6 @@ fn lead_spawn_answer(fixture: &Fixture, lead: i64, task: &str) -> (String, bool)
         agents: &folder,
         events: None,
         host: None,
-        comms: crate::app_plugins::switches(),
     };
     super::super::super::master::answer_sub(
         &mut connection,

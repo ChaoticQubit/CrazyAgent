@@ -95,8 +95,6 @@ pub struct Answering<'a> {
     pub agents: &'a Path,
     pub events: Option<&'a TeamEvents>,
     pub host: Option<&'a dyn Host>,
-    #[cfg(test)]
-    pub(crate) comms: &'a crate::app_plugins::OffSet,
 }
 
 fn state(problem: impl std::fmt::Display) -> EngineError {
