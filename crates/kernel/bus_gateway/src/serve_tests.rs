@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use kernel_plugin_host::permission::{self, Permission};
-use sdk::{Capability, Refusal, Tier};
+use sdk::{Access, Capability, Refusal, Tier};
 
 use super::*;
 
@@ -10,6 +10,7 @@ const PING: Capability = Capability {
     name: "echo.ping",
     tier: Tier::T1,
     needs: "echo.call",
+    access: Access::Read,
     emits: &[],
 };
 
@@ -18,6 +19,7 @@ const LOUD: Capability = Capability {
     name: "echo.loud",
     tier: Tier::T2,
     needs: "echo.call",
+    access: Access::Read,
     emits: &[],
 };
 
@@ -26,6 +28,7 @@ const LONE: Capability = Capability {
     name: "lone.ping",
     tier: Tier::T1,
     needs: "echo.call",
+    access: Access::Read,
     emits: &[],
 };
 
@@ -452,6 +455,7 @@ fn serve_on_a_kernel_capability_panics() {
         name: "echo.ping",
         tier: Tier::Kernel,
         needs: "echo.call",
+        access: Access::Read,
         emits: &[],
     };
     let grants = grants();
@@ -469,6 +473,7 @@ fn serve_on_an_undotted_capability_panics() {
         name: "echoping",
         tier: Tier::T1,
         needs: "echo.call",
+        access: Access::Read,
         emits: &[],
     };
     let grants = grants();

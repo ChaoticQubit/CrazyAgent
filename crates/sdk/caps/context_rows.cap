@@ -7,9 +7,12 @@ type StoredOrder { order: Order, version: u64 }
 capability context_rows.texts(project: text, agent: option<u64>) -> Texts
   tier: kernel
   needs: context_rows.read
+  access: read
 capability context_rows.settings(project: text) -> StoredOrder
   tier: kernel
   needs: context_rows.read
+  access: read
 capability context_rows.save_settings(project: text, order: Order, version: option<u64>) -> unit
   tier: kernel
   needs: context_rows.write
+  access: write

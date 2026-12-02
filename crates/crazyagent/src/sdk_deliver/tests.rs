@@ -6,7 +6,7 @@ use kernel_storage::plugin_emits::{DAY_MS, MINUTE_MS, TICK_PASS, TICK_PASSES_MAX
 use kernel_storage::state_log::page;
 use kernel_storage::subscriptions;
 use rusqlite::{Connection, TransactionBehavior};
-use sdk::{Capability, Refusal, Tier};
+use sdk::{Access, Capability, Refusal, Tier};
 
 use super::*;
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
@@ -16,6 +16,7 @@ const WRITE: Capability = Capability {
     name: "note.write",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["NoteWritten", "NoteCleared"],
 };
 
@@ -436,6 +437,7 @@ fn emit_memo(db: &mut Connection, grants: &Grants, kind: &'static str) {
         name: "memo.write",
         tier: Tier::T1,
         needs: "memo.call",
+        access: Access::Write,
         emits: &["MemoSaved", "NoteWritten"],
     };
     let tx = db

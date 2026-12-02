@@ -6,3 +6,4 @@ type InstallResult { code: u32, output: bytes }
 capability process.install(recipe: InstallRecipe) -> InstallResult
   tier: kernel
   needs: process.install
+  access: write

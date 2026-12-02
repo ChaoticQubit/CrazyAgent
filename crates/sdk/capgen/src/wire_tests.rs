@@ -80,7 +80,7 @@ fn drift_covers_the_envelope_subfolder() {
 
 #[test]
 fn a_handle_is_still_refused_in_an_event() {
-    let local = "handle S\ncapability net.a() -> unit tier: t1 needs: net.w emits: E { s: S }";
+    let local = "handle S\ncapability net.a() -> unit tier: t1 needs: net.w access: write emits: E { s: S }";
     assert_eq!(
         crazyagent_cap::parse_as("net", local).unwrap_err().code,
         "cap_handle_in_event"
@@ -88,7 +88,7 @@ fn a_handle_is_still_refused_in_an_event() {
     let foreign = rust_of(&[
         (
             "net",
-            "capability net.a() -> unit tier: t1 needs: net.w emits: E { s: secrets.Secret }",
+            "capability net.a() -> unit tier: t1 needs: net.w access: write emits: E { s: secrets.Secret }",
         ),
         ("secrets", "handle Secret"),
     ]);
@@ -98,14 +98,16 @@ fn a_handle_is_still_refused_in_an_event() {
 #[test]
 fn wire_inputs_carry_no_caller_field() {
     for name in ["plugin", "caller", "host"] {
-        let source = format!("capability net.send({name}: text) -> unit tier: t1 needs: net.send");
+        let source = format!(
+            "capability net.send({name}: text) -> unit tier: t1 needs: net.send access: read"
+        );
         let refusal = rust_of(&[("net", &source)]).unwrap_err();
         assert_eq!(refusal.code, "capgen_reserved_name", "{name}");
         assert_eq!(refusal.detail, name);
     }
     rust_of(&[(
         "net",
-        "type T { plugin: text }\ncapability net.send(t: T) -> unit tier: t1 needs: net.send",
+        "type T { plugin: text }\ncapability net.send(t: T) -> unit tier: t1 needs: net.send access: read",
     )])
     .expect("a type field may be named plugin");
     for folder in ["caps", "capgen/fixture_wire"] {
@@ -166,7 +168,7 @@ fn a_record_holding_a_handle_gets_a_mirror_rebuilt_through_from_kernel() {
     let files = rust_of(&[
         (
             "net",
-            "type Ring { keys: list<secrets.Secret>, port: u16 }\ncapability net.send(ring: Ring) -> option<secrets.Secret> tier: t1 needs: net.send",
+            "type Ring { keys: list<secrets.Secret>, port: u16 }\ncapability net.send(ring: Ring) -> option<secrets.Secret> tier: t1 needs: net.send access: read",
         ),
         ("secrets", "handle Secret"),
     ])
@@ -191,9 +193,9 @@ fn a_record_holding_a_handle_gets_a_mirror_rebuilt_through_from_kernel() {
 /// capability that takes and returns the record, so every conversion kind is written.
 const FROM_CAP: &str = "type From { at: u64, data: bytes, items: list<u64> }\n\
                                    capability conv.round(value: From, more: option<From>) -> From \
-                                   tier: t1 needs: conv.use\n\
+                                   tier: t1 needs: conv.use access: read\n\
                                    capability conv.many(values: list<From>) -> list<From> \
-                                   tier: t1 needs: conv.use \
+                                   tier: t1 needs: conv.use access: write \
                                    emits: FromSaved { value: From, at: u64 }";
 
 /// Finds each `::from(` call in generated text that does not name `core::convert::From`.

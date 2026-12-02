@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sdk::{Capability, Refusal, Tier};
+use sdk::{Access, Capability, Refusal, Tier};
 
 use super::*;
 
@@ -9,6 +9,7 @@ const USE: Capability = Capability {
     name: "test.use",
     tier: Tier::T1,
     needs: "test.use",
+    access: Access::Read,
     emits: &[],
 };
 
