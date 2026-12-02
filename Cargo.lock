@@ -1138,6 +1138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-landing"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+]
+
+[[package]]
 name = "crazyagent-linux-supervisor"
 version = "2.4.4"
 dependencies = [
