@@ -590,6 +590,7 @@ fn input_filled(runs: &Runs, owner: Owner, run: RunId) {
 
 /// Waits until none of the table's run threads is alive. Inputs: the table and the instant
 /// to stop at. Output: none; panics when a thread is still alive then.
+#[cfg(unix)]
 fn threads_ended(runs: &Runs, until: Instant) {
     assert!(
         poll_until(until, || runs.live_threads() == 0),
