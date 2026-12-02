@@ -79,6 +79,42 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
     })
 }
 
+/// Moves one registered project's folder into the owner's projects home as `name`
+/// through `fs.move_project`. The kernel holds the home and the project's folder, so the
+/// plugin names no path; a name that is not one plain path part is refused here before any
+/// host call. Inputs: the host the kernel bound to this plugin, the project id and the
+/// folder name in the home. Output: the moved name, `fs_scope` for a bad name, or the
+/// kernel's refusal.
+pub fn move_project(
+    host: &dyn sdk::Host,
+    project: String,
+    name: String,
+) -> Result<fs::Moved, Refusal> {
+    if !plain(&name) {
+        return Err(Refusal::Rejected {
+            code: "fs_scope".into(),
+        });
+    }
+    fs::move_project(host, project, name)
+}
+
+/// Moves every project folder of the owner's projects home to the new home the owner
+/// picked, through `fs.move_home`. The kernel holds both folders, so the plugin holds only
+/// the pick's id and names no path. Inputs: the host the kernel bound to this plugin and
+/// the pick. Output: the folders moved, or the kernel's refusal.
+pub fn move_home(host: &dyn sdk::Host, target: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+    fs::move_home(host, target)
+}
+
+/// Whether `name` is one plain folder name: not empty, at most 255 bytes, no separator,
+/// NUL or drive colon, and not hidden or a dot entry. Input: the name. Output: the answer.
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0', ':'])
+}
+
 /// The projects plugin's server for `projects.list`: it holds no state; every read goes
 /// through the host the gateway bound to the projects plugin.
 pub struct Projects;

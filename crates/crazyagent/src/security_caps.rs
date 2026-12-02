@@ -277,6 +277,13 @@ impl fs::Provide for Absent {
     ) -> Result<fs::HomeFolders, Refusal> {
         Err(absent())
     }
+    fn move_project(&self, _: &'static str, _: String, _: String) -> Result<fs::Moved, Refusal> {
+        Err(absent())
+    }
+
+    fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+        Err(absent())
+    }
 }
 
 impl message_rows::Provide for Absent {

@@ -123,8 +123,25 @@ test("a setup refusal for an unsafe download, an unlocked pin, a missing app dat
   }
 });
 
+test("a home move refused for a link, another user's folder, a folder in scope, an expired or full folder pick or another drive reads as its own sentence and reaches the window by name", () => {
+  const words = {
+    fs_link: "The folder you picked is a link to another place, so nothing was moved. Pick the real folder instead.",
+    fs_owner: "The folder you picked belongs to another user on this computer, so nothing was moved. Pick a folder you own.",
+    fs_scope: "The folder you picked is inside your projects folder or CrazyAgent's own data, or holds your projects folder, so nothing was moved. Pick a folder outside them.",
+    fs_pick_refused: "That folder choice has expired, so nothing was moved. Pick the folder again.",
+    fs_picks_full: "CrazyAgent is handling too many folder choices right now, so nothing was moved. Wait a moment, then try again.",
+    home_move_other_drive: "Moving the projects home to another drive is not available on Windows yet.",
+  };
+  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake/intake_codes.rs", import.meta.url), "utf8");
+  const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
+  for (const [code, sentence] of Object.entries(words)) {
+    assert.equal(api.intakeCopy(code), sentence, code);
+    assert.ok(listed.includes(`"${code}",`), `${code} reaches the window by name, never as owner_read_failed`);
+  }
+});
+
 test("every refusal code the native bridge can return has a plain sentence", () => {
-  const bridge = ["intake.rs", "intake/github_codes.rs"].map((path) => readFileSync(new URL(`../src-tauri/src/bridge/${path}`, import.meta.url), "utf8")).join("\n");
+  const bridge = ["intake.rs", "intake/github_codes.rs", "intake/intake_codes.rs"].map((path) => readFileSync(new URL(`../src-tauri/src/bridge/${path}`, import.meta.url), "utf8")).join("\n");
   const codes = new Set();
   for (const name of ["INTAKE_CODES", "GITHUB_CODES", "SETUP_CODES"]) {
     const start = bridge.indexOf(`const ${name}`);
