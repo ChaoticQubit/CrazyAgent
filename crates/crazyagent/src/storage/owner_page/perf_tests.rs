@@ -185,24 +185,24 @@ fn served_page(gateway: &Gateway<'_>, tx: &Transaction<'_>, after: Option<String
     let provider = RowsProvider::new(tx, &requested, limit);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &host::security_caps::Absent,
         project_rows: &provider,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
-    let served = crate::generated_served::served::served();
+    let served = host::generated_served::served::served();
     let host = Bound::serving(gateway.bind(READER), &providers, &served);
     projects::list(&host, after, limit).unwrap()
 }
@@ -232,7 +232,7 @@ fn served_walk(gateway: &Gateway<'_>, tx: &Transaction<'_>) -> (usize, usize) {
 #[ignore = "timing row: run through scripts/perf/run.sh"]
 fn served_projects_page() {
     let grants = Grants::from_table(&SERVED_GRANTS, &PERMISSIONS).expect("the served grants build");
-    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let refusals = host::gateway::HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let mut db = store(LISTED);
     let tx = db.transaction().unwrap();

@@ -2,12 +2,13 @@ use super::*;
 use crate::engine::owner::{OwnerMutation, OwnerOperation, OwnerRequest, OwnerResult, Started};
 use crate::protocol::{Cursor, PROTOCOL_VERSION, RequestId};
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
-use crate::sdk_slice::{self, EngineRefusals, KIND_CALL_REFUSED};
+use crate::sdk_slice::{self, KIND_CALL_REFUSED};
 use crate::state_log::Aggregate;
 use crate::state_log::fence;
 use crate::state_log::replay;
 use bus_gateway::{AllOn, Grants, Refusals};
 use crazyagent_plugin_agent_quit as agent_quit;
+use host::gateway::HostRefusals;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use rusqlite::Connection;
 use sdk::settings::SAVE_QUIT;
@@ -122,7 +123,7 @@ fn quit_rows(db: &Connection) -> Vec<String> {
 
 /// Queues one first refusal of the agent-quit save in a sink, as the gateway reports it.
 /// Input: the sink. Output: none.
-fn refuse(sink: &EngineRefusals) {
+fn refuse(sink: &HostRefusals) {
     let refusal = Refusal::NotGranted {
         capability: SAVE_QUIT.name,
         needs: SAVE_QUIT.needs,
@@ -134,7 +135,7 @@ fn refuse(sink: &EngineRefusals) {
 fn a_first_refusal_is_logged_once_per_run() {
     let mut s = store();
     let grants = Grants::new(&[(BUNDLED_GRANTS[0].plugin, Tier::T2, &[])]).unwrap();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     for _ in 0..2 {
         let tx = s.db.transaction().unwrap();
         let at = owner_revision(&tx).unwrap();
@@ -170,7 +171,7 @@ fn a_first_refusal_is_logged_once_per_run() {
 #[test]
 fn a_refusal_event_survives_the_refused_requests_rollback() {
     let mut s = store();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     let before = revision(&s.db);
     let request = quit_request(&mut s.db, "refused-quit");
@@ -214,7 +215,7 @@ fn no_projection_replays_the_plugins_aggregate() {
     assert_eq!(applied.result, OwnerResult::Applied);
     let saved = quit_rows(&s.db);
     assert_eq!(saved.len(), 1);
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     assert_eq!(
         sdk_slice::drain_refusals(&mut s.db, &s.started.host, &sink)
@@ -257,7 +258,7 @@ fn no_projection_replays_the_plugins_aggregate() {
 #[test]
 fn a_refusal_queued_before_a_committed_request_is_logged() {
     let mut s = store();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     let request = quit_request(&mut s.db, "committed-quit");
     let admission = &s.started.owners[0].admission;
@@ -282,7 +283,7 @@ fn a_refusal_queued_before_a_committed_request_is_logged() {
 #[test]
 fn a_committed_request_after_a_drain_returns_the_drained_revision() {
     let mut s = store();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     let before = revision(&s.db);
     let request = quit_request(&mut s.db, "drained-quit");
@@ -314,7 +315,7 @@ fn a_committed_request_after_a_drain_returns_the_drained_revision() {
 #[test]
 fn the_next_mutation_after_a_refused_request_is_not_stale() {
     let mut s = store();
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     let request = quit_request(&mut s.db, "refused-quit");
     let admission = &s.started.owners[0].admission;
@@ -348,7 +349,7 @@ fn the_next_mutation_after_a_refused_request_is_not_stale() {
 fn a_drain_returns_the_revision_its_own_commit_made() {
     let mut s = store();
     let before = revision(&s.db);
-    let sink = EngineRefusals::new();
+    let sink = HostRefusals::new();
     refuse(&sink);
     let drained = sdk_slice::drain_refusals(&mut s.db, &s.started.host, &sink)
         .unwrap()

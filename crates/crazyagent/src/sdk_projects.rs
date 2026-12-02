@@ -1,16 +1,16 @@
-use std::cell::{Cell, RefCell};
-
 use crate::engine::EngineError;
 use crate::engine::owner::OwnerSummary;
 use crate::protocol::{FRAME_BYTES_MAX, RequestId, StoredProject};
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
-use crate::sdk_slice::{CallRecord, EngineRefusals};
+use crate::sdk_slice::CallRecord;
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_projects as projects;
+use host::gateway::HostRefusals;
 use rusqlite::{Transaction, params};
 use sdk::Refusal;
 use sdk::generated::project_rows::{self, ProjectRow, RowsPage};
 use sdk_host::{Bound, Providers};
+use std::cell::{Cell, RefCell};
 
 /// The bundled plugin that serves the projects list, the one caller `project_rows.page`
 /// answers.
@@ -154,9 +154,9 @@ pub(crate) type ListEntry = fn(&dyn sdk::Host, Option<String>, u16) -> Result<Ro
 pub(crate) fn page(tx: &Transaction<'_>, after: &str, limit: u16) -> Result<Kept, EngineError> {
     page_with(
         projects::list,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         tx,
         after,
         limit,
@@ -173,7 +173,7 @@ pub(crate) fn page_with(
     entry: ListEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     tx: &Transaction<'_>,
     after: &str,
     limit: u16,
@@ -188,22 +188,22 @@ pub(crate) fn page_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &host::security_caps::Absent,
         project_rows: &provider,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host, (!after.is_empty()).then(|| after.to_owned()), limit);

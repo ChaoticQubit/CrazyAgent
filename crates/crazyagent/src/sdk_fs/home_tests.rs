@@ -1,9 +1,9 @@
 use super::{HomeCaps, home_move_with};
 use crate::engine::EngineError;
 use crate::sdk_projects::PROJECTS_PLUGIN;
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 use bus_gateway::{AllOn, Grants};
 use crazyagent_plugin_projects as projects;
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use kernel_storage::fs_home::pick::{PickKind, Picks};
@@ -76,7 +76,7 @@ impl Case {
             projects::move_home,
             bundled_grants(),
             &AllOn,
-            &EngineRefusals::new(),
+            &HostRefusals::new(),
             &HomeCaps::new(&self.db, picks, &self.engine),
             id,
         )
@@ -379,7 +379,7 @@ fn a_plugin_with_no_move_grant_is_refused_by_the_gateway() {
         projects::move_home,
         &grants,
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &HomeCaps::new(&case.db, &picks, &case.engine),
         held.id(),
     );

@@ -39,7 +39,7 @@ impl Switches for AllOn {
 
 /// Every provider absent, as the U4 call path holds them.
 fn absent() -> Providers<'static> {
-    let none = &crate::security_caps::Absent;
+    let none = &host::security_caps::Absent;
     Providers {
         context_rows: none,
         editor: none,

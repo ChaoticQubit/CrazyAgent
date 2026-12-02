@@ -9,9 +9,9 @@ use sdk_host::{Bound, Providers};
 
 use super::{SandboxProvider, kernel_settings, sdk_settings};
 use crate::protocol::{Command, Outcome};
-use crate::sdk_slice::EngineRefusals;
-use crate::security_caps::Absent;
 use crate::settings_log::tests::{moved, store};
+use host::gateway::HostRefusals;
+use host::security_caps::Absent;
 
 /// The agent-quit plugin's id, from the engine's own table.
 const QUIT: &str = BUNDLED_GRANTS[0].plugin;
@@ -100,16 +100,16 @@ fn as_plugin<T>(
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> (T, u64) {
     let grants = Grants::new(&[(plugin, Tier::T2, permissions)]).unwrap();
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let provider = SandboxProvider {
         tx,
         revision: u64::try_from(moved(tx).0).unwrap(),
     };
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &Absent,
-        events: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
         fs: &Absent,
         net: &Absent,
         process: &Absent,
@@ -120,7 +120,7 @@ fn as_plugin<T>(
         secrets: &Absent,
         settings: &Absent,
         service: &Absent,
-        storage: &crate::security_caps::Absent,
+        storage: &host::security_caps::Absent,
         update: &Absent,
         workflow_graphs: &Absent,
     };

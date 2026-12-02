@@ -1,20 +1,20 @@
-use std::cell::Cell;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
 use crate::engine::EngineError;
 use crate::projects_home::HomeWatch;
 use crate::protocol::ProjectId;
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
 use crate::sdk_projects::PROJECTS_PLUGIN;
-use crate::sdk_slice::{CallRecord, EngineRefusals};
+use crate::sdk_slice::CallRecord;
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_projects as projects;
+use host::gateway::HostRefusals;
 use kernel_storage::fs_home::watch::plain_name;
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk_host::{Bound, Providers};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The refusal `fs.watch_home` gets when the engine has no saved projects home.
 const HOME_UNSET: &str = "fs_home_unset";
@@ -326,7 +326,7 @@ pub(crate) fn move_with(
     entry: MoveEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &dyn fs::Provide,
     project: &ProjectId,
     name: &str,
@@ -337,22 +337,22 @@ pub(crate) fn move_with(
     };
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
         fs: provider,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host, project.as_str().to_owned(), name.to_owned());
@@ -380,9 +380,9 @@ pub(crate) fn move_project(
 ) -> Result<(), EngineError> {
     move_with(
         projects::move_project,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         &MoveCaps::new(connection),
         project,
         name,
@@ -397,7 +397,7 @@ pub(crate) fn home_move_with(
     entry: HomeMoveEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &dyn fs::Provide,
     pick: u64,
 ) -> Result<u32, EngineError> {
@@ -407,22 +407,22 @@ pub(crate) fn home_move_with(
     };
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
         fs: provider,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host, fs::Pick::from_kernel(pick));
@@ -451,9 +451,9 @@ pub(crate) fn move_home(
 ) -> Result<u32, EngineError> {
     home_move_with(
         projects::move_home,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         &HomeCaps::new(
             connection,
             &kernel_storage::fs_home::pick::PICKS,
@@ -565,9 +565,9 @@ pub(crate) fn found_folders(
 ) -> Result<Vec<String>, EngineError> {
     found_with(
         projects::found_folders,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         tx,
         &FsCaps::new(watch, saved),
     )
@@ -583,7 +583,7 @@ pub(crate) fn found_with(
     entry: FoundEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     tx: &Transaction<'_>,
     provider: &dyn fs::Provide,
 ) -> Result<Vec<String>, EngineError> {
@@ -596,22 +596,22 @@ pub(crate) fn found_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
         fs: provider,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     let result = entry(&host);

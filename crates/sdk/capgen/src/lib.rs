@@ -80,7 +80,7 @@ pub fn test_binding(files: &[(&str, File)]) -> Result<Vec<(String, String)>, Cap
         .collect()
 }
 
-/// Writes the engine's served wiring, `served.rs`, laid out by rustfmt: one `Served` field
+/// Writes the host's served wiring, `served.rs`, laid out by rustfmt: one `Served` field
 /// per plugin-served stem, taken from the crate of the bundled plugin that serves it.
 /// Inputs: stems with parsed files and the plugins folder. Output: the one file, no file
 /// when no stem is served, or the first refusal of [`permissions`] or

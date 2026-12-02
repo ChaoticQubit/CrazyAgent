@@ -151,11 +151,11 @@ pub(crate) fn resume_in<'a, 'c>(
     switches: &dyn Switches,
     at_ms: u64,
 ) -> Result<u32, EngineError> {
-    let refusals = crate::sdk_slice::EngineRefusals::new();
+    let refusals = host::gateway::HostRefusals::new();
     let storage = StorageProvider::writing(tx, log, at_ms, &BUNDLED_GRANTS, &PERMISSIONS);
     let emits = EngineEmits::new(log, at_ms);
     let gateway = Gateway::new(grants, &refusals, switches).with_emits(&emits);
-    let absent = &crate::security_caps::Absent;
+    let absent = &host::security_caps::Absent;
     let providers = Providers {
         context_rows: absent,
         editor: absent,
@@ -164,7 +164,7 @@ pub(crate) fn resume_in<'a, 'c>(
         message_rows: absent,
         model_rows: absent,
         net: absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: absent,
         sandbox: absent,
         secrets: absent,

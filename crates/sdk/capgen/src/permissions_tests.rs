@@ -577,14 +577,14 @@ fn capgen_served_refuses_a_bad_plugin_id() {
     );
 }
 
-/// The engine's served wiring equals what capgen writes from the prod caps and plugins:
+/// The host's served wiring equals what capgen writes from the prod caps and plugins:
 /// with no served stem no file is written and the folder is absent or empty; with one, the
 /// folder holds exactly the generated `served.rs`.
 #[test]
-fn the_engine_served_wiring_equals_capgen_output() {
+fn the_host_served_wiring_equals_capgen_output() {
     let loaded = caps();
     let files = served_wiring(&borrowed(&loaded), &repo("plugins")).expect("the wiring generates");
-    let folder = repo("crates/crazyagent/src/generated_served");
+    let folder = repo("apps/host/src/generated_served");
     if files.is_empty() {
         assert!(
             !folder.exists() || drift(&folder, &files).is_empty(),

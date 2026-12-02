@@ -2,9 +2,9 @@ use super::{CONTEXT_PLUGIN, GivenEntry, TextsProvider, given_with};
 use crate::agent_home::{AgentHomeError, AgentProject, Given, Repeated};
 use crate::instruction_files::Mode;
 use crate::protocol::ProjectId;
-use crate::sdk_slice::{EngineRefusals, bundled_grants};
 use bus_gateway::{AllOn, Grants, Switches};
 use crazyagent_plugin_context::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
+use host::gateway::{HostRefusals, bundled_grants};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use sdk::Refusal;
 use sdk::Tier;
@@ -51,7 +51,7 @@ fn through(
         entry,
         bundled_grants(),
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &provider,
     );
     (provider.counts(), given)
@@ -238,7 +238,7 @@ fn context_switched_off_refuses_the_launch() {
     let project = project(root.path());
     put_app(&project, b"## App\n\nUse tabs.\n");
     let provider = TextsProvider::new(&project);
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let given = given_with(
         crazyagent_plugin_context::given,
         bundled_grants(),
@@ -328,7 +328,7 @@ fn context_rows_without_the_grant_is_refused() {
         crazyagent_plugin_context::given,
         &grants,
         &AllOn,
-        &EngineRefusals::new(),
+        &HostRefusals::new(),
         &provider,
     );
     assert_eq!(code(given), "plugin_call_refused");
@@ -427,25 +427,25 @@ impl context_rows::Provide for AgentAnswered {
 /// agent's own text itself: `context_texts_invalid`, never a text with it joined.
 #[test]
 fn a_launch_given_an_agent_text_is_context_texts_invalid() {
-    let refusals = EngineRefusals::new();
+    let refusals = HostRefusals::new();
     let gateway = bus_gateway::Gateway::new(bundled_grants(), &refusals, &AllOn);
     let providers = sdk_host::Providers {
         context_rows: &AgentAnswered,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = sdk_host::Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
     assert_eq!(

@@ -1,10 +1,9 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, OnceLock, PoisonError};
 
 use bus_gateway::{Gateway, Grants, Refusals, Switches};
 use crazyagent_plugin_agent_quit as agent_quit;
-use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use host::gateway::{HostRefusals, Queued, REFUSALS_PENDING_MAX, bundled_grants, host_refusals};
+use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use sdk::settings::{self as sdk_settings, Provide};
 use sdk::{Capability, Refusal};
@@ -61,9 +60,6 @@ pub(crate) fn call_refused_closed(body: &[u8]) -> bool {
         })
 }
 
-/// One queued first refusal: plugin id, capability name and the permission it needs.
-type Queued = (&'static str, &'static str, &'static str);
-
 /// What one drain committed: the `CallRefused` events it appended and the state revision
 /// its own transaction carries, so a receipt can name it without a read after the commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +76,7 @@ pub(crate) struct Drained {
 pub(crate) fn drain_refusals(
     connection: &mut Connection,
     host: &HostStamp,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
 ) -> Result<Option<Drained>, EngineError> {
     let queued = refusals.take_queued();
     if queued.is_empty() {
@@ -137,9 +133,6 @@ fn append_refusals(
     })
 }
 
-/// The most first-seen (plugin, capability) refusal pairs one run keeps for the log.
-pub(crate) const REFUSALS_PENDING_MAX: usize = 1_024;
-
 /// A bundled plugin's quit-save entry: what the plugin crate exports for the engine to
 /// call with the host bound to it. Inputs: the host and the settings. Output: the
 /// plugin's result, which the engine reads as input, never as an invariant.
@@ -158,7 +151,7 @@ pub(crate) fn save_quit(
         agent_quit::save,
         bundled_grants(),
         crate::app_plugins::switches(),
-        engine_refusals(),
+        host_refusals(),
         tx,
         revision,
         settings,
@@ -175,7 +168,7 @@ pub(crate) fn save_quit_with(
     entry: Entry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     tx: &Transaction<'_>,
     revision: u64,
     settings: &QuitSettings,
@@ -198,22 +191,22 @@ pub(crate) fn save_quit_with(
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
     let editor = crate::sdk_editor::EditorCaps::unregistered(tx);
     let providers = Providers {
-        context_rows: &crate::security_caps::Absent,
+        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
         settings: &provider,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(BUNDLED_GRANTS[0].plugin), &providers);
     let result = entry(&host, (*settings).into());
@@ -243,7 +236,7 @@ pub(crate) fn save_quit_with(
 /// whether the gateway refused anything in this call, so "refused" is the gateway's own
 /// record, never the variant the plugin returned.
 pub(crate) struct CallRecord<'s> {
-    pub(crate) sink: &'s EngineRefusals,
+    pub(crate) sink: &'s HostRefusals,
     pub(crate) refused: Cell<bool>,
 }
 
@@ -251,107 +244,6 @@ impl Refusals for CallRecord<'_> {
     fn refused(&self, plugin: &'static str, capability: &Capability, refusal: &Refusal) {
         self.refused.set(true);
         self.sink.refused(plugin, capability, refusal);
-    }
-}
-
-/// The bundled plugins' grant table, built once from the generated `BUNDLED_GRANTS` and
-/// checked against the generated `PERMISSIONS`. Output: the table.
-pub(crate) fn bundled_grants() -> &'static Grants {
-    static GRANTS: OnceLock<Grants> = OnceLock::new();
-    GRANTS.get_or_init(|| {
-        Grants::from_table(&BUNDLED_GRANTS, &PERMISSIONS).expect("the bundled grant table builds")
-    })
-}
-
-/// The one process-wide refusal sink the bundled path reports to. Output: the sink.
-pub(crate) fn engine_refusals() -> &'static EngineRefusals {
-    static REFUSALS: OnceLock<EngineRefusals> = OnceLock::new();
-    REFUSALS.get_or_init(EngineRefusals::new)
-}
-
-/// The engine's refusal sink: one diagnostic line per refused call, a per-plugin count,
-/// the (plugin, capability) pairs first refused in this run for a reason other than the
-/// plugin being off, bounded by `REFUSALS_PENDING_MAX`, and the queue of those not yet
-/// logged. A plugin the owner turned off is the owner's choice, not a permission it lacks,
-/// so it is counted and never queued. Static ids only.
-pub(crate) struct EngineRefusals {
-    counts: Mutex<BTreeMap<&'static str, u64>>,
-    pending: Mutex<BTreeSet<(&'static str, &'static str)>>,
-    queue: Mutex<Vec<Queued>>,
-}
-
-impl EngineRefusals {
-    /// An empty sink. Output: the sink.
-    pub(crate) fn new() -> Self {
-        Self {
-            counts: Mutex::new(BTreeMap::new()),
-            pending: Mutex::new(BTreeSet::new()),
-            queue: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Takes the first refusals queued since the last take. Output: them, in order.
-    fn take_queued(&self) -> Vec<Queued> {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *queue)
-    }
-
-    /// Puts refusals whose events were not written back at the front of the queue.
-    /// Input: the refusals. Output: none.
-    fn requeue(&self, queued: Vec<Queued>) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        let later = std::mem::replace(&mut *queue, queued);
-        queue.extend(later);
-        assert!(queue.len() <= REFUSALS_PENDING_MAX);
-    }
-
-    /// How many calls of one plugin were refused. Input: the plugin id. Output: the count.
-    #[cfg(test)]
-    pub(crate) fn count(&self, plugin: &str) -> u64 {
-        let counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        counts.get(plugin).copied().unwrap_or(0)
-    }
-
-    /// How many first-seen refusal pairs are kept. Output: the number.
-    #[cfg(test)]
-    pub(crate) fn pending_len(&self) -> usize {
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.len()
-    }
-}
-
-impl Refusals for EngineRefusals {
-    fn refused(&self, plugin: &'static str, capability: &Capability, refusal: &Refusal) {
-        let needs = match refusal {
-            Refusal::NotGranted { needs, .. } => needs,
-            _ => capability.needs,
-        };
-        let off = matches!(refusal, Refusal::PluginOff { .. });
-        if off {
-            eprintln!(
-                "plugin_call_refused plugin={plugin} capability={} off",
-                capability.name
-            );
-        } else {
-            eprintln!(
-                "plugin_call_refused plugin={plugin} capability={} needs={needs}",
-                capability.name
-            );
-        }
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = counts.entry(plugin).or_insert(0);
-        *count = count.saturating_add(1);
-        drop(counts);
-        if off {
-            return;
-        }
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending.len() < REFUSALS_PENDING_MAX && pending.insert((plugin, capability.name)) {
-            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            queue.push((plugin, capability.name, needs));
-            assert!(queue.len() <= pending.len());
-        }
-        assert!(pending.len() <= REFUSALS_PENDING_MAX);
     }
 }
 

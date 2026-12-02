@@ -1,17 +1,17 @@
-use std::cell::{Cell, RefCell};
-
 use super::{CALLER_REFUSED, CONTEXT_PLUGIN, REQUEST_REFUSED};
 use crate::engine::EngineError;
 use crate::engine::owner::transport::process::{save_settings_at, stored_settings};
 use crate::instruction_files::{EditDelivery, Mode, Repeated, Settings};
 use crate::protocol::ProjectId;
-use crate::sdk_slice::{CallRecord, EngineRefusals};
+use crate::sdk_slice::CallRecord;
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_context::{BUDGET, BUDGET_FIXED};
+use host::gateway::HostRefusals;
 use rusqlite::Transaction;
 use sdk::Refusal;
 use sdk::generated::context_rows::{self, Order, StoredOrder, Texts};
 use sdk_host::{Bound, Providers};
+use std::cell::{Cell, RefCell};
 
 /// The context plugin's settings read entry. Inputs: the host and the project id. Output:
 /// the stored order with its version, which the engine reads as input.
@@ -223,7 +223,7 @@ pub(crate) fn repeated(repeated: context_rows::Repeated) -> Repeated {
 fn bound<T>(
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &SettingsProvider<'_, '_>,
     call: impl FnOnce(&dyn sdk::Host) -> T,
 ) -> Result<T, EngineError> {
@@ -234,21 +234,21 @@ fn bound<T>(
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
         context_rows: provider,
-        editor: &crate::security_caps::Absent,
-        events: &crate::security_caps::Absent,
-        fs: &crate::security_caps::Absent,
-        message_rows: &crate::security_caps::Absent,
-        model_rows: &crate::security_caps::Absent,
-        net: &crate::security_caps::Absent,
-        process: &crate::security_caps::Absent,
-        project_rows: &crate::security_caps::Absent,
-        sandbox: &crate::security_caps::Absent,
-        secrets: &crate::security_caps::Absent,
-        settings: &crate::security_caps::Absent,
-        service: &crate::security_caps::Absent,
-        storage: &crate::security_caps::Absent,
-        update: &crate::security_caps::Absent,
-        workflow_graphs: &crate::security_caps::Absent,
+        editor: &host::security_caps::Absent,
+        events: &host::security_caps::Absent,
+        fs: &host::security_caps::Absent,
+        message_rows: &host::security_caps::Absent,
+        model_rows: &host::security_caps::Absent,
+        net: &host::security_caps::Absent,
+        process: &host::security_caps::Absent,
+        project_rows: &host::security_caps::Absent,
+        sandbox: &host::security_caps::Absent,
+        secrets: &host::security_caps::Absent,
+        settings: &host::security_caps::Absent,
+        service: &host::security_caps::Absent,
+        storage: &host::security_caps::Absent,
+        update: &host::security_caps::Absent,
+        workflow_graphs: &host::security_caps::Absent,
     };
     let host = Bound::new(gateway.bind(CONTEXT_PLUGIN), &providers);
     let result = call(&host);
@@ -272,9 +272,9 @@ pub(crate) fn settings(
 ) -> Result<(Settings, u64), EngineError> {
     settings_with(
         crazyagent_plugin_context::settings,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         &SettingsProvider::read(tx, project),
     )
 }
@@ -288,7 +288,7 @@ pub(crate) fn settings_with(
     entry: SettingsEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &SettingsProvider<'_, '_>,
 ) -> Result<(Settings, u64), EngineError> {
     let project = provider.project.as_str().to_owned();
@@ -325,9 +325,9 @@ pub(crate) fn save_settings(
 ) -> Result<(Settings, u64), EngineError> {
     save_settings_with(
         crazyagent_plugin_context::save,
-        crate::sdk_slice::bundled_grants(),
+        host::gateway::bundled_grants(),
         crate::app_plugins::switches(),
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
         &SettingsProvider::save(tx, project, settings, version),
     )
 }
@@ -342,7 +342,7 @@ pub(crate) fn save_settings_with(
     entry: SaveEntry,
     grants: &Grants,
     switches: &dyn Switches,
-    refusals: &EngineRefusals,
+    refusals: &HostRefusals,
     provider: &SettingsProvider<'_, '_>,
 ) -> Result<(Settings, u64), EngineError> {
     let Some(save) = &provider.save else {

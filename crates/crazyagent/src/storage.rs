@@ -930,8 +930,8 @@ impl Storage {
                             crate::plugin_sessions::answer_plugin_session(
                                 &mut connection,
                                 &mut plugin_sessions,
-                                crate::sdk_slice::bundled_grants(),
-                                crate::sdk_slice::engine_refusals(),
+                                host::gateway::bundled_grants(),
+                                host::gateway::host_refusals(),
                                 &admission,
                                 action,
                                 reply,
@@ -3150,7 +3150,7 @@ fn owner_apply_with(
         a,
         request,
         effect,
-        crate::sdk_slice::engine_refusals(),
+        host::gateway::host_refusals(),
     )
 }
 
@@ -3165,7 +3165,7 @@ fn owner_apply_draining(
     a: &Admission,
     request: &OwnerRequest,
     effect: Option<Effect<'_>>,
-    refusals: &crate::sdk_slice::EngineRefusals,
+    refusals: &host::gateway::HostRefusals,
 ) -> Result<OwnerApplied, EngineError> {
     let mut result = owner_apply_request(db, config, path, a, request, effect);
     let host = HostStamp {

@@ -252,29 +252,31 @@ fn a_net_refusal_keeps_its_code_and_kind() {
     ));
 }
 
-/// The source files under `crates/crazyagent/src`, each with whether it is a test file:
+/// The host and engine source files, each with whether it is a test file:
 /// named `tests.rs`, ending `_tests.rs`, or under a `tests` folder. Output: path, flag and
 /// text per file.
 fn crate_sources() -> Vec<(std::path::PathBuf, bool, String)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut pending = vec![root.clone()];
+    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    while let Some(folder) = pending.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let relative = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let test = name == "tests.rs"
-                    || name.ends_with("_tests.rs")
-                    || relative.split(['/', '\\']).any(|part| part == "tests");
-                found.push((path.clone(), test, std::fs::read_to_string(&path).unwrap()));
+    for root in [host.join("src"), host.join("../../crates/crazyagent/src")] {
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let relative = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    let test = name == "tests.rs"
+                        || name.ends_with("_tests.rs")
+                        || relative.split(['/', '\\']).any(|part| part == "tests");
+                    found.push((path.clone(), test, std::fs::read_to_string(&path).unwrap()));
+                }
             }
         }
     }
