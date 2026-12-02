@@ -283,7 +283,8 @@ fn a_reserved_event_kind_or_field_name_is_refused_by_rust() {
 
 #[test]
 fn a_kind_named_pruned_is_refused_by_capgen() {
-    let source = "capability x.go() -> unit tier: t1 needs: x.y emits: Pruned { b: u16 }";
+    let source =
+        "capability x.go() -> unit tier: t1 needs: x.y access: write emits: Pruned { b: u16 }";
     let refused = rust(&parsed(&[("x", source)])).err();
     assert_eq!(
         refused.map(|refusal| (refusal.code, refusal.detail)),

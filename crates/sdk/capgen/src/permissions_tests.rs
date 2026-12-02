@@ -752,7 +752,7 @@ fn an_events_permission_for_a_stem_without_emits_is_refused() {
 /// A `.cap` source of stem `note`: one t1 capability that emits `NoteWritten`.
 /// Output: the source.
 fn note_source() -> String {
-    "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  emits: NoteWritten { text: text }\n".to_owned()
+    "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write\n  emits: NoteWritten { text: text }\n".to_owned()
 }
 
 /// A plugin.toml text of a t3 plugin holding permissions and subscribing. Inputs: the
