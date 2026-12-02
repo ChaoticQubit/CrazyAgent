@@ -207,6 +207,9 @@ fn outcome(tree: &[(&str, &str)], changed: &[&str], agents: &[&str]) -> Result<(
     linked(&tree, &changed, agents)
 }
 
+/// One link case: every link of the tree with its target, and the changed link paths.
+type LinkCase<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+
 /// The paths of a tree's links. Input: the links. Output: the paths.
 fn link_paths<'a>(tree: &[(&'a str, &str)]) -> Vec<&'a str> {
     tree.iter().map(|(path, _)| *path).collect()
@@ -759,7 +762,7 @@ fn a_changed_link_through_another_link_dots_or_a_folded_name_is_refused() {
 fn another_tree_link_through_a_changed_link_is_refused_and_a_non_ascii_link_folds_only_where_the_volume_can()
  {
     let through = "k/worktrees/agent-3/target/bare";
-    let refused: [(&[(&str, &str)], &[&str]); 7] = [
+    let refused: [LinkCase<'_>; 7] = [
         (
             &[("o", through), ("\u{212A}", ".crazyagent")],
             &["\u{212A}"],
@@ -808,7 +811,7 @@ fn another_tree_link_through_a_changed_link_is_refused_and_a_non_ascii_link_fold
             "{tree:?} {changed:?}"
         );
     }
-    let land: [(&[(&str, &str)], &[&str]); 4] = [
+    let land: [LinkCase<'_>; 4] = [
         (
             &[("caf\u{E9}", "README"), ("docs/n", "../README")],
             &["docs/n"],

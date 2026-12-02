@@ -169,6 +169,10 @@ pub enum Verb {
         from: String,
         to: String,
     },
+    TreeFolder {
+        tree: String,
+        folder: String,
+    },
     MergeTree {
         base: String,
         ours: String,
@@ -374,6 +378,17 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["ls-files", "-z", "--others", "--exclude-standard"])
         }
+        Verb::TreeFolder { tree, folder } => {
+            let tree = object(tree)?;
+            let spec = if folder.is_empty() {
+                tree.to_owned()
+            } else {
+                format!("{tree}:{}", inside(folder)?)
+            };
+            let mut tail = fixed(&["ls-tree", "-z", "--end-of-options"]);
+            tail.push(spec);
+            tail
+        }
         Verb::ChangedTree { from, to } => {
             let mut tail = fixed(&[
                 "diff-tree",
@@ -448,6 +463,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.push(commit.as_bytes());
         }
         Verb::ChangedTree { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
+        Verb::TreeFolder { tree, folder } => all.extend([tree.as_bytes(), folder.as_bytes()]),
         Verb::MergeTree { base, ours, theirs } => {
             all.extend([base.as_bytes(), ours.as_bytes(), theirs.as_bytes()]);
         }
