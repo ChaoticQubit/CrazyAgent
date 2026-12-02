@@ -122,10 +122,10 @@ fn test_only(path: &Path) -> bool {
 #[test]
 fn every_spelling_of_an_owner_connect_is_flagged() {
     let spellings = [
-        "let stream = crate::ipc::owner_connect(\n    self.root.path.join(SOCKET),\n)\n.await",
-        "crate::ipc::owner_connect(&self.root.path.join(SOCKET)).await",
-        "let path = self.root.path.join(SOCKET);\nlet stream = crate::ipc::owner_connect(path).await;",
-        "crate::ipc::owner_connect(self.root.path.join(super::SOCKET)).await",
+        "let stream = bus_gateway::endpoint::owner_connect(\n    self.root.path.join(SOCKET),\n)\n.await",
+        "bus_gateway::endpoint::owner_connect(&self.root.path.join(SOCKET)).await",
+        "let path = self.root.path.join(SOCKET);\nlet stream = bus_gateway::endpoint::owner_connect(path).await;",
+        "bus_gateway::endpoint::owner_connect(self.root.path.join(super::SOCKET)).await",
         "kernel_processes::spawn_gate::connect_unix(self.root.path.join(SOCKET)).await",
         "let pipe = named_pipe::ClientOptions::open(&name)?;",
         "let pipe = ClientOptions::new()\n    .open(&name)?;",
@@ -256,12 +256,12 @@ async fn the_check_after_the_connect_refuses_a_replaced_endpoint() {
     let fixture = super::owner_server_tests::Fixture::start().await;
     let client = fixture.client().await;
     let socket = client.root.path.join(SOCKET);
-    let first = crate::ipc::owner_connect(&socket).await.unwrap();
+    let first = bus_gateway::endpoint::owner_connect(&socket).await.unwrap();
     assert!(
         client.checked(first).is_ok(),
         "the admitted endpoint passes"
     );
-    let stream = crate::ipc::owner_connect(&socket).await.unwrap();
+    let stream = bus_gateway::endpoint::owner_connect(&socket).await.unwrap();
     let kept = client.root.path.join("kept.sock");
     std::fs::rename(&socket, &kept).unwrap();
     let swap = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
@@ -288,14 +288,14 @@ async fn the_check_after_the_connect_refuses_a_replaced_endpoint() {
     let running = tokio::spawn(server.run(stopped));
     let client =
         OwnerClient::attach(&owners, OwnerClientKind::Desktop, Duration::from_secs(10)).unwrap();
-    let first = crate::ipc::owner_connect(owners.join(SOCKET))
+    let first = bus_gateway::endpoint::owner_connect(owners.join(SOCKET))
         .await
         .unwrap();
     assert!(
         client.checked(first).is_ok(),
         "the admitted endpoint passes"
     );
-    let stream = crate::ipc::owner_connect(owners.join(SOCKET))
+    let stream = bus_gateway::endpoint::owner_connect(owners.join(SOCKET))
         .await
         .unwrap();
     let pipes = owners.join("pipes");

@@ -1,12 +1,19 @@
 use std::io;
 use std::path::Path;
 
+use tokio::io::{AsyncRead, AsyncReadExt};
+
 #[cfg(unix)]
-pub(crate) use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(unix)]
-pub(crate) use tokio::net::{UnixListener as Listener, UnixStream as Stream};
+use std::time::Duration;
+
+#[cfg(unix)]
+pub use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf};
+#[cfg(unix)]
+pub use tokio::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
-pub(crate) use windows::{
+pub use windows::{
     OwnedReadHalf, OwnedWriteHalf, PipeListener as Listener, PipeStream as Stream, ReadHalf,
 };
 
@@ -15,7 +22,7 @@ pub(crate) use windows::{
 /// the named pipe of that root and the file name, with `streams + 1` instances (DESIGN-0256
 /// D7-D8). Must run inside a Tokio runtime. Inputs: the endpoint path and the stream bound,
 /// 1 or more. Output: the listener.
-pub(crate) fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Result<Listener> {
+pub fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Result<Listener> {
     assert!(streams > 0, "a listener serves at least one stream");
     #[cfg(unix)]
     {
@@ -30,7 +37,7 @@ pub(crate) fn owner_listener(path: impl AsRef<Path>, streams: usize) -> io::Resu
 
 /// Accepts one owner-class connection; on Unix the spawn gate is taken only for each accept
 /// attempt. Input: the listener. Output: the stream, whose peer is not checked yet.
-pub(crate) async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
+pub async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
     #[cfg(unix)]
     {
         kernel_processes::spawn_gate::accept_unix(listener)
@@ -46,7 +53,7 @@ pub(crate) async fn owner_accept(listener: &Listener) -> io::Result<Stream> {
 /// Connects to the owner-class endpoint at `path`, whose server is not checked yet; on
 /// Windows the pipe name and the server's pin come from the root's pipes file. Input: the
 /// endpoint path. Output: the stream.
-pub(crate) async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> {
+pub async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> {
     #[cfg(unix)]
     {
         kernel_processes::spawn_gate::connect_unix(path).await
@@ -62,7 +69,7 @@ pub(crate) async fn owner_connect(path: impl AsRef<Path>) -> io::Result<Stream> 
 /// byte to it (V244-WIN-ENGINE-WIRING decision 6): the server must pass the client's whole
 /// check. Input: the endpoint path. Output: the answer; any failure reads false.
 #[cfg(windows)]
-pub(crate) fn owner_answering(path: &Path) -> bool {
+pub fn owner_answering(path: &Path) -> bool {
     endpoint(path).is_ok_and(|(root, purpose)| windows::answering(root, purpose))
 }
 
@@ -71,7 +78,7 @@ pub(crate) fn owner_answering(path: &Path) -> bool {
 /// identity a client compares before and after it connects (V244-WIN-ENGINE-WIRING W3-3).
 /// Input: the endpoint path. Output: the endpoint, or why the file is refused.
 #[cfg(windows)]
-pub(crate) fn owner_endpoint(path: &Path) -> io::Result<Published> {
+pub fn owner_endpoint(path: &Path) -> io::Result<Published> {
     let (root, purpose) = endpoint(path)?;
     windows::read(root, purpose)
 }
@@ -80,7 +87,7 @@ pub(crate) fn owner_endpoint(path: &Path) -> io::Result<Published> {
 /// rather than by path (V244-WIN-ENGINE-WIRING W3-3, rv-sec2 #719 C2). Inputs: the listener
 /// and its endpoint path. Output: the published random part and pin.
 #[cfg(windows)]
-pub(crate) fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Published> {
+pub fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Published> {
     let (_, purpose) = endpoint(path)?;
     listener.published(purpose)
 }
@@ -88,17 +95,15 @@ pub(crate) fn owner_listened(listener: &Listener, path: &Path) -> io::Result<Pub
 /// Closes a Windows listener and deletes its pipes file, reporting a delete that failed
 /// (V244-WIN-ENGINE-WIRING WIRE-2). Input: the listener. Output: Ok, or the delete's error.
 #[cfg(windows)]
-pub(crate) fn owner_close(listener: Listener) -> io::Result<()> {
+pub fn owner_close(listener: Listener) -> io::Result<()> {
     listener.close()
 }
 
 /// Test only: publishes a pipes file at `path`'s root that pins another start of this
 /// process and serves its name from here, as a rogue server would (R1). Input: the endpoint
 /// path. Output: the rogue's first instance.
-#[cfg(all(test, windows))]
-pub(crate) fn serve_unpinned(
-    path: &Path,
-) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+#[cfg(all(any(test, feature = "test-support"), windows))]
+pub fn serve_unpinned(path: &Path) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use std::io::Write;
     let (root, purpose) = endpoint(path)?;
     let own = crazyagent_win_sandbox::pipe::own_pin()?;
@@ -118,8 +123,8 @@ pub(crate) fn serve_unpinned(
 
 /// Test only: the pipe name the pipes file at `path`'s root names. Input: the endpoint
 /// path. Output: the name.
-#[cfg(all(test, windows))]
-pub(crate) fn pipe_name_at(path: &Path) -> io::Result<String> {
+#[cfg(all(any(test, feature = "test-support"), windows))]
+pub fn pipe_name_at(path: &Path) -> io::Result<String> {
     let (root, purpose) = endpoint(path)?;
     let published = windows::read(root, purpose)?;
     windows::name_of(root, purpose, &published.random)
@@ -128,7 +133,7 @@ pub(crate) fn pipe_name_at(path: &Path) -> io::Result<String> {
 /// The server side's check of an accepted stream: its client runs as this user (on Windows
 /// also in no AppContainer, unrestricted and at medium or above). Input: the stream. Output:
 /// Ok, `peer_owner_mismatch`, or the error reading the peer.
-pub(crate) fn verify_client(stream: &Stream) -> io::Result<()> {
+pub fn verify_client(stream: &Stream) -> io::Result<()> {
     #[cfg(unix)]
     {
         same_user(stream)
@@ -142,7 +147,7 @@ pub(crate) fn verify_client(stream: &Stream) -> io::Result<()> {
 /// The client side's check, right after connect and before any byte is written: the server
 /// runs as this user (on Windows it is also the engine start the pipes file pins). Input:
 /// the stream. Output: Ok, `peer_owner_mismatch`, or the error reading the peer.
-pub(crate) fn verify_server(stream: &Stream) -> io::Result<()> {
+pub fn verify_server(stream: &Stream) -> io::Result<()> {
     #[cfg(unix)]
     {
         same_user(stream)
@@ -202,10 +207,301 @@ fn same_user(stream: &Stream) -> io::Result<()> {
         .as_raw();
     #[cfg(not(target_os = "macos"))]
     let uid = stream.peer_cred()?.uid();
-    if uid != rustix::process::getuid().as_raw() {
+    owner_check(uid, rustix::process::getuid().as_raw())
+}
+
+/// The Unix peer rule apart from reading the peer, so a row can judge another user without
+/// a second account: the peer's user must be this process's own. Inputs: the peer's uid and
+/// this process's uid. Output: Ok, or `peer_owner_mismatch`.
+#[cfg(unix)]
+pub(crate) fn owner_check(peer: u32, own: u32) -> io::Result<()> {
+    if peer != own {
         return Err(io::Error::other("peer_owner_mismatch"));
     }
     Ok(())
+}
+
+/// Checks that the folder at `path` is this user's alone: a folder, not a link, owned by
+/// this user, with no group or other bits. Input: the folder path. Output: Ok,
+/// `runtime_directory_requires_owner_mode_0700`, or the error reading the folder.
+#[cfg(unix)]
+pub fn owner_only_folder(path: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let own = rustix::process::getuid().as_raw();
+    folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)
+}
+
+/// The owner-only folder rule on facts already read, so a row can judge another user's
+/// folder. Inputs: whether it is a folder, its owner, its mode and this process's uid.
+/// Output: Ok, or `runtime_directory_requires_owner_mode_0700`.
+#[cfg(unix)]
+pub(crate) fn folder_rule(is_dir: bool, uid: u32, mode: u32, own: u32) -> io::Result<()> {
+    if !is_dir || uid != own || mode & 0o077 != 0 {
+        return Err(io::Error::other(
+            "runtime_directory_requires_owner_mode_0700",
+        ));
+    }
+    assert_eq!(mode & 0o077, 0);
+    Ok(())
+}
+
+/// The private socket rule on facts already read: a socket, owned by this user, mode 0600
+/// with no other bit, one link. Inputs: those four facts and this process's uid. Output:
+/// Ok, or `owner_endpoint_replaced_or_unsafe`.
+#[cfg(unix)]
+fn socket_rule(
+    is_socket: bool,
+    uid: u32,
+    mode_0600: bool,
+    one_link: bool,
+    own: u32,
+) -> io::Result<()> {
+    if !is_socket || uid != own || !mode_0600 || !one_link {
+        return Err(io::Error::other("owner_endpoint_replaced_or_unsafe"));
+    }
+    Ok(())
+}
+
+/// Reads the entry at `path` without following a link and checks it is a private socket of
+/// this user. Input: the socket path. Output: its (device, inode),
+/// `owner_endpoint_replaced_or_unsafe`, or the error reading the entry.
+#[cfg(unix)]
+pub fn private_socket(path: &Path) -> io::Result<(u64, u64)> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let own = rustix::process::getuid().as_raw();
+    socket_rule(
+        metadata.file_type().is_socket(),
+        metadata.uid(),
+        metadata.mode() & 0o7777 == 0o600,
+        metadata.nlink() == 1,
+        own,
+    )?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// A socket's parent folder, opened and held without following a link and checked as this
+/// user's alone, so every later check, mode change and removal of the socket goes through
+/// the same folder. The engine's bind and the host's bind seal their sockets through it.
+#[cfg(unix)]
+pub struct SocketFolder {
+    held: std::fs::File,
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+    own: u32,
+}
+
+/// A socket's identity in its folder as the platform stores it: device and inode.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketId {
+    device: rustix::fs::Dev,
+    inode: u64,
+}
+
+#[cfg(unix)]
+impl SocketFolder {
+    /// Opens and holds `folder` (no link followed) and checks it as this user's alone.
+    /// Input: the folder path. Output: the held folder,
+    /// `runtime_directory_requires_owner_mode_0700`, or the error opening it.
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = std::fs::File::from(rustix::fs::open(folder, flags, Mode::empty())?);
+        let metadata = held.metadata()?;
+        let own = rustix::process::getuid().as_raw();
+        folder_rule(metadata.is_dir(), metadata.uid(), metadata.mode(), own)?;
+        Ok(Self {
+            held,
+            path: folder.to_path_buf(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            own,
+        })
+    }
+
+    /// The first check of a socket just bound in this folder: a socket of this user with
+    /// one link, any mode. Input: the socket path. Output: its identity,
+    /// `socket_replaced_during_startup`, or the error reading it.
+    pub fn bound(&self, socket: &Path) -> io::Result<SocketId> {
+        use rustix::fs::FileType;
+        let stat = self.stat(socket)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Socket
+            || stat.st_uid != self.own
+            || stat.st_nlink != 1
+        {
+            return Err(io::Error::other("socket_replaced_during_startup"));
+        }
+        Ok(SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        })
+    }
+
+    /// Seals a socket [`Self::bound`] accepted: the folder at its path must still be the
+    /// held one, the socket is set to 0600 through the held folder, the folder is checked as
+    /// this user's alone again, and the socket must be a private socket with the same
+    /// identity. Inputs: the socket path, in this folder, and its identity. Output: Ok,
+    /// `socket_directory_replaced`, `runtime_directory_requires_owner_mode_0700`,
+    /// `socket_replaced_during_startup`, or the error reading or changing it.
+    pub fn seal(&self, socket: &Path, identity: SocketId) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Mode};
+        assert_eq!(socket.parent(), Some(self.path.as_path()));
+        let now = std::fs::symlink_metadata(&self.path)?;
+        if (now.dev(), now.ino()) != (self.device, self.inode) {
+            return Err(io::Error::other("socket_directory_replaced"));
+        }
+        let name = socket_name(socket)?;
+        rustix::fs::chmodat(&self.held, name, Mode::RUSR | Mode::WUSR, AtFlags::empty())?;
+        let folder = self.held.metadata()?;
+        folder_rule(folder.is_dir(), folder.uid(), folder.mode(), self.own)?;
+        let replaced = || io::Error::other("socket_replaced_during_startup");
+        if self.private(socket).map_err(|_| replaced())? != identity {
+            return Err(replaced());
+        }
+        Ok(())
+    }
+
+    /// Removes the entry at `socket` only when it is a dead private socket of this user: a
+    /// connect to it is refused within `timeout` and the same entry is still there; nothing
+    /// there is Ok. Inputs: the socket path and the probe timeout. Output: Ok, or
+    /// `socket_path_already_exists` for anything else, a live listener included.
+    async fn replace_dead(&self, socket: &Path, timeout: Duration) -> io::Result<()> {
+        let taken = || io::Error::new(io::ErrorKind::AddrInUse, "socket_path_already_exists");
+        let identity = match self.private(socket) {
+            Ok(identity) => identity,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(taken()),
+        };
+        let probe = kernel_processes::spawn_gate::connect_unix(socket);
+        match tokio::time::timeout(timeout, probe).await {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            _ => return Err(taken()),
+        }
+        if self.private(socket).map_err(|_| taken())? != identity {
+            return Err(taken());
+        }
+        self.unlink(socket)
+    }
+
+    /// Removes the socket only while the entry there still has `identity`. Inputs: the
+    /// socket path and the identity. Output: Ok, or the error reading or removing it.
+    fn remove_if(&self, socket: &Path, identity: SocketId) -> io::Result<()> {
+        let stat = self.stat(socket)?;
+        if (SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        }) != identity
+        {
+            return Ok(());
+        }
+        self.unlink(socket)
+    }
+
+    /// Checks the entry at `socket` as a private socket of this user through the held
+    /// folder. Input: the socket path. Output: its identity,
+    /// `owner_endpoint_replaced_or_unsafe`, or the error reading it.
+    fn private(&self, socket: &Path) -> io::Result<SocketId> {
+        use rustix::fs::{FileType, Mode};
+        let stat = self.stat(socket)?;
+        socket_rule(
+            FileType::from_raw_mode(stat.st_mode) == FileType::Socket,
+            stat.st_uid,
+            Mode::from_raw_mode(stat.st_mode) == Mode::RUSR | Mode::WUSR,
+            stat.st_nlink == 1,
+            self.own,
+        )?;
+        Ok(SocketId {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        })
+    }
+
+    /// Reads the entry at `socket` through the held folder without following a link.
+    /// Input: the socket path, in this folder. Output: its status, or the read error.
+    fn stat(&self, socket: &Path) -> io::Result<rustix::fs::Stat> {
+        assert_eq!(socket.parent(), Some(self.path.as_path()));
+        let name = socket_name(socket)?;
+        Ok(rustix::fs::statat(
+            &self.held,
+            name,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )?)
+    }
+
+    /// Removes the entry at `socket` through the held folder. Input: the socket path.
+    /// Output: Ok, or the remove error.
+    fn unlink(&self, socket: &Path) -> io::Result<()> {
+        let name = socket_name(socket)?;
+        Ok(rustix::fs::unlinkat(
+            &self.held,
+            name,
+            rustix::fs::AtFlags::empty(),
+        )?)
+    }
+}
+
+/// The last part of a socket path. Input: the path. Output: the name, or
+/// `socket name missing`.
+#[cfg(unix)]
+fn socket_name(socket: &Path) -> io::Result<&std::ffi::OsStr> {
+    socket
+        .file_name()
+        .ok_or_else(|| io::Error::other("socket name missing"))
+}
+
+/// Binds an owner-class listener at `path` for `streams` streams through its held parent
+/// folder ([`SocketFolder`]): an owner-only folder, a dead private socket of this user
+/// replaced and anything else refused, then the new socket checked and sealed at 0600. On a
+/// failed seal the listener is dropped and the socket removed while it is still the one
+/// bound. The gaps between a check and the next step are open only to this user, who alone
+/// may change the folder. Inputs: the socket path, the stream bound and the probe timeout.
+/// Output: the listener, or the refusal.
+#[cfg(unix)]
+pub(crate) async fn bind_owner_socket(
+    path: &Path,
+    streams: usize,
+    timeout: Duration,
+) -> io::Result<Listener> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket parent missing"))?;
+    let folder = SocketFolder::open(parent)?;
+    folder.replace_dead(path, timeout).await?;
+    let listener = owner_listener(path, streams)?;
+    let identity = folder.bound(path)?;
+    if let Err(error) = folder.seal(path, identity) {
+        drop(listener);
+        if let Err(cleanup) = folder.remove_if(path, identity) {
+            return Err(io::Error::other(format!("{error}; {cleanup}")));
+        }
+        return Err(error);
+    }
+    Ok(listener)
+}
+
+/// Reads one frame: a big-endian u32 length, then that many bytes. A length of zero or over
+/// `bytes_max` is refused before any byte of the body is read or allocated. Inputs: the
+/// stream and the bound, 1 to `u32::MAX`. Output: the frame with its 4-byte length first, or
+/// `invalid_frame_length`, or the error reading the stream.
+pub async fn read_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    bytes_max: usize,
+) -> io::Result<Vec<u8>> {
+    assert!(bytes_max > 0 && u32::try_from(bytes_max).is_ok());
+    let length = stream.read_u32().await? as usize;
+    if length == 0 || length > bytes_max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid_frame_length",
+        ));
+    }
+    let mut frame = vec![0; length + 4];
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    stream.read_exact(&mut frame[4..]).await?;
+    assert_eq!(frame.len(), length + 4);
+    assert!(frame.len() <= bytes_max + 4);
+    Ok(frame)
 }
 
 #[cfg(all(test, unix))]
@@ -276,7 +572,7 @@ const PIPES_BYTES_MAX: usize = 128;
 /// and the pin, process ID and creation time, of the engine that serves it.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Published {
+pub struct Published {
     pub(crate) random: [u8; 16],
     pub(crate) pid: u32,
     pub(crate) created: u64,

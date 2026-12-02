@@ -168,7 +168,7 @@ async fn read_reply(stream: &mut Stream) -> Option<IdeReply> {
 
 /// Connects to the owner socket and sends one handshake and one request frame.
 async fn send(socket: &Path, packet: [u8; 37], body: &[u8]) -> Stream {
-    let mut stream = crate::ipc::owner_connect(socket).await.unwrap();
+    let mut stream = bus_gateway::endpoint::owner_connect(socket).await.unwrap();
     stream.write_all(&packet).await.unwrap();
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend(body);

@@ -26,7 +26,6 @@ use crate::engine::secret_frame::{OwnerToken, owner_token};
 use crate::engine::{
     Engine, io_error, owner_trace as trace, read_frame, verify_client, verify_server,
 };
-use crate::ipc::{Listener, Stream};
 use crate::model_gateway::{ConnectionState, Observation};
 use crate::platform::FileExt;
 use crate::storage::Job;
@@ -34,6 +33,7 @@ use crate::storage::worker_dispatch::{
     DispatchJob, DispatchRecord, DispatchResult, DispatchSnapshot,
 };
 use crate::worker_dispatch::*;
+use bus_gateway::endpoint::{self, Listener, Stream};
 use deferral::Deferral;
 #[cfg(unix)]
 use dispatch_fs::dispatch_files;
@@ -166,7 +166,7 @@ type SocketIdentity = Identity;
 /// socket file's identity on Unix, the published random part and engine pin on Windows,
 /// where the endpoint is a pipe named by the root's pipes file (W3-3).
 #[cfg(windows)]
-type SocketIdentity = crate::ipc::Published;
+type SocketIdentity = endpoint::Published;
 
 /// Whether `name` is one plain entry of a folder: not empty, no separator, drive colon or
 /// parent step, so joining it to a held root never leaves that root. Input: the name.
@@ -420,8 +420,7 @@ impl Root {
     fn socket_identity_at(&self, name: &str) -> Result<SocketIdentity, EngineError> {
         self.verify()?;
         assert!(plain_entry(name), "an endpoint name is one plain entry");
-        crate::ipc::owner_endpoint(&self.path.join(name))
-            .map_err(|_| failure("owner_socket_unsafe"))
+        endpoint::owner_endpoint(&self.path.join(name)).map_err(|_| failure("owner_socket_unsafe"))
     }
 
     /// Serves the owner endpoint of this held root (W3-3) and names it: on Windows the pipe
@@ -436,9 +435,9 @@ impl Root {
     ) -> Result<(Listener, SocketIdentity), EngineError> {
         let path = self.path.join(SOCKET);
         let listener =
-            crate::ipc::owner_listener(&path, crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX)
+            endpoint::owner_listener(&path, crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX)
                 .map_err(io_error)?;
-        let named = crate::ipc::owner_listened(&listener, &path).map_err(io_error);
+        let named = endpoint::owner_listened(&listener, &path).map_err(io_error);
         let checked = named.and_then(|endpoint| {
             if self.socket_identity()? == endpoint {
                 Ok(endpoint)
@@ -450,7 +449,7 @@ impl Root {
             Ok(endpoint) => Ok((listener, endpoint)),
             Err(error) => {
                 let mut errors = vec![error.0];
-                if let Err(closed) = crate::ipc::owner_close(listener) {
+                if let Err(closed) = endpoint::owner_close(listener) {
                     errors.push(closed.to_string());
                 }
                 Err(failure(&errors.join("; ")))
@@ -467,7 +466,7 @@ impl Root {
         &self,
         created: &mut Option<Identity>,
     ) -> Result<(Listener, SocketIdentity), EngineError> {
-        let listener = crate::ipc::owner_listener(
+        let listener = endpoint::owner_listener(
             self.path.join(SOCKET),
             crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX,
         )
@@ -1990,7 +1989,7 @@ impl OwnerServer {
                         None => {}
                     }
                 }
-                accepted=crate::ipc::owner_accept(&self.listener) => {
+                accepted=endpoint::owner_accept(&self.listener) => {
                     let stream=match accepted {Ok(v)=>v,Err(e)=>break Err(io_error(e))};
                     if handshakes.len()>=HANDSHAKES_MAX {self.refuse_busy(stream, None, &mut tasks.refusals);continue;}
                     let timeout=self.timeout;
@@ -2066,7 +2065,7 @@ impl OwnerServer {
         }
         .await;
         #[cfg(windows)]
-        let closed = crate::ipc::owner_close(self.listener).map_err(io_error);
+        let closed = endpoint::owner_close(self.listener).map_err(io_error);
         #[cfg(unix)]
         let closed = Ok(());
         let cleaned = self.authority.cleanup();
@@ -3244,7 +3243,7 @@ async fn runner_control(
         if root.socket_identity_at("control.sock")? != endpoint {
             return Err(failure("runner_control_socket_replaced"));
         }
-        let mut stream = crate::ipc::owner_connect(root.path.join("control.sock"))
+        let mut stream = endpoint::owner_connect(root.path.join("control.sock"))
             .await
             .map_err(io_error)?;
         verify_server(&stream)?;
@@ -3434,7 +3433,7 @@ impl RunnerClient {
             let mut token = owner_token();
             file.read_exact_at(&mut **token, 0).map_err(io_error)?;
             let socket = generation.socket_identity()?;
-            let mut stream = crate::ipc::owner_connect(generation.path.join(SOCKET))
+            let mut stream = endpoint::owner_connect(generation.path.join(SOCKET))
                 .await
                 .map_err(io_error)?;
             verify_server(&stream)?;
@@ -4259,10 +4258,10 @@ fallback_allowed = false
             };
             assert_eq!(engine.apply(req).await.unwrap().outcome, Outcome::Applied);
         }
-        let mut client = crate::ipc::owner_connect(root.path().join(SOCKET))
+        let mut client = endpoint::owner_connect(root.path().join(SOCKET))
             .await
             .unwrap();
-        let stream = crate::ipc::owner_accept(&server.listener).await.unwrap();
+        let stream = endpoint::owner_accept(&server.listener).await.unwrap();
         nix::sys::socket::setsockopt(&stream, nix::sys::socket::sockopt::SndBuf, &1024usize)
             .unwrap();
         nix::sys::socket::setsockopt(&client, nix::sys::socket::sockopt::RcvBuf, &1024usize)
