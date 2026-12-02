@@ -1,3 +1,4 @@
+use super::super::group::GROUP_LINGERS;
 use super::*;
 
 /// A project's IDE stays refused until the last Delete everything holding it ends, and the
@@ -80,4 +81,69 @@ async fn a_delete_hold_landing_on_a_starting_open_stops_what_it_started() {
     );
     drop(hold);
     servers.stop_all().await;
+}
+
+/// A running launch of `project` whose group is a `sleep` in a process group of its own,
+/// with its IDE folder under `data`. Inputs: the project and the data folder. Output: the
+/// launch.
+fn lingering(project: &ProjectId, data: &Path) -> Running {
+    let folder = data.join("ide").join(project.as_str());
+    fs::create_dir_all(&folder).unwrap();
+    let mut command = Command::new("/bin/sleep");
+    command.arg("600").process_group(0);
+    let child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
+    let group = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+    Running {
+        launch: 1,
+        project: project.clone(),
+        grants: Arc::default(),
+        child,
+        group,
+        info: ServerInfo {
+            url: String::new(),
+            port: 0,
+            server_port: 0,
+            token_path: folder.join("token"),
+            capability_path: folder.join("capability"),
+            workspace: folder.clone(),
+        },
+        folder,
+        policy: IdePolicy {
+            access: AgentAccess::Sandboxed,
+            network: AgentNetwork::Open,
+            hooks: false,
+            agent_files: Default::default(),
+        },
+        touched: Instant::now(),
+        started: Instant::now(),
+        ready: true,
+        proxy: tokio::spawn(async {}),
+        followed: None,
+        refused: Arc::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_server_group_that_outlives_its_kill_wait_refuses_the_hold_until_it_is_gone() {
+    let data = scratch();
+    let servers = servers_in(data.path(), IDLE_LIMIT);
+    let id = project("lingers");
+    let slot = servers.slot(&id).unwrap();
+    *locked(&slot.state) = Some(lingering(&id, data.path()));
+    GROUP_LINGERS.with(|cell| cell.set(true));
+    let held = servers
+        .hold_for_delete(&id)
+        .await
+        .err()
+        .map(|error| error.0);
+    GROUP_LINGERS.with(|cell| cell.set(false));
+    assert_eq!(
+        held.as_deref(),
+        Some("ide_server_not_ended"),
+        "a group still present after the kill wait refuses the hold"
+    );
+    assert!(
+        servers.hold_for_delete(&id).await.is_ok(),
+        "the group is gone, so the next hold is granted"
+    );
 }

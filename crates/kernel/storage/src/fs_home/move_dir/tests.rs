@@ -169,6 +169,18 @@ fn a_folder_swapped_for_a_link_before_the_rename_is_put_back_and_refused() {
     assert!(untouched(&source.parent().unwrap().join("swapped-away")));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_landing_cannot_be_read_back_is_put_back_and_refused() {
+    let (_temp, home, source) = layout();
+    super::VERIFY_FAILS.with(|cell| cell.set(true));
+    let moved = move_into(&home, &source, "app");
+    super::VERIFY_FAILS.with(|cell| cell.set(false));
+    assert_eq!(moved, Err(MoveRefusal::Failed("verify")));
+    assert!(untouched(&source), "the folder is back where it was");
+    assert!(std::fs::symlink_metadata(home.join("app")).is_err());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_on_another_volume_is_refused_as_cross_volume() {
