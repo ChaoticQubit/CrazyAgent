@@ -1,18 +1,76 @@
-use super::settings::{self, QuestionsTo};
-use super::store::{
-    Change, MESSAGE_COLUMNS, agent_in, check_text, failure, master_of, message, message_from_row,
-    party_columns, party_in, state,
-};
-use super::{
-    AgentId, BODY_BYTES_MAX, KEY_BYTES_MAX, Message, MessageId, MessageKind, NewMessage,
-    PENDING_MAX, Party, QuestionFor, Receipt, Severity,
+use crate::coord::settings::{self, QuestionsTo};
+use crate::coord::{
+    AgentId, BODY_BYTES_MAX, Change, KEY_BYTES_MAX, MESSAGE_COLUMNS, Message, MessageId,
+    MessageKind, NewMessage, PENDING_MAX, Party, QuestionFor, Receipt, Severity, agent_in,
+    check_text, failure, master_of, message, message_from_row, party_columns, party_in, seen,
+    state,
 };
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
 use rusqlite::{Connection, OptionalExtension, params};
 
+/// Names the turn one delivered message went into, by id.
+const DELIVERED_INTO_SQL: &str =
+    "UPDATE coord_messages SET turn=?2 WHERE id=?1 AND receipt='delivered'";
+
+/// The first message one sender sent under one idempotency key, by the sender's unique
+/// key index.
+const FIRST_BY_KEY_SQL: &str = "SELECT id FROM coord_messages WHERE project=?1 AND from_kind=?2
+                 AND from_agent IS ?3 AND idem_key=?4";
+
+/// Stores one message with receipt Sent.
+const INSERT_SQL: &str =
+    "INSERT INTO coord_messages(project,from_kind,from_agent,to_kind,to_agent,kind,q_for,
+         q_severity,work,reply_to,body,idem_key,receipt,created,receipt_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'sent',?13,?13)";
+
+/// The messages one agent sent, newest first.
+const OUTBOX_FILTER: &str = "WHERE from_kind='agent' AND from_agent=?1 ORDER BY id DESC LIMIT ?2";
+
+/// The messages waiting for one agent, oldest first: receipt Sent.
+const PENDING_FILTER: &str =
+    "WHERE to_kind='agent' AND to_agent=?1 AND receipt='sent' ORDER BY id LIMIT ?2";
+
+/// Puts one message of an aborted turn back to Sent, by id.
+const REQUEUE_ABORTED_SQL: &str =
+    "UPDATE coord_messages SET receipt='sent', receipt_at=?4, turn=NULL
+         WHERE id=?1 AND to_kind='agent' AND to_agent=?2 AND receipt='delivered' AND turn=?3";
+
+/// Puts one agent's delivered or typed messages back to Sent, by recipient.
+const REQUEUE_DEAD_SQL: &str = "UPDATE coord_messages SET receipt='sent', receipt_at=?2, turn=NULL
+             WHERE to_kind='agent' AND to_agent=?1 AND receipt IN ('delivered','typed')";
+
+/// Sets one message's receipt, by id.
+const SET_RECEIPT_SQL: &str =
+    "UPDATE coord_messages SET receipt=?2, receipt_at=?3, turn=NULL WHERE id=?1";
+
+/// The messages one agent has not read, oldest first.
+const UNREAD_FILTER: &str =
+    "WHERE to_kind='agent' AND to_agent=?1 AND receipt IN ('sent','delivered','typed')
+             ORDER BY id LIMIT ?2";
+
+/// The messages one agent has not read that a conversation started at `?3` has not
+/// seen, oldest first.
+const UNSEEN_FILTER: &str = "WHERE to_kind='agent' AND to_agent=?1
+               AND (receipt='sent' OR (receipt IN ('delivered','typed') AND receipt_at<=?3))
+             ORDER BY id LIMIT ?2";
+
+/// Ends one open owner question: receipt Expired, by id.
+const WITHDRAW_SQL: &str = "UPDATE coord_messages SET receipt='expired', receipt_at=?2, turn=NULL
+             WHERE id=?1 AND kind='question' AND to_kind='owner'
+               AND receipt IN ('sent','delivered','typed','read')";
+
+/// Finds one unit of work in a project, by id.
+const WORK_IN_SQL: &str = "SELECT 1 FROM coord_work WHERE id=?1 AND project=?2";
+
+/// Builds one message read: every message column from `coord_messages` under one filter.
+/// Input: the filter, from `WHERE` on. Output: the statement text.
+fn select_messages(filter: &str) -> String {
+    format!("SELECT {MESSAGE_COLUMNS} FROM coord_messages\n             {filter}")
+}
+
 /// Sends one message and returns its id with receipt Sent. A question (both tags
-/// required, Q14b) goes where its tags send it: For: Me to the owner; For: Lead to the
+/// required) goes where its tags send it: For: Me to the owner; For: Lead to the
 /// asker's lead, or the owner when the "Sub-agent questions go to" setting is Me, a lead
 /// asking the master and the master the owner; For: Master to the running master, the
 /// master asking the owner. A question re-sent up the chain names the one it passes on
@@ -35,8 +93,7 @@ pub fn send(db: &Connection, message: NewMessage, now: i64) -> Result<MessageId,
     if let Some(key) = &message.idempotency_key {
         let first: Option<MessageId> = tx
             .query_row(
-                "SELECT id FROM coord_messages WHERE project=?1 AND from_kind=?2
-                 AND from_agent IS ?3 AND idem_key=?4",
+                FIRST_BY_KEY_SQL,
                 params![message.project.as_str(), from_kind, from_agent, key],
                 |row| row.get(0),
             )
@@ -73,21 +130,21 @@ pub fn send(db: &Connection, message: NewMessage, now: i64) -> Result<MessageId,
         work_in(tx, &message.project, work)?;
     }
     if let Some(earlier) = message.reply_to
-        && super::store::message(tx, earlier)?.project != message.project
+        && crate::coord::message(tx, earlier)?.project != message.project
     {
         return Err(failure("coord_message_unknown"));
     }
     let id = insert(tx, &message, to, now)?;
     if let Party::Agent(agent) = message.from {
-        super::presence::seen(tx, agent, now)?;
+        seen(tx, agent, now)?;
     }
     change.commit()?;
     Ok(id)
 }
 
-/// Answers one prompt or question. A For: Me question takes the owner's answer only
-/// (Q14b); any other is answered by its recipient, and the owner may answer anything in
-/// the project. The answer goes back to the asker and the original becomes Replied.
+/// Answers one prompt or question. A For: Me question takes the owner's answer only;
+/// any other is answered by its recipient, and the owner may answer anything in the
+/// project. The answer goes back to the asker and the original becomes Replied.
 /// Takes the database, who answers, the message answered, the text and the time in ms.
 /// Returns the answer's id or a plain refusal.
 pub fn reply(
@@ -132,13 +189,13 @@ pub fn reply(
         set_receipt(tx, original.id, Receipt::Replied, now)?;
     }
     if let Party::Agent(agent) = from {
-        super::presence::seen(tx, agent, now)?;
+        seen(tx, agent, now)?;
     }
     change.commit()?;
     Ok(id)
 }
 
-/// Ends a question put to the owner that nobody answers any more (F12): the master withdrew
+/// Ends a question put to the owner that nobody answers any more: the master withdrew
 /// it, or the owner's answer reached its asker another way. It becomes Expired from any
 /// open receipt, Read included, which `may_become` never allows for a message an agent
 /// read; an owner question has no reader that could still answer it. Takes the database,
@@ -146,12 +203,7 @@ pub fn reply(
 /// message is left alone.
 pub fn withdraw(db: &Connection, message: MessageId, now: i64) -> Result<bool, EngineError> {
     let changed = db
-        .execute(
-            "UPDATE coord_messages SET receipt='expired', receipt_at=?2, turn=NULL
-             WHERE id=?1 AND kind='question' AND to_kind='owner'
-               AND receipt IN ('sent','delivered','typed','read')",
-            params![message, now],
-        )
+        .execute(WITHDRAW_SQL, params![message, now])
         .map_err(state)?;
     assert!(changed <= 1);
     Ok(changed == 1)
@@ -163,10 +215,7 @@ pub fn withdraw(db: &Connection, message: MessageId, now: i64) -> Result<bool, E
 pub fn pending(db: &Connection, to: AgentId, limit: usize) -> Result<Vec<Message>, EngineError> {
     let limit = i64::try_from(limit.min(PENDING_MAX)).map_err(state)?;
     let mut statement = db
-        .prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM coord_messages
-             WHERE to_kind='agent' AND to_agent=?1 AND receipt='sent' ORDER BY id LIMIT ?2"
-        ))
+        .prepare(&select_messages(PENDING_FILTER))
         .map_err(state)?;
     let rows = statement
         .query_map(params![to, limit], message_from_row)
@@ -181,13 +230,7 @@ pub fn pending(db: &Connection, to: AgentId, limit: usize) -> Result<Vec<Message
 /// `PENDING_MAX`. Returns the messages.
 pub fn unread(db: &Connection, to: AgentId, limit: usize) -> Result<Vec<Message>, EngineError> {
     let limit = i64::try_from(limit.min(PENDING_MAX)).map_err(state)?;
-    let mut statement = db
-        .prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM coord_messages
-             WHERE to_kind='agent' AND to_agent=?1 AND receipt IN ('sent','delivered','typed')
-             ORDER BY id LIMIT ?2"
-        ))
-        .map_err(state)?;
+    let mut statement = db.prepare(&select_messages(UNREAD_FILTER)).map_err(state)?;
     let rows = statement
         .query_map(params![to, limit], message_from_row)
         .map_err(state)?;
@@ -208,14 +251,7 @@ pub fn unseen(
     limit: usize,
 ) -> Result<Vec<Message>, EngineError> {
     let limit = i64::try_from(limit.min(PENDING_MAX)).map_err(state)?;
-    let mut statement = db
-        .prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM coord_messages
-             WHERE to_kind='agent' AND to_agent=?1
-               AND (receipt='sent' OR (receipt IN ('delivered','typed') AND receipt_at<=?3))
-             ORDER BY id LIMIT ?2"
-        ))
-        .map_err(state)?;
+    let mut statement = db.prepare(&select_messages(UNSEEN_FILTER)).map_err(state)?;
     let rows = statement
         .query_map(params![to, limit, started], message_from_row)
         .map_err(state)?;
@@ -228,12 +264,7 @@ pub fn unseen(
 /// database, the agent and the most to return, capped at `PENDING_MAX`. Returns them.
 pub fn outbox(db: &Connection, from: AgentId, limit: usize) -> Result<Vec<Message>, EngineError> {
     let limit = i64::try_from(limit.min(PENDING_MAX)).map_err(state)?;
-    let mut statement = db
-        .prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM coord_messages
-             WHERE from_kind='agent' AND from_agent=?1 ORDER BY id DESC LIMIT ?2"
-        ))
-        .map_err(state)?;
+    let mut statement = db.prepare(&select_messages(OUTBOX_FILTER)).map_err(state)?;
     let rows = statement
         .query_map(params![from, limit], message_from_row)
         .map_err(state)?;
@@ -253,7 +284,7 @@ pub fn mark(
     now: i64,
 ) -> Result<(), EngineError> {
     let change = Change::begin(db)?;
-    let current = super::store::message(change.db(), message)?.receipt;
+    let current = crate::coord::message(change.db(), message)?.receipt;
     if current == receipt {
         return change.commit();
     }
@@ -269,16 +300,12 @@ pub fn mark(
 /// database, the agent and the time in ms. Returns how many went back to Sent.
 pub fn requeue_dead(db: &Connection, agent: AgentId, now: i64) -> Result<u32, EngineError> {
     let moved = db
-        .execute(
-            "UPDATE coord_messages SET receipt='sent', receipt_at=?2, turn=NULL
-             WHERE to_kind='agent' AND to_agent=?1 AND receipt IN ('delivered','typed')",
-            params![agent, now],
-        )
+        .execute(REQUEUE_DEAD_SQL, params![agent, now])
         .map_err(state)?;
     u32::try_from(moved).map_err(state)
 }
 
-/// Names the Codex turn a bridge delivery put messages into (b19 P2), kept only while
+/// Names the Codex turn a bridge delivery put messages into, kept only while
 /// each stays Delivered since every later receipt change clears it, so an abort of that
 /// turn can put back what it dropped. Takes the database, the messages and the turn id.
 /// Returns Ok or a SQLite failure.
@@ -288,17 +315,14 @@ pub(crate) fn delivered_into(
     turn: &str,
 ) -> Result<(), EngineError> {
     for message in carried {
-        db.execute(
-            "UPDATE coord_messages SET turn=?2 WHERE id=?1 AND receipt='delivered'",
-            params![message, turn],
-        )
-        .map_err(state)?;
+        db.execute(DELIVERED_INTO_SQL, params![message, turn])
+            .map_err(state)?;
     }
     Ok(())
 }
 
 /// Puts back to Sent one message the bridge delivered to an agent into a Codex turn that
-/// ended aborted and dropped it before its session recorded it (b19 P2), so the agent's
+/// ended aborted and dropped it before its session recorded it, so the agent's
 /// next turn gets it; one that went into another turn, to another agent, or whose receipt
 /// moved on, is left alone. Takes the database, the message, the agent, the turn id and
 /// the time in ms. Returns Ok or a SQLite failure.
@@ -309,16 +333,12 @@ pub(crate) fn requeue_aborted(
     turn: &str,
     now: i64,
 ) -> Result<(), EngineError> {
-    db.execute(
-        "UPDATE coord_messages SET receipt='sent', receipt_at=?4, turn=NULL
-         WHERE id=?1 AND to_kind='agent' AND to_agent=?2 AND receipt='delivered' AND turn=?3",
-        params![id, agent, turn, now],
-    )
-    .map_err(state)?;
+    db.execute(REQUEUE_ABORTED_SQL, params![id, agent, turn, now])
+        .map_err(state)?;
     Ok(())
 }
 
-/// Finds whom a question goes to from its tags and the asker's place (Q14, Q14b), and
+/// Finds whom a question goes to from its tags and the asker's place, and
 /// checks a passed-on question against the one it passes on. Takes the transaction, the
 /// project, the asker, both tags and the question passed on, if any. Returns the
 /// recipient or a plain refusal.
@@ -385,9 +405,7 @@ fn insert(
         None => (None, None),
     };
     tx.execute(
-        "INSERT INTO coord_messages(project,from_kind,from_agent,to_kind,to_agent,kind,q_for,
-         q_severity,work,reply_to,body,idem_key,receipt,created,receipt_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'sent',?13,?13)",
+        INSERT_SQL,
         params![
             message.project.as_str(),
             from_kind,
@@ -415,10 +433,7 @@ fn set_receipt(
     now: i64,
 ) -> Result<(), EngineError> {
     let changed = tx
-        .execute(
-            "UPDATE coord_messages SET receipt=?2, receipt_at=?3, turn=NULL WHERE id=?1",
-            params![message, receipt.as_str(), now],
-        )
+        .execute(SET_RECEIPT_SQL, params![message, receipt.as_str(), now])
         .map_err(state)?;
     assert_eq!(changed, 1);
     Ok(())
@@ -427,11 +442,9 @@ fn set_receipt(
 /// Checks that a unit of work belongs to the project. Returns Ok or `coord_work_unknown`.
 fn work_in(tx: &Connection, project: &ProjectId, work: i64) -> Result<(), EngineError> {
     let found: Option<i64> = tx
-        .query_row(
-            "SELECT 1 FROM coord_work WHERE id=?1 AND project=?2",
-            params![work, project.as_str()],
-            |row| row.get(0),
-        )
+        .query_row(WORK_IN_SQL, params![work, project.as_str()], |row| {
+            row.get(0)
+        })
         .optional()
         .map_err(state)?;
     found
@@ -450,3 +463,6 @@ fn check_key(key: &str) -> Result<(), EngineError> {
     fine.then_some(())
         .ok_or_else(|| failure("coord_key_invalid"))
 }
+
+#[cfg(test)]
+mod tests;

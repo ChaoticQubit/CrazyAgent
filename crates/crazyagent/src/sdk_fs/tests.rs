@@ -116,6 +116,7 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
+        message_rows: &crate::security_caps::Absent,
         project_rows: &crate::security_caps::Absent,
         sandbox: &crate::security_caps::Absent,
         secrets: &crate::security_caps::Absent,

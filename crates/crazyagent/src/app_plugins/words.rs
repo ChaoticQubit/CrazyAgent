@@ -1,7 +1,7 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 41] = [
+pub const WORDS: [(&str, &str); 53] = [
     (
         "context.bundle",
         "Read the instructions an agent of your project is given",
@@ -28,6 +28,39 @@ pub const WORDS: [(&str, &str); 41] = [
     ),
     ("events.read", "Read its own past events"),
     ("fs.watch_home", "See the folders in your projects folder"),
+    (
+        "message_rows.delivered_into",
+        "Record which turn an agent's messages arrived in",
+    ),
+    (
+        "message_rows.mark",
+        "Mark a message as delivered, read or answered",
+    ),
+    ("message_rows.message", "Read one of your agents' messages"),
+    ("message_rows.outbox", "Read the messages an agent has sent"),
+    (
+        "message_rows.pending",
+        "See which messages are not yet handed to an agent",
+    ),
+    ("message_rows.reply", "Reply to a message"),
+    (
+        "message_rows.requeue_aborted",
+        "Put a message back in line when its turn was cut short",
+    ),
+    (
+        "message_rows.requeue_dead",
+        "Put a stopped agent's unread messages back in line",
+    ),
+    ("message_rows.send", "Send a message to an agent or to you"),
+    (
+        "message_rows.unread",
+        "Read the messages waiting for an agent",
+    ),
+    (
+        "message_rows.unseen",
+        "See which messages an agent has not looked at yet",
+    ),
+    ("message_rows.withdraw", "Take back a message it sent"),
     (
         "model.accounts",
         "See your model accounts and whether each is at a limit",

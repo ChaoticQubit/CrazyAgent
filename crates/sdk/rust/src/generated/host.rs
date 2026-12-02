@@ -1,6 +1,7 @@
 use super::{
-    context, context_rows, editor, events, fs, model, model_rows, net, process, project_rows,
-    projects, sandbox, secrets, service, settings, storage, update, workflow, workflow_graphs,
+    context, context_rows, editor, events, fs, message_rows, model, model_rows, net, process,
+    project_rows, projects, sandbox, secrets, service, settings, storage, update, workflow,
+    workflow_graphs,
 };
 use crate::Refusal;
 
@@ -60,6 +61,84 @@ pub trait Host {
         after: core::option::Option<alloc::string::String>,
         limit: u16,
     ) -> Result<fs::HomeFolders, Refusal>;
+
+    /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_send(
+        &self,
+        message: message_rows::NewMessage,
+        now: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls message_rows.reply (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_reply(
+        &self,
+        by: message_rows::Party,
+        message: u64,
+        body: alloc::string::String,
+        now: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls message_rows.withdraw (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_withdraw(&self, message: u64, now: u64) -> Result<bool, Refusal>;
+
+    /// Calls message_rows.pending (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_pending(
+        &self,
+        agent: u64,
+        limit: u16,
+    ) -> Result<alloc::vec::Vec<message_rows::Message>, Refusal>;
+
+    /// Calls message_rows.unread (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_unread(
+        &self,
+        agent: u64,
+        limit: u16,
+    ) -> Result<alloc::vec::Vec<message_rows::Message>, Refusal>;
+
+    /// Calls message_rows.unseen (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_unseen(
+        &self,
+        agent: u64,
+        started: u64,
+        limit: u16,
+    ) -> Result<alloc::vec::Vec<message_rows::Message>, Refusal>;
+
+    /// Calls message_rows.outbox (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_outbox(
+        &self,
+        agent: u64,
+        limit: u16,
+    ) -> Result<alloc::vec::Vec<message_rows::Message>, Refusal>;
+
+    /// Calls message_rows.mark (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_mark(
+        &self,
+        message: u64,
+        receipt: message_rows::Receipt,
+        now: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls message_rows.message (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_message(&self, id: u64) -> Result<message_rows::Message, Refusal>;
+
+    /// Calls message_rows.requeue_dead (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_requeue_dead(&self, agent: u64, now: u64) -> Result<u32, Refusal>;
+
+    /// Calls message_rows.delivered_into (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_delivered_into(
+        &self,
+        carried: alloc::vec::Vec<u64>,
+        turn: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls message_rows.requeue_aborted (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn message_rows_requeue_aborted(
+        &self,
+        id: u64,
+        agent: u64,
+        turn: alloc::string::String,
+        now: u64,
+    ) -> Result<(), Refusal>;
 
     /// Calls model.accounts (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_accounts(

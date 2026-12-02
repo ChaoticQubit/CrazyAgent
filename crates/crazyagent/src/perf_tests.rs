@@ -145,6 +145,7 @@ fn providers<'p>(
         fs: &Absent,
         net,
         process: &Absent,
+        message_rows: &Absent,
         model_rows: &Absent,
         project_rows: &Absent,
         sandbox,

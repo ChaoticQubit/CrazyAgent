@@ -1,0 +1,44 @@
+enum PartyKind { owner, agent, engine }
+type Party { kind: PartyKind, agent: option<u64> }
+enum MessageKind { prompt, reply, question, note }
+enum QuestionFor { me, master, lead }
+enum Severity { high, normal, low }
+enum Receipt { sent, delivered, typed, read, replied, failed, expired }
+type NewMessage { project: text, from: Party, to: Party, kind: MessageKind, question_for: option<QuestionFor>, severity: option<Severity>, work: option<u64>, reply_to: option<u64>, body: text, idempotency_key: option<text> }
+type Message { id: u64, project: text, from: Party, to: Party, kind: MessageKind, question_for: option<QuestionFor>, severity: option<Severity>, work: option<u64>, reply_to: option<u64>, body: text, receipt: Receipt, created: u64 }
+capability message_rows.send(message: NewMessage, now: u64) -> u64
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.reply(by: Party, message: u64, body: text, now: u64) -> u64
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.withdraw(message: u64, now: u64) -> bool
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.pending(agent: u64, limit: u16) -> list<Message>
+  tier: kernel
+  needs: message_rows.read
+capability message_rows.unread(agent: u64, limit: u16) -> list<Message>
+  tier: kernel
+  needs: message_rows.read
+capability message_rows.unseen(agent: u64, started: u64, limit: u16) -> list<Message>
+  tier: kernel
+  needs: message_rows.read
+capability message_rows.outbox(agent: u64, limit: u16) -> list<Message>
+  tier: kernel
+  needs: message_rows.read
+capability message_rows.mark(message: u64, receipt: Receipt, now: u64) -> unit
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.message(id: u64) -> Message
+  tier: kernel
+  needs: message_rows.read
+capability message_rows.requeue_dead(agent: u64, now: u64) -> u32
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.delivered_into(carried: list<u64>, turn: text) -> unit
+  tier: kernel
+  needs: message_rows.write
+capability message_rows.requeue_aborted(id: u64, agent: u64, turn: text, now: u64) -> unit
+  tier: kernel
+  needs: message_rows.write
