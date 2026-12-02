@@ -847,6 +847,7 @@ fn net_get(url: String) -> net::Request {
         bearer: None,
         form: Vec::new(),
         secret_form: Vec::new(),
+        secret_headers: Vec::new(),
         json: None,
         reply_headers: Vec::new(),
         capture: Vec::new(),

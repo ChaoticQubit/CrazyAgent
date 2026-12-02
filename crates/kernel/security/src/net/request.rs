@@ -54,6 +54,41 @@ pub struct SecretField {
     pub secret: u64,
 }
 
+/// The fixed name a secret request header goes out under; a plugin picks one of these and
+/// never writes the name itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretHeader {
+    XApiKey,
+    XGoogApiKey,
+}
+
+/// One request header whose value is the secret behind a handle id, sent under its fixed
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretHeaderField {
+    pub name: SecretHeader,
+    pub secret: u64,
+}
+
+impl SecretHeader {
+    /// The name this header goes out under. Output: the lowercase header name.
+    fn wire(self) -> &'static str {
+        match self {
+            Self::XApiKey => "x-api-key",
+            Self::XGoogApiKey => "x-goog-api-key",
+        }
+    }
+}
+
+/// The header names a plain header may never take: the bearer's and every secret header's,
+/// compared case-insensitively after trimming ASCII whitespace.
+const RESERVED_HEADERS: [&str; 4] = [
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-goog-api-key",
+];
+
 /// One reply field a request asks the kernel to capture, kept under a name when
 /// `keep_as` is set, else held for this engine run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +106,7 @@ pub struct Request {
     pub bearer: Option<u64>,
     pub form: Vec<Field>,
     pub secret_form: Vec<SecretField>,
+    pub secret_headers: Vec<SecretHeaderField>,
     pub json: Option<Vec<u8>>,
     pub reply_headers: Vec<String>,
     pub capture: Vec<Capture>,
@@ -223,13 +259,21 @@ impl<'r> Requests<'r> {
                 self.secrets.value(caller, field.secret, &host_key)?,
             ));
         }
+        let mut secret_headers = Vec::with_capacity(request.secret_headers.len());
+        for field in &request.secret_headers {
+            secret_headers.push((
+                field.name.wire(),
+                self.secrets.value(caller, field.secret, &host_key)?,
+            ));
+        }
         let config = config(
             &request,
             (&parsed, pinned.as_deref()),
-            bearer.as_ref(),
+            (bearer.as_ref(), &secret_headers),
             &secret_form,
         )?;
         drop(bearer);
+        drop(secret_headers);
         drop(secret_form);
         let sealed = Sealed {
             config,
@@ -283,6 +327,26 @@ fn written_host(url: &str) -> Option<&str> {
     })
 }
 
+/// Whether a plain header name is one only the kernel may send. Input: the name. Output:
+/// true when, trimmed of ASCII whitespace, it equals a reserved name in any case.
+fn reserved(name: &str) -> bool {
+    let trimmed = name.trim_matches(|c: char| c.is_ascii_whitespace());
+    RESERVED_HEADERS
+        .iter()
+        .any(|known| trimmed.eq_ignore_ascii_case(known))
+}
+
+/// Checks a secret header's fixed name before it is written: token characters only and one
+/// of the reserved names, so no plain header can take it. Input: the name. Output: the same
+/// name; panics when the name breaks that rule.
+fn secret_header_name(name: &str) -> &str {
+    assert!(
+        token(name) && reserved(name),
+        "a secret header name is not a reserved token"
+    );
+    name
+}
+
 /// Whether a name is an HTTP field name a curl config and write-out can carry: RFC 9110
 /// token characters only, without `%`, which curl's write-out reads as a variable.
 /// Input: the name. Output: the answer.
@@ -298,8 +362,19 @@ fn token(name: &str) -> bool {
 /// nothing, or the refusal.
 fn check_shape(request: &Request) -> Result<(), StoreError> {
     for field in &request.headers {
+        if reserved(&field.name) {
+            return Err(StoreError::code("net_header_name_reserved"));
+        }
         if !token(&field.name) || field.name.eq_ignore_ascii_case("host") {
             return Err(StoreError::code("net_header_name_invalid"));
+        }
+    }
+    for (index, field) in request.secret_headers.iter().enumerate() {
+        if request.secret_headers[..index]
+            .iter()
+            .any(|earlier| earlier.name == field.name)
+        {
+            return Err(StoreError::code("net_header_duplicate"));
         }
     }
     if request.reply_headers.len() > REPLY_HEADERS_MAX
@@ -322,14 +397,15 @@ fn check_shape(request: &Request) -> Result<(), StoreError> {
 }
 
 /// Builds curl's config for one request: the URL from the parsed target, the pinned
-/// address for a host name, the user agent, the bearer, the headers, then the form or the
-/// method with its JSON body. Inputs: the request, the parsed URL with its `resolve` line
-/// value, the bearer value and the secret form values. Output: the config bytes, or
+/// address for a host name, the user agent, the bearer, the secret headers under their
+/// fixed names, the headers, then the form or the method with its JSON body. Inputs: the
+/// request, the parsed URL with its `resolve` line value, the bearer and secret header
+/// values and the secret form values. Output: the config bytes, or
 /// `net_request_invalid` for a control byte in any plugin text.
 fn config(
     request: &Request,
     (parsed, pinned): (&url::Url, Option<&str>),
-    bearer: Option<&SecretString>,
+    (bearer, secret_headers): (Option<&SecretString>, &[(&'static str, SecretString)]),
     secret_form: &[(&str, SecretString)],
 ) -> Result<Vec<u8>, StoreError> {
     let mut pieces = vec![Plain("url = \""), Escaped(parsed.as_str()), Plain("\"\n")];
@@ -341,6 +417,15 @@ fn config(
         pieces.extend([
             Plain("header = \"Authorization: Bearer "),
             Escaped(token.expose()),
+            Plain("\"\n"),
+        ]);
+    }
+    for (name, value) in secret_headers {
+        pieces.extend([
+            Plain("header = \""),
+            Plain(secret_header_name(name)),
+            Plain(": "),
+            Escaped(value.expose()),
             Plain("\"\n"),
         ]);
     }
