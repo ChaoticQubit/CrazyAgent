@@ -151,6 +151,23 @@ pub enum Verb {
     DiffFiles {
         lease: Lease,
     },
+    StagedEntries {
+        paths: Vec<String>,
+    },
+    StagedNames {
+        commit: String,
+    },
+    HoldsDiff {
+        lease: Lease,
+        commit: String,
+    },
+    Untracked {
+        lease: Lease,
+    },
+    ChangedTree {
+        from: String,
+        to: String,
+    },
     MergeTree {
         base: String,
         ours: String,
@@ -318,6 +335,58 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["diff-files", "--name-only", "-z"])
         }
+        Verb::StagedEntries { paths } => {
+            if paths.is_empty() || paths.len() > check::STAGED_PATHS_MAX {
+                return Err(TOO_MANY);
+            }
+            let mut tail = fixed(&["ls-files", "-s", "-z", "--"]);
+            for path in paths {
+                tail.push(inside(path)?.to_owned());
+            }
+            tail
+        }
+        Verb::StagedNames { commit } => {
+            let mut tail = fixed(&[
+                "diff-index",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--end-of-options",
+            ]);
+            tail.extend([object(commit)?.to_owned(), "--".into()]);
+            tail
+        }
+        Verb::HoldsDiff { lease, commit } => {
+            words.extend(scoped(lease)?);
+            let mut tail = fixed(&[
+                "diff-index",
+                "--quiet",
+                "--ignore-submodules=none",
+                "--end-of-options",
+            ]);
+            tail.extend([object(commit)?.to_owned(), "--".into()]);
+            tail
+        }
+        Verb::Untracked { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["ls-files", "-z", "--others", "--exclude-standard"])
+        }
+        Verb::ChangedTree { from, to } => {
+            let mut tail = fixed(&[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "--diff-filter=d",
+                "--end-of-options",
+            ]);
+            tail.extend([object(from)?.to_owned(), object(to)?.to_owned()]);
+            tail
+        }
         _ => {
             let (scope, tail) = write_tail(verb)?;
             if let Some(lease) = scope {
@@ -364,9 +433,20 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.extend(lease(held));
             all.extend(paths.iter().map(String::as_bytes));
         }
-        Verb::Refresh { lease: held } | Verb::DiffFiles { lease: held } => {
+        Verb::Refresh { lease: held }
+        | Verb::DiffFiles { lease: held }
+        | Verb::Untracked { lease: held } => {
             all.extend(lease(held));
         }
+        Verb::StagedEntries { paths } => all.extend(paths.iter().map(String::as_bytes)),
+        Verb::HoldsDiff {
+            lease: held,
+            commit,
+        } => {
+            all.extend(lease(held));
+            all.push(commit.as_bytes());
+        }
+        Verb::ChangedTree { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
         Verb::MergeTree { base, ours, theirs } => {
             all.extend([base.as_bytes(), ours.as_bytes(), theirs.as_bytes()]);
         }
@@ -413,6 +493,7 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.extend([from.as_bytes(), to.as_bytes()]);
         }
         Verb::StagedSame { commit }
+        | Verb::StagedNames { commit }
         | Verb::Subject { commit }
         | Verb::Parent { commit }
         | Verb::PrivateRead { tip: commit }
