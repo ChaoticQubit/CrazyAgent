@@ -423,6 +423,7 @@ fn bytes(folder: &Path) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "farm only: opens the real secret store"]
 async fn the_owner_brings_back_the_2_4_data_from_the_tui_after_the_first_2_5_start() {
     let fixture = Path::new(FIXTURE);
     assert!(fixture.is_file(), "{NO_FIXTURE}");

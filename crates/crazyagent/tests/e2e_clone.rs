@@ -341,6 +341,7 @@ async fn github(engine: &Engine) -> OwnerClient {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(target_os = "macos", ignore = "farm only: opens the real secret store")]
 async fn a_sign_in_kept_for_the_engine_clones_through_the_credential_helper_and_the_engine_signs_it_out()
  {
     #[cfg(target_os = "macos")]

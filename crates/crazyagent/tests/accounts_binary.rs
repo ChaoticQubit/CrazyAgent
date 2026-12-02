@@ -10,6 +10,7 @@ use crazyagent::engine::owner::{
 };
 use crazyagent::master_session::{MasterOwnerAction, MasterTurnPhase, MasterTurnView};
 use crazyagent::protocol::{CredentialRef, ProjectId, ProjectSpec, RequestId};
+use crazyagent::storage::account_keys::farm_gate;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
@@ -160,6 +161,7 @@ async fn serve_models(listener: &TcpListener) -> String {
 /// with an invented model list, so this checks accounts and keys across a restart, not a
 /// provider. Real model list: accounts.rs an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_real_engine_binary_keeps_accounts_and_keys_across_restart() {
     let root = tempfile::Builder::new()
         .prefix("ca-bacct-")
@@ -259,12 +261,17 @@ async fn wiring_real_engine_binary_keeps_accounts_and_keys_across_restart() {
     second.stop();
 
     let held = holders(&root, secret.as_bytes());
-    assert_eq!(
-        held.len(),
-        1,
-        "only the private key file may hold the key, not config, database, stdout or stderr: {held:?}"
+    assert!(
+        held.is_empty(),
+        "no file holds the key, not config, database, stdout or stderr: {held:?}"
     );
-    assert!(held[0].parent().unwrap().ends_with("account-keys"));
+    let key = CredentialRef::new(lab.id.as_str().replacen("-account-", "-key-", 1)).unwrap();
+    assert_ne!(key, lab.id, "an account id names its key reference");
+    assert_eq!(
+        farm_gate::stored_equals(&root, &key, secret.as_bytes()),
+        Some(true),
+        "only the store holds the key after the binary stops"
+    );
 }
 
 struct Retained(Option<tempfile::TempDir>);

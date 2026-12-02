@@ -146,14 +146,24 @@ const SEEDED_TABLES: [&str; 46] = [
     "user_profile",
 ];
 
-/// Lists the storage scenarios. Output: the scenarios in run order.
+/// Lists the storage scenarios that open no keychain. Output: the scenarios in run order.
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let scenario = |name: &'static str, capture: fn(&Path) -> Result<Value, String>| Scenario {
+    vec![storage_scenario("fresh", fresh)]
+}
+
+/// Lists the storage scenarios that open a temporary keychain, which run on the farm only.
+/// Output: the scenarios in run order.
+pub(super) fn keychain_scenarios() -> Vec<Scenario> {
+    vec![storage_scenario("settings", settings)]
+}
+
+/// Names one storage scenario. Inputs: its name and its capture. Output: the scenario.
+fn storage_scenario(name: &'static str, capture: fn(&Path) -> Result<Value, String>) -> Scenario {
+    Scenario {
         kind: "storage",
         name,
         capture,
-    };
-    vec![scenario("fresh", fresh), scenario("settings", settings)]
+    }
 }
 
 /// The engine's first start: launched on a fixture HOME, attached to once as the TUI does,
@@ -1377,6 +1387,7 @@ fn the_dump_reads_rows_still_in_the_wal_beside_the_file_and_writes_nothing_there
 }
 
 #[test]
+#[ignore = "farm only: opens the real secret store"]
 fn the_upgrade_fixture_dumps_to_the_settings_golden() {
     let write = std::env::var_os("SNAPSHOT_V242_WRITE").is_some();
     let result =
@@ -1439,4 +1450,13 @@ fn every_seeded_setting_is_away_from_its_default() {
     assert_ne!(update.when, unset.when);
     assert_ne!(update.online, unset.online);
     assert_ne!(update.install, unset.install);
+}
+
+#[test]
+#[ignore = "farm only: opens the real secret store"]
+fn the_storage_settings_scenario_matches_its_2_4_2_capture() {
+    let run = keychain_scenarios();
+    assert_eq!(run.len(), 1);
+    assert_eq!((run[0].kind, run[0].name), ("storage", "settings"));
+    super::check_all(&run);
 }

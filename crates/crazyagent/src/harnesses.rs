@@ -1096,7 +1096,8 @@ pub(crate) fn key_relay(
     base_url: &str,
     key: &crate::protocol::CredentialRef,
 ) -> Result<crate::model_gateway::relay::Relay, crate::engine::EngineError> {
-    let secret = crate::storage::accounts::read_key_file(engine, key)?
+    let secret = crate::storage::account_keys::AccountKeys::open(engine)
+        .get(key)?
         .ok_or_else(|| crate::engine::EngineError("account_key_missing".into()))?;
     crate::model_gateway::relay::Relay::start(base_url, secret)
 }
