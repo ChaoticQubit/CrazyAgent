@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn the_context_mode_server_is_declared_under_its_plugin_name_for_claude_and_codex() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let plugins = || LaunchPlugins {
