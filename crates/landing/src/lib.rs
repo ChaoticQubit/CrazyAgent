@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod check;
 pub mod diff;
 pub mod write;
 
