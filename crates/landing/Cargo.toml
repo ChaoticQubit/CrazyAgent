@@ -8,3 +8,6 @@ publish.workspace = true
 [lib]
 name = "landing"
 path = "src/lib.rs"
+
+[dependencies]
+crazyagent-kernel-common = { path = "../kernel/common" }
