@@ -209,8 +209,9 @@ async fn a_stale_socket_file_is_replaced_and_a_live_one_is_not() {
     let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
 
     let stale = folder.path().join("stale.sock");
-    drop(endpoint::owner_listener(&stale, 1).unwrap());
+    drop(listener::bind(&stale, &limits).await.unwrap());
     assert!(stale.exists(), "a dropped listener leaves its socket file");
+    endpoint::private_socket(&stale).unwrap();
     let bound = listener::bind(&stale, &limits).await.unwrap();
     let served = tokio::spawn(listener::serve(
         bound,
@@ -305,4 +306,37 @@ fn each_client_limit_outside_its_bounds_is_refused() {
         }
     }
     assert_eq!(TIMEOUT_MS_BOUNDS, 10..=30000);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bound_socket_is_owner_only_and_sealed() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let folder = private_folder();
+    let path = folder.path().join("h.sock");
+    let before = std::fs::symlink_metadata(folder.path()).unwrap();
+    let bound = listener::bind(&path, &ClientLimits::default())
+        .await
+        .unwrap();
+
+    let socket = std::fs::symlink_metadata(&path).unwrap();
+    assert_eq!(socket.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(socket.uid(), rustix::process::getuid().as_raw());
+    assert_eq!(socket.nlink(), 1);
+    let after = std::fs::symlink_metadata(folder.path()).unwrap();
+    assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+    assert_eq!(after.permissions().mode() & 0o7777, 0o700);
+
+    let held = endpoint::SocketFolder::open(folder.path()).unwrap();
+    let identity = held.bound(&path).unwrap();
+    held.seal(&path, identity).unwrap();
+    assert_eq!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o600
+    );
+    drop(bound);
 }
