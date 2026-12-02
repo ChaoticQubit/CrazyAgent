@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{PipeReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,7 @@ pub struct Output {
 #[derive(Default)]
 pub struct Runs {
     table: Mutex<Table>,
+    threads: Arc<AtomicUsize>,
 }
 
 /// The runs by id, in start order, and the next id to give.
@@ -120,8 +121,10 @@ struct Slot {
     run: Option<Arc<Run>>,
 }
 
-/// One run's shared state: its kept output, its input queue, its process hold and whether
-/// its leader was reaped.
+/// One run's shared state: its kept output, its input queue, its process hold, whether its
+/// leader was reaped and, on Unix, the wake pair roused once the run is terminal: its output
+/// closed and its input gone. The pair is never drained, so a roused wake stays readable for
+/// both the reader and the writer.
 struct Run {
     output: Mutex<Kept>,
     drained: Condvar,
@@ -129,6 +132,29 @@ struct Run {
     queued: Condvar,
     life: Mutex<Life>,
     exited: AtomicBool,
+    #[cfg(unix)]
+    wake: crate::fd_wait::Wake,
+    #[cfg(unix)]
+    woken: crate::fd_wait::Wake,
+}
+
+/// One live run thread in its table's count: added when made, before its thread starts, and
+/// taken away when dropped, when the thread ends or its start fails.
+struct Live(Arc<AtomicUsize>);
+
+impl Live {
+    /// Counts one more live thread. Input: the table's count. Output: the guard.
+    fn counted(threads: &Arc<AtomicUsize>) -> Self {
+        threads.fetch_add(1, Ordering::AcqRel);
+        Self(threads.clone())
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let before = self.0.fetch_sub(1, Ordering::AcqRel);
+        assert!(before > 0);
+    }
 }
 
 /// A run's newest output, as a ring whose first byte sits at absolute position `start`;
@@ -184,7 +210,7 @@ impl Runs {
             return Err(NOT_CONFINED);
         }
         let id = self.reserved(owner)?;
-        let launched = launch(command);
+        let launched = launch(command, &self.threads);
         let mut table = locked(&self.table);
         let slot = table
             .slots
@@ -207,6 +233,7 @@ impl Runs {
     /// the owner or the table is at its bound. Input: the owner. Output: the new id, or
     /// `RUNS_FULL` when the owner or the table holds only live runs it may not evict.
     fn reserved(&self, owner: Owner) -> Result<RunId, &'static str> {
+        let mut evicted = None;
         let mut table = locked(&self.table);
         let mine = table
             .slots
@@ -230,12 +257,16 @@ impl Runs {
                 .find(|(_, slot)| slot.owner == owner && !slot.live())
                 .map(|(id, _)| *id)
                 .ok_or(RUNS_FULL)?;
-            table.slots.remove(&oldest);
+            evicted = table.slots.remove(&oldest).and_then(|slot| slot.run);
         }
         let id = RunId(table.next);
         table.next = table.next.checked_add(1).expect("run ids never run out");
         table.slots.insert(id, Slot { owner, run: None });
         assert!(table.slots.len() <= RUNS_MAX);
+        drop(table);
+        if let Some(run) = evicted {
+            run.retired();
+        }
         Ok(id)
     }
 
@@ -337,8 +368,15 @@ impl Runs {
             table.slots.remove(&id);
             run
         };
-        run.ended_now();
+        run.retired();
         Ok(())
+    }
+
+    /// Test helper: how many reader, writer and waiter threads of this table's runs are
+    /// alive, so a row can show that no run thread outlives its run. Output: the count.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn live_threads(&self) -> usize {
+        self.threads.load(Ordering::Acquire)
     }
 }
 
@@ -346,7 +384,7 @@ impl Drop for Runs {
     fn drop(&mut self) {
         let slots = std::mem::take(&mut locked(&self.table).slots);
         for run in slots.into_values().filter_map(|slot| slot.run) {
-            run.ended_now();
+            run.retired();
         }
     }
 }
@@ -362,12 +400,34 @@ impl Slot {
 }
 
 impl Run {
-    /// Ends the run's group or job while its leader is not reaped, and tells the writer no
-    /// more input is taken. Output: none.
-    fn ended_now(&self) {
+    /// Makes the run terminal once it leaves its table or fails to start: ends its group or
+    /// job while the leader is not reaped, ends its input and its output, then rouses its
+    /// reader and writer. Output: none.
+    fn retired(&self) {
         end_group(&mut locked(&self.life));
-        locked(&self.input).gone = true;
+        {
+            let mut queue = locked(&self.input);
+            queue.gone = true;
+            queue.bytes.clear();
+        }
         self.queued.notify_all();
+        locked(&self.output).closed = true;
+        self.drained.notify_all();
+        self.roused();
+    }
+
+    /// Wakes the reader and the writer waiting on their pipes; called only once the run is
+    /// terminal. Output: none.
+    fn roused(&self) {
+        assert!(self.terminal());
+        #[cfg(unix)]
+        self.wake.rouse();
+    }
+
+    /// Whether the run is terminal: its output closed and its input gone. Output: the
+    /// answer.
+    fn terminal(&self) -> bool {
+        locked(&self.output).closed && locked(&self.input).gone
     }
 }
 
@@ -387,9 +447,12 @@ fn end_group(life: &mut Life) {
 }
 
 /// Spawns the command with its output pipe and input, and starts the run's reader, writer
-/// and waiter threads. Input: the command, whose stdio is reset after the spawn so it holds
-/// no pipe end. Output: the run, or `SPAWN_FAILED` with no process left behind.
-fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
+/// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
+/// after the spawn so it holds no pipe end, and the table's thread count. Output: the run,
+/// or `SPAWN_FAILED` with no process left behind.
+fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>, &'static str> {
+    #[cfg(unix)]
+    let (wake, woken) = crate::fd_wait::wake_pair().map_err(|_| SPAWN_FAILED)?;
     let (reader, out, err) = spawn_gate::guarded(|| {
         let (reader, out) = std::io::pipe()?;
         let err = out.try_clone()?;
@@ -435,6 +498,10 @@ fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
         queued: Condvar::new(),
         life: Mutex::new(life),
         exited: AtomicBool::new(false),
+        #[cfg(unix)]
+        wake,
+        #[cfg(unix)]
+        woken,
     });
     #[cfg(unix)]
     if exited_early(&child) {
@@ -446,14 +513,20 @@ fn launch(command: &mut Command) -> Result<Arc<Run>, &'static str> {
         Ok(watch) => watch,
         Err(_) => return Err(abandoned(&run, child, None)),
     };
-    if threads(&run, reader, stdin).is_err() {
+    #[cfg(unix)]
+    if nonblocking(&reader).is_err() || nonblocking(&stdin).is_err() {
+        return Err(abandoned(&run, child, Some(watch)));
+    }
+    if threads_started(&run, reader, stdin, threads).is_err() {
         return Err(abandoned(&run, child, Some(watch)));
     }
     let (hand, handed) = std::sync::mpsc::sync_channel::<(Child, ExitWatch)>(1);
     let waiting = run.clone();
+    let live = Live::counted(threads);
     let waiter = std::thread::Builder::new()
         .name("exec-waiter".into())
         .spawn(move || {
+            let _live = live;
             if let Ok((child, watch)) = handed.recv() {
                 waited(&waiting, child, watch);
             }
@@ -486,8 +559,18 @@ fn exited_early(child: &Child) -> bool {
     )
 }
 
-/// Ends and reaps a child whose run could not start all its threads. Inputs: the run, the
-/// child and its watch, if armed. Output: `SPAWN_FAILED`.
+/// Sets a pipe end the run's threads use as non-blocking, so they wait for it in poll(2)
+/// with the run's wake instead of in a read or write. Input: the end. Output: none, or the
+/// error.
+#[cfg(unix)]
+fn nonblocking(end: &impl std::os::fd::AsFd) -> rustix::io::Result<()> {
+    let flags = rustix::fs::fcntl_getfl(end)?;
+    rustix::fs::fcntl_setfl(end, flags | rustix::fs::OFlags::NONBLOCK)
+}
+
+/// Ends and reaps a child whose run could not start all its threads, then retires the run so
+/// a thread that did start ends. Inputs: the run, the child and its watch, if armed.
+/// Output: `SPAWN_FAILED`.
 fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static str {
     let mut life = locked(&run.life);
     end_group(&mut life);
@@ -499,29 +582,70 @@ fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static 
     life.reaped = true;
     drop(life);
     run.exited.store(true, Ordering::Release);
-    locked(&run.input).gone = true;
-    run.queued.notify_all();
+    run.retired();
     SPAWN_FAILED
 }
 
+/// Waits until a pipe end is ready for `events` or the run's wake is roused, which happens
+/// only once the run is terminal. Inputs: the run, the end and the events. Output: true when
+/// the end is ready, false once the run is terminal or the wait failed.
+#[cfg(unix)]
+fn ready_or_terminal(
+    run: &Run,
+    end: std::os::fd::BorrowedFd<'_>,
+    events: rustix::event::PollFlags,
+) -> bool {
+    use rustix::event::{PollFd, PollFlags};
+    let mut fds = [
+        PollFd::new(&end, events),
+        PollFd::new(&run.woken, PollFlags::IN),
+    ];
+    if crate::fd_wait::ready(&mut fds, None).is_err() {
+        return false;
+    }
+    if fds[1].revents().contains(PollFlags::IN) {
+        assert!(
+            run.terminal(),
+            "a run's wake is roused only once it is terminal"
+        );
+        return false;
+    }
+    true
+}
+
 /// Starts the reader thread, which keeps the output, and the writer thread, which feeds the
-/// queue into stdin. Inputs: the run, the output pipe's read end and the child's stdin.
-/// Output: none, or the error starting a thread.
-fn threads(run: &Arc<Run>, reader: PipeReader, stdin: ChildStdin) -> std::io::Result<()> {
+/// queue into stdin, each counted in `threads`. Inputs: the run, the output pipe's read end,
+/// the child's stdin and the table's thread count. Output: none, or the error starting a
+/// thread.
+fn threads_started(
+    run: &Arc<Run>,
+    reader: PipeReader,
+    stdin: ChildStdin,
+    threads: &Arc<AtomicUsize>,
+) -> std::io::Result<()> {
     let reading = run.clone();
+    let live = Live::counted(threads);
     std::thread::Builder::new()
         .name("exec-reader".into())
-        .spawn(move || kept(&reading, reader))?;
+        .spawn(move || {
+            let _live = live;
+            kept(&reading, reader);
+        })?;
     let writing = run.clone();
+    let live = Live::counted(threads);
     std::thread::Builder::new()
         .name("exec-writer".into())
-        .spawn(move || fed(&writing, stdin))?;
+        .spawn(move || {
+            let _live = live;
+            fed(&writing, stdin);
+        })?;
     Ok(())
 }
 
 /// Reads the output pipe into the run's ring until the end or until the output is closed,
-/// dropping the oldest bytes past `KEPT_BYTES_MAX`. Inputs: the run and the pipe's read end.
-/// Output: none.
+/// dropping the oldest bytes past `KEPT_BYTES_MAX`. On Unix it waits for the pipe in poll(2)
+/// with the run's wake, so a descendant that holds the pipe and never writes cannot keep it.
+/// Inputs: the run and the pipe's read end. Output: none.
 fn kept(run: &Run, mut reader: PipeReader) {
     let mut chunk = vec![0u8; CHUNK_BYTES];
     loop {
@@ -529,11 +653,19 @@ fn kept(run: &Run, mut reader: PipeReader) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            #[cfg(unix)]
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                use std::os::fd::AsFd;
+                if ready_or_terminal(run, reader.as_fd(), rustix::event::PollFlags::IN) {
+                    continue;
+                }
+                break;
+            }
             Err(_) => break,
         };
         let mut output = locked(&run.output);
         if output.closed {
-            return;
+            break;
         }
         output.ring.extend(&chunk[..count]);
         let over = output.ring.len().saturating_sub(KEPT_BYTES_MAX);
@@ -564,13 +696,40 @@ fn fed(run: &Run, mut stdin: ChildStdin) {
             let take = queue.bytes.len().min(CHUNK_BYTES);
             queue.bytes.drain(..take).collect()
         };
-        if stdin.write_all(&chunk).is_err() {
+        if !written(run, &mut stdin, &chunk) {
             let mut queue = locked(&run.input);
             queue.gone = true;
             queue.bytes.clear();
             return;
         }
     }
+}
+
+/// Writes one chunk into the child's stdin, in order. On Unix it waits for room in poll(2)
+/// with the run's wake, so a descendant that holds the pipe and never reads cannot keep the
+/// writer. Inputs: the run, the stdin and the chunk. Output: true once all of it is written,
+/// false when the child stopped taking input or the run is terminal.
+fn written(run: &Run, stdin: &mut ChildStdin, chunk: &[u8]) -> bool {
+    let mut at = 0;
+    while at < chunk.len() {
+        match stdin.write(&chunk[at..]) {
+            Ok(0) => return false,
+            Ok(count) => at += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            #[cfg(unix)]
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                use std::os::fd::AsFd;
+                if !ready_or_terminal(run, stdin.as_fd(), rustix::event::PollFlags::OUT) {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+        assert!(at <= chunk.len());
+    }
+    #[cfg(not(unix))]
+    let _ = run;
+    true
 }
 
 /// Waits for the leader's exit, ends what is left of its group or job, reaps it, gives the
@@ -599,6 +758,8 @@ fn waited(run: &Run, mut child: Child, mut watch: ExitWatch) {
         .unwrap_or_else(PoisonError::into_inner);
     output.closed = true;
     output.exit = Some(status.ok().and_then(|status| status.code()));
+    drop(output);
+    run.roused();
 }
 
 #[cfg(test)]
