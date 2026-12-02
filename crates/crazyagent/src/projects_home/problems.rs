@@ -125,6 +125,21 @@ pub fn plain_problem(code: &str) -> Option<&'static str> {
         "home_move_too_many" => {
             "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved."
         }
+        "fs_link" => {
+            "The folder you picked is a link to another place, so nothing was moved. Pick the real folder instead."
+        }
+        "fs_owner" => {
+            "The folder you picked belongs to another user on this computer, so nothing was moved. Pick a folder you own."
+        }
+        "fs_scope" => {
+            "The folder you picked is inside your projects folder or CrazyAgent's own data, or holds your projects folder, so nothing was moved. Pick a folder outside them."
+        }
+        "fs_pick_refused" => {
+            "That folder choice has expired, so nothing was moved. Pick the folder again."
+        }
+        "fs_picks_full" => {
+            "CrazyAgent is handling too many folder choices right now, so nothing was moved. Wait a moment, then try again."
+        }
         "home_move_other_drive" => {
             "Moving the projects home to another drive is not available on Windows yet."
         }
