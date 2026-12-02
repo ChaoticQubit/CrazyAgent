@@ -1,11 +1,15 @@
-use ::ui::{CheckedPage, Component, Direction, KeyHint, Node, Page, Tone};
+use ::ui::{
+    Action, CheckedPage, Column, Component, Direction, KeyHint, KvRow, Node, Page, TableRow, Tone,
+    WIDTH_CELLS_MAX,
+};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{lines, modal};
+use super::{SPLIT_SIDE_CELLS_MIN, lines, modal};
 use crate::glyphs::{Glyphs, UNICODE};
 use crate::modal::Modal;
+use crate::text::width;
 use crate::theme::{Appearance, Colors, Depth, Theme};
 
 /// A plain theme for drawing without colour. Output: the theme.
@@ -54,6 +58,12 @@ fn checked(page: Page) -> CheckedPage {
     passed
 }
 
+/// The body budget of the widest modal, so a row drawn alone is never cut by the screen.
+/// Output: the budget in cells.
+fn wide() -> usize {
+    usize::from(WIDTH_CELLS_MAX)
+}
+
 /// The plain text of each drawn line. Input: the lines. Output: one string per line.
 fn plain_rows(drawn: &[Line<'static>]) -> Vec<String> {
     drawn.iter().map(ToString::to_string).collect()
@@ -70,7 +80,7 @@ fn a_column_puts_its_gap_between_children_only() {
         root: 0,
     };
     assert!(::ui::check(page.clone()).is_ok());
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(plain_rows(&drawn), ["a", "", "", "b"]);
 }
 
@@ -87,7 +97,7 @@ fn a_row_pads_each_column_to_its_width_hint_or_widest_line() {
         root: 0,
     };
     assert!(::ui::check(page.clone()).is_ok());
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(plain_rows(&drawn), ["ab    xyz"]);
 }
 
@@ -110,7 +120,7 @@ fn a_row_bounds_its_lines_and_each_column_cells_before_padding() {
     nodes.extend((3..=1_100).map(|_| text("t")));
     let page = Page { nodes, root: 0 };
     assert!(::ui::check(page.clone()).is_ok());
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(drawn.len(), super::ROW_LINES_MAX);
     assert_eq!(drawn[0].width(), usize::from(::ui::WIDTH_CELLS_MAX) + 1);
     assert_eq!(drawn[1].width(), usize::from(::ui::WIDTH_CELLS_MAX) + 1);
@@ -137,7 +147,7 @@ fn a_key_list_without_a_key_width_takes_the_longest_key_plus_two() {
         nodes: vec![node(list, Vec::new())],
         root: 0,
     };
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(
         plain_rows(&drawn),
         ["Keys", "Esc     Back", "Ctrl-K  Go to"]
@@ -151,14 +161,14 @@ fn a_dialog_without_a_width_hint_fits_its_widest_line() {
         nodes: vec![node(dialog, vec![1]), text("twelve cells")],
         root: 0,
     };
-    let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
+    let drawn = modal(&checked(page), &plain(), &UNICODE, WIDTH_CELLS_MAX).expect("a dialog root");
     assert_eq!(drawn.width, 16);
     assert_eq!(drawn.title, "Hi");
     let page = Page {
         nodes: vec![text("no dialog")],
         root: 0,
     };
-    assert!(modal(&checked(page), &plain(), &UNICODE).is_none());
+    assert!(modal(&checked(page), &plain(), &UNICODE, WIDTH_CELLS_MAX).is_none());
 }
 
 #[test]
@@ -170,7 +180,7 @@ fn a_dialog_without_a_width_hint_is_wide_enough_for_its_title() {
         nodes: vec![node(dialog, vec![1]), text("x")],
         root: 0,
     };
-    let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
+    let drawn = modal(&checked(page), &plain(), &UNICODE, WIDTH_CELLS_MAX).expect("a dialog root");
     assert_eq!(drawn.width, 13);
     assert_eq!(drawn.title, "Settings");
 }
@@ -196,7 +206,7 @@ fn the_dropped_components_draw_their_fallback_line() {
         ],
         root: 0,
     };
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(plain_rows(&drawn), [::ui::DESKTOP_ONLY_LINE]);
 }
 
@@ -207,7 +217,7 @@ fn a_node_drawn_below_the_depth_limit_panics() {
         nodes: vec![text("a")],
         root: 0,
     };
-    let _ = lines(&page, 0, ::ui::DEPTH_MAX + 1, &plain(), &UNICODE);
+    let _ = lines(&page, 0, ::ui::DEPTH_MAX + 1, wide(), &plain(), &UNICODE);
 }
 
 #[test]
@@ -236,7 +246,7 @@ fn an_unchecked_text_with_an_escape_panics_before_it_reaches_a_cell() {
         nodes: vec![text("\u{1b}]52;c;aGk=\u{7}")],
         root: 0,
     };
-    let _ = lines(&page, 0, 1, &plain(), &UNICODE);
+    let _ = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
 }
 
 /// A one-node page around a component, checked. Input: the component. Output: the drawn
@@ -247,7 +257,7 @@ fn drawn_alone(component: Component) -> Vec<String> {
         root: 0,
     };
     assert!(::ui::check(page.clone()).is_ok());
-    plain_rows(&lines(&page, 0, 1, &plain(), &UNICODE))
+    plain_rows(&lines(&page, 0, 1, wide(), &plain(), &UNICODE))
 }
 
 #[test]
@@ -261,7 +271,7 @@ fn a_dialog_with_a_one_cell_width_hint_draws_at_the_narrowest_box() {
         nodes: vec![root, text("a")],
         root: 0,
     };
-    let drawn = modal(&checked(page), &plain(), &UNICODE).expect("a dialog root");
+    let drawn = modal(&checked(page), &plain(), &UNICODE, WIDTH_CELLS_MAX).expect("a dialog root");
     assert_eq!(drawn.width, 5);
     let rows = boxed_rows(&drawn, 80, 24);
     assert!(rows.iter().any(|row| row.contains("│ a │")));
@@ -343,6 +353,220 @@ fn tabs_draw_the_strip_and_only_the_selected_tab() {
         root: 0,
     };
     assert!(::ui::check(page.clone()).is_ok());
-    let drawn = lines(&page, 0, 1, &plain(), &UNICODE);
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
     assert_eq!(plain_rows(&drawn), ["One   Two", "second"]);
+}
+
+/// A dialog page around one child tree, every node unhinted. Inputs: the nodes below the
+/// dialog, the first of them the dialog's only child. Output: the checked page.
+fn in_dialog(below: Vec<Node>) -> CheckedPage {
+    let mut nodes = vec![node(
+        Component::Dialog {
+            title: "Probe".into(),
+        },
+        vec![1],
+    )];
+    nodes.extend(below);
+    checked(Page { nodes, root: 0 })
+}
+
+/// A two-child split of two texts. Inputs: the axis and the first child's share. Output:
+/// the nodes, the split first.
+fn split_of(direction: Direction, ratio: u8, first: &str, second: &str) -> Vec<Node> {
+    vec![
+        node(Component::Split { direction, ratio }, vec![2, 3]),
+        text(first),
+        text(second),
+    ]
+}
+
+/// The body lines of a modal drawn for a screen width. Inputs: the page and the width.
+/// Output: one string per body line.
+fn body_at(page: &CheckedPage, area_width: u16) -> Vec<String> {
+    let drawn = modal(page, &plain(), &UNICODE, area_width).expect("a dialog root");
+    assert!(drawn.width <= area_width);
+    plain_rows(&drawn.body)
+}
+
+#[test]
+fn a_row_split_sits_side_by_side_from_its_minimum_width() {
+    let page = in_dialog(split_of(Direction::Row, 50, "left", "right"));
+    let wide = body_at(&page, 80);
+    assert_eq!(wide.len(), 1, "{wide:?}");
+    assert!(wide[0].starts_with("left"));
+    assert!(wide[0].contains("right"));
+    let budget = usize::from(80_u16) - 4;
+    assert_eq!(
+        wide[0].find("right"),
+        Some((budget - 2) / 2 + 2),
+        "{wide:?}"
+    );
+}
+
+#[test]
+fn a_row_split_stacks_below_its_minimum_width() {
+    let page = in_dialog(split_of(Direction::Row, 50, "left", "right"));
+    let narrow = body_at(&page, SPLIT_SIDE_CELLS_MIN + 3);
+    assert_eq!(narrow, ["left", "", "right"]);
+    let edge = body_at(&page, SPLIT_SIDE_CELLS_MIN + 4);
+    assert_eq!(edge.len(), 1, "{edge:?}");
+}
+
+#[test]
+fn a_column_split_always_stacks() {
+    let page = in_dialog(split_of(Direction::Column, 30, "top", "bottom"));
+    assert_eq!(body_at(&page, 120), ["top", "", "bottom"]);
+}
+
+#[test]
+fn a_table_cuts_a_long_cell_at_its_column_and_never_wraps() {
+    let long = "x".repeat(300);
+    let table = Component::Table {
+        columns: vec![
+            Column {
+                label: "Name".into(),
+                width: Some(8),
+            },
+            Column {
+                label: "Note".into(),
+                width: None,
+            },
+        ],
+        rows: vec![
+            TableRow {
+                cells: vec!["claude-long-name".into(), long.clone()],
+                action: None,
+            },
+            TableRow {
+                cells: vec!["codex".into(), "short".into()],
+                action: None,
+            },
+        ],
+    };
+    let page = in_dialog(vec![node(table, Vec::new())]);
+    for area_width in [80_u16, 120] {
+        let body = body_at(&page, area_width);
+        assert_eq!(body.len(), 3, "a header and one line per row: {body:?}");
+        assert!(body[0].starts_with("Name"));
+        assert!(body[0].contains("Note"));
+        assert!(body[1].starts_with(&format!("claude-{}", UNICODE.ellipsis)));
+        assert!(body[1].ends_with(UNICODE.ellipsis), "{body:?}");
+        assert!(body[2].starts_with("codex"));
+        let budget = usize::from(area_width) - 4;
+        assert!(body.iter().all(|line| width(line) <= budget), "{body:?}");
+    }
+}
+
+#[test]
+fn a_key_value_list_aligns_its_values_after_the_longest_key_plus_two() {
+    let kv = Component::Kv {
+        rows: vec![
+            KvRow {
+                key: "Version".into(),
+                value: "2.5.0".into(),
+                tone: Tone::Normal,
+            },
+            KvRow {
+                key: "Service".into(),
+                value: "stopped".into(),
+                tone: Tone::Warning,
+            },
+            KvRow {
+                key: "Up".into(),
+                value: "3 days".into(),
+                tone: Tone::Muted,
+            },
+        ],
+    };
+    let body = body_at(&in_dialog(vec![node(kv, Vec::new())]), 80);
+    assert_eq!(
+        body,
+        ["Version  2.5.0", "Service  stopped", "Up       3 days"]
+    );
+}
+
+#[test]
+fn a_long_key_is_cut_to_half_the_width() {
+    let kv = Component::Kv {
+        rows: vec![KvRow {
+            key: "k".repeat(100),
+            value: "v".into(),
+            tone: Tone::Normal,
+        }],
+    };
+    let body = body_at(&in_dialog(vec![node(kv, Vec::new())]), 80);
+    let budget = usize::from(80_u16) - 4;
+    assert_eq!(body.len(), 1);
+    assert!(body[0].ends_with('v'), "{body:?}");
+    assert_eq!(width(&body[0]), budget / 2 + 1, "{body:?}");
+    assert!(body[0].contains(UNICODE.ellipsis));
+}
+
+#[test]
+fn a_form_draws_its_children_then_its_submit_button() {
+    let form = Component::Form {
+        id: "add".into(),
+        label: "Save".into(),
+        submit: Action {
+            id: "add:save".into(),
+            inputs: vec!["name".into()],
+        },
+    };
+    let field = Component::Field {
+        id: "name".into(),
+        label: "Name".into(),
+        value: "pool".into(),
+        multiline: false,
+    };
+    let page = in_dialog(vec![node(form, vec![2]), node(field, Vec::new())]);
+    let body = body_at(&page, 80);
+    assert_eq!(body.len(), 4, "{body:?}");
+    assert_eq!(&body[..3], ["Name", "pool", ""]);
+    assert!(body[3].contains("Save"), "{body:?}");
+}
+
+#[test]
+fn every_new_kind_draws_inside_the_screen_at_80_and_120() {
+    let table = Component::Table {
+        columns: (0..8)
+            .map(|at| Column {
+                label: format!("column {at}"),
+                width: None,
+            })
+            .collect(),
+        rows: vec![TableRow {
+            cells: (0..8).map(|_| "y".repeat(40)).collect(),
+            action: None,
+        }],
+    };
+    let kv = Component::Kv {
+        rows: vec![KvRow {
+            key: "k".repeat(200),
+            value: "v".repeat(400),
+            tone: Tone::Normal,
+        }],
+    };
+    let pages = [
+        in_dialog(split_of(
+            Direction::Row,
+            10,
+            &"a".repeat(300),
+            &"b".repeat(300),
+        )),
+        in_dialog(vec![node(table, Vec::new())]),
+        in_dialog(vec![node(kv, Vec::new())]),
+    ];
+    for (area_width, height) in [(80_u16, 24_u16), (120, 40)] {
+        for page in &pages {
+            let drawn = modal(page, &plain(), &UNICODE, area_width).expect("a dialog root");
+            let rows = boxed_rows(&drawn, area_width, height);
+            assert!(rows.iter().all(|row| width(row) <= usize::from(area_width)));
+            let budget = usize::from(area_width) - 4;
+            assert!(
+                drawn.body.iter().all(|line| line.width() <= budget),
+                "{:?}",
+                plain_rows(&drawn.body)
+            );
+        }
+    }
 }

@@ -156,3 +156,13 @@ test("a render input modifier other than Cmd or Ctrl is refused", () => {
     assert.equal(checkInput(input(arrows, [], modifier)), "ui_bad_modifier", modifier);
   }
 });
+
+test("split, table, kv and form are drawn by the TUI", () => {
+  const kinds = [
+    { kind: "split", direction: "row", ratio: 50 },
+    { kind: "table", columns: [{ label: "a", width: null }], rows: [] },
+    { kind: "kv", rows: [] },
+    { kind: "form", id: "add", label: "Save", submit: { id: "add:save", inputs: [] } },
+  ];
+  for (const component of kinds) assert.deepEqual(tuiForm(component), { form: "drawn" }, component.kind);
+});
