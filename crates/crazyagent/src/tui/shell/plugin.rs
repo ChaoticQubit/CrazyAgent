@@ -25,7 +25,8 @@ pub(super) struct PluginView {
 
 impl Shell {
     /// Opens a UI plugin in the modal slot, starts its first render with the top screen's keys
-    /// and pumps it once, so a render that settles at once draws in this frame; a plugin that
+    /// at a clock read after the module loads, so loading never spends the render's time, and
+    /// pumps it once, so a render that settles at once draws in this frame; a plugin that
     /// cannot open shows its load error. Inputs: the title, the bundled module source and the
     /// time now. Output: none.
     pub(in crate::tui) fn open_plugin(&mut self, title: &str, source: &str, now: Instant) {
@@ -40,8 +41,10 @@ impl Shell {
             })
             .collect();
         let arrows = arrows(self.ctx.glyphs);
-        let opened = JsPlugin::open(title, source, Limits::standard()).and_then(|mut plugin| {
-            plugin.start_render(keys, arrows, now)?;
+        let opened = JsPlugin::open(title, source, Limits::standard());
+        let started = Instant::now().max(now);
+        let opened = opened.and_then(|mut plugin| {
+            plugin.start_render(keys, arrows, started)?;
             Ok(plugin)
         });
         let view = match opened {
@@ -60,8 +63,9 @@ impl Shell {
         };
         self.overlay = Some(Overlay::Plugin(Box::new(view)));
         assert!(self.plugin_view().is_some());
-        self.pump_plugin(now);
+        self.pump_plugin(started);
         assert!(self.plugin_view().is_some());
+        assert!(started >= now);
     }
 
     /// Opens the bundled keys help plugin, which `?` and Enter close as well as Esc. It reads
