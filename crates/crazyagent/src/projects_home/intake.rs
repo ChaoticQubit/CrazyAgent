@@ -7,7 +7,7 @@ use crate::engine::EngineError;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
@@ -688,7 +688,7 @@ pub(super) fn restore(copy: &Path, source: &Path) -> Result<(), EngineError> {
 /// Input: a complete copy and a partly deleted folder
 /// it was copied from. Output: Ok, or the refusal codes of `copy_tree`; entries still in
 /// `target` are kept for `verify_tree` to compare.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn fill_tree(copy: &Path, target: &Path) -> Result<(), EngineError> {
     let failed = |e: std::io::Error| copy_failed("refill", &e, false);
     let (from, from_name) = parent_of(copy).map_err(failed)?;
@@ -709,7 +709,7 @@ fn fill_tree(copy: &Path, target: &Path) -> Result<(), EngineError> {
 /// each folder below, each changed through its parent's handle and then opened from the root
 /// with no link followed, so a folder swapped for a link is left as it is, never walked
 /// through. Input: the tree's root. Output: Ok, or the I/O error.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn make_writable(root: &Path) -> std::io::Result<()> {
     make_writable_but(root, &[])
 }
