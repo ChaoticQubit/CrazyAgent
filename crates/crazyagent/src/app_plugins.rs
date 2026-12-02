@@ -213,7 +213,7 @@ thread_local! {
 /// Runs a test body with the comms calls made on this thread reading the given off set,
 /// and the engine's own set again once the body returns. Inputs: the set and the body.
 /// Output: the body's value.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn with_switches<T>(set: OffSet, body: impl FnOnce() -> T) -> T {
     let set: &'static OffSet = Box::leak(Box::new(set));
     let before = INSTALLED.with(|installed| installed.replace(Some(set)));

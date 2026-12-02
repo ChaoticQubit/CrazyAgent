@@ -34,6 +34,7 @@ const TABLE: [BundledGrant; 5] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: READER,
@@ -41,6 +42,7 @@ const TABLE: [BundledGrant; 5] = [
         permissions: &["context.read"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: WRITER_T2,
@@ -48,6 +50,7 @@ const TABLE: [BundledGrant; 5] = [
         permissions: &[],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: WRITER_T3,
@@ -55,6 +58,7 @@ const TABLE: [BundledGrant; 5] = [
         permissions: &["context.settings_write"],
         essential: false,
         capabilities: &[],
+        subscribes: &[],
     },
     BundledGrant {
         plugin: CONTEXT_PLUGIN,
@@ -62,6 +66,7 @@ const TABLE: [BundledGrant; 5] = [
         permissions: &["context_rows.read", "context_rows.write"],
         essential: true,
         capabilities: &["context"],
+        subscribes: &[],
     },
 ];
 
@@ -96,6 +101,7 @@ fn served_as<T>(
         editor: &crate::security_caps::Absent,
         events: &crate::security_caps::Absent,
         fs: &crate::security_caps::Absent,
+        message_rows: &crate::security_caps::Absent,
         model_rows: &crate::security_caps::Absent,
         net: &crate::security_caps::Absent,
         process: &crate::security_caps::Absent,
