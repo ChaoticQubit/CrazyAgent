@@ -60,6 +60,7 @@ pub const MOVE_PROJECT: Capability = Capability {
     name: "fs.move_project",
     tier: Tier::Kernel,
     needs: "fs.move",
+    access: Access::Write,
     emits: &[],
 };
 
@@ -68,6 +69,7 @@ pub const MOVE_HOME: Capability = Capability {
     name: "fs.move_home",
     tier: Tier::Kernel,
     needs: "fs.move",
+    access: Access::Write,
     emits: &[],
 };
 

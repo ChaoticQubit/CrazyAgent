@@ -46,7 +46,6 @@ impl Case {
             origin,
         }
     }
-
     /// Records the engine's pending move of the project into `target`. Input: the target.
     fn pending(&self, target: &Path) {
         self.db
@@ -214,6 +213,7 @@ fn a_plugin_with_no_move_grant_is_refused_by_the_gateway() {
         permissions: &["fs.watch", "project_rows.read"],
         essential: true,
         capabilities: &["projects"],
+        subscribes: &[],
     }];
     let grants = Grants::from_table(&UNGRANTED, &PERMISSIONS).unwrap();
     let moved = move_with(
