@@ -239,7 +239,9 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
 /// A plugin-tier `echo` stem with one capability of the given tier. Input: the tier word.
 /// Output: the `.cap` source.
 fn echo(tier: &str) -> String {
-    format!("capability echo.ping(word: text) -> text\n  tier: {tier}\n  needs: echo.call\n")
+    format!(
+        "capability echo.ping(word: text) -> text\n  tier: {tier}\n  needs: echo.call\n  access: read\n"
+    )
 }
 
 /// A plugin.toml text that serves capability stems. Inputs: the id, the tier word and the
@@ -368,7 +370,7 @@ fn capgen_unserved() {
 
 #[test]
 fn capgen_accepts_emits_on_a_served_stem() {
-    let echo = "capability echo.ping(word: text) -> text\n  tier: t1\n  needs: echo.call\n  emits: EchoPinged { word: text }\n";
+    let echo = "capability echo.ping(word: text) -> text\n  tier: t1\n  needs: echo.call\n  access: write\n  emits: EchoPinged { word: text }\n";
     served(
         "emits",
         &[("echo", echo)],
@@ -409,8 +411,8 @@ fn manifest_and_capgen_refuse_id_plus_kind_over_56() {
 /// permissions mode runs first, whether a plugin claims it or not.
 #[test]
 fn a_stem_mixing_kernel_and_plugin_tiers_is_refused_claimed_or_not() {
-    let mixed = "capability mix.low(word: text) -> text\n  tier: t1\n  needs: mix.call\n\
-                 capability mix.core(word: text) -> text\n  tier: kernel\n  needs: mix.call\n";
+    let mixed = "capability mix.low(word: text) -> text\n  tier: t1\n  needs: mix.call\n  access: read\n\
+                 capability mix.core(word: text) -> text\n  tier: kernel\n  needs: mix.call\n  access: read\n";
     assert_eq!(
         served_code(
             "mixed-claimed",
@@ -434,15 +436,15 @@ fn a_stem_mixing_kernel_and_plugin_tiers_is_refused_claimed_or_not() {
 const WIRING_CAPS: [(&str, &str); 3] = [
     (
         "clock",
-        "capability clock.now() -> u64\n  tier: kernel\n  needs: clock.read\n",
+        "capability clock.now() -> u64\n  tier: kernel\n  needs: clock.read\n  access: read\n",
     ),
     (
         "echo",
-        "capability echo.ping(n: u32) -> u32\n  tier: t1\n  needs: echo.call\n",
+        "capability echo.ping(n: u32) -> u32\n  tier: t1\n  needs: echo.call\n  access: read\n",
     ),
     (
         "tick",
-        "capability tick.count() -> u32\n  tier: t1\n  needs: tick.read\n",
+        "capability tick.count() -> u32\n  tier: t1\n  needs: tick.read\n  access: read\n",
     ),
 ];
 
@@ -661,7 +663,7 @@ fn every_engine_plugin_dependency_points_at_its_provider_folder() {
 /// Output: the `.cap` source.
 fn note_emitting(kind: &str) -> String {
     format!(
-        "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  emits: {kind} {{ text: text }}\n"
+        "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write\n  emits: {kind} {{ text: text }}\n"
     )
 }
 
@@ -702,13 +704,13 @@ fn capgen_accepts_emits_on_a_served_stem_in_the_permissions_mode() {
 /// A stem `note` with a t3 capability that emits and a t1 one that does not. Output: the
 /// source.
 fn note_mixed() -> &'static str {
-    "capability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  emits: NoteWritten { text: text }\n\
-     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n"
+    "capability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  access: write\n  emits: NoteWritten { text: text }\n\
+     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n  access: read\n"
 }
 
 #[test]
 fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_tier() {
-    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read\n";
     let files = served(
         "events-table",
         &[("note", note_mixed()), ("quiet", quiet)],
@@ -732,7 +734,7 @@ fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_ti
 
 #[test]
 fn an_events_permission_for_a_stem_without_emits_is_refused() {
-    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n";
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read\n";
     for wanted in ["[\"quiet.events\"]", "[\"ghost.events\"]"] {
         let code = served_code(
             &format!("events-{}", wanted.len()),

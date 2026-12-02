@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::parse::{Spot, Spots};
-use crate::{File, ITEMS_MAX, ParseError, RECORD_DEPTH_MAX};
+use crate::{Access, File, ITEMS_MAX, ParseError, RECORD_DEPTH_MAX};
 
 /// Checks a parsed file as a whole, each rule in source order: item names unique, no event
 /// kind named like an item, every named type declared as an enum, type or handle, no type
 /// that contains itself or nests more than `RECORD_DEPTH_MAX` records, and no handle in an
-/// event body, directly or inside a named type.
+/// event body, directly or inside a named type, and no `read` capability that emits, since
+/// an event is a write (`cap_read_emits`, at its access word).
 /// Inputs: the file and its spots. Output: nothing, or the first refusal.
 pub(crate) fn check(file: &File, spots: &Spots) -> Result<(), ParseError> {
     assert_eq!(spots.fields_of_type.len(), file.types.len());
+    assert_eq!(spots.accesses.len(), file.capabilities.len());
     let mut seen = BTreeSet::new();
     for spot in &spots.declared {
         if !seen.insert(spot.name.as_str()) {
@@ -44,6 +46,14 @@ pub(crate) fn check(file: &File, spots: &Spots) -> Result<(), ParseError> {
         handles.contains(name) || types.get(name).is_some_and(|index| holding[*index])
     }) {
         return Err(spot.refuse("cap_handle_in_event"));
+    }
+    if let Some((_, spot)) = file
+        .capabilities
+        .iter()
+        .zip(&spots.accesses)
+        .find(|(capability, _)| capability.access == Access::Read && !capability.emits.is_empty())
+    {
+        return Err(spot.refuse("cap_read_emits"));
     }
     Ok(())
 }

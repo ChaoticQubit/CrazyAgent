@@ -2,7 +2,7 @@ use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use kernel_plugin_host::permission::{self, Permission};
 use kernel_storage::state_log::Draft;
 use rusqlite::Connection;
-use sdk::{Capability, Refusal, Tier};
+use sdk::{Access, Capability, Refusal, Tier};
 
 use super::{Append, EngineEmits, PLUGIN_EVENT_SCHEMA, TxLog};
 use crate::state_log::Aggregate;
@@ -12,6 +12,7 @@ const WRITE: Capability = Capability {
     name: "note.write",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["NoteWritten", "NoteCleared"],
 };
 
@@ -20,6 +21,7 @@ const FORGED: Capability = Capability {
     name: "note.forge",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &["RecordPut"],
 };
 
@@ -31,6 +33,7 @@ const LONG: Capability = Capability {
     name: "note.long",
     tier: Tier::T1,
     needs: "note.call",
+    access: Access::Write,
     emits: &[LONG_KIND],
 };
 

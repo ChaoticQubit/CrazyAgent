@@ -48,13 +48,23 @@ pub enum Tier {
     T3,
 }
 
-/// One capability's static facts, as capgen writes them: name, tier, permission and the
-/// event kinds a call of it may emit.
+/// What a call of a capability does to state, as its `.cap` file declares: `Read` changes
+/// nothing, `Write` may change stored data, the event log, a process, the network or a held
+/// secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+/// One capability's static facts, as capgen writes them: name, tier, permission, whether a
+/// call reads or writes, and the event kinds a call of it may emit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capability {
     pub name: &'static str,
     pub tier: Tier,
     pub needs: &'static str,
+    pub access: Access,
     pub emits: &'static [&'static str],
 }
 
