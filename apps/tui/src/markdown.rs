@@ -1,10 +1,10 @@
-use super::new_project_input::char_cells;
+use crate::text::char_width;
 
 /// Names how one piece of a rendered report is styled.
 /// Heading and Bold are bold, Code and Rule are muted, Link uses the accent.
 /// Plain uses the body text color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tui) enum Role {
+pub enum Role {
     Plain,
     Heading,
     Bold,
@@ -17,12 +17,12 @@ pub(in crate::tui) enum Role {
 /// One display line of a rendered report: styled pieces that fit the width.
 /// Each piece holds text without control characters and its role.
 /// Adjacent pieces never share a role.
-pub(in crate::tui) type MdLine = Vec<(String, Role)>;
+pub type MdLine = Vec<(String, Role)>;
 
 /// Renders the Markdown subset of research reports into wrapped, styled lines.
 /// Takes untrusted report text and the width in cells; control and terminal escape characters are removed.
 /// Returns lines no wider than the width.
-pub(in crate::tui) fn render(text: &str, width: usize) -> Vec<MdLine> {
+pub fn render(text: &str, width: usize) -> Vec<MdLine> {
     let width = width.max(8);
     let clean = sanitize(text);
     let mut lines: Vec<MdLine> = Vec::new();
@@ -79,7 +79,7 @@ pub(in crate::tui) fn render(text: &str, width: usize) -> Vec<MdLine> {
                 )
             })
             .collect();
-        let hang = prefix.chars().map(char_cells).sum::<usize>().min(width / 2);
+        let hang = prefix.chars().map(char_width).sum::<usize>().min(width / 2);
         pieces.extend(inline(body, role));
         lines.extend(wrap(&pieces, width, hang, true));
     }
@@ -93,9 +93,9 @@ pub(in crate::tui) fn render(text: &str, width: usize) -> Vec<MdLine> {
 /// Measures a rendered line.
 /// Takes the line.
 /// Returns its width in cells.
-pub(in crate::tui) fn line_width(line: &MdLine) -> usize {
+pub fn line_width(line: &MdLine) -> usize {
     line.iter()
-        .map(|(text, _)| text.chars().map(char_cells).sum::<usize>())
+        .map(|(text, _)| text.chars().map(char_width).sum::<usize>())
         .sum()
 }
 
@@ -103,14 +103,14 @@ pub(in crate::tui) fn line_width(line: &MdLine) -> usize {
 /// Takes the line.
 /// Returns the pieces joined without styles.
 #[cfg(test)]
-pub(in crate::tui) fn line_text(line: &MdLine) -> String {
+pub fn line_text(line: &MdLine) -> String {
     line.iter().map(|(text, _)| text.as_str()).collect()
 }
 
 /// Removes terminal escape sequences and control characters, and shows hidden, zero-width,
 /// tag and direction-changing characters as visible escapes. Takes untrusted text.
 /// Returns printable text with newlines kept and tabs expanded to spaces.
-pub(in crate::tui) fn sanitize(text: &str) -> String {
+pub fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
@@ -148,7 +148,7 @@ pub(in crate::tui) fn sanitize(text: &str) -> String {
             c => out.push(c),
         }
     }
-    crate::memory::visible_text(&out)
+    ::ui::visible_text(&out)
 }
 
 fn is_rule(line: &str) -> bool {
@@ -278,7 +278,7 @@ fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<
     let prefix = pieces
         .iter()
         .scan(0, |used, (c, _)| {
-            *used += char_cells(*c);
+            *used += char_width(*c);
             Some(*used)
         })
         .take_while(|used| *used <= hang)
@@ -292,7 +292,7 @@ fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<
         let mut end = start;
         let mut space = None;
         while end < pieces.len() {
-            let size = char_cells(pieces[end].0);
+            let size = char_width(pieces[end].0);
             if used + size > room {
                 break;
             }
@@ -410,10 +410,6 @@ mod tests {
         assert_eq!(
             sanitize("\u{1f469}\u{200d}\u{1f4bb} codes"),
             "\u{1f469}\u{200d}\u{1f4bb} codes"
-        );
-        assert_eq!(
-            super::super::new_project_view::printable("tag\u{e0067}\nnext\u{feff}".into()),
-            "tag\\u{e0067} next\\ufeff"
         );
         assert_eq!(
             texts(&render("Saved \u{2060}text", 40)),

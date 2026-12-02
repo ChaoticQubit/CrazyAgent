@@ -8,7 +8,7 @@ import { displayText } from "../conversation";
 import { harnessName } from "../new-project/team-editor";
 import { AgentMessages } from "../team/agent-messages";
 import { useLinkOpener } from "./links";
-import { MarkdownView } from "./markdown";
+import { MarkdownView } from "../../render/markdown";
 import { agentKey, finishedLabel, finishedRows, liveAgent, teamLimitsLine, teamPanel } from "./research";
 import type { FinishedRow, TeamAgentRow, TeamFilter, TeamTaskRow, TeammateRow } from "./research";
 import { startRead, stampRead } from "../../state";

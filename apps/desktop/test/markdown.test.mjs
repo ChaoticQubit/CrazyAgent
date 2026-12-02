@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import "./load-source.mjs";
 import { bundle, withPage } from "./browser.mjs";
 
-const md = await import("../src/screens/project/markdown.tsx");
+const md = await import("../src/render/markdown.tsx");
 const linksFixture = await bundle(new URL("./fixtures/markdown-links.mjs", import.meta.url).pathname);
 
 const render = (source) => renderToStaticMarkup(createElement(md.MarkdownView, { source, onOpenLink: () => {} }));
@@ -142,7 +142,7 @@ test("huge or deeply nested input stays bounded", () => {
 });
 
 test("the renderer never injects raw HTML", () => {
-  const source = readFileSync(new URL("../src/screens/project/markdown.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/render/markdown.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML/);
 });
 
