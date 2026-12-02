@@ -157,9 +157,11 @@ pub(crate) fn resume_in<'a, 'c>(
     let gateway = Gateway::new(grants, &refusals, switches).with_emits(&emits);
     let absent = &crate::security_caps::Absent;
     let providers = Providers {
+        context_rows: absent,
         editor: absent,
         events: absent,
         fs: absent,
+        model_rows: absent,
         net: absent,
         process: &crate::sdk_install::InstallCaps::UNREGISTERED,
         project_rows: absent,

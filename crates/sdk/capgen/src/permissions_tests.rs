@@ -87,7 +87,10 @@ fn the_permission_table_lists_every_capability() {
         .flat_map(|(_, file)| file.capabilities.iter().map(|c| c.name.as_str()))
         .collect();
     names.sort_unstable();
-    let listed: Vec<&str> = text
+    let table = &text[..text
+        .find("pub const EVENT_PERMISSIONS")
+        .expect("the event permission table follows the permission table")];
+    let listed: Vec<&str> = table
         .lines()
         .filter_map(|line| line.trim().strip_prefix("name: \""))
         .map(|rest| rest.trim_end_matches("\","))
@@ -98,7 +101,7 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;5]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;6]"));
     assert!(flat.contains(
         "plugin:\"agent-quit\",tier:Tier::T2,permissions:&[\"settings.write\"],essential:true,"
     ));
@@ -114,7 +117,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"context\", \"model\", \"projects\"]\n",
+                    "{}capabilities = [\"context\", \"model\", \"projects\", \"workflow\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
@@ -138,7 +141,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
     assert!(flat.contains("plugin:\"b-plugin\",tier:Tier::T3,permissions:&[],essential:false,"));
     assert!(flat.contains(
-        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"model\",\"projects\"],"
+        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"model\",\"projects\",\"workflow\"],"
     ));
     assert_eq!(flat.matches("capabilities:&[\"").count(), 1);
     fs::remove_dir_all(&root).expect("the folder is removed");
