@@ -862,41 +862,6 @@ fn lineage_env(
     Ok(Some(token))
 }
 
-/// Ends a server's process group: SIGTERM, then SIGKILL after [`STOP_GRACE`], and reaps
-/// its leader. A signal is sent only while the group still exists, so a reused process id
-/// is never hit. Inputs: the leader and its group.
-async fn end_group(child: &mut Child, group: Pid) {
-    if group_present(group) {
-        let _ = rustix::process::kill_process_group(group, Signal::TERM);
-    }
-    let grace = Instant::now() + STOP_GRACE;
-    while !ended(child, group) && Instant::now() < grace {
-        tokio::time::sleep(STOP_POLL).await;
-    }
-    let wait = Instant::now() + KILL_WAIT;
-    while !ended(child, group) && Instant::now() < wait {
-        let _ = rustix::process::kill_process_group(group, Signal::KILL);
-        tokio::time::sleep(STOP_POLL).await;
-    }
-    if !ended(child, group) {
-        eprintln!(
-            "ide_server_group_lingers group={}",
-            group.as_raw_nonzero().get()
-        );
-    }
-}
-
-fn ended(child: &mut Child, group: Pid) -> bool {
-    !matches!(child.try_wait(), Ok(None)) && !group_present(group)
-}
-
-fn group_present(group: Pid) -> bool {
-    !matches!(
-        rustix::process::test_kill_process_group(group),
-        Err(rustix::io::Errno::SRCH)
-    )
-}
-
 fn checked_build(build: &Path) -> Result<PathBuf, EngineError> {
     let real = fs::canonicalize(build).map_err(|_| failure("ide_build_invalid"))?;
     let kind = |path: PathBuf| fs::symlink_metadata(path).map(|metadata| metadata.file_type());
@@ -1551,8 +1516,10 @@ pub(crate) fn listeners(port: u16) -> Result<Vec<(i32, String)>, EngineError> {
 }
 
 mod editor;
+mod group;
 mod hold;
 
+use group::{end_group, group_present};
 pub use hold::DeleteHold;
 
 #[cfg(all(test, target_os = "macos"))]
