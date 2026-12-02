@@ -1,7 +1,9 @@
 use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
-use sdk::generated::{editor, events, fs, project_rows, sandbox, service, storage, update};
+use sdk::generated::{
+    context_rows, editor, events, fs, project_rows, sandbox, service, storage, update,
+};
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
 use sdk::{Refusal, net, process, secrets, settings};
@@ -164,6 +166,31 @@ impl secrets::Provide for Absent {
     }
 
     fn forget(&self, _: &'static str, _: Secret) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
+impl context_rows::Provide for Absent {
+    fn texts(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<u64>,
+    ) -> Result<context_rows::Texts, Refusal> {
+        Err(absent())
+    }
+
+    fn settings(&self, _: &'static str, _: String) -> Result<context_rows::StoredOrder, Refusal> {
+        Err(absent())
+    }
+
+    fn save_settings(
+        &self,
+        _: &'static str,
+        _: String,
+        _: context_rows::Order,
+        _: Option<u64>,
+    ) -> Result<(), Refusal> {
         Err(absent())
     }
 }
