@@ -14,7 +14,7 @@ pub enum MoveRefusal {
     Failed(&'static str),
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     pub(crate) static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> =
         const { std::cell::Cell::new(None) };
