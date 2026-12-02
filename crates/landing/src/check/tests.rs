@@ -430,6 +430,8 @@ fn a_check_listing_over_its_bound_is_refused() {
     }
     assert!(records.len() <= LISTING_BYTES_MAX);
     assert_eq!(staged(&records, &asked), Err(TOO_LARGE));
+    let asked_over = vec!["a".to_owned(); STAGED_PATHS_MAX + 1];
+    assert_eq!(staged(b"", &asked_over), Err(TOO_LARGE));
 
     let over = vec!["a".to_owned(); STAGED_PATHS_MAX + 1];
     for paths in [Vec::new(), over] {
