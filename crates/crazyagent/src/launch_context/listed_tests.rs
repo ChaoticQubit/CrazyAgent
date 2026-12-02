@@ -1047,3 +1047,20 @@ fn a_context_says_before_a_listed_install_whether_its_hooks_refuse_it() {
     assert!(!plain.listed_hooks_refused(true));
     assert!(!context().listed_hooks_refused(true));
 }
+
+/// A launch context read on a connection to any file but the engine database, an empty one
+/// or one in memory names no engine root and is refused with
+/// `launch_context_database_unknown`, never given a fallback root.
+#[test]
+fn a_context_off_the_engine_database_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = ProjectId::new("app").unwrap();
+    for connection in [
+        Connection::open(folder.path().join("other.db")).unwrap(),
+        Connection::open(folder.path().join("engine.db.bak")).unwrap(),
+        Connection::open_in_memory().unwrap(),
+    ] {
+        let refused = for_project(&connection, &app, Layout::Linked).unwrap_err();
+        assert_eq!(refused.0, "launch_context_database_unknown");
+    }
+}

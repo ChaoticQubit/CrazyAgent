@@ -29,7 +29,7 @@ fn guarded() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, ProjectSandbox) {
         SandboxNetwork::Only(Vec::new()),
     )
     .unwrap()
-    .guard_engine(&runtime)
+    .guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
     .unwrap();
     assert!(!runtime.join("stand-in-keys").exists());
     (scratch, root, project, runtime, sandbox)
@@ -97,7 +97,7 @@ fn a_team_shaped_build_walks_each_list_once_and_each_candidate_once() {
     })
     .unwrap();
     let sandbox = phase("guard_engine", &mut readings, || {
-        sandbox.guard_engine(&runtime)
+        sandbox.guard_engine(&crate::engine_root::fixture_root(&runtime).unwrap())
     })
     .unwrap();
     let sandbox = phase("allow_scratch", &mut readings, || {

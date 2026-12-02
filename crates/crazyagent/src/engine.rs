@@ -540,6 +540,7 @@ const QUEUE_FULL: &str = "queue unavailable: no available capacity";
 
 pub struct Engine {
     storage: Storage,
+    database: std::path::PathBuf,
     input: Mutex<InputState>,
     timeout: Duration,
     owner_egress: std::sync::Arc<tokio::sync::RwLock<()>>,
@@ -687,6 +688,16 @@ impl Engine {
         }
     }
 
+    /// Names the engine root by the database this engine opened. Input: the engine. Output:
+    /// the root, or `engine_root_unavailable` for a database that is not the engine's own
+    /// file, such as an in-memory or other-named test database.
+    pub(crate) fn engine_root(
+        &self,
+    ) -> Result<kernel_sandbox::engine_root::EngineRoot, EngineError> {
+        kernel_sandbox::engine_root::EngineRoot::of_database(&self.database)
+            .map_err(|_| EngineError("engine_root_unavailable".into()))
+    }
+
     pub async fn open_with_settings_sources(
         path: &Path,
         global: &Path,
@@ -705,6 +716,7 @@ impl Engine {
         Ok((
             Self {
                 storage,
+                database: path.to_path_buf(),
                 input: Mutex::default(),
                 timeout,
                 owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
@@ -728,6 +740,7 @@ impl Engine {
         let timeout = Duration::from_millis(config.settings.timeout_ms);
         Ok(Self {
             storage: Storage::open(path, config, false).await?,
+            database: path.to_path_buf(),
             input: Mutex::default(),
             timeout,
             owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
@@ -749,6 +762,7 @@ impl Engine {
         let timeout = Duration::from_millis(config.settings.timeout_ms);
         Ok(Self {
             storage: Storage::open(path, config, true).await?,
+            database: path.to_path_buf(),
             input: Mutex::default(),
             timeout,
             owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
@@ -957,6 +971,8 @@ impl Engine {
 
 #[cfg(all(test, unix))]
 mod tests {
+    mod owner_start_tests;
+
     use super::*;
 
     /// One project create as a desktop client sends it. Input: the request and project id.
@@ -1469,23 +1485,5 @@ mod tests {
             .close()
             .await
             .unwrap();
-    }
-
-    /// v2.5 L6 Q9: `start_owner_runtime` starts the owner runtime once; a second start on a
-    /// running owner is refused, never run twice.
-    #[tokio::test]
-    async fn a_second_owner_runtime_start_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let cfg =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), cfg).await.unwrap();
-        engine.start_owner_runtime().await.unwrap();
-        assert_eq!(
-            engine.start_owner_runtime().await.unwrap_err().0,
-            "owner_runtime_unavailable_or_busy"
-        );
-        engine.close().await.unwrap();
     }
 }

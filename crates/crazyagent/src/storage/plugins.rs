@@ -8,6 +8,7 @@ use crate::plugins::{
     TOOL_NAMES_BYTES_MAX, TOOLS_MAX, ToolView, hook_folder, skill_folder,
 };
 use crate::storage::versioned;
+use kernel_sandbox::engine_root::EngineRoot;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -1538,23 +1539,20 @@ pub(crate) fn check_names(
 /// the project. Output: the effective set with secret values read, or `plugin_project_unknown`.
 pub(crate) fn launch_set(
     tx: &Transaction<'_>,
-    root: &Path,
+    engine: &EngineRoot,
     project: &ProjectId,
 ) -> Result<LaunchPlugins, EngineError> {
     if !project_exists(tx, project)? {
         return Err(error("plugin_project_unknown"));
     }
-    launch(root, effective(tx, root, project)?)
-}
-
-fn launch(root: &Path, plugins: EffectivePlugins) -> Result<LaunchPlugins, EngineError> {
+    let plugins = effective(tx, engine.path(), project)?;
     let mut servers = Vec::with_capacity(plugins.servers.len());
     let mut context_mode_off = None;
     let mut batch_files = Vec::new();
     let mut commands_not_found = Vec::new();
     let mut left_out = Vec::new();
     for server in plugins.servers {
-        let spec = match crate::context_mode::for_launch(root, server.spec) {
+        let spec = match crate::context_mode::for_launch(engine, server.spec) {
             Ok(spec) => spec,
             Err(off) => {
                 context_mode_off = Some(off);
@@ -1562,7 +1560,7 @@ fn launch(root: &Path, plugins: EffectivePlugins) -> Result<LaunchPlugins, Engin
                 continue;
             }
         };
-        let spec = match crate::plugins::without_cmd_exe(root, spec) {
+        let spec = match crate::plugins::without_cmd_exe(engine.path(), spec) {
             Ok(spec) => spec,
             Err(code) => {
                 eprintln!("plugin_server_left_out name={} code={code}", server.name);
@@ -1582,7 +1580,7 @@ fn launch(root: &Path, plugins: EffectivePlugins) -> Result<LaunchPlugins, Engin
         for secret in server.secrets {
             secrets.push(LaunchSecret {
                 name: secret.name,
-                value: SecretValue::new(read_secret(root, &secret.reference)?),
+                value: SecretValue::new(read_secret(engine.path(), &secret.reference)?),
             });
         }
         servers.push(LaunchServer {
@@ -1986,7 +1984,9 @@ pub(super) fn run(
             ResultValue::Effective(Box::new(effective(tx, root, &project)?))
         }
         Command::Launch { project } => {
-            ResultValue::Launch(Box::new(launch_set(tx, root, &project)?))
+            let engine =
+                crate::sandbox::engine_of(tx).ok_or_else(|| error("plugin_store_unavailable"))?;
+            ResultValue::Launch(Box::new(launch_set(tx, &engine, &project)?))
         }
         Command::Tools { project, server } => {
             ResultValue::Tools(tool_views(tx, root, project.as_ref(), server.as_deref())?.1)

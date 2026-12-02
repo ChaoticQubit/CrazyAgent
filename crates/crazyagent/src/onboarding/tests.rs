@@ -1191,15 +1191,6 @@ fn a_graph_build_on_linux_ends_failed_and_writes_nothing() {
     assert!(std::fs::read_dir(&repo).unwrap().next().is_none());
 }
 
-#[test]
-fn only_linux_refuses_the_graph_build_with_a_plain_line() {
-    assert_eq!(
-        graph::unavailable("linux"),
-        Some("Graph build is not available on Linux in this version.")
-    );
-    assert_eq!(graph::unavailable("macos"), None);
-}
-
 /// The graph step's installer finds the graphify setup put in `<engine root>/setup/bin`, a
 /// stand-in here, and looks again on each step: once it is gone it finds none. The installer
 /// looks only in that folder, not this Mac's own installs, which come first on the engine's
@@ -1399,15 +1390,16 @@ fn the_graph_leaves_out_the_engine_files_in_the_project() {
         .prefix("ca-state-")
         .tempdir_in("/tmp")
         .unwrap();
-    let state = scratch.path().canonicalize().unwrap();
+    let state = scratch.path().canonicalize().unwrap().join("research");
     for folder in ["agents", "profiles"] {
-        std::fs::create_dir(state.join(folder)).unwrap();
+        std::fs::create_dir_all(state.join(folder)).unwrap();
     }
 
     let ending = graph::update(
         &graphify,
         &repo,
         &state,
+        &kernel_sandbox::engine_root::fixture_root(state.parent().unwrap()).unwrap(),
         "onboard-g-hide",
         std::slice::from_ref(&secret),
         std::time::Duration::from_secs(300),
@@ -1457,14 +1449,15 @@ fn run_graph(repo: &Path, graphify: &Path, hidden: &[std::path::PathBuf]) -> gra
         .prefix("ca-state-")
         .tempdir_in("/tmp")
         .unwrap();
-    let state = scratch.path().canonicalize().unwrap();
+    let state = scratch.path().canonicalize().unwrap().join("research");
     for folder in ["agents", "profiles"] {
-        std::fs::create_dir(state.join(folder)).unwrap();
+        std::fs::create_dir_all(state.join(folder)).unwrap();
     }
     graph::update(
         graphify,
         repo,
         &state,
+        &kernel_sandbox::engine_root::fixture_root(state.parent().unwrap()).unwrap(),
         "onboard-g-keep-out",
         hidden,
         std::time::Duration::from_secs(300),

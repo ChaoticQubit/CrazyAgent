@@ -184,6 +184,7 @@ fn a_claude_master_turn_runs_in_its_own_home_with_a_copy_that_cannot_refresh() {
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -269,6 +270,7 @@ fn a_claude_master_turn_runs_in_its_own_home_with_a_copy_that_cannot_refresh() {
     let (refused_ref, _, _) = allocate_master_capture(&root).unwrap();
     let refused_place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &refused_ref,
         repository: &repository,
         worktree: &worktree,
@@ -306,6 +308,7 @@ fn a_claude_master_turn_runs_in_its_own_home_with_a_copy_that_cannot_refresh() {
     let tools_folder = MasterRuntimeFolder::new(&root, &tools_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &tools_ref,
         repository: &repository,
         worktree: &worktree,
