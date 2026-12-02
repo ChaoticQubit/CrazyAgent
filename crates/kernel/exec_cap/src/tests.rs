@@ -1,0 +1,430 @@
+use super::*;
+use kernel_processes::exec::{NOT_CONFINED, Owner, Runs};
+use std::process::Command;
+
+/// Names the mode a re-entered test binary runs as the host of row 4.
+const HOST: &str = "CRAZYAGENT_EXEC_CAP_HOST";
+
+/// The full name of the ignored row the host runs as.
+#[cfg(target_os = "macos")]
+const HOST_ROW: &str = "tests::host_process";
+
+/// The variable the host holds and its confined child must never see.
+#[cfg(target_os = "macos")]
+const SECRET: &str = "CRAZYAGENT_EXEC_CAP_HOST_SECRET";
+
+/// What the host writes before its own lines, after the test harness's header.
+#[cfg(target_os = "macos")]
+const MARK: &str = "<exec-cap-host>";
+
+/// A launch whose program is not its launcher is refused by `start` as not confined, so the
+/// one start path always asks the run table to require confinement.
+#[test]
+fn a_command_not_started_by_the_launcher_is_refused_as_not_confined() {
+    let me = std::env::current_exe().unwrap();
+    let launcher = me.parent().unwrap().join("not-the-program");
+    assert!(launcher.is_absolute());
+    let launch = ConfinedLaunch::unchecked(Command::new(&me), launcher);
+    let runs = Runs::default();
+    assert_eq!(start(&runs, Owner(1), launch).unwrap_err(), NOT_CONFINED);
+}
+
+/// The host of row 4: re-entered from this test binary with the secret in its own
+/// environment, it starts `/usr/bin/env` through the builder in a real boundary and writes
+/// the agent home and the child's output after the mark.
+#[test]
+#[ignore = "run only by row 4 as its host process"]
+fn host_process() {
+    if std::env::var_os(HOST).is_none() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    macos::host();
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use crate::poll_support::poll_until;
+    use kernel_sandbox::access::AccessHooks;
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::profile::installed::InstalledSandbox;
+    use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+    use kernel_sandbox::toolchains::ToolchainHooks;
+    use std::os::fd::BorrowedFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// The longest a row waits for a confined child to end.
+    const WAIT: Duration = Duration::from_secs(60);
+
+    /// The harness owner folders, kept out of the boundary as owner secrets.
+    fn harness_folders() -> Vec<&'static str> {
+        vec![".claude", ".claude.json", ".codex"]
+    }
+
+    /// The project state folder of a test project: one name under its root. Input: the
+    /// root. Output: the folder.
+    fn state_folder(root: &Path) -> PathBuf {
+        root.join(".test-state")
+    }
+
+    /// No owner git. Input: the root. Output: none.
+    fn no_owner_git(_root: &Path) -> Result<Option<Command>, ()> {
+        Ok(None)
+    }
+
+    /// No untracked files. Input: the root. Output: an empty list.
+    fn nothing_untracked(_root: &Path) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    /// A home entry removal that removes nothing. Inputs: the folder, name and code.
+    /// Output: done.
+    fn removed(
+        _folder: BorrowedFd<'_>,
+        _name: &str,
+        _code: &'static str,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// The system git. Output: its path.
+    fn system_git() -> &'static Path {
+        Path::new("/usr/bin/git")
+    }
+
+    /// A shell startup removal that removes nothing. Inputs: the home and the root.
+    /// Output: done.
+    fn startup_removed(_home: &Path, _root: &Path) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// The teammates' home of a test home. Input: the home. Output: the folder.
+    fn mates_home(home: &Path) -> PathBuf {
+        home.join("test-mates")
+    }
+
+    /// An agent tree removal that removes nothing. Input: the folder. Output: done.
+    fn tree_removed(_folder: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Every name check answers no. Input: the name. Output: false.
+    fn never(_name: &str) -> bool {
+        false
+    }
+
+    /// Every path check answers no. Input: the path. Output: false.
+    fn never_at(_path: &Path) -> bool {
+        false
+    }
+
+    /// No node prefix. Input: the program. Output: none.
+    fn no_node(_program: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// The account as its own slot key. Input: the account. Output: the key.
+    fn slot_key(account: &str) -> String {
+        account.to_owned()
+    }
+
+    /// The caller binding of a test home. Input: the home. Output: the path.
+    fn binding(home: &Path) -> PathBuf {
+        home.join("test-binding")
+    }
+
+    /// The home entries a launch pins, each folder ahead of what it holds. Output: the
+    /// paths below the home.
+    fn pinned() -> Vec<String> {
+        ["Library", ".cargo", ".cargo/registry", ".config"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    /// The home entries a launch keeps whole. Output: the paths below the home.
+    fn kept() -> Vec<String> {
+        ["test-state", "test.lock"].map(str::to_owned).to_vec()
+    }
+
+    static ACCESS: AccessHooks = AccessHooks {
+        owner_git: no_owner_git,
+        harness_folders,
+        state_folder,
+        untracked: nothing_untracked,
+    };
+
+    static TOOLCHAIN: ToolchainHooks = ToolchainHooks {
+        remove_home_entry: removed,
+        sandboxed_git: system_git,
+        remove_shell_startup: startup_removed,
+        mates_home,
+        launch_state: "test-state",
+        remove_agent_tree: tree_removed,
+    };
+
+    /// The rows' layout: test names for every folder and file, and the real harness owner
+    /// folders.
+    static HOOKS: ProfileHooks = ProfileHooks {
+        access: &ACCESS,
+        toolchain: &TOOLCHAIN,
+        linked_prefix: "test/",
+        teammates_folder: ".test-teammates",
+        is_agent_branch: never,
+        claude_bash_preludes: &["shell-snapshots"],
+        project_file: "TEST.md",
+        claude_instruction_file: "CLAUDE.md",
+        codex_instruction_file: "AGENTS.md",
+        zsh_startup: &[".zshrc"],
+        zsh_compiled: ".zwc",
+        sh_startup: &[".profile"],
+        pinned_entries: pinned,
+        kept_entries: kept,
+        relay_lead_part: "test-lead",
+        relay_plugin_folder: "test-relay",
+        relay_roster_file: "test-roster",
+        configured_sdk_homes_folder: "test-sdk-homes",
+        native_profiles_folder: "test-profiles",
+        listed_slot_key: slot_key,
+        holds_no_sign_in: never_at,
+        in_crazyagent_folder: never_at,
+        node_prefix: no_node,
+        launch_state: "test-state",
+        launch_lock: "test.lock",
+        codex_system_skills: ".system",
+        crazyagent_directory: ".test-project",
+        binding_path: binding,
+        mailbox_folder: "test-mailbox",
+        reply_suffix: ".test-reply",
+        answer_part_suffix: ".test-part",
+        key_folders: &["test-keys"],
+        engine_secret_folders: &["test-secrets"],
+        plain_record_folders: &["test-records"],
+    };
+
+    /// One real boundary under a private /tmp root: the project, the agent home and tmp, and
+    /// the installed Seatbelt profile.
+    pub(super) struct Boundary {
+        _temp: tempfile::TempDir,
+        pub(super) project: PathBuf,
+        pub(super) home: PathBuf,
+        pub(super) installed: InstalledSandbox,
+    }
+
+    impl Boundary {
+        /// Makes the 0700 folders and installs the profile. Output: the boundary.
+        pub(super) fn new() -> Self {
+            let temp = tempfile::tempdir_in("/tmp").unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let project = root.join("project");
+            let home = root.join("agent").join("home");
+            let tmp = root.join("agent").join("tmp");
+            let profiles = root.join("profiles");
+            for folder in [&project, &home, &tmp, &profiles] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let sandbox = ProjectSandbox::new(
+                &HOOKS,
+                &project,
+                &home,
+                &tmp,
+                SandboxNetwork::Only(Vec::new()),
+            )
+            .unwrap();
+            let installed = InstalledSandbox::install(
+                sandbox,
+                &profiles.join("agent.sb"),
+                LinuxSupervisor::On,
+                LinuxStrict::Off,
+            )
+            .unwrap();
+            Self {
+                _temp: temp,
+                project,
+                home,
+                installed,
+            }
+        }
+    }
+
+    /// A harness command for `/usr/bin/true` started in `folder`. Input: the folder.
+    /// Output: the command.
+    pub(super) fn harness_in(folder: &Path) -> Command {
+        let mut command = Command::new("/usr/bin/true");
+        command.current_dir(folder);
+        command
+    }
+
+    /// Runs as the host of row 4: checks it holds the secret, starts `/usr/bin/env` confined,
+    /// and writes the mark, the agent home and the child's output once the run ends.
+    pub(super) fn host() {
+        assert!(
+            std::env::var_os(SECRET).is_some_and(|value| !value.is_empty()),
+            "the host does not hold the secret"
+        );
+        let boundary = Boundary::new();
+        let mut harness = Command::new("/usr/bin/env");
+        harness.current_dir(&boundary.project);
+        let launch = confined(&boundary.installed, &boundary.project, &harness).unwrap();
+        let runs = Runs::default();
+        let owner = Owner(1);
+        let run = start(&runs, owner, launch).unwrap();
+        let mut all = Vec::new();
+        let mut from = 0;
+        let ended = poll_until(Instant::now() + WAIT, || {
+            let read = runs.read(owner, run, from).unwrap();
+            from = read.next;
+            all.extend_from_slice(&read.data);
+            read.ended
+        });
+        assert!(ended, "the confined child did not end within {WAIT:?}");
+        println!("{MARK}");
+        println!("home {}", boundary.home.display());
+        println!("{}", String::from_utf8_lossy(&all));
+    }
+}
+
+/// An unconfined boundary is refused before anything is wrapped, though its wrapped
+/// program would equal its launcher and pass the run table's check.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unconfined_boundary_is_refused_before_any_launch() {
+    let boundary = macos::Boundary::new();
+    let harness = macos::harness_in(&boundary.project);
+    assert!(confined(&boundary.installed, &boundary.project, &harness).is_ok());
+    let unconfined = boundary.installed.unconfined();
+    assert!(unconfined.is_unconfined());
+    assert_eq!(
+        confined(&unconfined, &boundary.project, &harness).unwrap_err(),
+        UNCONFINED_REFUSED
+    );
+    assert_eq!(UNCONFINED_REFUSED, "exec_unconfined_refused");
+}
+
+/// A working folder outside the granted folder, or a granted folder outside the project, is
+/// refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launch_outside_the_granted_folder_is_refused() {
+    let boundary = macos::Boundary::new();
+    let granted = boundary.project.join("granted");
+    let other = boundary.project.join("other");
+    std::fs::create_dir_all(&granted).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    assert!(confined(&boundary.installed, &granted, &macos::harness_in(&granted)).is_ok());
+    assert_eq!(
+        confined(&boundary.installed, &granted, &macos::harness_in(&other)).unwrap_err(),
+        OUTSIDE_GRANT
+    );
+    assert_eq!(
+        confined(
+            &boundary.installed,
+            &granted,
+            &Command::new("/usr/bin/true")
+        )
+        .unwrap_err(),
+        OUTSIDE_GRANT
+    );
+    assert_eq!(
+        confined(
+            &boundary.installed,
+            &boundary.home,
+            &macos::harness_in(&boundary.home)
+        )
+        .unwrap_err(),
+        OUTSIDE_GRANT
+    );
+    assert_eq!(OUTSIDE_GRANT, "exec_outside_grant");
+}
+
+/// A working folder inside the grant that links out of it is refused, since the check reads
+/// the folder the link names.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_working_folder_that_links_out_of_the_grant_is_refused() {
+    let boundary = macos::Boundary::new();
+    let granted = boundary.project.join("granted");
+    let other = boundary.project.join("other");
+    std::fs::create_dir_all(&granted).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let link = granted.join("out");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    assert_eq!(
+        confined(&boundary.installed, &granted, &macos::harness_in(&link)).unwrap_err(),
+        OUTSIDE_GRANT
+    );
+}
+
+/// A variable off the allowlist is refused; one on it is passed, and a removal always is.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_variable_off_the_allowlist_is_refused() {
+    let boundary = macos::Boundary::new();
+    let mut allowed = macos::harness_in(&boundary.project);
+    allowed
+        .env("TERM", "xterm-256color")
+        .env_remove("HOST_ONLY");
+    assert!(confined(&boundary.installed, &boundary.project, &allowed).is_ok());
+    for name in [
+        "HOST_ONLY",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "CODEX_HOME",
+    ] {
+        let mut refused = macos::harness_in(&boundary.project);
+        refused.env(name, "x");
+        assert_eq!(
+            confined(&boundary.installed, &boundary.project, &refused).unwrap_err(),
+            ENV_REFUSED,
+            "{name}"
+        );
+    }
+    assert_eq!(ENV_ALLOWED, ["TERM", "COLORTERM", "NO_COLOR"]);
+    assert_eq!(ENV_REFUSED, "exec_env_refused");
+    assert_eq!(WRAP_REFUSED, "exec_wrap_refused");
+}
+
+/// A host holding a secret variable starts a confined child that prints its environment:
+/// neither the secret's name nor its value reaches the child, which runs with the agent home.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_host_secret_variable_is_absent_in_the_confined_child() {
+    let value = format!(
+        "exec-cap-secret-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut host = Command::new(std::env::current_exe().unwrap());
+    host.args([
+        "--exact",
+        HOST_ROW,
+        "--ignored",
+        "--test-threads",
+        "1",
+        "--nocapture",
+    ])
+    .env(HOST, "1")
+    .env(SECRET, &value);
+    let output = kernel_processes::spawn_gate::output(&mut host).unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, after) = text.split_once(MARK).expect("the host wrote its mark");
+    let home = after
+        .lines()
+        .find_map(|line| line.strip_prefix("home "))
+        .expect("the host named the agent home");
+    assert!(after.contains(&format!("HOME={home}")), "{after}");
+    assert!(!after.contains(SECRET), "{after}");
+    assert!(!after.contains(&value), "{after}");
+}
