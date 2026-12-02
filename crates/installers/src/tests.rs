@@ -38,7 +38,10 @@ fn every_pinned_recipe_passes_the_kernel_validation() {
             }
         }
     }
-    assert_eq!(answered, INSTALLERS.len() * VERBS.len() * UNIX_TARGETS.len());
+    assert_eq!(
+        answered,
+        INSTALLERS.len() * VERBS.len() * UNIX_TARGETS.len()
+    );
 }
 
 /// Each macOS and Linux target downloads uv and node with its own pinned hash, and every
@@ -48,15 +51,17 @@ fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
     assert_eq!(UNIX_TARGETS.len() + WINDOWS_TARGETS.len(), TARGETS.len());
     for target in UNIX_TARGETS {
         for verb in VERBS {
-            let Ok(InstallRecipe::UvRelease { sha256, target: at, .. }) =
-                recipe(Installer::Uv, verb, target)
+            let Ok(InstallRecipe::UvRelease {
+                sha256, target: at, ..
+            }) = recipe(Installer::Uv, verb, target)
             else {
                 panic!("uv on {target} is not a pinned release");
             };
             assert!(hex64(&sha256), "{target}");
             assert_eq!(at, target);
-            let Ok(InstallRecipe::NodeArchive { sha256, target: at, .. }) =
-                recipe(Installer::Node, verb, target)
+            let Ok(InstallRecipe::NodeArchive {
+                sha256, target: at, ..
+            }) = recipe(Installer::Node, verb, target)
             else {
                 panic!("node on {target} is not a pinned archive");
             };
@@ -125,7 +130,8 @@ fn the_pins_are_the_reviewed_versions() {
         ]
     );
     for target in UNIX_TARGETS {
-        let Ok(InstallRecipe::UvRelease { version, .. }) = recipe(Installer::Uv, Verb::Install, target)
+        let Ok(InstallRecipe::UvRelease { version, .. }) =
+            recipe(Installer::Uv, Verb::Install, target)
         else {
             panic!("uv on {target}");
         };
@@ -143,7 +149,15 @@ fn the_pins_are_the_reviewed_versions() {
 /// each known id reads as its installer.
 #[test]
 fn an_unknown_installer_or_target_is_refused() {
-    for id in ["", "claude", "Codex", "brew", "uv ", "node\n", "claude-code@latest"] {
+    for id in [
+        "",
+        "claude",
+        "Codex",
+        "brew",
+        "uv ",
+        "node\n",
+        "claude-code@latest",
+    ] {
         assert_eq!(installer(id).unwrap_err(), UNKNOWN, "{id:?}");
     }
     for (id, known) in [
@@ -154,7 +168,12 @@ fn an_unknown_installer_or_target_is_refused() {
     ] {
         assert_eq!(installer(id), Ok(known));
     }
-    for target in ["", "riscv64gc-unknown-linux-gnu", "aarch64-apple-darwin ", "unknown"] {
+    for target in [
+        "",
+        "riscv64gc-unknown-linux-gnu",
+        "aarch64-apple-darwin ",
+        "unknown",
+    ] {
         assert_eq!(
             recipe(Installer::Uv, Verb::Install, target).unwrap_err(),
             TARGET_UNKNOWN,
@@ -186,7 +205,12 @@ fn an_update_outside_the_2_5_install_root_is_refused() {
     let dotted = root.join(".").join("bin").join(".").join("claude");
     assert_eq!(updatable(&dotted, &root), Ok(inside.clone()));
     assert_eq!(updatable(&elsewhere, &root).unwrap_err(), OUTSIDE_ROOT);
-    let climbing = root.join("bin").join("..").join("..").join("outside").join("claude");
+    let climbing = root
+        .join("bin")
+        .join("..")
+        .join("..")
+        .join("outside")
+        .join("claude");
     assert_eq!(updatable(&climbing, &root).unwrap_err(), OUTSIDE_ROOT);
     assert_eq!(
         updatable(std::path::Path::new("bin/claude"), &root).unwrap_err(),
@@ -213,7 +237,11 @@ fn an_update_outside_the_2_5_install_root_is_refused() {
 #[test]
 fn the_npm_recipes_carry_only_allowed_flags() {
     for (installer, package, pinned) in [
-        (Installer::ClaudeCode, "@anthropic-ai/claude-code", CLAUDE_CODE_VERSION),
+        (
+            Installer::ClaudeCode,
+            "@anthropic-ai/claude-code",
+            CLAUDE_CODE_VERSION,
+        ),
         (Installer::Codex, "@openai/codex", CODEX_VERSION),
     ] {
         for target in UNIX_TARGETS {
