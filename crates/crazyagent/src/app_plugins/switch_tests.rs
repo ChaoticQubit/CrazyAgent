@@ -3,7 +3,7 @@ use kernel_plugin_host::registry::Switch;
 use kernel_plugin_host::usage::{TurnOff, Usage};
 use rusqlite::Connection;
 
-use super::{OffSet, engine};
+use super::{Off, OffSet, engine};
 
 /// The agent-quit plugin's id, from the generated grant table.
 const QUIT: &str = kernel_plugin_host::generated::permissions::BUNDLED_GRANTS[0].plugin;
@@ -70,4 +70,19 @@ fn the_off_set_changes_only_after_the_switch_commits() {
     set.switch(&db, &engine(temp.path()), QUIT, Switch::On)
         .unwrap();
     assert!(set.is_on(QUIT));
+}
+
+#[test]
+fn the_off_set_names_why_a_plugin_reads_as_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let set = OffSet::new();
+    assert_eq!(set.cause(QUIT), Off::NotLoaded);
+    let db = plugin_store();
+    set.load(&db);
+    assert_eq!(set.cause(QUIT), Off::On);
+    let usage = Usage::default();
+    set.switch(&db, &engine(temp.path()), QUIT, off(true, &usage))
+        .unwrap();
+    assert_eq!(set.cause(QUIT), Off::Owner);
+    assert_eq!(set.cause("another-plugin"), Off::On);
 }
