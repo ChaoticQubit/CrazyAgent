@@ -19,6 +19,8 @@ mod emit_tests;
 #[cfg(test)]
 mod endpoint_tests;
 #[cfg(test)]
+mod listener_tests;
+#[cfg(test)]
 #[path = "../../common/src/perf_kit.rs"]
 mod perf_kit;
 #[cfg(test)]
