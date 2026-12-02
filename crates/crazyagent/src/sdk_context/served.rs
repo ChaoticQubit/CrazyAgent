@@ -14,7 +14,7 @@ use sdk::generated::context_rows::{self, Order, StoredOrder, Texts};
 /// No plugin holds `context.read` or `context.settings_write` yet, so nothing builds it
 /// outside the rows.
 #[cfg_attr(
-    not(test),
+    not(all(test, unix)),
     expect(dead_code, reason = "no bundled plugin calls the context stem yet")
 )]
 pub(crate) struct ServedRows<'t, 'c> {
@@ -22,7 +22,7 @@ pub(crate) struct ServedRows<'t, 'c> {
 }
 
 #[cfg_attr(
-    not(test),
+    not(all(test, unix)),
     expect(dead_code, reason = "no bundled plugin calls the context stem yet")
 )]
 impl<'t, 'c> ServedRows<'t, 'c> {
