@@ -18,6 +18,7 @@ members = [
     "crates/kernel/plugin_host",
     "crates/kernel/exec_cap",
     "crates/harnesses",
+    "crates/installers",
     "crates/sdk/plugin_check",
     "plugins/t1/comms",
     "plugins/t1/context",
