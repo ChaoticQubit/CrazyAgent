@@ -285,6 +285,24 @@ mod macos {
         println!("home {}", boundary.home.display());
         println!("{}", String::from_utf8_lossy(&all));
     }
+
+    /// Starts a launch in a new run table and waits for its child to end. Input: the
+    /// launch. Output: the child's output as text.
+    pub(super) fn child_output(launch: ConfinedLaunch) -> String {
+        let runs = Runs::default();
+        let owner = Owner(1);
+        let run = start(&runs, owner, launch).unwrap();
+        let mut all = Vec::new();
+        let mut from = 0;
+        let ended = poll_until(Instant::now() + WAIT, || {
+            let read = runs.read(owner, run, from).unwrap();
+            from = read.next;
+            all.extend_from_slice(&read.data);
+            read.ended
+        });
+        assert!(ended, "the confined child did not end within {WAIT:?}");
+        String::from_utf8_lossy(&all).into_owned()
+    }
 }
 
 /// An unconfined boundary is refused before anything is wrapped, though its wrapped
@@ -426,4 +444,174 @@ fn a_host_secret_variable_is_absent_in_the_confined_child() {
     assert!(after.contains(&format!("HOME={home}")), "{after}");
     assert!(!after.contains(SECRET), "{after}");
     assert!(!after.contains(&value), "{after}");
+}
+
+/// The git settings a confined git child holds: the kind's own pairs and the ones every agent
+/// process already gets.
+const GIT_PAIRS: [(&str, &str); 5] = [
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_GRAFT_FILE", "/dev/null"),
+];
+
+/// A git launch's child holds each fixed git setting and the caller's allowed variable; a plain
+/// launch of the same command holds neither of the kind's own pairs.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_confined_git_child_sees_each_fixed_git_pair() {
+    let boundary = macos::Boundary::new();
+    let mut harness = Command::new("/usr/bin/env");
+    harness
+        .current_dir(&boundary.project)
+        .env("TERM", "xterm-256color");
+    let launch = confined_git(&boundary.installed, &boundary.project, &harness).unwrap();
+    let text = macos::child_output(launch);
+    for (name, value) in GIT_PAIRS {
+        let line = format!("{name}={value}");
+        assert!(text.lines().any(|seen| seen == line), "{line}: {text}");
+    }
+    assert!(
+        text.lines().any(|seen| seen == "TERM=xterm-256color"),
+        "{text}"
+    );
+    let plain = confined(&boundary.installed, &boundary.project, &harness).unwrap();
+    let text = macos::child_output(plain);
+    assert!(
+        text.lines().any(|seen| seen == "TERM=xterm-256color"),
+        "{text}"
+    );
+    for (name, _) in GIT_KIND_ENV {
+        let start = format!("{name}=");
+        assert!(
+            !text.lines().any(|seen| seen.starts_with(&start)),
+            "{name}: {text}"
+        );
+    }
+}
+
+/// A git launch refuses a git variable the caller sets, so no caller value replaces a fixed
+/// pair or points git at another index or repository; an allowed variable and a removal pass.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_caller_set_git_variable_is_refused_for_the_git_kind() {
+    let boundary = macos::Boundary::new();
+    let mut allowed = macos::harness_in(&boundary.project);
+    allowed
+        .env("TERM", "xterm-256color")
+        .env_remove("HOST_ONLY");
+    assert!(confined_git(&boundary.installed, &boundary.project, &allowed).is_ok());
+    let inside = |name: &str| boundary.project.join(name).into_os_string();
+    for (name, value) in [
+        ("GIT_ATTR_NOSYSTEM", std::ffi::OsString::from("0")),
+        ("GIT_GRAFT_FILE", inside("grafts")),
+        ("GIT_INDEX_FILE", inside("index")),
+        ("GIT_DIR", boundary.project.clone().into_os_string()),
+    ] {
+        let mut refused = macos::harness_in(&boundary.project);
+        refused.env(name, value);
+        assert_eq!(
+            confined_git(&boundary.installed, &boundary.project, &refused).unwrap_err(),
+            ENV_REFUSED,
+            "{name}"
+        );
+    }
+}
+
+/// The git kind's table is exactly its two pairs, which with the settings every agent process
+/// gets make all five git settings, and no caller may set either name.
+#[test]
+fn the_git_kind_table_is_exact() {
+    assert_eq!(
+        GIT_KIND_ENV,
+        [("GIT_ATTR_NOSYSTEM", "1"), ("GIT_GRAFT_FILE", "/dev/null")]
+    );
+    let all: Vec<(&str, &str)> = GIT_KIND_ENV
+        .into_iter()
+        .chain(kernel_sandbox::profile::consts::AGENT_GIT_ENV)
+        .chain(kernel_sandbox::profile::consts::AGENT_HOME_ENV)
+        .collect();
+    for pair in GIT_PAIRS {
+        assert!(all.contains(&pair), "{pair:?}");
+    }
+    for (name, _) in GIT_KIND_ENV {
+        assert!(!ENV_ALLOWED.contains(&name), "{name}");
+    }
+}
+
+/// Git reads the kind's graft value as an empty graft file on this system: a repository whose
+/// graft file cuts its newest commit off from its parent counts one commit, and two once the
+/// kind's pairs are set. The runner's own git variables are removed from every call.
+#[test]
+fn the_git_kind_graft_value_reads_no_graft_file() {
+    const INHERITED: [&str; 9] = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_GRAFT_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let global = temp.path().join("global-config");
+    std::fs::write(&global, "").unwrap();
+    let run = |args: &[&str], kind: bool| {
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "advice.graftFileDeprecated=false"])
+            .args(["-c", "commit.gpgSign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global);
+        for name in INHERITED {
+            command.env_remove(name);
+        }
+        if kind {
+            command.envs(GIT_KIND_ENV);
+        }
+        kernel_processes::spawn_gate::collected(&mut command).unwrap()
+    };
+    let version = run(&["--version"], false);
+    assert!(
+        version.status.success(),
+        "git --version: {}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+    let git = |args: &[&str], kind: bool| {
+        let output = run(args, kind);
+        assert!(
+            output.status.success(),
+            "{version}: git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"], false);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"], false);
+    git(&["commit", "-q", "--allow-empty", "-m", "two"], false);
+    let head = git(&["rev-parse", "HEAD"], false);
+    assert_eq!(head.len(), 40, "{version}: {head}");
+    let info = repo.join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("grafts"), format!("{head}\n")).unwrap();
+    let count = ["rev-list", "--count", "HEAD"];
+    assert_eq!(
+        git(&count, false),
+        "1",
+        "{version}: the graft file was not read"
+    );
+    assert_eq!(
+        git(&count, true),
+        "2",
+        "{version}: the kind's graft value did not empty the graft file"
+    );
 }
