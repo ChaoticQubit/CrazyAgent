@@ -80,12 +80,11 @@ impl Modal {
         self.draw_scrolled(buffer, area, theme, glyphs, &mut Scroll::default())
     }
 
-    /// Draws the box as `Modal::draw` does, with the body window of a box taller than the
-    /// area starting at the scroll offset. The offset is first clamped so the last body row
-    /// can sit right above the bottom border and no row stays blank; an ellipsis line under
-    /// the title or above the bottom border marks body rows hidden there. Inputs: buffer, full
-    /// frame area, theme, glyphs and the scroll, which also takes this area's page step and
-    /// largest offset. Output: the box area inside the border.
+    /// Draws the box as `Modal::draw` does, its body window starting at the scroll offset,
+    /// first clamped so no row stays blank; an ellipsis line under the title or above the
+    /// bottom border marks body rows hidden there. Inputs: buffer, full frame area, theme,
+    /// glyphs and the scroll, which takes this area's page step and largest offset. Output:
+    /// the box area inside the border.
     pub fn draw_scrolled(
         &self,
         buffer: &mut Buffer,
