@@ -22,6 +22,12 @@ pub const WRAP_REFUSED: &str = "exec_wrap_refused";
 /// boundary's own environment; a variable it removes is always allowed.
 pub const ENV_ALLOWED: [&str; 3] = ["TERM", "COLORTERM", "NO_COLOR"];
 
+/// The git settings a git launch adds on top of the ones every agent process gets: no system
+/// attributes file and an empty graft file, so neither the owner's machine nor a graft file
+/// left in the repository changes what git reads. Set after the caller's variables.
+pub const GIT_KIND_ENV: [(&str, &str); 2] =
+    [("GIT_ATTR_NOSYSTEM", "1"), ("GIT_GRAFT_FILE", "/dev/null")];
+
 /// A harness command wrapped to start inside an installed boundary, and the boundary's
 /// launcher it starts through. Only [`confined`] makes one, so every launch [`start`] takes
 /// passed its checks.
@@ -51,6 +57,48 @@ pub fn confined(
     granted: &Path,
     harness: &Command,
 ) -> Result<ConfinedLaunch, &'static str> {
+    checked(installed, granted, harness)?;
+    wrapped(installed, harness)
+}
+
+/// Wraps a git command as [`confined`] does, with the same checks in the same order, then
+/// sets [`GIT_KIND_ENV`] on a copy of the command after the caller's variables, so no caller
+/// value replaces a fixed pair. Inputs: the installed boundary, the caller's granted folder
+/// and the git command. Output: the launch, or the refusal code.
+pub fn confined_git(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+) -> Result<ConfinedLaunch, &'static str> {
+    checked(installed, granted, harness)?;
+    let mut git = Command::new(harness.get_program());
+    git.args(harness.get_args());
+    if let Some(folder) = harness.get_current_dir() {
+        git.current_dir(folder);
+    }
+    for (name, value) in harness.get_envs() {
+        match value {
+            Some(value) => git.env(name, value),
+            None => git.env_remove(name),
+        };
+    }
+    git.envs(GIT_KIND_ENV);
+    assert!(GIT_KIND_ENV.iter().all(|(name, fixed)| {
+        git.get_envs()
+            .any(|(set, value)| set == *name && value == Some(std::ffi::OsStr::new(fixed)))
+    }));
+    wrapped(installed, &git)
+}
+
+/// The checks every launch passes before it is wrapped, in order: an unconfined boundary, a
+/// working folder outside `granted` or a `granted` outside the project, then a variable off
+/// [`ENV_ALLOWED`]. Inputs: the installed boundary, the granted folder and the command.
+/// Output: nothing, or the refusal code.
+fn checked(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+) -> Result<(), &'static str> {
     if installed.is_unconfined() {
         return Err(UNCONFINED_REFUSED);
     }
@@ -70,6 +118,15 @@ pub fn confined(
     if set_off_list {
         return Err(ENV_REFUSED);
     }
+    Ok(())
+}
+
+/// Wraps a checked command in the boundary. Inputs: the installed boundary and the command.
+/// Output: the launch, or `WRAP_REFUSED`.
+fn wrapped(
+    installed: &InstalledSandbox,
+    harness: &Command,
+) -> Result<ConfinedLaunch, &'static str> {
     let command = installed.wrap(harness).map_err(|_| WRAP_REFUSED)?;
     let launcher = installed.launcher().to_path_buf();
     assert!(launcher.is_absolute());
