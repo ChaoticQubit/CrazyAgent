@@ -111,3 +111,6 @@ impl Modal {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;
