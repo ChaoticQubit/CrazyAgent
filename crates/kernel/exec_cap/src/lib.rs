@@ -29,8 +29,8 @@ pub const GIT_KIND_ENV: [(&str, &str); 2] =
     [("GIT_ATTR_NOSYSTEM", "1"), ("GIT_GRAFT_FILE", "/dev/null")];
 
 /// A harness command wrapped to start inside an installed boundary, and the boundary's
-/// launcher it starts through. Only [`confined`] makes one, so every launch [`start`] takes
-/// passed its checks.
+/// launcher it starts through. Only [`confined`] and [`confined_git`] make one, so every
+/// launch [`start`] takes passed their checks.
 #[derive(Debug)]
 pub struct ConfinedLaunch {
     command: Command,
