@@ -615,3 +615,485 @@ fn the_git_kind_graft_value_reads_no_graft_file() {
         "{version}: the kind's graft value did not empty the graft file"
     );
 }
+
+/// The 30 variable names a harness launch may hold, in the order the harness launch builder
+/// sets them.
+const HARNESS_NAMES: [&str; 30] = [
+    "HOME",
+    "TMPDIR",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_AUTO_INSTALL",
+    "UV_PYTHON_DOWNLOADS",
+    "COREPACK_ENABLE_NETWORK",
+    "HOMEBREW_NO_AUTO_UPDATE",
+    "SDKROOT",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "CLAUDE_CODE_TMPDIR",
+    "TERM",
+    "DISABLE_TELEMETRY",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "SHELL",
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+    "MCP_TIMEOUT",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CODEX_HOME",
+];
+
+/// The system shell a harness with tools gets on this system, if any.
+const HARNESS_SHELL: Option<&str> = if cfg!(target_os = "macos") {
+    Some("/bin/zsh")
+} else if cfg!(target_os = "linux") {
+    Some("/bin/sh")
+} else {
+    None
+};
+
+/// A Claude launch with tools, an endpoint on loopback, a model and no key file: every
+/// kind-owned Claude name. Output: the values.
+fn claude_full() -> HarnessValues<'static> {
+    HarnessValues {
+        harness: Harness::Claude(ClaudeAccount::Keyed {
+            key_file: false,
+            base_url: Some("http://127.0.0.1:8080"),
+            model: Some("claude-haiku-5-5"),
+        }),
+        tools: true,
+        identity_name: "Agent One",
+        identity_email: "agent@example.com",
+    }
+}
+
+/// A Codex launch with tools. Output: the values.
+fn codex() -> HarnessValues<'static> {
+    HarnessValues {
+        harness: Harness::Codex,
+        tools: true,
+        identity_name: "Agent One",
+        identity_email: "agent@example.com",
+    }
+}
+
+/// The pairs a launch's values make, each as `NAME=value` text. Inputs: the values and the
+/// agent home. Output: the lines, or the refusal code.
+fn pair_lines(
+    values: &HarnessValues<'_>,
+    home: &std::path::Path,
+) -> Result<Vec<String>, &'static str> {
+    Ok(harness_pairs(values, home)?
+        .into_iter()
+        .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+        .collect())
+}
+
+/// The `NAME=value` lines a full Claude launch must make for an agent home, in launch order.
+/// Input: the home. Output: the lines.
+fn claude_full_lines(home: &std::path::Path) -> Vec<String> {
+    let home = home.display();
+    let mut lines = vec![
+        "GIT_AUTHOR_NAME=Agent One".to_owned(),
+        "GIT_AUTHOR_EMAIL=agent@example.com".to_owned(),
+        "GIT_COMMITTER_NAME=Agent One".to_owned(),
+        "GIT_COMMITTER_EMAIL=agent@example.com".to_owned(),
+        format!("CLAUDE_CONFIG_DIR={home}"),
+        format!("CLAUDE_SECURESTORAGE_CONFIG_DIR={home}"),
+        format!("CLAUDE_CODE_TMPDIR={home}"),
+        "TERM=dumb".to_owned(),
+        "DISABLE_TELEMETRY=1".to_owned(),
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_owned(),
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1".to_owned(),
+    ];
+    lines.extend(HARNESS_SHELL.map(|shell| format!("SHELL={shell}")));
+    lines.extend([
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1".to_owned(),
+        "MCP_TIMEOUT=60000".to_owned(),
+        "ANTHROPIC_API_KEY=crazyagent-local".to_owned(),
+        "ANTHROPIC_BASE_URL=http://127.0.0.1:8080".to_owned(),
+        "ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-5-5".to_owned(),
+    ]);
+    lines
+}
+
+/// A harness launch's child holds each kind-owned pair with its exact value: a full Claude
+/// launch its 17, a Codex launch its home and identity and none of the Claude names.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_confined_harness_child_sees_each_kind_pair() {
+    let boundary = macos::Boundary::new();
+    let mut harness = Command::new("/usr/bin/env");
+    harness.current_dir(&boundary.project);
+    let launch = confined_harness(
+        &boundary.installed,
+        &boundary.project,
+        &harness,
+        &claude_full(),
+    )
+    .unwrap();
+    let text = macos::child_output(launch);
+    let expected = claude_full_lines(&boundary.home);
+    assert_eq!(expected.len(), 17);
+    for line in &expected {
+        assert!(text.lines().any(|seen| seen == line), "{line}: {text}");
+    }
+    let launch =
+        confined_harness(&boundary.installed, &boundary.project, &harness, &codex()).unwrap();
+    let text = macos::child_output(launch);
+    let home = boundary.home.display();
+    for line in [
+        format!("CODEX_HOME={home}"),
+        "GIT_AUTHOR_NAME=Agent One".to_owned(),
+        "GIT_AUTHOR_EMAIL=agent@example.com".to_owned(),
+        "GIT_COMMITTER_NAME=Agent One".to_owned(),
+        "GIT_COMMITTER_EMAIL=agent@example.com".to_owned(),
+    ] {
+        assert!(text.lines().any(|seen| seen == line), "{line}: {text}");
+    }
+    for name in &HARNESS_NAMES[16..29] {
+        let start = format!("{name}=");
+        assert!(
+            !text.lines().any(|seen| seen.starts_with(&start)),
+            "{name}: {text}"
+        );
+    }
+}
+
+/// A harness launch leaves each base-owned name as the boundary set it: every such line a
+/// plain launch's child holds is byte-equal in the harness launch's child.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_harness_child_keeps_the_base_owned_names() {
+    let boundary = macos::Boundary::new();
+    let mut harness = Command::new("/usr/bin/env");
+    harness.current_dir(&boundary.project);
+    let plain =
+        macos::child_output(confined(&boundary.installed, &boundary.project, &harness).unwrap());
+    let kind = macos::child_output(
+        confined_harness(
+            &boundary.installed,
+            &boundary.project,
+            &harness,
+            &claude_full(),
+        )
+        .unwrap(),
+    );
+    let line = |text: &str, name: &str| {
+        let start = format!("{name}=");
+        text.lines()
+            .find(|seen| seen.starts_with(&start))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        line(&plain, "HOME"),
+        Some(format!("HOME={}", boundary.home.display()))
+    );
+    assert!(line(&plain, "TMPDIR").is_some(), "{plain}");
+    for name in HARNESS_BASE_OWNED {
+        assert_eq!(line(&plain, name), line(&kind, name), "{name}");
+    }
+}
+
+/// A harness launch refuses each of its 30 names set by the caller, the terminal type and
+/// the key placeholder included; the colour variables and a removal pass.
+#[cfg(target_os = "macos")]
+#[test]
+fn each_harness_name_set_by_the_caller_is_refused() {
+    let boundary = macos::Boundary::new();
+    let mut allowed = macos::harness_in(&boundary.project);
+    allowed
+        .env("COLORTERM", "truecolor")
+        .env("NO_COLOR", "1")
+        .env_remove("HOST_ONLY");
+    assert!(
+        confined_harness(
+            &boundary.installed,
+            &boundary.project,
+            &allowed,
+            &claude_full()
+        )
+        .is_ok()
+    );
+    for name in HARNESS_NAMES {
+        let value = if name == "ANTHROPIC_API_KEY" {
+            KEY_PLACEHOLDER
+        } else {
+            "x"
+        };
+        let mut refused = macos::harness_in(&boundary.project);
+        refused.env(name, value);
+        assert_eq!(
+            confined_harness(
+                &boundary.installed,
+                &boundary.project,
+                &refused,
+                &claude_full()
+            )
+            .unwrap_err(),
+            ENV_REFUSED,
+            "{name}"
+        );
+    }
+}
+
+/// The only key a harness child holds is the placeholder, set for a keyed Claude launch with
+/// no key file; a key file or a subscription sets none, and no other key name reaches it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_harness_key_is_only_the_placeholder() {
+    let boundary = macos::Boundary::new();
+    let mut harness = Command::new("/usr/bin/env");
+    harness.current_dir(&boundary.project);
+    let keyed = macos::child_output(
+        confined_harness(
+            &boundary.installed,
+            &boundary.project,
+            &harness,
+            &claude_full(),
+        )
+        .unwrap(),
+    );
+    let keys: Vec<&str> = keyed
+        .lines()
+        .filter(|line| {
+            line.split_once('=')
+                .is_some_and(|(name, _)| name.ends_with("_API_KEY"))
+        })
+        .collect();
+    assert_eq!(keys, ["ANTHROPIC_API_KEY=crazyagent-local"], "{keyed}");
+    for account in [
+        ClaudeAccount::Keyed {
+            key_file: true,
+            base_url: None,
+            model: None,
+        },
+        ClaudeAccount::Subscription,
+    ] {
+        let values = HarnessValues {
+            harness: Harness::Claude(account),
+            ..claude_full()
+        };
+        let text = macos::child_output(
+            confined_harness(&boundary.installed, &boundary.project, &harness, &values).unwrap(),
+        );
+        assert!(
+            !text.lines().any(|line| line
+                .split_once('=')
+                .is_some_and(|(name, _)| name.ends_with("_API_KEY"))),
+            "{text}"
+        );
+    }
+}
+
+/// Each caller value a harness launch takes is checked: the endpoint is https, or http only to
+/// a listed loopback host, and passes the boundary's own endpoint parse; the identity and the
+/// model keep their bounds and shapes; the shell is this system's own.
+#[test]
+fn the_harness_values_are_checked() {
+    let home = std::env::temp_dir();
+    let with_url = |url: &'static str| HarnessValues {
+        harness: Harness::Claude(ClaudeAccount::Keyed {
+            key_file: false,
+            base_url: Some(url),
+            model: None,
+        }),
+        ..claude_full()
+    };
+    for url in [
+        "https://api.example.com",
+        "https://api.example.com/v1",
+        "http://127.0.0.1:8080",
+        "http://[::1]:1234/v1",
+        "http://localhost:11434",
+    ] {
+        let lines = pair_lines(&with_url(url), &home).unwrap();
+        assert!(
+            lines.contains(&format!("ANTHROPIC_BASE_URL={url}")),
+            "{url}"
+        );
+    }
+    let long = format!("https://{}", "a".repeat(2041));
+    assert_eq!(long.len(), 2049);
+    let long: &'static str = Box::leak(long.into_boxed_str());
+    for url in [
+        "http://example.com",
+        "http://127.0.0.2:8080",
+        "http://LOCALHOST:1",
+        "ftp://x",
+        "https://",
+        "https://u@h",
+        "https://h?x",
+        "https://h#x",
+        "https://h x",
+        "https://h:0",
+        "https://h:123456",
+        long,
+    ] {
+        assert_eq!(
+            harness_pairs(&with_url(url), &home).unwrap_err(),
+            BASE_URL_REFUSED,
+            "{url}"
+        );
+    }
+    let long_name = "a".repeat(257);
+    let edge_name = "a".repeat(256);
+    let with_identity = |name: &str| {
+        harness_pairs(
+            &HarnessValues {
+                identity_name: name,
+                ..claude_full()
+            },
+            &home,
+        )
+        .map(|_| ())
+    };
+    assert_eq!(with_identity(&edge_name), Ok(()));
+    for name in ["", "   ", long_name.as_str(), "a\nb", "a<b", "a>b"] {
+        assert_eq!(with_identity(name), Err(IDENTITY_REFUSED), "{name:?}");
+    }
+    let email = harness_pairs(
+        &HarnessValues {
+            identity_email: "a<b@example.com",
+            ..claude_full()
+        },
+        &home,
+    );
+    assert_eq!(email.unwrap_err(), IDENTITY_REFUSED);
+    let edge_model = "a".repeat(256);
+    let long_model = "a".repeat(257);
+    let relay = format!("crazyagent-relay-{}", "0".repeat(64));
+    let with_model = |model: &str| {
+        harness_pairs(
+            &HarnessValues {
+                harness: Harness::Claude(ClaudeAccount::Keyed {
+                    key_file: false,
+                    base_url: None,
+                    model: Some(model),
+                }),
+                ..claude_full()
+            },
+            &home,
+        )
+        .map(|_| ())
+    };
+    assert_eq!(with_model(&edge_model), Ok(()));
+    assert_eq!(with_model(&relay), Ok(()));
+    for model in ["", long_model.as_str(), "-x", "a b"] {
+        assert_eq!(with_model(model), Err(MODEL_REFUSED), "{model:?}");
+    }
+    assert!(!kernel_sandbox::profile::env::agent_variable_allowed(
+        std::ffi::OsStr::new("ANTHROPIC_SMALL_FAST_MODEL"),
+        std::ffi::OsStr::new(&relay)
+    ));
+    let lines = pair_lines(&claude_full(), &home).unwrap();
+    let shells: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("SHELL="))
+        .collect();
+    match HARNESS_SHELL {
+        Some(shell) => assert_eq!(shells, [&format!("SHELL={shell}")]),
+        None => assert!(shells.is_empty(), "{shells:?}"),
+    }
+    assert_eq!(IDENTITY_REFUSED, "exec_identity_refused");
+    assert_eq!(BASE_URL_REFUSED, "exec_base_url_refused");
+    assert_eq!(MODEL_REFUSED, "exec_model_refused");
+    assert_eq!(SHELL_MISSING, "exec_shell_missing");
+}
+
+/// Each launch's values make exactly their kind-owned pairs, in launch order: a full Claude
+/// launch 17 (16 with no system shell), a subscription without tools 11, a key file without
+/// tools 11, Codex 5.
+#[test]
+fn the_harness_sets_are_exact() {
+    let home = std::env::temp_dir();
+    assert_eq!(
+        pair_lines(&claude_full(), &home).unwrap(),
+        claude_full_lines(&home)
+    );
+    let quiet = claude_full_lines(&home)[..11].to_vec();
+    let subscription = HarnessValues {
+        harness: Harness::Claude(ClaudeAccount::Subscription),
+        tools: false,
+        ..claude_full()
+    };
+    assert_eq!(pair_lines(&subscription, &home).unwrap(), quiet);
+    let key_file = HarnessValues {
+        harness: Harness::Claude(ClaudeAccount::Keyed {
+            key_file: true,
+            base_url: None,
+            model: None,
+        }),
+        tools: false,
+        ..claude_full()
+    };
+    assert_eq!(pair_lines(&key_file, &home).unwrap(), quiet);
+    let codex_lines = pair_lines(&codex(), &home).unwrap();
+    assert_eq!(
+        codex_lines,
+        [
+            "GIT_AUTHOR_NAME=Agent One".to_owned(),
+            "GIT_AUTHOR_EMAIL=agent@example.com".to_owned(),
+            "GIT_COMMITTER_NAME=Agent One".to_owned(),
+            "GIT_COMMITTER_EMAIL=agent@example.com".to_owned(),
+            format!("CODEX_HOME={}", home.display()),
+        ]
+    );
+    let order = |lines: &[String]| -> Vec<usize> {
+        lines
+            .iter()
+            .map(|line| {
+                let name = line.split_once('=').unwrap().0;
+                HARNESS_NAMES.iter().position(|each| *each == name).unwrap()
+            })
+            .collect()
+    };
+    for lines in [claude_full_lines(&home), codex_lines] {
+        assert!(order(&lines).windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}
+
+/// The harness kind's table holds the builder's 30 names in order: the first 12 owned by the
+/// boundary's base, the other 18 by the kind, with no name in both.
+#[test]
+fn the_harness_table_is_exact() {
+    assert_eq!(HARNESS_BASE_OWNED.len(), 12);
+    assert_eq!(HARNESS_KIND_OWNED.len(), 18);
+    let all: Vec<&str> = HARNESS_BASE_OWNED
+        .into_iter()
+        .chain(HARNESS_KIND_OWNED)
+        .collect();
+    assert_eq!(all, HARNESS_NAMES);
+    assert!(
+        HARNESS_BASE_OWNED
+            .iter()
+            .all(|name| !HARNESS_KIND_OWNED.contains(name))
+    );
+}
+
+/// The kind's key placeholder is the one value the boundary's own key guard lets the key name
+/// hold: a key-shaped value, a relay token and another key name with the placeholder are
+/// refused.
+#[test]
+fn the_key_placeholder_passes_the_sandbox_key_guard() {
+    use kernel_sandbox::profile::env::agent_variable_allowed;
+    use std::ffi::OsStr;
+    assert_eq!(KEY_PLACEHOLDER, "crazyagent-local");
+    let key = OsStr::new("ANTHROPIC_API_KEY");
+    assert!(agent_variable_allowed(key, OsStr::new(KEY_PLACEHOLDER)));
+    assert!(!agent_variable_allowed(key, OsStr::new("sk-ant-api03-x")));
+    let relay = format!("crazyagent-relay-{}", "0".repeat(64));
+    assert!(!agent_variable_allowed(key, OsStr::new(&relay)));
+    assert!(!agent_variable_allowed(
+        OsStr::new("OPENAI_API_KEY"),
+        OsStr::new(KEY_PLACEHOLDER)
+    ));
+}
