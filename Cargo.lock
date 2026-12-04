@@ -1149,6 +1149,7 @@ version = "2.4.4"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
  "notify",
  "rusqlite",
  "rustix 1.1.5",
