@@ -17,6 +17,16 @@ fn binding_from_caps() -> Vec<(String, String)> {
     binding(&borrowed).expect("the binding generates")
 }
 
+/// The shared none base generated from the checked-in `.cap` files. Output: its one file.
+fn unprovided_from_caps() -> Vec<(String, String)> {
+    let loaded = load(&sdk("caps")).expect("the caps load");
+    let borrowed: Vec<(&str, File)> = loaded
+        .iter()
+        .map(|(stem, file)| (stem.as_str(), file.clone()))
+        .collect();
+    unprovided(&borrowed).expect("the none base generates")
+}
+
 /// The binding generated from in-test sources. Input: stems with sources. Output: the
 /// text with every run of whitespace removed, so rows read past rustfmt's layout.
 fn flat_binding(sources: &[(&str, &str)]) -> String {
@@ -36,13 +46,14 @@ fn flat_binding(sources: &[(&str, &str)]) -> String {
 
 #[test]
 fn host_mod_rs_equals_capgen_output() {
-    let files = binding_from_caps();
+    let mut files = binding_from_caps();
+    files.extend(unprovided_from_caps());
     assert_eq!(
         files
             .iter()
             .map(|(path, _)| path.as_str())
             .collect::<Vec<_>>(),
-        ["mod.rs"]
+        ["mod.rs", "unprovided.rs"]
     );
     assert_eq!(
         drift(&sdk("host/src/generated"), &files),
@@ -52,6 +63,45 @@ fn host_mod_rs_equals_capgen_output() {
 
 /// The stems the prod binding serves through a plugin, not through a kernel provider.
 const SERVED: [&str; 4] = ["context", "model", "projects", "workflow"];
+
+/// The none base implements every kernel namespace's provider for `Unprovided`, one method
+/// per capability, each answering the provider-absent refusal, and `Providers::NONE` names
+/// every `Providers` field with it; the namespaces come from the checked-in `.cap` files.
+#[test]
+fn the_host_binding_has_an_unprovided_base_for_every_kernel_namespace() {
+    let loaded = load(&sdk("caps")).expect("the caps load");
+    let files = unprovided_from_caps();
+    assert_eq!(files.len(), 1);
+    let flat: String = files[0].1.split_whitespace().collect();
+    let mut provided: Vec<(&str, &File)> = loaded
+        .iter()
+        .filter(|(stem, _)| !SERVED.contains(&stem.as_str()))
+        .map(|(stem, file)| (stem.as_str(), file))
+        .collect();
+    provided.sort_unstable_by_key(|(stem, _)| *stem);
+    assert!(provided.len() >= 6);
+    let mut methods = 0;
+    for (stem, file) in &provided {
+        let header = format!("impl{stem}::ProvideforUnprovided{{");
+        assert_eq!(flat.matches(&header).count(), 1, "{header}");
+        for capability in &file.capabilities {
+            let function = capability.name[stem.len() + 1..].replace('.', "_");
+            let method = format!("fn{function}(");
+            assert!(flat.contains(&method), "{stem}: {method}");
+            methods += 1;
+        }
+    }
+    assert!(methods >= provided.len());
+    assert_eq!(flat.matches("Err(unprovided())").count(), methods);
+    let fields: String = provided
+        .iter()
+        .map(|(stem, _)| format!("{stem}:&Unprovided,"))
+        .collect();
+    let none = format!("pubconstNONE:Self=Providers{{{fields}}};");
+    assert!(flat.contains(&none), "{none}");
+    assert_eq!(flat.matches("implProviders<'static>{").count(), 1);
+    assert!(flat.contains("code:\"cap_provider_absent\""));
+}
 
 #[test]
 fn the_host_binding_is_generated_for_every_capability() {
