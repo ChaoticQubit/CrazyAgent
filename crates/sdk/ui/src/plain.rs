@@ -3,12 +3,11 @@ use crate::{DiffKind, DiffLine, TEXT_BYTES_MAX, is_bidi_control, is_refused_cont
 /// The columns between two tab stops in [`plain_text`].
 const TAB_COLUMNS: usize = 4;
 
-/// Builds one diff line from a patch line's raw bytes. Invalid UTF-8 and each line feed
-/// become U+FFFD, then the text goes through [`plain_text`]. When that is over
-/// [`TEXT_BYTES_MAX`], the line shows the plain text of the longest run of whole input
-/// characters that fits, found by binary search, so no escape is ever split. Inputs: the
-/// kind, the bytes after the line's mark and whether the bytes were already cut. Output: the
-/// line, clipped when either cut happened.
+/// Builds one diff line from a patch line's raw bytes: invalid UTF-8 and each line feed become
+/// U+FFFD, then the text goes through [`plain_text`]. Over [`TEXT_BYTES_MAX`], the line shows
+/// the longest run of whole input characters that fits, so no escape is split: a binary search,
+/// then the 2 counts past it. Inputs: the kind, the bytes after the line's mark and whether they
+/// were already cut. Output: the line, clipped when either cut happened.
 pub fn diff_line(kind: DiffKind, raw: &[u8], clipped: bool) -> DiffLine {
     let characters: Vec<char> = String::from_utf8_lossy(raw)
         .chars()
@@ -26,6 +25,12 @@ pub fn diff_line(kind: DiffKind, raw: &[u8], clipped: bool) -> DiffLine {
             } else {
                 high = middle;
             }
+        }
+        if let Some(past) = [high + 2, high + 1]
+            .into_iter()
+            .find(|&count| count <= characters.len() && shown(count).len() <= TEXT_BYTES_MAX)
+        {
+            low = past;
         }
     }
     let text = shown(low);

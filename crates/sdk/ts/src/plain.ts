@@ -143,11 +143,10 @@ function lossyUtf8(bytes: Uint8Array): string {
 }
 
 /** Builds one diff line from a patch line's raw bytes, as the Rust `diff_line`: invalid UTF-8
- * and each line feed become U+FFFD, then the text goes through plainText. When that is over
- * TEXT_BYTES_MAX, the line shows the plain text of the longest run of whole input characters
- * that fits, found by binary search, so no escape is ever split. Inputs: the kind, the bytes
- * after the line's mark and whether they were already cut. Output: the line, clipped when
- * either cut happened. */
+ * and each line feed become U+FFFD, then the text goes through plainText. Over TEXT_BYTES_MAX,
+ * the line shows the longest run of whole input characters that fits, so no escape is split: a
+ * binary search, then the 2 counts past it. Inputs: the kind, the bytes after the line's mark
+ * and whether they were already cut. Output: the line, clipped when either cut happened. */
 export function diffLine(kind: DiffKind, raw: Uint8Array, clipped: boolean): DiffLine {
   const decoded = lossyUtf8(raw);
   const characters = Array.from(decoded, (character) => (character === "\n" ? "\ufffd" : character));
@@ -161,6 +160,8 @@ export function diffLine(kind: DiffKind, raw: Uint8Array, clipped: boolean): Dif
       if (utf8Bytes(shown(middle)) <= TEXT_BYTES_MAX) low = middle;
       else high = middle;
     }
+    const past = [high + 2, high + 1].find((count) => count <= characters.length && utf8Bytes(shown(count)) <= TEXT_BYTES_MAX);
+    if (past !== undefined) low = past;
   }
   const text = shown(low);
   invariant(utf8Bytes(text) <= TEXT_BYTES_MAX, "a diff line fits the text bound");
