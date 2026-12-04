@@ -501,4 +501,19 @@ mod tests {
         }
         assert_eq!(lines[4], [("plain".into(), Role::Plain)]);
     }
+
+    #[test]
+    fn a_fence_opens_and_closes_only_at_three_spaces_of_indent_or_less() {
+        let lines = render("   ~~~\ncode\n    ~~~\nstill\n   ~~~\n    ~~~\nplain", 40);
+        assert_eq!(texts(&lines), ["code", "    ~~~", "still", "~~~", "plain"]);
+        for line in &lines[..3] {
+            assert!(
+                line.iter().all(|(_, role)| *role == Role::Code),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(lines[3], [("~~~".into(), Role::Plain)]);
+        assert_eq!(lines[4], [("plain".into(), Role::Plain)]);
+        assert_eq!(texts(&render("\u{a0}~~~\nx", 40)), ["~~~", "x"]);
+    }
 }
