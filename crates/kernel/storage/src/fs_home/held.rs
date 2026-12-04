@@ -1,6 +1,7 @@
 //! Folders a projects home move holds for the whole call, and the check that a new home
 //! sits outside the state root and apart from the old home.
 
+use super::refused;
 use crate::StorageError;
 use std::path::Path;
 
@@ -11,12 +12,6 @@ const CHAIN_MAX: usize = 4096;
 /// A folder's device and inode, as the platform's stat gives them.
 #[cfg(unix)]
 type FolderId = (rustix::fs::Dev, u64);
-
-/// The refusal for one code of this module's closed list. Input: the code. Output: the
-/// error carrying it and nothing else.
-fn refused(code: &'static str) -> StorageError {
-    StorageError(code.to_owned())
-}
 
 /// The id of a stat. Input: the stat. Output: its device and inode.
 #[cfg(unix)]
