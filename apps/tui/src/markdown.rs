@@ -465,4 +465,17 @@ mod tests {
         );
         assert!(render("*em*", 40)[0].contains(&("em".into(), Role::Italic)));
     }
+
+    #[test]
+    fn a_fence_closes_only_on_its_own_marker_at_least_as_long() {
+        let lines = render("````\nouter\n```\n~~~\ninner\n`````  \nplain", 40);
+        assert_eq!(texts(&lines), ["outer", "```", "~~~", "inner", "plain"]);
+        for line in &lines[..4] {
+            assert!(
+                line.iter().all(|(_, role)| *role == Role::Code),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(lines[4], [("plain".into(), Role::Plain)]);
+    }
 }
