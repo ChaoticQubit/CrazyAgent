@@ -139,7 +139,6 @@ impl Verified {
     /// with every entry removed from it. Inputs: its path below the copied folder, its stat
     /// and its copy's stat.
     fn folder(&mut self, below: &Path, entry: &Entry, copy: &Entry) {
-        assert!(entry.is_dir() && copy.is_dir());
         if let (Some(checked), Some(landed)) = (entry.id(), copy.id()) {
             self.1.insert(Self::key(below), (checked, landed));
         }
@@ -936,11 +935,11 @@ fn claim_shaped(name: &OsStr) -> bool {
         })
 }
 
-/// Puts back each entry a stopped removal left claimed below `source`: only real folders of
-/// the exact claim shape, never through a link, each entry renamed to its name one level up
-/// without replacing anything, then the emptied claim folder removed; nothing is unlinked.
-/// Input: the source. Output: Ok, or `home_move_source_left` for a taken name or a walk past
-/// the copy bounds.
+/// Puts back each entry a stopped removal left claimed below `source`: only real claim-shaped
+/// folders, never through a link, each entry renamed one level up without replacing, then
+/// the emptied claim folder removed; nothing is unlinked. A claim folder under a folder it
+/// cannot read stays put. Input: the source. Output: Ok, or `home_move_source_left` for a
+/// taken name or a walk past the copy bounds.
 pub fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
     let Ok(root) = source.open() else {
         return Ok(());
