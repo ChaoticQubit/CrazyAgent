@@ -198,10 +198,11 @@ fn a_project_move_pending_out_of_bounds_is_refused_and_nothing_is_recorded() {
 
 #[test]
 fn a_stored_project_move_pending_out_of_bounds_reads_as_invalid() {
+    let absolute = spot("origin");
     let stored = [
         ("relative/origin", "proj-1", "home_move_origin_invalid"),
         (
-            spot("origin").to_str().unwrap(),
+            absolute.to_str().unwrap(),
             "a..b",
             "move_project_record_invalid",
         ),
