@@ -1,5 +1,6 @@
 use crate::glyphs::Glyphs;
 use crate::keys::Key;
+use crate::render::MODAL_WIDTH_MIN;
 use crate::text::{cut, join, pad, width};
 use crate::theme::{Role, Theme};
 use ratatui::buffer::Buffer;
@@ -82,9 +83,9 @@ impl Modal {
 
     /// Draws the box as `Modal::draw` does, its body window starting at the scroll offset,
     /// first clamped so no row stays blank; an ellipsis line under the title or above the
-    /// bottom border marks body rows hidden there. Inputs: buffer, full frame area, theme,
-    /// glyphs and the scroll, which takes this area's page step and largest offset. Output:
-    /// the box area inside the border.
+    /// bottom border marks hidden rows, and a box under five cells wide draws nothing. Inputs:
+    /// buffer, full frame area, theme, glyphs and the scroll, which takes this area's page
+    /// step and largest offset. Output: the box area inside the border, empty when narrow.
     pub fn draw_scrolled(
         &self,
         buffer: &mut Buffer,
@@ -93,13 +94,17 @@ impl Modal {
         glyphs: &Glyphs,
         scroll: &mut Scroll,
     ) -> Rect {
+        let box_width = self.width.min(area.width);
+        if box_width < MODAL_WIDTH_MIN {
+            *scroll = Scroll::default();
+            return Rect::new(area.x, area.y, 0, 0);
+        }
         let dim = Style::reset().patch(theme.backdrop);
         for y in area.y + 2..area.y + area.height.saturating_sub(2) {
             for x in area.x..area.x + area.width {
                 buffer[(x, y)].set_style(dim);
             }
         }
-        let box_width = self.width.min(area.width);
         let inner = box_width as usize - 4;
         let title = cut(&self.title, box_width as usize - 5, glyphs.ellipsis);
         assert!(width(&title) <= box_width as usize - 5);
