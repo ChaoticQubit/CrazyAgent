@@ -54,6 +54,9 @@ pub const LINKS_MAX: usize = 4;
 
 pub const WORKTREES_MAX: usize = 8;
 
+/// The most retained engine roots of an earlier release one sandbox keeps out as secrets.
+pub const RETAINED_MAX: usize = 4;
+
 /// The most files and folders one sandbox keeps out by name: the graph step's secret-like and
 /// git-ignored project paths. A project with more builds no graph.
 pub const KEPT_OUT_MAX: usize = 1024;
