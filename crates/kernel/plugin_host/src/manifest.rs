@@ -47,8 +47,8 @@ const CAPABILITIES_KEY: &str = "capabilities";
 /// The most capability stems one plugin may serve.
 pub const CAPABILITIES_MAX: usize = 16;
 /// The optional key listing the plugin events a plugin subscribes to, each
-/// `<stem>.<Kind>`; only a bundled plugin that is neither an embedding nor a code plugin
-/// may hold it.
+/// `<stem>.<Kind>`; only a bundled plugin that is neither an embedding, a code nor a ui
+/// plugin may hold it.
 const SUBSCRIBES_KEY: &str = "subscribes";
 /// The most plugin events one plugin may subscribe to, the event page read's kind cap.
 pub const SUBSCRIBES_MAX: usize = 64;
@@ -405,7 +405,7 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
             .ok_or_else(|| invalid(CAPABILITIES_KEY))?,
     };
     assert!(capabilities.len() <= CAPABILITIES_MAX);
-    let subscribes = subscribes(&table, text, code.is_some())?;
+    let subscribes = subscribes(&table, text, code.is_some(), ui.is_some())?;
     assert!(subscribes.len() <= SUBSCRIBES_MAX);
     Ok(Manifest {
         plugin,
@@ -424,12 +424,12 @@ pub fn parse(text: &str) -> Result<Manifest, Refused> {
 
 /// Reads the `subscribes` list: at most [`SUBSCRIBES_MAX`] distinct entries, each
 /// `<stem>.<Kind>` of at most [`NAME_BYTES_MAX`] bytes, the stem a snake word and the
-/// Kind a Pascal word, so no wildcard passes. A code plugin may not subscribe until it
-/// has a delivery export. Inputs: the table, the text and whether the plugin is a code
-/// plugin. Output: the list, empty when the key is absent, or `plugin_subscribes_code`,
-/// `plugin_subscribes_too_many`, `plugin_subscribes_malformed` or
-/// `plugin_subscribes_duplicate` with the key's line.
-fn subscribes(table: &Table, text: &str, code: bool) -> Result<Vec<String>, Refused> {
+/// Kind a Pascal word, so no wildcard passes. A code or ui plugin may not subscribe until
+/// it has a delivery path. Inputs: the table, the text and whether the plugin is a code or
+/// a ui plugin. Output: the list, empty when the key is absent, or
+/// `plugin_subscribes_code`, `plugin_subscribes_ui`, `plugin_subscribes_too_many`,
+/// `plugin_subscribes_malformed` or `plugin_subscribes_duplicate` with the key's line.
+fn subscribes(table: &Table, text: &str, code: bool, ui: bool) -> Result<Vec<String>, Refused> {
     let Some(value) = table.get(SUBSCRIBES_KEY) else {
         return Ok(Vec::new());
     };
@@ -439,6 +439,9 @@ fn subscribes(table: &Table, text: &str, code: bool) -> Result<Vec<String>, Refu
     };
     if code {
         return Err(refused("plugin_subscribes_code"));
+    }
+    if ui {
+        return Err(refused("plugin_subscribes_ui"));
     }
     let list = value
         .as_array()
