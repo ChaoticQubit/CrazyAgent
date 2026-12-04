@@ -1028,3 +1028,284 @@ impl sdk::generated::events::Provide for UnusedEvents {
         panic!("the events provider was reached by {caller}");
     }
 }
+
+/// The shared none base answers every kernel capability with the provider-absent refusal:
+/// each method of each `Providers::NONE` field, one call per kernel-tier capability.
+#[test]
+fn each_none_provider_answers_provider_absent() {
+    let none = crate::generated::Providers::NONE;
+    let absent = Refusal::Failed {
+        code: "cap_provider_absent".to_owned(),
+    };
+    let calls = Cell::new(0_usize);
+    let seen = |answer: Result<(), Refusal>| {
+        assert_eq!(answer, Err(absent.clone()));
+        calls.set(calls.get() + 1);
+    };
+    seen(
+        sdk::generated::context_rows::Provide::texts(
+            none.context_rows,
+            "plugin",
+            String::new(),
+            None,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::context_rows::Provide::settings(none.context_rows, "plugin", String::new())
+            .map(drop),
+    );
+    seen(
+        sdk::generated::context_rows::Provide::save_settings(
+            none.context_rows,
+            "plugin",
+            String::new(),
+            sdk::generated::context_rows::Order {
+                mode: sdk::generated::context_rows::Mode::ProjectOnly,
+                repeated: sdk::generated::context_rows::Repeated::LeaveOut,
+                edits: sdk::generated::context_rows::Edits::NextMessage,
+                budget: 0,
+            },
+            None,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::editor::Provide::spawn(
+            none.editor,
+            "plugin",
+            sdk::generated::editor::EditorLaunch {
+                project: String::new(),
+            },
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
+    seen(sdk::generated::fs::Provide::watch_home(none.fs, "plugin", None, 0).map(drop));
+    seen(
+        sdk::generated::fs::Provide::move_project(none.fs, "plugin", String::new(), String::new())
+            .map(drop),
+    );
+    seen(
+        sdk::generated::fs::Provide::move_home(
+            none.fs,
+            "plugin",
+            sdk::generated::fs::Pick::from_kernel(1),
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::send(
+            none.message_rows,
+            "plugin",
+            sdk::generated::message_rows::NewMessage {
+                project: String::new(),
+                from: sdk::generated::message_rows::Party {
+                    kind: sdk::generated::message_rows::PartyKind::Owner,
+                    agent: None,
+                },
+                to: sdk::generated::message_rows::Party {
+                    kind: sdk::generated::message_rows::PartyKind::Owner,
+                    agent: None,
+                },
+                kind: sdk::generated::message_rows::MessageKind::Prompt,
+                question_for: None,
+                severity: None,
+                work: None,
+                reply_to: None,
+                body: String::new(),
+                idempotency_key: None,
+            },
+            0,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::reply(
+            none.message_rows,
+            "plugin",
+            sdk::generated::message_rows::Party {
+                kind: sdk::generated::message_rows::PartyKind::Owner,
+                agent: None,
+            },
+            0,
+            String::new(),
+            0,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::withdraw(none.message_rows, "plugin", 0, 0)
+            .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::pending(none.message_rows, "plugin", 0, 0).map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::unread(none.message_rows, "plugin", 0, 0).map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::unseen(none.message_rows, "plugin", 0, 0, 0)
+            .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::outbox(none.message_rows, "plugin", 0, 0).map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::mark(
+            none.message_rows,
+            "plugin",
+            0,
+            sdk::generated::message_rows::Receipt::Sent,
+            0,
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::message_rows::Provide::message(none.message_rows, "plugin", 0).map(drop));
+    seen(
+        sdk::generated::message_rows::Provide::requeue_dead(none.message_rows, "plugin", 0, 0)
+            .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::delivered_into(
+            none.message_rows,
+            "plugin",
+            Vec::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::message_rows::Provide::requeue_aborted(
+            none.message_rows,
+            "plugin",
+            0,
+            0,
+            String::new(),
+            0,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::model_rows::Provide::accounts(none.model_rows, "plugin", None, 0).map(drop),
+    );
+    seen(
+        sdk::generated::model_rows::Provide::choice(none.model_rows, "plugin", String::new(), None)
+            .map(drop),
+    );
+    seen(sdk::generated::model_rows::Provide::usage(none.model_rows, "plugin", 0, 0).map(drop));
+    seen(
+        sdk::generated::net::Provide::request(
+            none.net,
+            "plugin",
+            sdk::generated::net::Request {
+                method: sdk::generated::net::Method::Get,
+                url: String::new(),
+                headers: Vec::new(),
+                bearer: None,
+                form: Vec::new(),
+                secret_form: Vec::new(),
+                secret_headers: Vec::new(),
+                json: None,
+                reply_headers: Vec::new(),
+                capture: Vec::new(),
+            },
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::process::Provide::install(
+            none.process,
+            "plugin",
+            sdk::generated::process::InstallRecipe {
+                installer: sdk::generated::process::Installer::UvRelease,
+                name: String::new(),
+                verb: None,
+                version: None,
+                target: None,
+                python: None,
+                lock: None,
+                sha256: None,
+                manager: None,
+                args: Vec::new(),
+                flags: Vec::new(),
+            },
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::project_rows::Provide::page(none.project_rows, "plugin", None, 0).map(drop),
+    );
+    seen(
+        sdk::generated::sandbox::Provide::save_settings(
+            none.sandbox,
+            "plugin",
+            sdk::generated::sandbox::SandboxSettings {
+                linux_sockets: sdk::generated::sandbox::LinuxSockets::TcpOnly,
+                linux_supervisor: sdk::generated::sandbox::LinuxSupervisor::On,
+                linux_strict: sdk::generated::sandbox::LinuxStrict::Off,
+            },
+            0,
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::sandbox::Provide::settings(none.sandbox, "plugin").map(drop));
+    seen(
+        sdk::generated::secrets::Provide::put_from_owner(none.secrets, "plugin", String::new())
+            .map(drop),
+    );
+    seen(sdk::generated::secrets::Provide::find(none.secrets, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::secrets::Provide::forget(
+            none.secrets,
+            "plugin",
+            sdk::generated::secrets::Secret::from_kernel(1),
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::service::Provide::status(none.service, "plugin").map(drop));
+    seen(sdk::generated::service::Provide::repair(none.service, "plugin").map(drop));
+    seen(sdk::generated::service::Provide::install(none.service, "plugin").map(drop));
+    seen(sdk::generated::service::Provide::uninstall(none.service, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::save_quit(
+            none.settings,
+            "plugin",
+            sdk::generated::settings::QuitSettings {
+                on_quit: sdk::generated::settings::OnQuit::KeepRunning,
+                left_running: sdk::generated::settings::LeftRunning::AfterHours,
+                hours: 0,
+            },
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::storage::Provide::get(none.storage, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::storage::Provide::put(none.storage, "plugin", String::new(), Vec::new())
+            .map(drop),
+    );
+    seen(sdk::generated::storage::Provide::remove(none.storage, "plugin", String::new()).map(drop));
+    seen(sdk::generated::storage::Provide::keys(none.storage, "plugin", None).map(drop));
+    seen(
+        sdk::generated::update::Provide::set_channel(
+            none.update,
+            "plugin",
+            sdk::generated::update::UpdateChannel::Stable,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::workflow_graphs::Provide::load(
+            none.workflow_graphs,
+            "plugin",
+            String::new(),
+        )
+        .map(drop),
+    );
+    let kernel = sdk::generated::CAPABILITIES
+        .iter()
+        .filter(|capability| capability.tier == Tier::Kernel)
+        .count();
+    assert_eq!(calls.get(), kernel);
+    assert_eq!(kernel, 42);
+}
