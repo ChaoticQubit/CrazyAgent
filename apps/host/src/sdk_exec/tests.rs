@@ -5,7 +5,7 @@ use super::{
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
 use crate::layout::SANDBOXED_GIT;
-use crate::layout::{HOST_FINDING_HOOKS, HostLayout, LayoutScope};
+use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
 use bus_gateway::{AllOn, Gateway, Grants};
 #[cfg(target_os = "macos")]
 use kernel_exec_cap::UNCONFINED_REFUSED;
@@ -17,7 +17,7 @@ use kernel_processes::exec::{
     NOT_TERMINAL, READ_BYTES_MAX as READ_MAX, RUNS_FULL, RUNS_PER_OWNER_MAX as RUNS_MAX,
     WRITE_BYTES_MAX as WRITE_MAX, WRITE_TOO_LARGE,
 };
-use kernel_processes::finding::{FindingSeed, Places};
+use kernel_processes::finding::Places;
 use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
 #[cfg(unix)]
 use kernel_sandbox::toolchains::{TMP_PARENT, tmp_path};
@@ -97,12 +97,7 @@ impl Case {
         let agents = layout.agents().to_path_buf();
         let scope = LayoutScope::enter(&layout);
         let home = PathBuf::from(env("HOME").expect("the fixture home"));
-        let seed = FindingSeed {
-            hooks: HOST_FINDING_HOOKS,
-            layout_root: None,
-            harness_locations: Vec::new(),
-        };
-        let places = Places::new(system_folders(), Some(home), seed);
+        let places = Places::new(system_folders(), Some(home), host_finding_seed(&layout));
         let grants = Grants::new(&[
             (A, Tier::T1, &["exec.start"]),
             (B, Tier::T1, &["exec.start"]),
