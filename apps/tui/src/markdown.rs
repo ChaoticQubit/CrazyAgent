@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::text::char_width;
 
 /// Names how one piece of a rendered report is styled.
@@ -223,6 +225,7 @@ fn ordered(line: &str) -> Option<(&str, &str)> {
 fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     let characters: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(characters.len());
+    let mut runs: Option<HashMap<usize, (Vec<usize>, usize)>> = None;
     let mut index = 0;
     let mut bold = false;
     let mut italic = false;
@@ -234,11 +237,19 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     while index < characters.len() {
         let character = characters[index];
         let rest = &characters[index..];
-        if character == '`'
-            && let Some(end) = rest[1..].iter().position(|c| *c == '`')
-        {
-            out.extend(rest[1..=end].iter().map(|c| (*c, Role::Code)));
-            index += end + 2;
+        if character == '`' {
+            let run = rest.iter().take_while(|c| **c == '`').count();
+            let runs = runs.get_or_insert_with(|| backtick_runs(&characters));
+            if let Some(close) = next_run(runs, run, index + run) {
+                assert!(close > index && close + run <= characters.len());
+                let code = span_text(&characters[index + run..close]);
+                out.extend(code.iter().map(|c| (*c, Role::Code)));
+                index = close + run;
+            } else {
+                let role = emphasis(bold, italic);
+                out.extend(rest[..run].iter().map(|c| (*c, role)));
+                index += run;
+            }
             continue;
         }
         if character == '['
@@ -276,6 +287,53 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
         index += 1;
     }
     out
+}
+
+/// Lists every maximal backtick run of a line by its length: the starts in order and a cursor
+/// that only moves forward, so the next run of one length is found in linear time in all.
+/// Input: the line's characters. Output: each length's run starts and a cursor at 0.
+fn backtick_runs(characters: &[char]) -> HashMap<usize, (Vec<usize>, usize)> {
+    let mut runs: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
+    let mut index = 0;
+    while index < characters.len() {
+        let run = characters[index..]
+            .iter()
+            .take_while(|c| **c == '`')
+            .count();
+        if run > 0 {
+            assert!(index + run <= characters.len());
+            runs.entry(run).or_default().0.push(index);
+        }
+        index += run.max(1);
+    }
+    runs
+}
+
+/// The start of the first backtick run exactly as long as a code span opener at or after a
+/// start, as CommonMark closes a code span. Inputs: the runs, the opener's length and the
+/// start, which rises from call to call. Output: the closer's start, or none.
+fn next_run(
+    runs: &mut HashMap<usize, (Vec<usize>, usize)>,
+    run: usize,
+    from: usize,
+) -> Option<usize> {
+    let (starts, next) = runs.get_mut(&run)?;
+    while starts.get(*next).is_some_and(|start| *start < from) {
+        *next += 1;
+    }
+    starts.get(*next).copied()
+}
+
+/// The text a code span shows: one space dropped from each end when both ends are spaces and
+/// the text is not only spaces, as CommonMark has it. Input: the characters between the
+/// opener and the closer. Output: the shown characters.
+fn span_text(code: &[char]) -> &[char] {
+    let spaced = code.first() == Some(&' ') && code.last() == Some(&' ');
+    if spaced && code.iter().any(|c| *c != ' ') {
+        &code[1..code.len() - 1]
+    } else {
+        code
+    }
 }
 
 fn emphasis_marker(characters: &[char], index: usize) -> bool {
