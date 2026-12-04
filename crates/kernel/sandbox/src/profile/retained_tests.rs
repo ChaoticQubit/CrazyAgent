@@ -293,3 +293,42 @@ fn a_fifth_retained_root_is_refused() {
         sandbox.err()
     );
 }
+
+/// A retained root named by a relative path is refused before any disk read, even one that
+/// names an existing folder from the working directory, on every platform.
+#[test]
+fn a_relative_retained_root_is_refused() {
+    let folders = scratch();
+    let relative = Path::new("src");
+    assert!(relative.is_dir());
+    let refused = retained(&folders, &folders.project, relative).err();
+    assert!(
+        matches!(&refused, Some(SandboxError::Invalid(reason)) if reason == "retained roots must be plain absolute paths"),
+        "{refused:?}"
+    );
+}
+
+/// A project root that sits inside a retained root is refused with the secret root line.
+#[test]
+fn a_project_root_inside_a_retained_root_is_refused() {
+    let folders = scratch();
+    let project = folders.retained.join("project");
+    fs::create_dir_all(&project).unwrap();
+    refused_as_secret(retained(&folders, &project, &folders.retained));
+}
+
+/// A retained root whose parent cannot be read is refused with the secret root line, never
+/// kept by its path as a missing one is.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_retained_root_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let folders = scratch();
+    fs::create_dir_all(&folders.retained).unwrap();
+    fs::set_permissions(&folders.legacy, fs::Permissions::from_mode(0o000)).unwrap();
+    let read = fs::metadata(&folders.retained).map_err(|error| error.kind());
+    let result = retained(&folders, &folders.project, &folders.retained);
+    fs::set_permissions(&folders.legacy, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(read.err(), Some(std::io::ErrorKind::PermissionDenied));
+    refused_as_secret(result);
+}
