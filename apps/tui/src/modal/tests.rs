@@ -180,3 +180,53 @@ fn a_page_that_fits_takes_no_scroll_key_and_draws_as_before() {
     assert_eq!(rows, expected);
     assert_eq!(unscrolled(&drawn, 20, 10), expected);
 }
+
+/// Draws a modal at a fresh scroll into a blank screen and checks that nothing was drawn,
+/// that the returned area is empty and that no scroll key moves. Inputs: the modal and the
+/// screen size in cells. Output: none; panics on any drawn cell.
+fn assert_draws_nothing(drawn: &Modal, width: u16, height: u16) {
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    let mut scroll = Scroll::default();
+    let inside = drawn.draw_scrolled(&mut buffer, area, &plain(), &UNICODE, &mut scroll);
+    assert_eq!(buffer, Buffer::empty(area), "width {width}");
+    assert_eq!((inside.width, inside.height), (0, 0), "width {width}");
+    for key in [Key::PageUp, Key::PageDown, Key::Home, Key::End] {
+        assert!(!scroll.key(&key), "{key:?} at width {width}");
+    }
+    assert_eq!(scroll.offset(), 0);
+}
+
+#[test]
+fn an_area_under_five_cells_wide_draws_nothing_and_takes_no_key() {
+    let short = Modal {
+        width: 20,
+        title: "Page".into(),
+        body: vec![Line::raw("a"), Line::raw("b")],
+        top: None,
+    };
+    for width in 0..5 {
+        assert_draws_nothing(&tall(40), width, 12);
+        assert_draws_nothing(&short, width, 12);
+    }
+    let rows = scrolled(&short, &mut Scroll::default(), 5, 12);
+    assert!(
+        rows.iter().any(|row| row.contains(UNICODE.top_left)),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains(UNICODE.bottom_right)),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_modal_declared_four_wide_draws_nothing_in_a_wide_area() {
+    let narrow = Modal {
+        width: 4,
+        title: "Page".into(),
+        body: vec![Line::raw("a"), Line::raw("b"), Line::raw("c")],
+        top: None,
+    };
+    assert_draws_nothing(&narrow, 20, 10);
+}
