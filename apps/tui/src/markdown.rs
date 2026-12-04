@@ -30,7 +30,7 @@ pub fn render(text: &str, width: usize) -> Vec<MdLine> {
     for raw in clean.split('\n') {
         let trimmed = raw.trim_start();
         if let Some((marker, run)) = fence {
-            if fence_closes(trimmed, marker, run) {
+            if fence_line(raw).is_some_and(|line| fence_closes(line, marker, run)) {
                 fence = None;
             } else {
                 let pieces: Vec<(char, Role)> = raw.chars().map(|c| (c, Role::Code)).collect();
@@ -38,7 +38,7 @@ pub fn render(text: &str, width: usize) -> Vec<MdLine> {
             }
             continue;
         }
-        if let Some(opened) = fence_open(trimmed) {
+        if let Some(opened) = fence_line(raw).and_then(fence_open) {
             assert!(opened.1 >= 3);
             fence = Some(opened);
             continue;
@@ -109,6 +109,14 @@ pub fn line_width(line: &MdLine) -> usize {
 /// Returns the pieces joined without styles.
 pub fn line_text(line: &MdLine) -> String {
     line.iter().map(|(text, _)| text.as_str()).collect()
+}
+
+/// The line a fence test reads: the raw line without up to 3 leading spaces, or none when it
+/// is indented 4 spaces or more, as the desktop parser reads a fence. Input: the raw line.
+/// Output: the line without its indent, or none.
+fn fence_line(raw: &str) -> Option<&str> {
+    let body = raw.trim_start_matches(' ');
+    (raw.len() - body.len() <= 3).then_some(body)
 }
 
 /// The marker and run length of a line that opens a code fence: three or more backticks or
