@@ -191,7 +191,7 @@ impl Entry {
 /// A folder a walk works under, opened once: every entry below it is opened through it, so
 /// a walk never finds the folder by its path again. Unix: the open folder and its path,
 /// kept for the hooks that read a tree by path. Windows: its path.
-pub struct Tree {
+pub(crate) struct Tree {
     folder: TargetFolder,
     path: PathBuf,
 }
@@ -206,7 +206,7 @@ impl Tree {
     /// Takes a folder a caller holds open, through a second handle on it. Inputs: the open
     /// folder and its path. Output: the tree, or the I/O error.
     #[cfg(unix)]
-    pub fn held(folder: &std::os::fd::OwnedFd, path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn held(folder: &std::os::fd::OwnedFd, path: &Path) -> std::io::Result<Self> {
         Ok(Self {
             folder: TargetFolder(fs::File::from(folder.try_clone()?)),
             path: path.to_path_buf(),
