@@ -1,9 +1,11 @@
 use super::{
-    ExecCaps, LAUNCH_TAKEN, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding,
-    SANDBOX_REFUSED, TERMINAL_UNSERVED,
+    AGENT_GIT_NEEDS_TOOLS, ExecCaps, LAUNCH_TAKEN, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND,
+    RunBinding, SANDBOX_REFUSED, TERMINAL_UNSERVED,
 };
 use crate::gateway::HostRefusals;
-use crate::layout::{HOST_FINDING_HOOKS, HostLayout};
+#[cfg(unix)]
+use crate::layout::SANDBOXED_GIT;
+use crate::layout::{HOST_FINDING_HOOKS, HostLayout, LayoutScope};
 use bus_gateway::{AllOn, Gateway, Grants};
 #[cfg(target_os = "macos")]
 use kernel_exec_cap::UNCONFINED_REFUSED;
@@ -17,6 +19,8 @@ use kernel_processes::exec::{
 };
 use kernel_processes::finding::{FindingSeed, Places};
 use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
+#[cfg(unix)]
+use kernel_sandbox::toolchains::{TMP_PARENT, tmp_path};
 #[cfg(target_os = "macos")]
 use sdk::LIST_ITEMS_MAX as LIST_MAX;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
@@ -37,17 +41,20 @@ const NO_EXEC: &str = "no-exec";
 const WAIT: Duration = Duration::from_secs(60);
 
 /// One provider over a fresh prepared layout under a temp home, with a project, a worktree
-/// inside it, and the grant table of the three test plugins. Fields: the temp folder kept
-/// alive, the folders the rows read, the provider, the grants and the refusal sink.
+/// inside it, and the grant table of the three test plugins, its layout entered for the
+/// row's thread. Fields drop in order: the provider first, so its teardown runs under its own
+/// layout, then the grants, the refusal sink and the folders, then the layout scope, then
+/// the temp folder.
 struct Case {
-    _root: tempfile::TempDir,
+    caps: ExecCaps,
+    grants: Grants,
+    refusals: HostRefusals,
     project: PathBuf,
     worktree: PathBuf,
     profiles: PathBuf,
     agents: PathBuf,
-    caps: ExecCaps,
-    grants: Grants,
-    refusals: HostRefusals,
+    _scope: LayoutScope,
+    _root: tempfile::TempDir,
 }
 
 impl Case {
@@ -88,6 +95,7 @@ impl Case {
             .expect("the fixture layout folders are made");
         let profiles = layout.profiles().to_path_buf();
         let agents = layout.agents().to_path_buf();
+        let scope = LayoutScope::enter(&layout);
         let home = PathBuf::from(env("HOME").expect("the fixture home"));
         let seed = FindingSeed {
             hooks: HOST_FINDING_HOOKS,
@@ -102,14 +110,15 @@ impl Case {
         ])
         .expect("the test grant table builds");
         Self {
-            _root: root,
+            caps: ExecCaps::new(layout, places),
+            grants,
+            refusals: HostRefusals::new(),
             project,
             worktree,
             profiles,
             agents,
-            caps: ExecCaps::new(layout, places),
-            grants,
-            refusals: HostRefusals::new(),
+            _scope: scope,
+            _root: root,
         }
     }
 
@@ -699,4 +708,87 @@ fn a_launch_profile_and_agent_folders_are_removed_when_its_run_ends() {
     assert_eq!(started.err(), Some(failed(LAUNCH_TAKEN)));
     assert!(fs::read_dir(&folder).unwrap().next().is_none());
     assert_eq!(fresh.leaves(), (1, 1));
+}
+
+/// The Command Line Tools git, the agent git on macOS.
+#[cfg(target_os = "macos")]
+const TOOLS_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
+
+/// A launch's agent home holds, in its short temp folder, the agent's own `git` naming the
+/// resolved git, which the agent's search path puts first, so `git` by name runs inside the
+/// sandbox; the folder is removed with the run.
+#[cfg(unix)]
+#[test]
+fn a_launch_puts_the_agent_git_copy_of_the_resolved_git_first() {
+    let case = Case::new();
+    case.bind(A);
+    let git = SANDBOXED_GIT
+        .get()
+        .expect("the provider filled the agent git")
+        .clone();
+    assert!(git.is_absolute(), "{git:?}");
+    #[cfg(target_os = "macos")]
+    assert_eq!(git, Path::new(TOOLS_GIT));
+    let run = case
+        .start(A, pipe("cat", &[], &case.worktree))
+        .expect("the cat run starts");
+    let home = fs::read_dir(&case.agents)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("home");
+    let tmp = tmp_path(&home);
+    let copy = tmp.join("bin").join("git");
+    let metadata = fs::symlink_metadata(&copy).expect("the agent git copy");
+    assert!(metadata.is_file(), "{copy:?}");
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o777,
+        0o700
+    );
+    let script = fs::read_to_string(&copy).unwrap();
+    let named = format!("git='{}'", git.to_str().unwrap());
+    assert!(script.lines().any(|line| line == named), "{script}");
+
+    let version = case
+        .start(A, pipe("env", &["git", "--version"], &case.worktree))
+        .expect("the git by name run starts");
+    let (text, code) = case.output(A, version);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.starts_with("git version"), "{text}");
+    let listed = case
+        .start(A, pipe("env", &[], &case.worktree))
+        .expect("the env run starts");
+    let (text, _) = case.output(A, listed);
+    let first = text
+        .lines()
+        .find_map(|line| line.strip_prefix("PATH="))
+        .and_then(|path| path.split(':').next())
+        .expect("the child has a PATH");
+    assert!(first.starts_with(&format!("{TMP_PARENT}/ca-")), "{first}");
+    assert!(first.ends_with("/bin"), "{first}");
+
+    case.stop(A, run).expect("the cat run stops");
+    assert!(fs::symlink_metadata(&tmp).is_err(), "{tmp:?}");
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A provider without the agent git refuses every launch kind `agent_git_needs_tools`
+/// before any run key, leaf or build, so no agent home and no short temp folder exist.
+#[cfg(unix)]
+#[test]
+fn a_launch_without_the_agent_git_is_refused() {
+    let mut case = Case::new();
+    case.caps = case.caps.without_git();
+    case.bind(A);
+    let started = case.start(A, pipe("env", &[], &case.worktree));
+    assert_eq!(started.err(), Some(failed(AGENT_GIT_NEEDS_TOOLS)));
+    let mut git = pipe("", &["--version"], &case.worktree);
+    git.kind = LaunchKind::Git;
+    assert_eq!(
+        case.start(A, git).err(),
+        Some(failed(AGENT_GIT_NEEDS_TOOLS))
+    );
+    assert_eq!(case.leaves(), (0, 0));
 }
