@@ -162,14 +162,30 @@ function bareUrl(text: string, start: number): string {
   }
 }
 
-function tickRuns(text: string): Int32Array {
-  const longest = new Int32Array(text.length + 1);
-  let run = 0;
-  for (let index = text.length - 1; index >= 0; index -= 1) {
-    run = text[index] === "`" ? run + 1 : 0;
-    longest[index] = Math.max(run, longest[index + 1]);
+function assert(condition: boolean, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+/** Lists every maximal backtick run by its length: the starts in order and a cursor that only
+ * moves forward, so the next run of one length is found in linear time in all.
+ * Input: the text. Output: each length's run starts and a cursor at 0. */
+function tickRuns(text: string): Map<number, { starts: number[]; next: number }> {
+  const runs = new Map<number, { starts: number[]; next: number }>();
+  for (const match of text.matchAll(/`+/gu)) {
+    assert(match.index + match[0].length <= text.length, "a backtick run lies inside the text");
+    const same = runs.get(match[0].length) ?? { starts: [], next: 0 };
+    same.starts.push(match.index);
+    runs.set(match[0].length, same);
   }
-  return longest;
+  return runs;
+}
+
+/** The text a code span shows: line endings as spaces, then one space dropped from each end
+ * when both ends are spaces and the text is not only spaces, as CommonMark has it.
+ * Input: the text between the opener and the closer. Output: the shown text. */
+function spanText(code: string): string {
+  const text = code.replace(/\n/gu, " ");
+  return text.startsWith(" ") && text.endsWith(" ") && /[^ ]/u.test(text) ? text.slice(1, -1) : text;
 }
 
 /** Keeps the text of links inside a link label, since a link can't hold another link.
@@ -219,7 +235,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
     return found;
   };
   const parens = new Map<number, number>();
-  let ticks: Int32Array | null = null;
+  let ticks: Map<number, { starts: number[]; next: number }> | null = null;
   let index = 0;
   while (index < text.length) {
     const char = text[index];
@@ -232,15 +248,16 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (char === "`") {
       let run = 1;
       while (text[index + run] === "`") run += 1;
-      const fence = "`".repeat(run);
-      ticks ??= tickRuns(text);
-      const close = ticks[index + run] >= run ? find(fence, index + run) : -1;
+      const same = (ticks ??= tickRuns(text)).get(run);
+      while (same && same.next < same.starts.length && same.starts[same.next] < index + run) same.next += 1;
+      const close = same && same.next < same.starts.length ? same.starts[same.next] : -1;
       if (close >= 0) {
-        out.push({ kind: "code", text: text.slice(index + run, close).replace(/^ (.*) $/su, "$1") });
+        assert(close > index, "a code span closes after its opener");
+        out.push({ kind: "code", text: spanText(text.slice(index + run, close)) });
         index = close + run;
         continue;
       }
-      pushText(out, fence);
+      pushText(out, "`".repeat(run));
       index += run;
       continue;
     }
