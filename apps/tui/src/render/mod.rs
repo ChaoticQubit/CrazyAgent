@@ -361,11 +361,11 @@ fn column(
     out
 }
 
-/// Children side by side: each child is a column padded or cut to its TUI width hint (else
-/// its widest line), at most `WIDTH_CELLS_MAX` cells, `gap` spaces between columns, as many
-/// rows as the tallest child up to [`ROW_LINES_MAX`].
-/// Inputs: the page, the child indexes, the gap, the children's depth, the body budget each
-/// child draws in, the theme and the glyph set. Output: the lines.
+/// Children side by side: a hinted child draws at its hint (at most the budget), each child is a
+/// column padded or cut to its hint (else its widest line), at most `WIDTH_CELLS_MAX` cells,
+/// `gap` spaces between columns, as many rows as the tallest child up to [`ROW_LINES_MAX`].
+/// Inputs: the page, the child indexes, the gap, the children's depth, the body budget, the
+/// theme and the glyph set. Output: the lines.
 fn row(
     page: &Page,
     below: &[u16],
@@ -379,8 +379,9 @@ fn row(
     let columns: Vec<(usize, Vec<Line<'static>>)> = below
         .iter()
         .map(|&child| {
-            let drawn = lines(page, child, depth, budget, theme, glyphs);
             let hint = page.nodes[usize::from(child)].width.map(usize::from);
+            let inner = hint.map_or(budget, |cells| cells.min(budget));
+            let drawn = lines(page, child, depth, inner, theme, glyphs);
             let cells = hint.unwrap_or_else(|| drawn.iter().map(Line::width).max().unwrap_or(0));
             (cells.min(usize::from(WIDTH_CELLS_MAX)), drawn)
         })
@@ -461,11 +462,11 @@ fn sides(
     out
 }
 
-/// A table: a muted header line of the column labels, then one line per row, each cell
-/// padded or cut to its column and never wrapped. A hinted column takes its hint, the others
-/// share what is left of the budget after the gaps, each at least one cell. Inputs: the
-/// columns, the rows, the budget, the theme and the glyph set. Output: one line more than
-/// the rows.
+/// A table: a muted header line of the column labels, then one line per row, each cell padded
+/// or cut to its column and never wrapped. Hinted columns take their hint left to right while
+/// one cell stays for every column still to place; the others share the rest after the gaps,
+/// each at least one cell. Inputs: the columns, the rows, the budget, the theme and the glyph
+/// set. Output: one line more than the rows, within the budget when it holds a cell a column.
 fn table(
     columns: &[Column],
     rows: &[TableRow],
@@ -474,26 +475,27 @@ fn table(
     glyphs: &Glyphs,
 ) -> Vec<Line<'static>> {
     assert!(!columns.is_empty());
-    let room = budget.saturating_sub(GAP_CELLS * (columns.len() - 1));
-    let hinted: usize = columns
-        .iter()
-        .filter_map(|column| column.width)
-        .map(|hint| usize::from(hint).min(room))
-        .sum();
-    let unhinted = columns
-        .iter()
-        .filter(|column| column.width.is_none())
-        .count();
-    let share = room.saturating_sub(hinted) / unhinted.max(1);
-    let widths: Vec<usize> = columns
-        .iter()
-        .map(|column| {
-            column
-                .width
-                .map_or(share, |hint| usize::from(hint).min(room))
-                .max(1)
-        })
-        .collect();
+    let gaps = GAP_CELLS * (columns.len() - 1);
+    let room = budget.saturating_sub(gaps);
+    let mut left = room;
+    let mut waiting = columns.len();
+    let mut widths = vec![0_usize; columns.len()];
+    for (at, column) in columns.iter().enumerate() {
+        if let Some(hint) = column.width {
+            waiting -= 1;
+            let cells = usize::from(hint).min(left.saturating_sub(waiting)).max(1);
+            left = left.saturating_sub(cells);
+            widths[at] = cells;
+        }
+    }
+    let unhinted = widths.iter().filter(|cells| **cells == 0).count();
+    assert!(waiting == unhinted);
+    let share = (left / unhinted.max(1)).max(1);
+    for cells in widths.iter_mut().filter(|cells| **cells == 0) {
+        *cells = share;
+    }
+    assert!(widths.iter().all(|cells| *cells >= 1));
+    assert!(room < columns.len() || widths.iter().sum::<usize>() + gaps <= budget);
     let header = columns
         .iter()
         .map(|column| styled(one_line(&column.label), Role::Muted, theme))

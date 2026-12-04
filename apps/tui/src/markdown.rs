@@ -26,16 +26,21 @@ pub fn render(text: &str, width: usize) -> Vec<MdLine> {
     let width = width.max(8);
     let clean = sanitize(text);
     let mut lines: Vec<MdLine> = Vec::new();
-    let mut fenced = false;
+    let mut fence: Option<(char, usize)> = None;
     for raw in clean.split('\n') {
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
+        if let Some((marker, run)) = fence {
+            if fence_closes(trimmed, marker, run) {
+                fence = None;
+            } else {
+                let pieces: Vec<(char, Role)> = raw.chars().map(|c| (c, Role::Code)).collect();
+                lines.extend(wrap(&pieces, width, 0, false));
+            }
             continue;
         }
-        if fenced {
-            let pieces: Vec<(char, Role)> = raw.chars().map(|c| (c, Role::Code)).collect();
-            lines.extend(wrap(&pieces, width, 0, false));
+        if let Some(opened) = fence_open(trimmed) {
+            assert!(opened.1 >= 3);
+            fence = Some(opened);
             continue;
         }
         if trimmed.is_empty() {
@@ -104,6 +109,24 @@ pub fn line_width(line: &MdLine) -> usize {
 /// Returns the pieces joined without styles.
 pub fn line_text(line: &MdLine) -> String {
     line.iter().map(|(text, _)| text.as_str()).collect()
+}
+
+/// The marker and run length of a line that opens a code fence: three or more backticks or
+/// tildes, an info string allowed after them. Input: the line without its indent. Output: the
+/// marker and the run, or none when the line opens no fence.
+fn fence_open(trimmed: &str) -> Option<(char, usize)> {
+    let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = trimmed.chars().take_while(|c| *c == marker).count();
+    (run >= 3).then_some((marker, run))
+}
+
+/// Whether a line closes the fence a marker and run opened: the same marker repeated at least
+/// as often, then only spaces or tabs. Inputs: the line without its indent, the marker and the
+/// opening run. Output: the answer.
+fn fence_closes(trimmed: &str, marker: char, run: usize) -> bool {
+    assert!(marker == '`' || marker == '~');
+    let length = trimmed.chars().take_while(|c| *c == marker).count();
+    length >= run && trimmed[length..].chars().all(|c| c == ' ' || c == '\t')
 }
 
 /// Removes terminal escape sequences and control characters, and shows hidden, zero-width,
