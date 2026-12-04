@@ -9,7 +9,7 @@ use super::refused;
 #[cfg(unix)]
 use super::walk::{self, Spot};
 use crate::StorageError;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -48,13 +48,17 @@ enum Went {
 /// volume, else on Unix a checked copy whose source is cleared only after its check, putting
 /// every moved folder back when one fails or when the new home's path no longer names the
 /// held folder. Callers pass `std::fs::canonicalize` paths. Inputs: both held homes, the
-/// names and the exchange. Output: Ok, `fs_scope` for a moved new home, or the move's code.
+/// names and the exchange. Output: Ok, `home_folder_name_invalid` before any disk work for a
+/// name that is not one plain path part, `fs_scope` for a moved new home, or the move's code.
 pub fn move_folders(
     from: &Held,
     to: &Held,
     folders: &[String],
     exchange: u64,
 ) -> Result<(), StorageError> {
+    if !folders.iter().all(|name| super::watch::plain_name(name)) {
+        return Err(refused("home_folder_name_invalid"));
+    }
     #[cfg(unix)]
     let staging = home_staging(exchange);
     #[cfg(windows)]
@@ -95,23 +99,25 @@ pub fn move_folders(
 /// planned folder arrived and the checks pass, puts back claimed entries of the folders that
 /// did not arrive and sweeps the move's staging from both homes, then clears the pending row,
 /// so a stop between the two writes settles again at the next start. Callers pass
-/// `std::fs::canonicalize` paths. Inputs: the store, the state root, the exchange the move
-/// must belong to (None at start), whether its disk work ran and the held homes (None at
-/// start). Output: None when no such move is pending or its work never ran, else how it
-/// settled. A not-arrived folder in the new home that is not the move's own, holding
-/// folders named like claim folders, has their entries moved up one level, never replacing
-/// and never unlinked. At start the new home is checked by its path only. A home it cannot
-/// hold at start keeps its leftovers and the row is cleared anyway.
+/// `std::fs::canonicalize` paths. Inputs: the store with no open transaction, the state root,
+/// the exchange the move must belong to (None at start), whether its disk work ran and the
+/// held homes (None at start). Output: None when no such move is pending or its work never
+/// ran, else how it settled. A not-arrived folder in the new home that is not the move's own,
+/// holding folders named like claim folders, has their entries moved up one level, never
+/// replacing and never unlinked. At start the new home is checked by its path only. A home
+/// it cannot hold at start keeps its leftovers and the row is cleared anyway.
 pub fn settle(
-    db: &mut Connection,
+    db: &Connection,
     state_root: &Path,
     exchange: Option<u64>,
     ran: bool,
     held: Option<(&Held, &Held)>,
 ) -> Result<Option<Settled>, StorageError> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store)?;
+    assert!(
+        db.is_autocommit(),
+        "a home move settles outside any open transaction"
+    );
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     let Some(pending) = home::pending(&tx)? else {
         return Ok(None);
     };
@@ -123,7 +129,13 @@ pub fn settle(
         tx.commit().map_err(store)?;
         return Ok(None);
     }
-    let arrived: Vec<String> = arrived(&pending.origin, &pending.target, &pending.folders)
+    let names: Vec<String> = pending
+        .folders
+        .iter()
+        .filter(|name| super::watch::plain_name(name))
+        .cloned()
+        .collect();
+    let arrived: Vec<String> = arrived(&pending.origin, &pending.target, &names)
         .into_iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
@@ -142,10 +154,8 @@ pub fn settle(
         step();
     }
     #[cfg(unix)]
-    clean_up(&pending, &arrived, held);
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store)?;
+    clean_up(&pending, &names, &arrived, held);
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     home::clear_pending(&tx, pending.exchange)?;
     assert!(home::pending(&tx)?.is_none_or(|left| left.exchange != pending.exchange));
     tx.commit().map_err(store)?;
@@ -199,10 +209,15 @@ fn arrived<'a>(origin: &Path, target: &Path, folders: &'a [String]) -> Vec<&'a O
 
 /// Puts back what a stopped removal left claimed in each planned folder that did not arrive,
 /// in both homes, then sweeps the move's staging from both, logged by count and side, never
-/// by path. Inputs: the pending move, the names that arrived and the held homes, None at
-/// start, when each home is held again by its path.
+/// by path. Inputs: the pending move, its names that are one plain path part each, the names
+/// that arrived and the held homes, None at start, when each home is held again by its path.
 #[cfg(unix)]
-fn clean_up(pending: &home::PendingHome, arrived: &[String], held: Option<(&Held, &Held)>) {
+fn clean_up(
+    pending: &home::PendingHome,
+    names: &[String],
+    arrived: &[String],
+    held: Option<(&Held, &Held)>,
+) {
     let again;
     let homes = match held {
         Some((from, to)) => [Some(from), Some(to)],
@@ -214,8 +229,7 @@ fn clean_up(pending: &home::PendingHome, arrived: &[String], held: Option<(&Held
             [again[0].as_ref(), again[1].as_ref()]
         }
     };
-    let left: Vec<&String> = pending
-        .folders
+    let left: Vec<&String> = names
         .iter()
         .filter(|name| !arrived.contains(name))
         .collect();

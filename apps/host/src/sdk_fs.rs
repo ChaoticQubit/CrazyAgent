@@ -1,9 +1,13 @@
+use kernel_storage::fs_home::held::{self, Held};
 use kernel_storage::fs_home::home::{self, MoveMode};
 use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
+use kernel_storage::fs_home::move_home::{self, Settled};
+use kernel_storage::fs_home::pick::{PickKind, Picks};
 use kernel_storage::fs_home::{ticket::Tickets, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
+use std::path::Path;
 
 /// The most folder names one page carries, the SDK's bound on one list.
 const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
@@ -14,11 +18,13 @@ const FOLDERS_MAX: usize = watch::FOLDERS_MAX;
 /// The `fs` provider of one read over the 2.5 state: `fs.watch_home` serves the saved home
 /// it reads at call time, from the host's live watch when that watch covers the saved home,
 /// else from a scan; `fs.move_project` carries out only the pending project move whose
-/// ticket is held. It never waits and refuses every home move.
+/// ticket is held; `fs.move_home` carries out only the pending home move whose pick is
+/// held, when the host serves home moves. It never waits.
 pub struct FsCaps<'a> {
     state: &'a Connection,
     watch: Option<&'a watch::HomeWatch>,
     tickets: &'a Tickets,
+    home_move: Option<(&'a Picks, &'a Path)>,
 }
 
 impl<'a> FsCaps<'a> {
@@ -34,6 +40,17 @@ impl<'a> FsCaps<'a> {
             state,
             watch,
             tickets,
+            home_move: None,
+        }
+    }
+
+    /// The provider with home moves served over a pick table and a state root. Inputs: the
+    /// table that holds the minted picks and the state root a new home must stay out of.
+    /// Output: the provider.
+    pub fn with_home_move(self, picks: &'a Picks, state_root: &'a Path) -> Self {
+        Self {
+            home_move: Some((picks, state_root)),
+            ..self
         }
     }
 
@@ -152,15 +169,89 @@ impl fs::Provide for FsCaps<'_> {
         }
     }
 
-    /// Refuses every home move: this provider does not move the home. Inputs: the caller and
-    /// the pick, both unused. Output: `fs_scope`.
-    fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
-        Err(Refusal::Rejected {
-            code: "fs_scope".to_owned(),
-        })
+    /// Moves the projects home by the pending home move the pick was minted for: holds both
+    /// homes, checks the scope, moves every planned folder, then settles the move from the
+    /// disk. A refusal before the pick is taken leaves the pending move. Inputs: the caller
+    /// and the pick. Output: the folders moved, or the refusal, rejected before disk work.
+    fn move_home(&self, caller: &'static str, target: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
+        let Some((picks, state_root)) = self.home_move else {
+            return Err(move_refusal(true, "fs_scope"));
+        };
+        let pending = match home::pending(self.state) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return Err(move_refusal(true, "home_move_not_pending")),
+            Err(_) => return Err(move_refusal(false, "fs_move_failed")),
+        };
+        let exchange = pending.exchange;
+        let picked = picks
+            .take(caller, target.kernel_id(), PickKind::HomeTarget, exchange)
+            .map_err(|refusal| move_refusal(true, refusal.code()))?;
+        if picked != pending.target {
+            return Err(move_refusal(true, "fs_pick_refused"));
+        }
+        let (from, to) = match hold_both(&pending.origin, &pending.target, state_root) {
+            Ok(both) => both,
+            Err(refusal) => {
+                settle_logged(self.state, state_root, exchange, None);
+                return Err(move_refusal(true, &refusal.0));
+            }
+        };
+        let moved = move_home::move_folders(&from, &to, &pending.folders, exchange);
+        let settled = settle_logged(self.state, state_root, exchange, Some((&from, &to)));
+        if let Err(refusal) = moved {
+            return Err(move_refusal(false, &refusal.0));
+        }
+        match settled {
+            Some(Settled {
+                refused: None,
+                arrived,
+                ..
+            }) => u32::try_from(arrived.len())
+                .map(|folders| fs::HomeMoved { folders })
+                .map_err(|_| move_refusal(false, "fs_move_failed")),
+            Some(Settled {
+                refused: Some(refusal),
+                ..
+            }) => Err(move_refusal(false, &refusal.0)),
+            None => Err(move_refusal(false, "fs_move_failed")),
+        }
     }
 }
 
+/// Holds the old and the new home and checks the new home's scope. Inputs: both homes and
+/// the state root. Output: both held homes, or the kernel's refusal.
+fn hold_both(
+    origin: &Path,
+    target: &Path,
+    state_root: &Path,
+) -> Result<(Held, Held), kernel_storage::StorageError> {
+    let from = held::hold(origin)?;
+    let to = held::hold(target)?;
+    held::check_scope(&from, &to, state_root)?;
+    Ok((from, to))
+}
+
+/// Settles the pending home move of `exchange`: with the held homes once its disk work ran,
+/// or without them to forget a move refused before its disk work. A settle that fails logs
+/// one line with no path and leaves the pending move for the next start. Inputs: the store,
+/// the state root, the exchange and the held homes. Output: how it settled, if it did.
+fn settle_logged(
+    state: &Connection,
+    state_root: &Path,
+    exchange: u64,
+    held: Option<(&Held, &Held)>,
+) -> Option<Settled> {
+    match move_home::settle(state, state_root, Some(exchange), held.is_some(), held) {
+        Ok(settled) => settled,
+        Err(_) => {
+            eprintln!("home_move_settle_failed exchange={exchange}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod home_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
