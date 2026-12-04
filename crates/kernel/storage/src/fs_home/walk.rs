@@ -112,12 +112,15 @@ impl Verified {
         BuildHasherDefault::<DefaultHasher>::default().hash_one(below)
     }
 
-    /// Records a checked entry that is not a folder, with its copy. Inputs: its path below
-    /// the copied folder, its stat, its copy's stat and the time read before the stats.
+    /// Records a checked entry that is not a folder, with its copy. The entry stays unproven
+    /// when it or its copy was modified or changed less than the settle window before the
+    /// check. Inputs: its path below the copied folder, its stat, its copy's stat and the
+    /// time read before the stats.
     fn record(&mut self, below: &Path, entry: &Entry, copy: &Entry, seen: SystemTime) {
         assert!(!entry.is_dir() && !copy.is_dir());
         if let (Some(checked), Some(landed)) = (entry.stamp(), copy.stamp()) {
-            let unproven = checked.modified_since(seen, STAMP_SETTLE);
+            let unproven = checked.modified_since(seen, STAMP_SETTLE)
+                || landed.modified_since(seen, STAMP_SETTLE);
             self.0.insert(Self::key(below), (checked, landed, unproven));
         }
     }
