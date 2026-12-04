@@ -1,5 +1,5 @@
 use super::FsCaps;
-use kernel_storage::fs_home::{home, watch::HomeWatch};
+use kernel_storage::fs_home::{home, ticket::TICKETS, watch::HomeWatch};
 use rusqlite::Connection;
 use sdk::generated::fs;
 use std::fs as disk;
@@ -36,7 +36,7 @@ fn watch_home_pages_the_saved_homes_live_snapshot() {
         "the native folder event must advance the home watch generation"
     );
 
-    let provider = FsCaps::new(&state, Some(&watch));
+    let provider = FsCaps::new(&state, Some(&watch), &TICKETS);
     let first = fs::Provide::watch_home(&provider, "projects", None, 2).unwrap();
     assert_eq!(first.folders, ["alpha", "beta"]);
     assert!(first.more);
