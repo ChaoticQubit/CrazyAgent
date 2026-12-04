@@ -17,19 +17,22 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    /// Tells whether the entry was last modified less than `window` before `now`, or after
-    /// it. Such a stamp proves nothing: a file system that stamps from a coarse clock, or in
-    /// whole seconds, gives a later same-size write the same modify time. Inputs: the time
-    /// of the check and the window. Output: the answer.
+    /// Tells whether the entry was last modified or changed less than `window` before
+    /// `now`, or after it. Such a stamp proves nothing: a file system that stamps from a
+    /// coarse clock, or in whole seconds, gives a later same-size write the same modify and
+    /// change times. Inputs: the time of the check and the window. Output: the answer.
     pub(super) fn modified_since(&self, now: std::time::SystemTime, window: Duration) -> bool {
         const SECOND_NS: i128 = 1_000_000_000;
         let Ok(now) = now.duration_since(std::time::UNIX_EPOCH) else {
             return true;
         };
-        let modified = i128::from(self.modified.0) * SECOND_NS + i128::from(self.modified.1);
         let (now, window) = (now.as_nanos() as i128, window.as_nanos() as i128);
         assert!(now >= 0 && window >= 0);
-        modified + window > now
+        [self.modified, self.changed]
+            .iter()
+            .any(|&(seconds, nanos)| {
+                i128::from(seconds) * SECOND_NS + i128::from(nanos) + window > now
+            })
     }
 
     /// Tells whether this stamp names the entry `checked` stamped, with the size and modify
