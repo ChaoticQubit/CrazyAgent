@@ -196,3 +196,6 @@ fn check_folders_size(encoded: &str) -> Result<(), StorageError> {
 fn error(error: impl ToString) -> StorageError {
     StorageError(error.to_string())
 }
+
+#[cfg(test)]
+mod tests;
