@@ -139,13 +139,33 @@ fn watch_home_reports_an_unreadable_saved_home_with_no_folders() {
 }
 
 #[test]
-fn the_watch_provider_refuses_both_moves_with_fs_scope() {
+fn the_watch_provider_refuses_the_home_move_with_fs_scope() {
     let (_temp, root) = temp_root();
     let state = state_at(&root.join("state.sqlite"), None);
     let provider = FsCaps::new(&state, None, &TICKETS);
 
-    let project = fs::Provide::move_project(&provider, "projects", "p".to_owned(), "n".to_owned());
-    assert_eq!(project.unwrap_err(), rejected("fs_scope"));
     let moved = fs::Provide::move_home(&provider, "projects", fs::Pick::from_kernel(1));
     assert_eq!(moved.unwrap_err(), rejected("fs_scope"));
+}
+
+#[test]
+fn watch_home_without_a_watch_scans_each_page_again() {
+    let (_temp, root) = temp_root();
+    let saved = folder_with(&root.join("home"), &["a", "b"]);
+    let state = state_at(&root.join("state.sqlite"), Some(&saved));
+    let provider = FsCaps::new(&state, None, &TICKETS);
+
+    let first = fs::Provide::watch_home(&provider, "projects", None, 1).unwrap();
+    assert_eq!(first.folders, ["a"], "the first page must start the scan");
+    assert!(first.more);
+    assert_eq!(first.generation, 0);
+
+    disk::create_dir(saved.join("aa")).unwrap();
+    let second = fs::Provide::watch_home(&provider, "projects", Some("a".to_owned()), 1).unwrap();
+    assert_eq!(
+        second.folders,
+        ["aa"],
+        "without a live watch the next page must scan the home again"
+    );
+    assert_eq!(second.generation, 0);
 }

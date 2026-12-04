@@ -110,6 +110,8 @@ impl fs::Provide for FsCaps<'_> {
 }
 
 #[cfg(test)]
+mod move_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod watch_home_tests;
