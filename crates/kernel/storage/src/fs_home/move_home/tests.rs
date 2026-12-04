@@ -22,6 +22,7 @@ const TOKEN: &str = "0123456789abcdef";
 /// and a state root beside it, all in a fresh canonical temp folder.
 struct Case {
     _temp: tempfile::TempDir,
+    #[cfg(unix)]
     root: PathBuf,
     home: PathBuf,
     next: PathBuf,
@@ -44,6 +45,7 @@ impl Case {
         std::fs::create_dir(&state).unwrap();
         Self {
             _temp: temp,
+            #[cfg(unix)]
             root,
             home,
             next,
