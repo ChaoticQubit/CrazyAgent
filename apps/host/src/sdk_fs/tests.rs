@@ -1,5 +1,5 @@
 use super::FsCaps;
-use kernel_storage::fs_home::{home, watch::HomeWatch};
+use kernel_storage::fs_home::{home, ticket::TICKETS, watch::HomeWatch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs;
@@ -55,7 +55,7 @@ fn failed(code: &str) -> Refusal {
 fn watch_home_checks_the_page_size_before_reading_the_saved_home() {
     let (_temp, root) = temp_root();
     let state = Connection::open(root.join("state.sqlite")).unwrap();
-    let provider = FsCaps::new(&state, None);
+    let provider = FsCaps::new(&state, None, &TICKETS);
 
     let zero = fs::Provide::watch_home(&provider, "projects", None, 0);
     assert_eq!(zero.unwrap_err(), rejected("fs_watch_invalid"));
@@ -75,11 +75,11 @@ fn watch_home_without_a_saved_home_is_fs_home_unset() {
     let state = state_at(&root.join("state.sqlite"), None);
     let watch = HomeWatch::start(&elsewhere).unwrap();
 
-    let unwatched = FsCaps::new(&state, None);
+    let unwatched = FsCaps::new(&state, None, &TICKETS);
     let reply = fs::Provide::watch_home(&unwatched, "projects", None, 2);
     assert_eq!(reply.unwrap_err(), failed("fs_home_unset"));
 
-    let watched = FsCaps::new(&state, Some(&watch));
+    let watched = FsCaps::new(&state, Some(&watch), &TICKETS);
     let reply = fs::Provide::watch_home(&watched, "projects", None, 2);
     assert_eq!(reply.unwrap_err(), failed("fs_home_unset"));
 }
@@ -89,7 +89,7 @@ fn watch_home_without_a_watch_pages_a_scan_of_the_saved_home() {
     let (_temp, root) = temp_root();
     let saved = folder_with(&root.join("home"), &["beta", "alpha"]);
     let state = state_at(&root.join("state.sqlite"), Some(&saved));
-    let provider = FsCaps::new(&state, None);
+    let provider = FsCaps::new(&state, None, &TICKETS);
 
     let first = fs::Provide::watch_home(&provider, "projects", None, 1).unwrap();
     assert_eq!(first.folders, ["alpha"]);
@@ -114,7 +114,7 @@ fn watch_home_scans_the_saved_home_past_a_watch_of_another_folder() {
     let watch = HomeWatch::start(&other).unwrap();
     assert!(watch.folders().0 > 0);
 
-    let provider = FsCaps::new(&state, Some(&watch));
+    let provider = FsCaps::new(&state, Some(&watch), &TICKETS);
     let max = u16::try_from(sdk::LIST_ITEMS_MAX).unwrap();
     let page = fs::Provide::watch_home(&provider, "projects", None, max).unwrap();
     assert_eq!(page.folders, ["alpha"]);
@@ -130,7 +130,7 @@ fn watch_home_reports_an_unreadable_saved_home_with_no_folders() {
     let state = state_at(&root.join("state.sqlite"), Some(&saved));
     disk::remove_dir(&saved).unwrap();
 
-    let provider = FsCaps::new(&state, None);
+    let provider = FsCaps::new(&state, None, &TICKETS);
     let page = fs::Provide::watch_home(&provider, "projects", None, 2).unwrap();
     assert!(page.folders.is_empty());
     assert!(!page.more);
@@ -139,13 +139,33 @@ fn watch_home_reports_an_unreadable_saved_home_with_no_folders() {
 }
 
 #[test]
-fn the_watch_provider_refuses_both_moves_with_fs_scope() {
+fn the_watch_provider_refuses_the_home_move_with_fs_scope() {
     let (_temp, root) = temp_root();
     let state = state_at(&root.join("state.sqlite"), None);
-    let provider = FsCaps::new(&state, None);
+    let provider = FsCaps::new(&state, None, &TICKETS);
 
-    let project = fs::Provide::move_project(&provider, "projects", "p".to_owned(), "n".to_owned());
-    assert_eq!(project.unwrap_err(), rejected("fs_scope"));
     let moved = fs::Provide::move_home(&provider, "projects", fs::Pick::from_kernel(1));
     assert_eq!(moved.unwrap_err(), rejected("fs_scope"));
+}
+
+#[test]
+fn watch_home_without_a_watch_scans_each_page_again() {
+    let (_temp, root) = temp_root();
+    let saved = folder_with(&root.join("home"), &["a", "b"]);
+    let state = state_at(&root.join("state.sqlite"), Some(&saved));
+    let provider = FsCaps::new(&state, None, &TICKETS);
+
+    let first = fs::Provide::watch_home(&provider, "projects", None, 1).unwrap();
+    assert_eq!(first.folders, ["a"], "the first page must start the scan");
+    assert!(first.more);
+    assert_eq!(first.generation, 0);
+
+    disk::create_dir(saved.join("aa")).unwrap();
+    let second = fs::Provide::watch_home(&provider, "projects", Some("a".to_owned()), 1).unwrap();
+    assert_eq!(
+        second.folders,
+        ["aa"],
+        "without a live watch the next page must scan the home again"
+    );
+    assert_eq!(second.generation, 0);
 }
