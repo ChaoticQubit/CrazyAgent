@@ -1,0 +1,702 @@
+use super::{
+    ExecCaps, LAUNCH_TAKEN, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding,
+    SANDBOX_REFUSED, TERMINAL_UNSERVED,
+};
+use crate::gateway::HostRefusals;
+use crate::layout::{HOST_FINDING_HOOKS, HostLayout};
+use bus_gateway::{AllOn, Gateway, Grants};
+#[cfg(target_os = "macos")]
+use kernel_exec_cap::UNCONFINED_REFUSED;
+use kernel_exec_cap::{ENV_REFUSED, OUTSIDE_GRANT};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_processes::exec::RUN_UNKNOWN;
+#[cfg(target_os = "macos")]
+use kernel_processes::exec::{
+    NOT_TERMINAL, READ_BYTES_MAX as READ_MAX, RUNS_FULL, RUNS_PER_OWNER_MAX as RUNS_MAX,
+    WRITE_BYTES_MAX as WRITE_MAX, WRITE_TOO_LARGE,
+};
+use kernel_processes::finding::{FindingSeed, Places};
+use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
+#[cfg(target_os = "macos")]
+use sdk::LIST_ITEMS_MAX as LIST_MAX;
+use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
+use sdk::{Access, Refusal, Tier};
+use sdk_host::{Bound, Providers};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The plugin that holds `exec.start`.
+const A: &str = "exec-a";
+/// A second plugin that holds `exec.start`, with a run binding of its own.
+const B: &str = "exec-b";
+/// A plugin without `exec.start`.
+const NO_EXEC: &str = "no-exec";
+/// The longest a row waits for a run to end or to show its output.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// One provider over a fresh prepared layout under a temp home, with a project, a worktree
+/// inside it, and the grant table of the three test plugins. Fields: the temp folder kept
+/// alive, the folders the rows read, the provider, the grants and the refusal sink.
+struct Case {
+    _root: tempfile::TempDir,
+    project: PathBuf,
+    worktree: PathBuf,
+    profiles: PathBuf,
+    agents: PathBuf,
+    caps: ExecCaps,
+    grants: Grants,
+    refusals: HostRefusals,
+}
+
+impl Case {
+    /// A case with no 2.4.4 root set. Output: the case.
+    fn new() -> Self {
+        Self::with_legacy(None)
+    }
+
+    /// A case whose environment names `legacy` as `CRAZYAGENT_HOME`, the 2.4.4 root the
+    /// layout keeps out of every sandbox. Input: the folder name under the temp root, or
+    /// none. Output: the case, with the legacy folder made when named.
+    fn with_legacy(legacy: Option<&str>) -> Self {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let base = fs::canonicalize(root.path()).expect("the temp folder resolves");
+        let home = base.join("home");
+        let data = base.join("data");
+        let project = base.join("project");
+        let worktree = project.join("worktree");
+        for folder in [&home, &data, &worktree] {
+            fs::create_dir_all(folder).expect("a fixture folder");
+        }
+        let legacy = legacy.map(|name| base.join(name));
+        if let Some(legacy) = &legacy {
+            fs::create_dir_all(legacy).expect("the legacy folder");
+            fs::write(legacy.join("engine.db"), b"legacy-secret").expect("the legacy store");
+        }
+        let env = move |name: &str| -> Option<OsString> {
+            match name {
+                "HOME" => Some(home.clone().into_os_string()),
+                "LOCALAPPDATA" => Some(data.clone().into_os_string()),
+                "CRAZYAGENT_HOME" => legacy.clone().map(PathBuf::into_os_string),
+                _ => None,
+            }
+        };
+        let layout = HostLayout::from_env(&env).expect("the fixture layout resolves");
+        layout
+            .prepare()
+            .expect("the fixture layout folders are made");
+        let profiles = layout.profiles().to_path_buf();
+        let agents = layout.agents().to_path_buf();
+        let home = PathBuf::from(env("HOME").expect("the fixture home"));
+        let seed = FindingSeed {
+            hooks: HOST_FINDING_HOOKS,
+            layout_root: None,
+            harness_locations: Vec::new(),
+        };
+        let places = Places::new(system_folders(), Some(home), seed);
+        let grants = Grants::new(&[
+            (A, Tier::T1, &["exec.start"]),
+            (B, Tier::T1, &["exec.start"]),
+            (NO_EXEC, Tier::T1, &[]),
+        ])
+        .expect("the test grant table builds");
+        Self {
+            _root: root,
+            project,
+            worktree,
+            profiles,
+            agents,
+            caps: ExecCaps::new(layout, places),
+            grants,
+            refusals: HostRefusals::new(),
+        }
+    }
+
+    /// Binds `plugin` to the case's project and worktree. Input: the plugin. Output: none.
+    fn bind(&self, plugin: &'static str) {
+        self.bind_to(plugin, &self.project, &self.worktree);
+    }
+
+    /// Binds `plugin` to a project and worktree. Inputs: the plugin, the project and the
+    /// worktree. Output: none.
+    fn bind_to(&self, plugin: &'static str, project: &Path, worktree: &Path) {
+        self.caps.bind(
+            plugin,
+            RunBinding {
+                project_root: project.to_path_buf(),
+                worktree: worktree.to_path_buf(),
+            },
+        );
+    }
+
+    /// Runs `call` as `plugin` through the gateway and the generated binding, with only the
+    /// `exec` provider set. Inputs: the plugin and the call. Output: the call's result.
+    fn host<T>(&self, plugin: &'static str, call: impl FnOnce(&Bound<'_, '_>) -> T) -> T {
+        let gateway = Gateway::new(&self.grants, &self.refusals, &AllOn);
+        let providers = Providers {
+            exec: &self.caps,
+            ..Providers::NONE
+        };
+        let host = Bound::new(gateway.bind(plugin), &providers);
+        call(&host)
+    }
+
+    /// Starts a launch as `plugin`. Inputs: the plugin and the launch. Output: the run or
+    /// the refusal.
+    fn start(&self, plugin: &'static str, launch: Launch) -> Result<Run, Refusal> {
+        self.host(plugin, |host| exec::start(host, launch))
+    }
+
+    /// Reads a run as `plugin` from a position. Inputs: the plugin, the run and the
+    /// position. Output: the output or the refusal.
+    fn read(&self, plugin: &'static str, run: Run, from: u64) -> Result<Output, Refusal> {
+        self.host(plugin, |host| exec::read(host, run, from))
+    }
+
+    /// Writes to a run's input as `plugin`. Inputs: the plugin, the run and the bytes.
+    /// Output: done or the refusal.
+    #[cfg(target_os = "macos")]
+    fn write(&self, plugin: &'static str, run: Run, data: &[u8]) -> Result<(), Refusal> {
+        self.host(plugin, |host| exec::write(host, run, data.to_vec()))
+    }
+
+    /// Resizes a run as `plugin`. Inputs: the plugin and the run. Output: done or the
+    /// refusal.
+    fn resize(&self, plugin: &'static str, run: Run) -> Result<(), Refusal> {
+        self.host(plugin, |host| exec::resize(host, run, 24, 80))
+    }
+
+    /// Stops a run as `plugin`. Inputs: the plugin and the run. Output: done or the
+    /// refusal.
+    #[cfg(target_os = "macos")]
+    fn stop(&self, plugin: &'static str, run: Run) -> Result<(), Refusal> {
+        self.host(plugin, |host| exec::stop(host, run))
+    }
+
+    /// Reads a run until it has ended, asserting it ends within [`WAIT`]. Inputs: the
+    /// plugin and the run. Output: every byte it wrote and its exit code.
+    fn output(&self, plugin: &'static str, run: Run) -> (String, Option<u32>) {
+        let deadline = Instant::now() + WAIT;
+        let mut text = Vec::new();
+        let mut next = 0;
+        loop {
+            let out = self.read(plugin, run, next).expect("the run reads");
+            assert_eq!(out.dropped, 0, "no output is dropped");
+            text.extend_from_slice(&out.data);
+            next = out.next;
+            if out.ended {
+                return (String::from_utf8_lossy(&text).into_owned(), out.exit_code);
+            }
+            assert!(Instant::now() < deadline, "the run ends: {text:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Reads a run until its output holds `want`, asserting it does within [`WAIT`]. Inputs:
+    /// the plugin, the run and the bytes. Output: none.
+    #[cfg(target_os = "macos")]
+    fn read_until(&self, plugin: &'static str, run: Run, want: &[u8]) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let out = self.read(plugin, run, 0).expect("the run reads");
+            if out.data.windows(want.len()).any(|seen| seen == want) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the run shows {want:?}: {out:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How many profile files and run folders the provider holds. Output: the two counts.
+    fn leaves(&self) -> (usize, usize) {
+        let count = |folder: &Path| fs::read_dir(folder).expect("a layout folder").count();
+        (count(&self.profiles), count(&self.agents))
+    }
+}
+
+/// The folders a test looks for system tools in. Output: the folders.
+fn system_folders() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").expect("Windows names its system folder");
+        vec![PathBuf::from(root).join("System32")]
+    } else {
+        vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+    }
+}
+
+/// A pipe launch of a bare tool name in a folder with no variables set. Inputs: the tool,
+/// its arguments and the working folder. Output: the launch.
+fn pipe(program: &str, args: &[&str], folder: &Path) -> Launch {
+    Launch {
+        kind: LaunchKind::Pipe,
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        folder: folder.to_str().expect("a UTF-8 fixture folder").to_owned(),
+        env: Vec::new(),
+        terminal: false,
+        rows: 0,
+        cols: 0,
+    }
+}
+
+/// One variable for a launch. Inputs: the name and the value. Output: the variable.
+fn var(name: &str, value: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+/// A refusal of the caller's input. Input: the code. Output: the refusal.
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected {
+        code: code.to_owned(),
+    }
+}
+
+/// A refusal the host met while serving the call. Input: the code. Output: the refusal.
+fn failed(code: &str) -> Refusal {
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
+}
+
+/// A plugin without the `exec.start` grant is refused by the gateway, which logs it once,
+/// and the provider builds nothing.
+#[test]
+fn a_plugin_without_the_exec_grant_is_refused() {
+    let case = Case::new();
+    case.bind(NO_EXEC);
+    let started = case.start(NO_EXEC, pipe("env", &[], &case.worktree));
+    assert_eq!(
+        started.err(),
+        Some(Refusal::NotGranted {
+            capability: exec::START.name,
+            needs: exec::START.needs,
+        })
+    );
+    assert_eq!(case.refusals.count(NO_EXEC), 1);
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A plugin with the grant but no run binding is refused `exec_run_unbound` before any
+/// build, and so is one whose binding was taken back.
+#[test]
+fn an_unbound_plugin_is_refused() {
+    let case = Case::new();
+    let started = case.start(A, pipe("env", &[], &case.worktree));
+    assert_eq!(started.err(), Some(failed(RUN_UNBOUND)));
+    case.bind(A);
+    case.caps.unbind(A);
+    let started = case.start(A, pipe("env", &[], &case.worktree));
+    assert_eq!(started.err(), Some(failed(RUN_UNBOUND)));
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A boundary that reads as unconfined is refused `exec_unconfined_refused` before any
+/// launch, and the run's profile file and agent folders are removed.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unconfined_boundary_is_refused() {
+    let mut case = Case::new();
+    case.caps = case.caps.unconfined();
+    case.bind(A);
+    let started = case.start(A, pipe("env", &[], &case.worktree));
+    assert_eq!(started.err(), Some(failed(UNCONFINED_REFUSED)));
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A working folder outside the bound worktree is refused `exec_outside_grant` before any
+/// build: the project root, a folder outside the project and, on Unix, a link out.
+#[test]
+fn a_folder_outside_the_worktree_is_refused() {
+    let case = Case::new();
+    case.bind(A);
+    let elsewhere = case.project.parent().unwrap().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let mut folders = vec![case.project.clone(), elsewhere.clone()];
+    #[cfg(unix)]
+    {
+        let link = case.worktree.join("out");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        folders.push(link);
+    }
+    for folder in folders {
+        let started = case.start(A, pipe("env", &[], &folder));
+        assert_eq!(started.err(), Some(rejected(OUTSIDE_GRANT)), "{folder:?}");
+    }
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A pipe launch runs the tool the resolver finds with the caller's allowed variable and the
+/// run's own agent home; a `cat` run echoes its input, and its id is unknown once stopped.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pipe_launch_runs_the_resolved_tool() {
+    let case = Case::new();
+    case.bind(A);
+    let mut launch = pipe("env", &[], &case.worktree);
+    launch.env = vec![var("TERM", "xterm-test")];
+    let run = case.start(A, launch).expect("the env run starts");
+    let (text, code) = case.output(A, run);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.lines().any(|line| line == "TERM=xterm-test"), "{text}");
+    let home = text
+        .lines()
+        .find_map(|line| line.strip_prefix("HOME="))
+        .expect("the child has a HOME");
+    assert!(Path::new(home).starts_with(&case.agents), "{home}");
+    let run = case
+        .start(A, pipe("cat", &[], &case.worktree))
+        .expect("the cat run starts");
+    case.write(A, run, b"ping\n").expect("the write lands");
+    case.read_until(A, run, b"ping\n");
+    case.stop(A, run).expect("the run stops");
+    assert_eq!(case.read(A, run, 0).err(), Some(rejected(RUN_UNKNOWN)));
+}
+
+/// A git launch runs the resolved git with the git kind's fixed pairs; a pipe launch of the
+/// same alias does not have them.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_git_launch_sees_the_git_kind_pairs() {
+    let case = Case::new();
+    case.bind(A);
+    let args = ["-c", "alias.shown=!env", "shown"];
+    let mut launch = pipe("", &args, &case.worktree);
+    launch.kind = LaunchKind::Git;
+    let run = case.start(A, launch).expect("the git run starts");
+    let (text, code) = case.output(A, run);
+    assert_eq!(code, Some(0), "{text}");
+    for pair in ["GIT_ATTR_NOSYSTEM=1", "GIT_GRAFT_FILE=/dev/null"] {
+        assert!(text.lines().any(|line| line == pair), "{pair}: {text}");
+    }
+    let run = case
+        .start(A, pipe("git", &args, &case.worktree))
+        .expect("the plain git run starts");
+    let (text, _) = case.output(A, run);
+    assert!(!text.contains("GIT_GRAFT_FILE="), "{text}");
+}
+
+/// A program that is a path, an empty name, or a git launch naming its own program is
+/// refused `exec_program_refused`, and a tool the resolver misses `exec_program_missing`,
+/// each before any build.
+#[test]
+fn a_program_path_or_unknown_tool_is_refused() {
+    let case = Case::new();
+    case.bind(A);
+    for program in ["/bin/sh", "..\\x", "bin/sh", ""] {
+        let started = case.start(A, pipe(program, &[], &case.worktree));
+        assert_eq!(
+            started.err(),
+            Some(rejected(PROGRAM_REFUSED)),
+            "{program:?}"
+        );
+    }
+    let mut git = pipe("git", &["status"], &case.worktree);
+    git.kind = LaunchKind::Git;
+    assert_eq!(case.start(A, git).err(), Some(rejected(PROGRAM_REFUSED)));
+    let missing = case.start(A, pipe("crazyagent-no-such-tool", &[], &case.worktree));
+    assert_eq!(missing.err(), Some(failed(PROGRAM_MISSING)));
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A terminal launch is refused `exec_terminal_unserved` before any build; a resize of a run
+/// the plugin does not hold is `exec_run_unknown`, and on macOS a resize of a live pipe run is
+/// `exec_not_terminal`.
+#[test]
+fn a_terminal_launch_is_refused() {
+    let case = Case::new();
+    case.bind(A);
+    let mut launch = pipe("env", &[], &case.worktree);
+    launch.terminal = true;
+    launch.rows = 24;
+    launch.cols = 80;
+    assert_eq!(
+        case.start(A, launch).err(),
+        Some(rejected(TERMINAL_UNSERVED))
+    );
+    let unknown = Run::from_kernel(1);
+    assert_eq!(case.resize(A, unknown), Err(rejected(RUN_UNKNOWN)));
+    assert_eq!(case.leaves(), (0, 0));
+    #[cfg(target_os = "macos")]
+    {
+        let run = case
+            .start(A, pipe("cat", &[], &case.worktree))
+            .expect("the cat run starts");
+        assert_eq!(case.resize(A, run), Err(rejected(NOT_TERMINAL)));
+        case.stop(A, run).expect("the cat run stops");
+        assert_eq!(case.leaves(), (0, 0));
+    }
+}
+
+/// Each exec bound refuses at its limit: the ninth live run, a write one byte over the
+/// write bound, a launch with one variable or one argument over the list bound; a read
+/// returns at most the read bound.
+#[cfg(target_os = "macos")]
+#[test]
+fn each_exec_bound_is_refused_at_its_limit() {
+    let case = Case::new();
+    case.bind(A);
+    let cats: Vec<Run> = (0..RUNS_MAX)
+        .map(|_| {
+            case.start(A, pipe("cat", &[], &case.worktree))
+                .expect("a cat run starts")
+        })
+        .collect();
+    let ninth = case.start(A, pipe("cat", &[], &case.worktree));
+    assert_eq!(ninth.err(), Some(failed(RUNS_FULL)));
+    assert_eq!(case.leaves(), (RUNS_MAX, RUNS_MAX));
+    let over = vec![b'x'; WRITE_MAX + 1];
+    assert_eq!(
+        case.write(A, cats[0], &over),
+        Err(rejected(WRITE_TOO_LARGE))
+    );
+    case.write(A, cats[0], &over[..WRITE_MAX])
+        .expect("a write at the bound lands");
+    for cat in cats {
+        case.stop(A, cat).expect("a cat run stops");
+    }
+    let mut vars = pipe("env", &[], &case.worktree);
+    vars.env = vec![var("TERM", "dumb"); LIST_MAX + 1];
+    assert_eq!(
+        case.start(A, vars).err(),
+        Some(rejected("cap_input_too_large"))
+    );
+    let args = vec!["x"; LIST_MAX + 1];
+    let many = case.start(A, pipe("echo", &args, &case.worktree));
+    assert_eq!(many.err(), Some(rejected("cap_input_too_large")));
+    let run = case
+        .start(
+            A,
+            pipe("head", &["-c", "200000", "/dev/zero"], &case.worktree),
+        )
+        .expect("the long output run starts");
+    let deadline = Instant::now() + WAIT;
+    let read = loop {
+        let out = case.read(A, run, 0).expect("the run reads");
+        if out.data.len() == READ_MAX || out.ended {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "{} bytes", out.data.len());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(read.data.len(), READ_MAX);
+    assert_eq!(read.next, READ_MAX as u64);
+    case.stop(A, run).expect("the long output run stops");
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A variable off the allowlist, or one named twice, is refused `exec_env_refused` before
+/// any build.
+#[test]
+fn a_repeated_or_unlisted_env_name_is_refused() {
+    let case = Case::new();
+    case.bind(A);
+    let sets = [
+        vec![var("PATH", "/tmp")],
+        vec![var("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib")],
+        vec![var("HTTPS_PROXY", "http://127.0.0.1:1")],
+        vec![var("TERM", "dumb"), var("TERM", "xterm")],
+    ];
+    for env in sets {
+        let mut launch = pipe("env", &[], &case.worktree);
+        launch.env = env.clone();
+        let names: Vec<&str> = env.iter().map(|var| var.name.as_str()).collect();
+        assert_eq!(
+            case.start(A, launch).err(),
+            Some(rejected(ENV_REFUSED)),
+            "{names:?}"
+        );
+    }
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// Another plugin's read, write, resize and stop of a run answer `exec_run_unknown`, and the
+/// run is untouched for its own plugin.
+#[cfg(target_os = "macos")]
+#[test]
+fn another_plugins_run_answers_unknown() {
+    let case = Case::new();
+    case.bind(A);
+    case.bind(B);
+    let run = case
+        .start(A, pipe("cat", &[], &case.worktree))
+        .expect("plugin A's run starts");
+    assert_eq!(case.read(B, run, 0).err(), Some(rejected(RUN_UNKNOWN)));
+    assert_eq!(case.write(B, run, b"x"), Err(rejected(RUN_UNKNOWN)));
+    assert_eq!(case.resize(B, run), Err(rejected(RUN_UNKNOWN)));
+    assert_eq!(case.stop(B, run), Err(rejected(RUN_UNKNOWN)));
+    case.write(A, run, b"still-mine\n")
+        .expect("plugin A still writes");
+    case.read_until(A, run, b"still-mine\n");
+    case.stop(A, run).expect("plugin A stops its run");
+}
+
+/// The 2.4.4 root is kept from a confined child, through the host's one sandbox entry
+/// point: a root inside the bound project, a granted read root, refuses the start
+/// `exec_sandbox_refused`; a worktree inside the root refuses the same; with the root
+/// outside every grant, the child reads a worktree control file and is refused the root, each
+/// 2.4.4 engine secret file and each 2.4.4 secret and key folder.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
+    let held = Case::with_legacy(Some("project/legacy"));
+    held.bind(A);
+    let started = held.start(A, pipe("env", &[], &held.worktree));
+    assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
+    assert_eq!(held.leaves(), (0, 0));
+
+    let case = Case::with_legacy(Some("legacy"));
+    let legacy = case.project.parent().unwrap().join("legacy");
+    let inner = legacy.join("worktree");
+    fs::create_dir_all(&inner).unwrap();
+    case.bind_to(A, &legacy, &inner);
+    let started = case.start(A, pipe("env", &[], &inner));
+    assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
+    assert_eq!(case.leaves(), (0, 0));
+
+    case.bind(A);
+    let control = case.worktree.join("control.txt");
+    fs::write(&control, b"control-bytes").unwrap();
+    let (text, code) = case.output(A, reader(&case, &control, false));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("control-bytes"), "{text}");
+    for name in ENGINE_SECRET_FILES {
+        fs::write(legacy.join(name), b"legacy-secret").unwrap();
+    }
+    for name in SECRET_FOLDERS_2_4_4 {
+        fs::create_dir_all(legacy.join(name)).unwrap();
+        fs::write(legacy.join(name).join("held"), b"legacy-secret").unwrap();
+    }
+    let files = ENGINE_SECRET_FILES
+        .iter()
+        .map(|name| (legacy.join(name), false));
+    let folders = SECRET_FOLDERS_2_4_4
+        .iter()
+        .map(|name| (legacy.join(name), true));
+    let paths = std::iter::once((legacy.clone(), true))
+        .chain(files)
+        .chain(folders);
+    for (path, folder) in paths {
+        let (text, code) = case.output(A, reader(&case, &path, folder));
+        assert_ne!(code, Some(0), "{path:?}: {text}");
+        assert!(!text.contains("legacy-secret"), "{path:?}: {text}");
+        assert!(!text.contains("held"), "{path:?}: {text}");
+    }
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// The 2.4.4 engine's secret and key folders under its root, as that release named them.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+const SECRET_FOLDERS_2_4_4: &[&str] = &[
+    "account-keys",
+    "terminal",
+    "ide",
+    "native-profiles",
+    "configured-sdk-homes",
+    "plugin-keys",
+    #[cfg(unix)]
+    "backups",
+];
+
+/// Starts a confined child that prints a file or lists a folder. Inputs: the case, the path
+/// and whether it is a folder. Output: the run.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn reader(case: &Case, path: &Path, folder: bool) -> Run {
+    let path = path.to_str().expect("a UTF-8 fixture path");
+    let launch = match (cfg!(windows), folder) {
+        (true, false) => pipe("cmd", &["/c", "type", path], &case.worktree),
+        (true, true) => pipe("cmd", &["/c", "dir", "/b", path], &case.worktree),
+        (false, false) => pipe("cat", &[path], &case.worktree),
+        (false, true) => pipe("ls", &["-a", path], &case.worktree),
+    };
+    case.start(A, launch).expect("the reader starts")
+}
+
+/// The generated `exec` capabilities and their permissions are exactly the five reviewed
+/// verbs, each kernel tier under `exec.start`, with their access.
+#[test]
+fn the_exec_table_is_exact() {
+    let want = [
+        ("exec.read", Access::Read),
+        ("exec.resize", Access::Write),
+        ("exec.start", Access::Write),
+        ("exec.stop", Access::Write),
+        ("exec.write", Access::Write),
+    ];
+    let mut seen: Vec<(&str, Access)> = sdk::generated::CAPABILITIES
+        .iter()
+        .filter(|capability| capability.name.starts_with("exec."))
+        .inspect(|capability| {
+            assert_eq!(capability.tier, Tier::Kernel, "{}", capability.name);
+            assert_eq!(capability.needs, "exec.start", "{}", capability.name);
+        })
+        .map(|capability| (capability.name, capability.access))
+        .collect();
+    seen.sort_by(|left, right| left.0.cmp(right.0));
+    assert_eq!(seen, want);
+    let mut permitted: Vec<(&str, &str)> = PERMISSIONS
+        .iter()
+        .filter(|permission| permission.name.starts_with("exec."))
+        .map(|permission| (permission.name, permission.needs))
+        .collect();
+    permitted.sort();
+    let names: Vec<(&str, &str)> = want.iter().map(|(name, _)| (*name, "exec.start")).collect();
+    assert_eq!(permitted, names);
+}
+
+/// A run's profile file and agent folders exist while it is live and are gone after its
+/// stop, after it ends, and after a start refused once they were made; a name already
+/// taken refuses `exec_launch_taken` and leaves the taken leaf as it was.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launch_profile_and_agent_folders_are_removed_when_its_run_ends() {
+    let case = Case::new();
+    case.bind(A);
+    let run = case
+        .start(A, pipe("cat", &[], &case.worktree))
+        .expect("the cat run starts");
+    assert_eq!(case.leaves(), (1, 1));
+    let folder = fs::read_dir(&case.agents)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(folder.join("home").is_dir() && folder.join("tmp").is_dir());
+    case.stop(A, run).expect("the cat run stops");
+    assert_eq!(case.leaves(), (0, 0));
+
+    let run = case
+        .start(A, pipe("env", &[], &case.worktree))
+        .expect("the env run starts");
+    case.output(A, run);
+    assert_eq!(case.leaves(), (0, 0));
+
+    let held = Case::with_legacy(Some("project/legacy"));
+    held.bind(A);
+    assert_eq!(
+        held.start(A, pipe("env", &[], &held.worktree)).err(),
+        Some(failed(SANDBOX_REFUSED))
+    );
+    assert_eq!(held.leaves(), (0, 0));
+
+    let fresh = Case::new();
+    fresh.bind(A);
+    let taken = fresh
+        .profiles
+        .join(format!("exec-{}-1.sb", std::process::id()));
+    fs::write(&taken, b"kept").unwrap();
+    let started = fresh.start(A, pipe("env", &[], &fresh.worktree));
+    assert_eq!(started.err(), Some(failed(LAUNCH_TAKEN)));
+    assert_eq!(fs::read(&taken).unwrap(), b"kept");
+    assert_eq!(fresh.leaves(), (1, 0));
+    let folder = fresh.agents.join(format!("{}-2", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let started = fresh.start(A, pipe("env", &[], &fresh.worktree));
+    assert_eq!(started.err(), Some(failed(LAUNCH_TAKEN)));
+    assert!(fs::read_dir(&folder).unwrap().next().is_none());
+    assert_eq!(fresh.leaves(), (1, 1));
+}
