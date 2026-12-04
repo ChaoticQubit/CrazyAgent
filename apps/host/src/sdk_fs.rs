@@ -1,4 +1,4 @@
-use kernel_storage::fs_home::{home, watch};
+use kernel_storage::fs_home::{home, ticket::Tickets, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
@@ -15,14 +15,24 @@ const FOLDERS_MAX: usize = watch::FOLDERS_MAX;
 pub struct FsCaps<'a> {
     state: &'a Connection,
     watch: Option<&'a watch::HomeWatch>,
+    #[expect(dead_code)]
+    tickets: &'a Tickets,
 }
 
 impl<'a> FsCaps<'a> {
-    /// A provider over one state connection and the host's watch slot. Inputs: the connection
-    /// that holds the saved home and the host's live watch, if any, of any folder. Output:
-    /// the provider.
-    pub fn new(state: &'a Connection, watch: Option<&'a watch::HomeWatch>) -> Self {
-        Self { state, watch }
+    /// A provider over one state connection, the host's watch slot and the move tickets.
+    /// Inputs: the connection that holds the saved home, the host's live watch, if any, of
+    /// any folder, and the table of held move tickets. Output: the provider.
+    pub fn new(
+        state: &'a Connection,
+        watch: Option<&'a watch::HomeWatch>,
+        tickets: &'a Tickets,
+    ) -> Self {
+        Self {
+            state,
+            watch,
+            tickets,
+        }
     }
 
     /// The saved home's folders as this call sees them. Input: whether to rescan a live
