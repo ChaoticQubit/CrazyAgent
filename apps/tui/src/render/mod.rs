@@ -17,7 +17,7 @@ use crate::modal::Modal;
 const ROW_LINES_MAX: usize = 1_024;
 
 /// The narrowest modal box: two border cells and a space on each side, and one cell of body.
-const MODAL_WIDTH_MIN: u16 = 5;
+pub(crate) const MODAL_WIDTH_MIN: u16 = 5;
 
 /// The cells a modal box spends around its body: a border and a space on each side.
 const MODAL_FRAME_CELLS: u16 = 4;
