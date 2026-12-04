@@ -20,6 +20,9 @@ pub mod pick;
 /// parent with no link followed.
 #[cfg(unix)]
 pub mod platform;
+/// The move tickets the kernel holds while a project move runs, the kernel side of the
+/// `fs.move_project` capability's guard.
+pub mod ticket;
 /// The checked copy a home move uses when a rename cannot cross: copy into staging, check,
 /// place, then clear only the source entries the check matched.
 #[cfg(unix)]
