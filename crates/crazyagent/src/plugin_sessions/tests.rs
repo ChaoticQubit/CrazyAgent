@@ -39,25 +39,7 @@ impl Switches for AllOn {
 
 /// Every provider absent, as the U4 call path holds them.
 fn absent() -> Providers<'static> {
-    let none = &host::security_caps::Absent;
-    Providers {
-        context_rows: none,
-        editor: none,
-        events: none,
-        fs: none,
-        message_rows: none,
-        model_rows: none,
-        net: none,
-        process: none,
-        project_rows: none,
-        sandbox: none,
-        secrets: none,
-        settings: none,
-        service: none,
-        storage: none,
-        update: none,
-        workflow_graphs: none,
-    }
+    Providers::NONE
 }
 
 /// Runs one session call over a grant table. Inputs: the sessions, the grants, the call.

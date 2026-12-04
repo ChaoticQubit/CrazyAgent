@@ -109,22 +109,10 @@ fn a_projects_plugin_without_fs_watch_is_not_granted() {
     let tx = db.transaction().unwrap();
     let editor = crate::sdk_editor::EditorCaps::unregistered(&tx);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
         editor: &editor,
-        events: &host::security_caps::Absent,
         fs: &provider,
-        model_rows: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
         process: &host::sdk_install::InstallCaps::UNREGISTERED,
-        message_rows: &host::security_caps::Absent,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        storage: &host::security_caps::Absent,
-        update: &host::security_caps::Absent,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let host = Bound::new(gateway.bind(PROJECTS_PLUGIN), &providers);
     assert!(matches!(

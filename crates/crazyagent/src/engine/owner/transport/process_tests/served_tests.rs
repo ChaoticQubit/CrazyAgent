@@ -98,21 +98,7 @@ fn served_as<T>(
     let rows = ServedRows::new(tx);
     let providers = Providers {
         context_rows: &rows,
-        editor: &host::security_caps::Absent,
-        events: &host::security_caps::Absent,
-        fs: &host::security_caps::Absent,
-        message_rows: &host::security_caps::Absent,
-        model_rows: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
-        process: &host::security_caps::Absent,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        storage: &host::security_caps::Absent,
-        update: &host::security_caps::Absent,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let served = host::generated_served::served::served();
     let host = Bound::serving(gateway.bind(caller), &providers, &served);

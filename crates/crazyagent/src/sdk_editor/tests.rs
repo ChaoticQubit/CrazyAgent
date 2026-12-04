@@ -150,22 +150,8 @@ fn agent_quit_calling_editor_spawn_is_refused_and_logs_one_call_refused() {
     let gateway = Gateway::new(bundled_grants(), &refusals, &AllOn);
     let provider = EditorCaps::with(&projects, never_run);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
         editor: &provider,
-        events: &host::security_caps::Absent,
-        fs: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
-        process: &host::security_caps::Absent,
-        message_rows: &host::security_caps::Absent,
-        model_rows: &host::security_caps::Absent,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        storage: &host::security_caps::Absent,
-        update: &host::security_caps::Absent,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let plugin = BUNDLED_GRANTS[0].plugin;
     let host = Bound::new(gateway.bind(plugin), &providers);
@@ -188,22 +174,8 @@ fn a_test_grant_table_reaches_the_editor_provider() {
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let provider = EditorCaps::with(&projects, started);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
         editor: &provider,
-        events: &host::security_caps::Absent,
-        fs: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
-        process: &host::security_caps::Absent,
-        message_rows: &host::security_caps::Absent,
-        model_rows: &host::security_caps::Absent,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        storage: &host::security_caps::Absent,
-        update: &host::security_caps::Absent,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let host = Bound::new(gateway.bind("editor-test"), &providers);
     assert_eq!(editor::spawn(&host, launch(KNOWN)), Ok(PID));
