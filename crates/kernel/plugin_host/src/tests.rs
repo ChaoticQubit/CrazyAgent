@@ -1359,3 +1359,11 @@ fn a_code_or_embedding_plugin_may_not_subscribe() {
         ("plugin_manifest_invalid", 6)
     );
 }
+
+#[test]
+fn a_ui_plugin_may_not_subscribe() {
+    let text = ui_text("\"t3\"", "[]", "\"keys-help.js\"", "[\"keys-help.js\"]");
+    let refused = manifest::parse(&format!("{text}subscribes = [\"note.NoteWritten\"]\n"))
+        .expect_err("a ui plugin may not subscribe");
+    assert_eq!((refused.code, refused.line), ("plugin_subscribes_ui", 8));
+}

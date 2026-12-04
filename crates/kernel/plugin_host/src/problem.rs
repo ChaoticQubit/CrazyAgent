@@ -91,6 +91,10 @@ pub(crate) const PLAIN: &[(&str, &str)] = &[
         "only plugins built into the app can subscribe to events for now.",
     ),
     (
+        "plugin_subscribes_ui",
+        "a plugin that shows a page can't subscribe to events yet.",
+    ),
+    (
         "plugin_subscribes_malformed",
         "each subscribes entry is a capability name, a dot and an event name, like note.NoteWritten, with no *.",
     ),
