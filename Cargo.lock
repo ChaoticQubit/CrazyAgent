@@ -1017,6 +1017,7 @@ dependencies = [
  "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
  "crazyagent-plugin-context",

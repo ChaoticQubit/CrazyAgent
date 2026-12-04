@@ -9,6 +9,8 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The 2.5 host layout and the one entry point that builds an agent's sandbox.
+mod layout;
 /// The `fs.watch_home` provider over the 2.5 state: the saved projects home read at call
 /// time, paged from the host's live watch of it or from a scan.
 pub mod sdk_fs;
