@@ -435,6 +435,30 @@
         }
       ],
       "clipped": false
+    },
+    {
+      "name": "a joiner escaped at the cut does not hide a longer run that fits",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8185
+        },
+        {
+          "hex": "c2a9e2808dc2a978"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8185
+        },
+        {
+          "utf8": "\u00a9\u200d\u00a9"
+        }
+      ],
+      "clipped": true
     }
   ]
 }
