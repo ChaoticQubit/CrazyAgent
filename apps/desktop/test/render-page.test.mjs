@@ -370,6 +370,7 @@ test("a diff draws its path and one row per line with its mark, labels and no li
   ] } }] });
   const host = { ...HOST, open() { assert.fail("a diff opens nothing"); } };
   const markup = renderToStaticMarkup(createElement(render.PageView, { page, host }));
+  assert.ok(markup.includes('<div class="ui-diff" role="group" aria-label="Diff of src/a.rs" tabindex="0">'), markup);
   assert.equal(markup.match(/<ins\b/gu)?.length, 1, markup);
   assert.equal(markup.match(/<del\b/gu)?.length, 1, markup);
   assert.match(markup, /<del\b[^>]*><span class="visually-hidden">Removed: <\/span>/u);
