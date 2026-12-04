@@ -57,16 +57,17 @@ function emojiPart(points: readonly number[], at: number): boolean {
 }
 
 /** The one escape every plugin text goes through before a client draws it, the same as the
- * Rust `plain_text`: each control other than a newline or tab, and each direction control,
- * becomes U+FFFD; every other hidden character is shown as `\uXXXX` or `\u{XXXXX}`; then each
- * tab becomes spaces to the next 4-column stop, counted in code points since the last
- * newline. Input: raw text. Output: text that passes the text rule apart from its bound. */
+ * Rust `plain_text`: each control other than a newline or tab, each direction control and each
+ * lone surrogate becomes U+FFFD; every other hidden character is shown as `\uXXXX` or
+ * `\u{XXXXX}`; then each tab becomes spaces to the next 4-column stop, counted in code points
+ * since the last newline. Input: raw text. Output: text passing the text rule, bound aside. */
 export function plainText(raw: string): string {
   const points = Array.from(raw, (character) => {
     if (character !== "\t" && (REFUSED_CONTROL.test(character) || BIDI_CONTROL.test(character))) {
       return 0xfffd;
     }
-    return character.codePointAt(0) ?? 0xfffd;
+    const point = character.codePointAt(0) ?? 0xfffd;
+    return point >= 0xd800 && point <= 0xdfff ? 0xfffd : point;
   });
   let visible = "";
   points.forEach((point, at) => {
@@ -90,6 +91,7 @@ export function plainText(raw: string): string {
     }
   }
   invariant(!REFUSED_CONTROL.test(out) && !BIDI_CONTROL.test(out), "plain text passes the text rule");
+  invariant(utf8Bytes(out) >= 0, "plain text holds no lone surrogate");
   return out;
 }
 
