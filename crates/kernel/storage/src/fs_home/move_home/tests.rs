@@ -610,3 +610,66 @@ fn a_folder_named_out_of_the_old_home_is_refused_before_any_disk_work() {
         "nothing lands beside the new home"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_stale_pending_name_out_of_the_home_never_touches_a_claim_folder_beside_it() {
+    let case = Case::new();
+    let db = case.store(&case.next);
+    let changed = db
+        .execute(
+            "UPDATE fs_home_pending SET folders = ?1 WHERE singleton = 1",
+            ["[\"../x\"]"],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the stale row is written");
+    let claim = case
+        .root
+        .join("x")
+        .join(format!(".crazyagent-claim-{TOKEN}"));
+    std::fs::create_dir_all(&claim).unwrap();
+    std::fs::write(claim.join("kept.txt"), "kept").unwrap();
+    let settled = settle(&db, &case.state, None, true, None);
+    assert_eq!(
+        code(&settled),
+        Some(Some("home_move_partial".to_owned())),
+        "a name out of the home never arrives"
+    );
+    assert_eq!(pending_exchange(&db), None, "the pending row is cleared");
+    assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
+    assert!(case.untouched(), "the old home stays whole");
+    assert!(
+        std::fs::read_to_string(claim.join("kept.txt")).is_ok_and(|text| text == "kept"),
+        "a claim folder beside the home is left untouched"
+    );
+    assert!(
+        !case.root.join("x").join("kept.txt").exists(),
+        "nothing is put back beside the home"
+    );
+}
+
+#[test]
+fn a_stale_pending_name_holding_a_separator_never_counts_as_arrived() {
+    let case = Case::new();
+    let db = case.store(&case.next);
+    let changed = db
+        .execute(
+            "UPDATE fs_home_pending SET folders = ?1 WHERE singleton = 1",
+            ["[\"sub/x\"]"],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the stale row is written");
+    std::fs::create_dir_all(case.next.join("sub").join("x")).unwrap();
+    let settled = settle(&db, &case.state, None, true, None);
+    assert_eq!(
+        code(&settled),
+        Some(Some("home_move_partial".to_owned())),
+        "a name holding a separator never arrives"
+    );
+    assert_eq!(pending_exchange(&db), None, "the pending row is cleared");
+    assert_eq!(
+        home::home(&db).unwrap(),
+        Some(case.home.clone()),
+        "nothing moved, so the old home stays recorded"
+    );
+}
