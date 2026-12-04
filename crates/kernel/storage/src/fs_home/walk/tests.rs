@@ -547,3 +547,33 @@ fn a_landed_copy_rewritten_with_its_modify_time_restored_keeps_the_source() {
     );
     assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "aaaa\n");
 }
+
+#[test]
+fn a_landed_copy_written_within_the_window_keeps_its_entry_unproven_however_settled_its_source() {
+    use std::os::unix::fs::MetadataExt;
+    let manifest = fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let crate_folder = tree(&manifest);
+    let source = spot(&crate_folder, "Cargo.toml").entry().unwrap();
+    let (_temp, base) = base();
+    fs::write(base.join("landed.txt"), "same\n").unwrap();
+    let parent = tree(&base);
+    let landed = spot(&parent, "landed.txt").entry().unwrap();
+    let written = fs::symlink_metadata(base.join("landed.txt")).unwrap();
+    let seen = UNIX_EPOCH
+        + Duration::new(
+            u64::try_from(written.ctime()).unwrap(),
+            u32::try_from(written.ctime_nsec()).unwrap(),
+        )
+        + Duration::from_secs(1);
+    assert!(
+        !source.stamp().unwrap().modified_since(seen, STAMP_SETTLE),
+        "the source fixture is settled at the check"
+    );
+    let mut verified = Verified::default();
+    verified.record(Path::new("landed.txt"), &source, &landed, seen);
+    assert_eq!(
+        verified.unproven(Path::new("landed.txt")),
+        Some(true),
+        "a landed copy written within the window keeps its entry unproven however settled its source"
+    );
+}
