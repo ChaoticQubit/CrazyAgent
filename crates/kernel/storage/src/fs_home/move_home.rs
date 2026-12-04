@@ -9,7 +9,7 @@ use super::refused;
 #[cfg(unix)]
 use super::walk::{self, Spot};
 use crate::StorageError;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -95,23 +95,25 @@ pub fn move_folders(
 /// planned folder arrived and the checks pass, puts back claimed entries of the folders that
 /// did not arrive and sweeps the move's staging from both homes, then clears the pending row,
 /// so a stop between the two writes settles again at the next start. Callers pass
-/// `std::fs::canonicalize` paths. Inputs: the store, the state root, the exchange the move
-/// must belong to (None at start), whether its disk work ran and the held homes (None at
-/// start). Output: None when no such move is pending or its work never ran, else how it
-/// settled. A not-arrived folder in the new home that is not the move's own, holding
-/// folders named like claim folders, has their entries moved up one level, never replacing
-/// and never unlinked. At start the new home is checked by its path only. A home it cannot
-/// hold at start keeps its leftovers and the row is cleared anyway.
+/// `std::fs::canonicalize` paths. Inputs: the store with no open transaction, the state root,
+/// the exchange the move must belong to (None at start), whether its disk work ran and the
+/// held homes (None at start). Output: None when no such move is pending or its work never
+/// ran, else how it settled. A not-arrived folder in the new home that is not the move's own,
+/// holding folders named like claim folders, has their entries moved up one level, never
+/// replacing and never unlinked. At start the new home is checked by its path only. A home
+/// it cannot hold at start keeps its leftovers and the row is cleared anyway.
 pub fn settle(
-    db: &mut Connection,
+    db: &Connection,
     state_root: &Path,
     exchange: Option<u64>,
     ran: bool,
     held: Option<(&Held, &Held)>,
 ) -> Result<Option<Settled>, StorageError> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store)?;
+    assert!(
+        db.is_autocommit(),
+        "a home move settles outside any open transaction"
+    );
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     let Some(pending) = home::pending(&tx)? else {
         return Ok(None);
     };
@@ -143,9 +145,7 @@ pub fn settle(
     }
     #[cfg(unix)]
     clean_up(&pending, &arrived, held);
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store)?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     home::clear_pending(&tx, pending.exchange)?;
     assert!(home::pending(&tx)?.is_none_or(|left| left.exchange != pending.exchange));
     tx.commit().map_err(store)?;

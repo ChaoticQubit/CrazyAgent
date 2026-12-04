@@ -1,9 +1,10 @@
 use kernel_storage::fs_home::home::{self, MoveMode};
 use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
-use kernel_storage::fs_home::{ticket::Tickets, watch};
+use kernel_storage::fs_home::{pick::Picks, ticket::Tickets, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
+use std::path::Path;
 
 /// The most folder names one page carries, the SDK's bound on one list.
 const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
@@ -19,6 +20,7 @@ pub struct FsCaps<'a> {
     state: &'a Connection,
     watch: Option<&'a watch::HomeWatch>,
     tickets: &'a Tickets,
+    home_move: Option<(&'a Picks, &'a Path)>,
 }
 
 impl<'a> FsCaps<'a> {
@@ -34,6 +36,17 @@ impl<'a> FsCaps<'a> {
             state,
             watch,
             tickets,
+            home_move: None,
+        }
+    }
+
+    /// The provider with home moves served over a pick table and a state root. Inputs: the
+    /// table that holds the minted picks and the state root a new home must stay out of.
+    /// Output: the provider.
+    pub fn with_home_move(self, picks: &'a Picks, state_root: &'a Path) -> Self {
+        Self {
+            home_move: Some((picks, state_root)),
+            ..self
         }
     }
 
@@ -155,9 +168,10 @@ impl fs::Provide for FsCaps<'_> {
     /// Refuses every home move: this provider does not move the home. Inputs: the caller and
     /// the pick, both unused. Output: `fs_scope`.
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
-        Err(Refusal::Rejected {
-            code: "fs_scope".to_owned(),
-        })
+        let Some((_picks, _state_root)) = self.home_move else {
+            return Err(move_refusal(true, "fs_scope"));
+        };
+        Err(move_refusal(true, "fs_scope"))
     }
 }
 
