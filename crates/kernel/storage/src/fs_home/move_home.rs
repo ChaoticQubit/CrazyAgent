@@ -129,7 +129,13 @@ pub fn settle(
         tx.commit().map_err(store)?;
         return Ok(None);
     }
-    let arrived: Vec<String> = arrived(&pending.origin, &pending.target, &pending.folders)
+    let names: Vec<String> = pending
+        .folders
+        .iter()
+        .filter(|name| super::watch::plain_name(name))
+        .cloned()
+        .collect();
+    let arrived: Vec<String> = arrived(&pending.origin, &pending.target, &names)
         .into_iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
@@ -148,7 +154,7 @@ pub fn settle(
         step();
     }
     #[cfg(unix)]
-    clean_up(&pending, &arrived, held);
+    clean_up(&pending, &names, &arrived, held);
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     home::clear_pending(&tx, pending.exchange)?;
     assert!(home::pending(&tx)?.is_none_or(|left| left.exchange != pending.exchange));
@@ -203,10 +209,15 @@ fn arrived<'a>(origin: &Path, target: &Path, folders: &'a [String]) -> Vec<&'a O
 
 /// Puts back what a stopped removal left claimed in each planned folder that did not arrive,
 /// in both homes, then sweeps the move's staging from both, logged by count and side, never
-/// by path. Inputs: the pending move, the names that arrived and the held homes, None at
-/// start, when each home is held again by its path.
+/// by path. Inputs: the pending move, its names that are one plain path part each, the names
+/// that arrived and the held homes, None at start, when each home is held again by its path.
 #[cfg(unix)]
-fn clean_up(pending: &home::PendingHome, arrived: &[String], held: Option<(&Held, &Held)>) {
+fn clean_up(
+    pending: &home::PendingHome,
+    names: &[String],
+    arrived: &[String],
+    held: Option<(&Held, &Held)>,
+) {
     let again;
     let homes = match held {
         Some((from, to)) => [Some(from), Some(to)],
@@ -218,8 +229,7 @@ fn clean_up(pending: &home::PendingHome, arrived: &[String], held: Option<(&Held
             [again[0].as_ref(), again[1].as_ref()]
         }
     };
-    let left: Vec<&String> = pending
-        .folders
+    let left: Vec<&String> = names
         .iter()
         .filter(|name| !arrived.contains(name))
         .collect();
