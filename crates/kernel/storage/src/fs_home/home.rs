@@ -12,6 +12,7 @@ const TARGET_INVALID: &str = "home_move_target_invalid";
 const REQUEST_INVALID: &str = "home_move_request_invalid";
 const EXCHANGE_INVALID: &str = "home_move_exchange_invalid";
 const FOLDERS_INVALID: &str = "home_move_folders_invalid";
+const PROJECT_RECORD_INVALID: &str = "move_project_record_invalid";
 
 #[derive(Debug)]
 pub struct PendingHome {
@@ -20,6 +21,25 @@ pub struct PendingHome {
     pub origin: PathBuf,
     pub target: PathBuf,
     pub folders: Vec<String>,
+}
+
+/// How a project move lands its folder: moved, so the origin goes, or copied, so it stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveMode {
+    Move,
+    Copy,
+}
+
+/// The one project move in flight: the request and exchange that asked for it, the project,
+/// the kernel-held folder it leaves and the folder under the home it lands in, and how.
+#[derive(Debug, Clone)]
+pub struct ProjectPending {
+    pub request: String,
+    pub exchange: u64,
+    pub project: String,
+    pub origin: PathBuf,
+    pub target: PathBuf,
+    pub mode: MoveMode,
 }
 
 pub fn initialize(db: &Connection) -> Result<(), StorageError> {
@@ -35,6 +55,15 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
              origin TEXT NOT NULL CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 1024),
              target TEXT NOT NULL CHECK (length(CAST(target AS BLOB)) BETWEEN 1 AND 1024),
              folders TEXT NOT NULL CHECK (length(CAST(folders AS BLOB)) BETWEEN 2 AND 1048576)
+         );
+         CREATE TABLE IF NOT EXISTS fs_home_project_pending (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             request TEXT NOT NULL CHECK (length(CAST(request AS BLOB)) BETWEEN 1 AND 128),
+             exchange INTEGER NOT NULL CHECK (exchange > 0),
+             project TEXT NOT NULL CHECK (length(CAST(project AS BLOB)) BETWEEN 1 AND 128),
+             origin TEXT NOT NULL CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 1024),
+             target TEXT NOT NULL CHECK (length(CAST(target AS BLOB)) BETWEEN 1 AND 1024),
+             mode TEXT NOT NULL CHECK (mode IN ('move', 'copy'))
          );",
     )
     .map_err(error)
@@ -142,6 +171,107 @@ pub fn clear_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, Storag
     Ok(rows == 1)
 }
 
+/// Reads the project move in flight, each field checked as a record checks it. Input: the
+/// store. Output: the pending, None, or the code of the first field out of bounds.
+pub fn project_pending(db: &Connection) -> Result<Option<ProjectPending>, StorageError> {
+    let row: Option<(String, i64, String, String, String, String)> = db
+        .query_row(
+            "SELECT request, exchange, project, origin, target, mode
+             FROM fs_home_project_pending WHERE singleton = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(error)?;
+    row.map(|(request, exchange, project, origin, target, mode)| {
+        check_request(&request)?;
+        let exchange = u64::try_from(exchange)
+            .ok()
+            .filter(|exchange| *exchange > 0)
+            .ok_or_else(|| error(EXCHANGE_INVALID))?;
+        check_project(&project)?;
+        let origin = PathBuf::from(origin);
+        let target = PathBuf::from(target);
+        path_text(&origin, ORIGIN_INVALID)?;
+        path_text(&target, TARGET_INVALID)?;
+        let mode = match mode.as_str() {
+            "move" => MoveMode::Move,
+            "copy" => MoveMode::Copy,
+            _ => return Err(error(PROJECT_RECORD_INVALID)),
+        };
+        Ok(ProjectPending {
+            request,
+            exchange,
+            project,
+            origin,
+            target,
+            mode,
+        })
+    })
+    .transpose()
+}
+
+/// Records the project move in flight, one at a time. Inputs: the open transaction and the
+/// pending. Output: Ok, the code of the first field out of bounds, or
+/// `move_project_in_progress` while another is recorded.
+pub fn record_project_pending(
+    tx: &Transaction<'_>,
+    pending: &ProjectPending,
+) -> Result<(), StorageError> {
+    check_request(&pending.request)?;
+    let exchange = sqlite_exchange(pending.exchange).ok_or_else(|| error(EXCHANGE_INVALID))?;
+    check_project(&pending.project)?;
+    let origin = path_text(&pending.origin, ORIGIN_INVALID)?;
+    let target = path_text(&pending.target, TARGET_INVALID)?;
+    let mode = match pending.mode {
+        MoveMode::Move => "move",
+        MoveMode::Copy => "copy",
+    };
+    let rows = tx
+        .execute(
+            "INSERT INTO fs_home_project_pending
+             (singleton, request, exchange, project, origin, target, mode)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (singleton) DO NOTHING",
+            params![
+                pending.request,
+                exchange,
+                pending.project,
+                origin,
+                target,
+                mode
+            ],
+        )
+        .map_err(error)?;
+    if rows == 0 {
+        return Err(error("move_project_in_progress"));
+    }
+    Ok(())
+}
+
+/// Clears the project move in flight when its exchange asks. Inputs: the open transaction
+/// and the exchange. Output: whether a pending was cleared.
+pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, StorageError> {
+    let Some(exchange) = sqlite_exchange(exchange) else {
+        return Ok(false);
+    };
+    let rows = tx
+        .execute(
+            "DELETE FROM fs_home_project_pending WHERE singleton = 1 AND exchange = ?1",
+            [exchange],
+        )
+        .map_err(error)?;
+    Ok(rows == 1)
+}
+
 fn path_text<'path>(path: &'path Path, code: &'static str) -> Result<&'path str, StorageError> {
     let text = path.to_str().ok_or_else(|| error(code))?;
     if !(1..=PATH_BYTES_MAX).contains(&text.len())
@@ -159,6 +289,12 @@ fn check_request(request: &str) -> Result<(), StorageError> {
         return Err(error(REQUEST_INVALID));
     }
     Ok(())
+}
+
+/// Checks a project id by the engine's identity rule. Input: the id. Output: Ok, or
+/// `move_project_record_invalid`.
+fn check_project(project: &str) -> Result<(), StorageError> {
+    kernel_common::names::validate_identity(project).map_err(|_| error(PROJECT_RECORD_INVALID))
 }
 
 fn sqlite_exchange(exchange: u64) -> Option<i64> {
@@ -196,3 +332,6 @@ fn check_folders_size(encoded: &str) -> Result<(), StorageError> {
 fn error(error: impl ToString) -> StorageError {
     StorageError(error.to_string())
 }
+
+#[cfg(test)]
+mod tests;
