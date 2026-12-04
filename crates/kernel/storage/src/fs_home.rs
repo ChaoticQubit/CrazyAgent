@@ -13,6 +13,9 @@ mod icloud;
 /// The one-rename move of a project folder into the projects home, the kernel side of the
 /// `fs.move_project` capability.
 pub mod move_dir;
+/// The projects home move between the two held homes and the settle of its pending record,
+/// the kernel side of the `fs.move_home` capability's disk work.
+pub mod move_home;
 /// The owner picks the kernel holds for plugins, which get only an id, the kernel side of
 /// the `fs.move_home` capability's target.
 pub mod pick;

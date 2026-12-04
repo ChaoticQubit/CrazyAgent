@@ -63,7 +63,7 @@ fn clock() -> SystemTime {
 
 /// Runs and clears the step a test set on this thread. Input: the step.
 #[cfg(all(test, unix))]
-fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
+pub(super) fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
     if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
         run();
     }
