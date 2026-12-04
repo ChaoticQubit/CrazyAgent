@@ -248,7 +248,12 @@ fn a_new_home_moved_into_the_old_home_between_the_scope_walks_is_refused_fs_scop
         Err("fs_scope".to_owned()),
         "a target moved between the scope walks is refused"
     );
-    assert!(kept(&[&case.home, &moved, &case.state]));
+    assert!(kept(&[&case.home, &case.state]));
+    assert_eq!(
+        std::fs::read_to_string(moved.join("marker")).unwrap(),
+        "next",
+        "the moved new home kept its marker"
+    );
 }
 
 #[cfg(windows)]
