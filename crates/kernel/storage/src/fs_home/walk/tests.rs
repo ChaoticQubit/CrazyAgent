@@ -3,14 +3,14 @@ use super::super::icloud::fake;
 use super::super::platform::Tree;
 use super::{
     BEFORE_CHECK_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REFILL_FOLDER,
-    BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, CLOCK_AHEAD, ClockReset, Spot, fill_tree,
-    make_writable_but, move_by_copy, restore, sweep, verify_within,
+    BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, CLOCK_AHEAD, ClockReset, Spot, Verified,
+    fill_tree, make_writable_but, move_by_copy, restore, sweep, verify_within,
 };
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A fresh canonical temp folder. Output: its guard and its path.
 fn base() -> (tempfile::TempDir, PathBuf) {
@@ -56,13 +56,38 @@ fn set_bits(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// Sets a file's modify time an hour before the one its last write gave it, so its stamp
-/// alone proves it. Input: the file.
+/// Sets a file's modify time an hour before the one its last write gave it. Input: the
+/// file.
 fn back_an_hour(path: &Path) {
     let written = fs::metadata(path).unwrap().modified().unwrap();
+    set_modified(path, written - Duration::from_secs(3600));
+}
+
+/// Sets a file's modify time an hour after the one its last write gave it, so a check
+/// within that hour reads it as recent. Input: the file.
+fn ahead_an_hour(path: &Path) {
+    let written = fs::metadata(path).unwrap().modified().unwrap();
+    set_modified(path, written + Duration::from_secs(3600));
+}
+
+/// Gives a file a modify time. Inputs: the file and the time.
+fn set_modified(path: &Path, time: SystemTime) {
     let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(written - Duration::from_secs(3600))
-        .unwrap();
+    file.set_modified(time).unwrap();
+}
+
+/// Checks the twin folders `src` and `copy` of an open folder. Input: the folder. Output:
+/// what the check proved.
+fn check_twins(parent: &Tree) -> Verified {
+    verify_within(
+        spot(parent, "src"),
+        spot(parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map_err(|error| error.0)
+    .unwrap()
 }
 
 /// Makes the folders `src` and `copy` in a folder, each holding the same files. Inputs: the
@@ -294,21 +319,14 @@ fn a_recent_entry_stays_unproven_however_long_its_check_takes() {
     let _clock = ClockReset;
     let (_temp, base) = base();
     twin_folders(&base, &["recent.txt"]);
+    ahead_an_hour(&base.join("src/recent.txt"));
     BEFORE_CHECK_ENTRY.with(|step| {
         *step.borrow_mut() = Some(Box::new(|| {
-            CLOCK_AHEAD.with(|ahead| ahead.set(STAMP_SETTLE + Duration::from_secs(1)));
+            let ahead = Duration::from_secs(3600) + STAMP_SETTLE + Duration::from_secs(1);
+            CLOCK_AHEAD.with(|clock| clock.set(ahead));
         }));
     });
-    let parent = tree(&base);
-    let verified = verify_within(
-        spot(&parent, "src"),
-        spot(&parent, "copy"),
-        COPY_BOUNDS,
-        &CopyProgress::default(),
-        &[],
-    )
-    .map_err(|error| error.0)
-    .unwrap();
+    let verified = check_twins(&tree(&base));
     assert_eq!(
         verified.unproven(Path::new("recent.txt")),
         Some(true),
@@ -385,17 +403,147 @@ fn a_folder_raced_in_at_the_name_is_kept_and_the_copy_reports_destination_exists
 fn an_entry_written_now_is_unproven_and_one_an_hour_old_is_proven() {
     let (_temp, base) = base();
     twin_folders(&base, &["now.txt", "old.txt"]);
+    ahead_an_hour(&base.join("src/now.txt"));
     back_an_hour(&base.join("src/old.txt"));
     let parent = tree(&base);
-    let verified = verify_within(
+    assert_eq!(
+        check_twins(&parent).unproven(Path::new("now.txt")),
+        Some(true),
+        "an entry written now is unproven"
+    );
+    let _clock = ClockReset;
+    CLOCK_AHEAD.with(|clock| clock.set(STAMP_SETTLE + Duration::from_secs(1)));
+    assert_eq!(
+        check_twins(&parent).unproven(Path::new("old.txt")),
+        Some(false),
+        "an entry an hour old is proven"
+    );
+}
+
+#[test]
+fn a_link_whose_text_differs_only_by_a_trailing_slash_is_unverified() {
+    let (_temp, base) = base();
+    twin_folders(&base, &[]);
+    std::os::unix::fs::symlink("a", base.join("src/l")).unwrap();
+    std::os::unix::fs::symlink("a/", base.join("copy/l")).unwrap();
+    let parent = tree(&base);
+    let checked = verify_within(
         spot(&parent, "src"),
         spot(&parent, "copy"),
         COPY_BOUNDS,
         &CopyProgress::default(),
         &[],
     )
-    .map_err(|error| error.0)
-    .unwrap();
-    assert_eq!(verified.unproven(Path::new("now.txt")), Some(true));
-    assert_eq!(verified.unproven(Path::new("old.txt")), Some(false));
+    .map(|_| ())
+    .map_err(|error| error.0);
+    assert_eq!(
+        checked,
+        Err("home_copy_unverified".to_owned()),
+        "link text that differs only by a trailing slash is unverified"
+    );
+}
+
+#[test]
+fn a_second_restore_after_a_late_entry_clears_the_copy() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    fs::create_dir_all(copy.join("ro")).unwrap();
+    fs::write(copy.join("ro/kept.txt"), "kept\n").unwrap();
+    set_bits(&copy.join("ro"), 0o500);
+    fs::create_dir(&source).unwrap();
+    let written = copy.join("late.txt");
+    BEFORE_RESTORE_CLEAR.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::write(&written, "late\n").unwrap()));
+    });
+    let parent = tree(&base);
+    let first = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    let second = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    set_bits(&source.join("ro"), 0o755);
+    assert_eq!(
+        first,
+        Err("home_move_partial".to_owned()),
+        "the first restore keeps the late entry and reports partial"
+    );
+    assert_eq!(
+        second,
+        Ok(()),
+        "a second restore after a late entry clears the copy"
+    );
+    assert!(fs::symlink_metadata(&copy).is_err(), "the copy is removed");
+    assert_eq!(
+        fs::read_to_string(source.join("late.txt")).unwrap(),
+        "late\n"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("ro/kept.txt")).unwrap(),
+        "kept\n"
+    );
+}
+
+#[test]
+fn an_entry_changed_now_is_unproven_however_old_its_modify_time() {
+    use std::os::unix::fs::MetadataExt;
+    let (_temp, base) = base();
+    let file = base.join("touched.txt");
+    fs::write(&file, "same\n").unwrap();
+    back_an_hour(&file);
+    let parent = tree(&base);
+    let stamp = spot(&parent, "touched.txt")
+        .entry()
+        .unwrap()
+        .stamp()
+        .unwrap();
+    let metadata = fs::symlink_metadata(&file).unwrap();
+    let changed = UNIX_EPOCH
+        + Duration::new(
+            u64::try_from(metadata.ctime()).unwrap(),
+            u32::try_from(metadata.ctime_nsec()).unwrap(),
+        );
+    assert!(
+        stamp.modified_since(changed + Duration::from_secs(1), STAMP_SETTLE),
+        "an entry changed within the window stays unproven however old its modify time"
+    );
+    assert!(
+        !stamp.modified_since(
+            changed + STAMP_SETTLE + Duration::from_secs(1),
+            STAMP_SETTLE
+        ),
+        "it is proven once the window passed"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_landed_copy_rewritten_with_its_modify_time_restored_keeps_the_source() {
+    use std::os::unix::fs::MetadataExt;
+    let _clock = ClockReset;
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "aaaa\n").unwrap();
+    back_an_hour(&source.join("a.txt"));
+    CLOCK_AHEAD.with(|clock| clock.set(STAMP_SETTLE + Duration::from_secs(1)));
+    let landed = base.join("dst/a.txt");
+    BEFORE_CLEAR_SOURCE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            let before = fs::symlink_metadata(&landed).unwrap();
+            fs::write(&landed, "bbbb\n").unwrap();
+            set_modified(&landed, before.modified().unwrap());
+            let after = fs::symlink_metadata(&landed).unwrap();
+            assert_eq!(
+                (after.ino(), after.len()),
+                (before.ino(), before.len()),
+                "the landed copy is rewritten in place at its length"
+            );
+        }));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a landed copy changed after the check keeps the source"
+    );
+    assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "aaaa\n");
 }
