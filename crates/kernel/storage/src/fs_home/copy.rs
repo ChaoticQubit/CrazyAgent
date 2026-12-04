@@ -29,7 +29,7 @@ pub(super) const STAMP_SETTLE: Duration = Duration::from_secs(4);
 /// What a copy reports while it works and the stop it obeys: the entries copied and checked
 /// so far, and a stop asked between entries, which ends the copy before clearing starts.
 #[derive(Debug, Default)]
-pub struct CopyProgress {
+pub(crate) struct CopyProgress {
     pub(super) copied: AtomicU64,
     pub(super) checked: AtomicU64,
     stop: AtomicBool,

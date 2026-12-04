@@ -63,7 +63,7 @@ fn clock() -> SystemTime {
 
 /// Runs and clears the step a test set on this thread. Input: the step.
 #[cfg(all(test, unix))]
-fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
+pub(super) fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
     if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
         run();
     }
@@ -72,9 +72,9 @@ fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
 /// A named entry in an open folder: where a tree is read from or lands, never found by
 /// its path again.
 #[derive(Debug, Clone, Copy)]
-pub struct Spot<'a> {
-    pub folder: &'a Tree,
-    pub name: &'a OsStr,
+pub(crate) struct Spot<'a> {
+    pub(crate) folder: &'a Tree,
+    pub(crate) name: &'a OsStr,
 }
 
 impl Spot<'_> {
@@ -303,17 +303,29 @@ fn token() -> Option<String> {
 }
 
 /// Moves `source` to `destination` by a checked copy: entries a stopped removal left claimed
-/// are put back first, then the copy lands in a staging folder named from `staging`, is
-/// checked and placed, and each source entry still as the check saw it is removed. Inputs:
-/// both spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when
-/// part of the source stayed, which, returned before the copy, means nothing was placed.
+/// are put back first, then the copy is moved as [`move_unclaimed`] moves it. Inputs: both
+/// spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when part
+/// of the source stayed, which, returned before the copy, means nothing was placed.
 #[cfg(unix)]
-pub fn move_by_copy(
+pub(crate) fn move_by_copy(
     source: Spot<'_>,
     destination: Spot<'_>,
     staging: &str,
 ) -> Result<(), StorageError> {
     unclaim(source)?;
+    move_unclaimed(source, destination, staging)
+}
+
+/// Moves a source with nothing left claimed by a checked copy: the copy lands in a staging
+/// folder named from `staging`, is checked and placed, and each source entry still as the
+/// check saw it is removed. Inputs: both spots and the staging prefix. Output: Ok, or the
+/// code; `home_move_source_left` only after the copy was placed.
+#[cfg(unix)]
+pub(crate) fn move_unclaimed(
+    source: Spot<'_>,
+    destination: Spot<'_>,
+    staging: &str,
+) -> Result<(), StorageError> {
     let bounds = super::copy::COPY_BOUNDS;
     let left = std::cell::RefCell::new(Vec::new());
     let skip = |_: &Path, _: bool| false;
@@ -739,7 +751,7 @@ pub(super) fn remove_verified(
 /// its counterpart there, then each copy entry still as the check saw it is removed. An
 /// earlier restore that left part of the copy is finished the same way. Inputs: the copy
 /// and the source. Output: Ok, or the code, `home_move_partial` when part of the copy stayed.
-pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
+pub(crate) fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
     unclaim(copy).map_err(|_| refused("home_move_partial"))?;
     let bounds = super::copy::COPY_BOUNDS;
     fill_tree(copy, source)?;
@@ -895,7 +907,7 @@ pub(super) fn remove_tree(parent: &Tree, name: &OsStr) -> std::io::Result<()> {
 /// Removes the staging folders a stopped copy left in a folder: only entries whose name
 /// `wanted` accepts that are real folders, never through a link. Inputs: the open folder
 /// and the name test. Output: how many were removed.
-pub fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
+pub(crate) fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
     let Ok(names) = folder.folder().names() else {
         return 0;
     };
@@ -920,7 +932,7 @@ pub fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
 
 /// The name prefix of the folder a removal claims an entry into before it unlinks it, inside
 /// the folder that held the entry, followed by a random token of 16 lowercase hex.
-pub const CLAIM_PREFIX: &str = ".crazyagent-claim-";
+pub(crate) const CLAIM_PREFIX: &str = ".crazyagent-claim-";
 
 /// Whether a name is a claim folder's: the prefix followed by exactly 16 lowercase hex.
 /// Input: the name. Output: the answer.
@@ -940,7 +952,7 @@ fn claim_shaped(name: &OsStr) -> bool {
 /// the emptied claim folder removed; nothing is unlinked. Input: the source. Output: Ok, also
 /// for a source missing or not a folder, else `home_move_source_left` for a taken name, any
 /// folder or entry it could not read, another open error or a walk past the copy bounds.
-pub fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
+pub(crate) fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
     let root = match source.open() {
         Ok(root) => root,
         Err(error)

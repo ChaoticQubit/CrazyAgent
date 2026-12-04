@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::BETWEEN_SCOPE_CHAINS;
 use super::{check_scope, hold};
 use std::path::{Path, PathBuf};
 
@@ -228,4 +230,49 @@ fn a_new_home_on_another_drive_is_refused_home_move_other_drive() {
         Err("home_move_other_drive".to_owned())
     );
     assert!(kept(&[&home, &next, &state]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_home_moved_into_the_old_home_between_the_scope_walks_is_refused_fs_scope() {
+    let case = Case::new();
+    let from = hold(&case.home).unwrap();
+    let to = hold(&case.next).unwrap();
+    let moved = case.home.join("inner");
+    let (next, inside) = (case.next.clone(), moved.clone());
+    BETWEEN_SCOPE_CHAINS.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || std::fs::rename(&next, &inside).unwrap()));
+    });
+    assert_eq!(
+        check_scope(&from, &to, &case.state).map_err(|error| error.0),
+        Err("fs_scope".to_owned()),
+        "a target moved between the scope walks is refused"
+    );
+    assert!(kept(&[&case.home, &case.state]));
+    assert_eq!(
+        std::fs::read_to_string(moved.join("marker")).unwrap(),
+        "next",
+        "the moved new home kept its marker"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_new_home_inside_the_state_root_given_by_another_case_is_refused_fs_scope() {
+    let case = Case::new();
+    let inner = case.state.join("inner");
+    marked(&inner);
+    let spelled = case.root.join("STATE").join("inner");
+    assert_ne!(
+        spelled, inner,
+        "the spelling differs from the folder's own by case"
+    );
+    let from = hold(&case.home).unwrap();
+    let to = hold(&spelled).unwrap();
+    assert_eq!(
+        check_scope(&from, &to, &case.state).map_err(|error| error.0),
+        Err("fs_scope".to_owned()),
+        "a new home inside the state root given by another case is refused"
+    );
+    assert!(kept(&[&case.home, &inner, &case.state]));
 }

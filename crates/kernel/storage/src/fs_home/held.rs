@@ -3,7 +3,12 @@
 
 use super::refused;
 use crate::StorageError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static BETWEEN_SCOPE_CHAINS: super::walk::TestStep = const { std::cell::RefCell::new(None) };
+}
 
 /// The most folders a walk up a held folder's `..` chain visits before it gives up.
 #[cfg(unix)]
@@ -24,9 +29,33 @@ fn folder_id(stat: &rustix::fs::Stat) -> FolderId {
 /// again. Windows: its path, each folder move opening the home as itself.
 pub struct Held {
     #[cfg(unix)]
-    fd: std::os::fd::OwnedFd,
+    pub(super) fd: std::os::fd::OwnedFd,
+    pub(super) path: PathBuf,
+}
+
+impl Held {
+    /// Whether the held folder's path still names it, read with no link followed in its
+    /// last part. Output: true when the path's device and inode are the held folder's.
+    #[cfg(unix)]
+    pub(crate) fn in_place(&self) -> bool {
+        let at_path = rustix::fs::statat(
+            rustix::fs::CWD,
+            &self.path,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        );
+        match (rustix::fs::fstat(&self.fd), at_path) {
+            (Ok(fd), Ok(path)) => folder_id(&fd) == folder_id(&path),
+            _ => false,
+        }
+    }
+
+    /// Whether the held folder's path still names it on Windows, where a home move holds only
+    /// the path and each folder move opens it as itself: always, so a new home swapped
+    /// between its folder moves is not seen here. Output: true.
     #[cfg(windows)]
-    path: std::path::PathBuf,
+    pub(crate) fn in_place(&self) -> bool {
+        true
+    }
 }
 
 impl std::fmt::Debug for Held {
@@ -93,7 +122,10 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
     if stat.st_uid != rustix::process::geteuid().as_raw() {
         return Err(refused("fs_owner"));
     }
-    Ok(Held { fd })
+    Ok(Held {
+        fd,
+        path: path.to_path_buf(),
+    })
 }
 
 /// Holds a folder for a home move on Windows: a real folder, no link or junction. Input:
@@ -133,36 +165,80 @@ fn chain(held: &Held) -> Result<Vec<FolderId>, StorageError> {
     Err(refused("fs_move_failed"))
 }
 
+/// Refuses a new home that is the state root or inside it, read from the held folder at use
+/// time. Callers pass a `std::fs::canonicalize` state root. Inputs: the held new home and
+/// the state root. Output: Ok, `fs_scope` or `fs_move_failed`.
+#[cfg(unix)]
+pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageError> {
+    let state = rustix::fs::stat(state_root).map_err(|_| refused("fs_move_failed"))?;
+    if chain(to)?.contains(&folder_id(&state)) {
+        return Err(refused("fs_scope"));
+    }
+    Ok(())
+}
+
 /// Refuses a new home that is the state root or inside it, or that is the old home, inside
-/// it or holding it, read from the held folders at use time. Inputs: the held old home,
-/// the held new home and the state root. Output: Ok, or `fs_scope`.
+/// it or holding it, read from the held folders at use time, each walked twice so a folder
+/// moved between the walks is refused. Callers pass `std::fs::canonicalize` paths for both
+/// homes and the state root. Inputs: both held homes and the state root. Output: Ok,
+/// `fs_scope` or `fs_move_failed`.
 #[cfg(unix)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
-    let state = rustix::fs::stat(state_root).map_err(|_| refused("fs_move_failed"))?;
-    let state = folder_id(&state);
     let target = chain(to)?;
+    #[cfg(test)]
+    super::walk::run_step(&BETWEEN_SCOPE_CHAINS);
     let home = chain(from)?;
+    if chain(to)? != target || chain(from)? != home {
+        return Err(refused("fs_scope"));
+    }
     assert!(!target.is_empty() && !home.is_empty());
-    if target.contains(&state) || target.contains(&home[0]) || home.contains(&target[0]) {
+    if target.contains(&home[0]) || home.contains(&target[0]) {
+        return Err(refused("fs_scope"));
+    }
+    check_target(to, state_root)
+}
+
+/// Refuses a path that is not its own `std::fs::canonicalize` spelling, so a prefix test
+/// compares one spelling of each folder. Input: the path. Output: Ok, `fs_scope` for
+/// another spelling, or `fs_move_failed` when it cannot be resolved.
+#[cfg(windows)]
+fn canonical(path: &Path) -> Result<(), StorageError> {
+    let resolved = std::fs::canonicalize(path).map_err(|_| refused("fs_move_failed"))?;
+    if resolved == path {
+        Ok(())
+    } else {
+        Err(refused("fs_scope"))
+    }
+}
+
+/// Refuses a new home that is the state root or inside it, by path, both paths first
+/// checked as their canonical spelling. Callers pass a `std::fs::canonicalize` state root.
+/// Inputs: the held new home and the state root. Output: Ok, `fs_scope` or
+/// `fs_move_failed`.
+#[cfg(windows)]
+pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageError> {
+    canonical(&to.path)?;
+    canonical(state_root)?;
+    if to.path.starts_with(state_root) {
         return Err(refused("fs_scope"));
     }
     Ok(())
 }
 
 /// Refuses a new home that is the state root or inside it, the old home, inside it or
-/// holding it, or on another drive, which Windows does not move a home to yet. Inputs: the
-/// held old home, the held new home and the state root. Output: Ok, `fs_scope` or
-/// `home_move_other_drive`.
+/// holding it, or on another drive, which Windows does not move a home to yet, every path
+/// first checked as its canonical spelling. Callers pass `std::fs::canonicalize` paths for
+/// both homes and the state root. Inputs: both held homes and the state root. Output: Ok,
+/// `fs_scope`, `fs_move_failed` or `home_move_other_drive`.
 #[cfg(windows)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
     /// The drive part of a path. Input: the path. Output: its first part.
     fn drive(path: &Path) -> Option<std::path::Component<'_>> {
         path.components().next()
     }
-    if to.path.starts_with(state_root)
-        || to.path.starts_with(&from.path)
-        || from.path.starts_with(&to.path)
-    {
+    canonical(&from.path)?;
+    check_target(to, state_root)?;
+    if to.path.starts_with(&from.path) || from.path.starts_with(&to.path) {
         return Err(refused("fs_scope"));
     }
     if drive(&to.path) != drive(&from.path) {
