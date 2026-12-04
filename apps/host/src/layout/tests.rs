@@ -25,6 +25,8 @@ use super::record_in;
 use super::remove_agent_tree;
 use super::remove_agent_tree_in;
 #[cfg(unix)]
+use super::remove_below;
+#[cfg(unix)]
 use super::remove_home_entry;
 #[cfg(unix)]
 use super::remove_home_entry_in;
@@ -391,7 +393,8 @@ fn prepare_refuses_a_shared_agents_folder() {
     assert_eq!(layout.prepare(), Err("layout_folder_unsafe"));
 }
 
-/// A base variable that is missing, empty, relative or holds a `..` part is refused.
+/// A base variable that is missing, empty, relative or holds a `..` part is refused, and so
+/// is an absolute 2.4.4 override or Linux data folder that holds a `..` part.
 #[test]
 fn a_missing_empty_or_relative_base_is_refused() {
     let folders = fixture();
@@ -402,6 +405,19 @@ fn a_missing_empty_or_relative_base_is_refused() {
             HostLayout::from_env(env(&[(BASE, value.clone())])),
             Err("layout_base_missing"),
             "{value:?}"
+        );
+    }
+    let base = os(&folders.root.join("base"));
+    let old = os(&folders.root.join("old").join("..").join("z"));
+    assert_eq!(
+        HostLayout::from_env(env(&[(BASE, base.clone()), ("CRAZYAGENT_HOME", old)])),
+        Err("layout_base_missing")
+    );
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let data = os(&folders.root.join("x").join("..").join("y"));
+        assert_eq!(
+            HostLayout::from_env(env(&[(BASE, base), ("XDG_DATA_HOME", data)])),
+            Err("layout_base_missing")
         );
     }
 }
@@ -625,6 +641,18 @@ fn the_home_entry_removal_never_follows_a_planted_link() {
     assert!(fs::symlink_metadata(home.join("entry")).is_err());
     assert!(fs::symlink_metadata(home.join("linked")).is_err());
     assert!(outside.join("keep").is_file() && home.is_dir());
+}
+
+/// The removal walk takes one plain entry name relative to its folder, never a path.
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "one plain entry name")]
+fn the_removal_walk_asserts_one_plain_name() {
+    use std::os::fd::AsFd;
+    let folders = fixture();
+    let opened = fs::File::open(&folders.root).unwrap();
+    let mut left = 8;
+    let _ = remove_below(opened.as_fd(), c"a/b", 0, &mut left);
 }
 
 /// The agent home path the profile rule rows spell.
