@@ -773,3 +773,59 @@ fn a_diff_taller_than_the_screen_ends_in_the_cut_marker() {
     assert!(rows.iter().any(|row| row.contains("line 0")), "{rows:#?}");
     assert!(rows.iter().all(|row| !row.contains("line 59")), "{rows:#?}");
 }
+
+#[test]
+fn hinted_table_columns_past_the_room_shrink_to_keep_every_line_inside_the_budget() {
+    let column = |label: &str, hint: Option<u8>| Column {
+        label: label.into(),
+        width: hint,
+    };
+    let table = Component::Table {
+        columns: vec![
+            column("A", Some(30)),
+            column("B", Some(30)),
+            column("C", None),
+        ],
+        rows: vec![TableRow {
+            cells: vec!["a".into(), "b".into(), "z".into()],
+            action: None,
+        }],
+    };
+    let page = Page {
+        nodes: vec![node(table, Vec::new())],
+        root: 0,
+    };
+    assert!(::ui::check(page.clone()).is_ok());
+    let drawn = lines(&page, 0, 1, 40, &plain(), &UNICODE);
+    let rows = plain_rows(&drawn);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for line in &drawn {
+        assert_eq!(line.width(), 40, "{rows:?}");
+    }
+    assert!(rows[0].ends_with('C'), "{rows:?}");
+    assert!(rows[1].ends_with('z'), "{rows:?}");
+}
+
+#[test]
+fn a_hinted_row_child_wraps_at_its_hint_and_shows_every_word() {
+    let stack = Component::Stack {
+        direction: Direction::Row,
+        gap: 0,
+    };
+    let mut hinted = markdown("alpha beta gamma delta");
+    hinted.width = Some(12);
+    let page = Page {
+        nodes: vec![node(stack, vec![1]), hinted],
+        root: 0,
+    };
+    assert!(::ui::check(page.clone()).is_ok());
+    let drawn = lines(&page, 0, 1, wide(), &plain(), &UNICODE);
+    let rows = plain_rows(&drawn);
+    let trimmed: Vec<&str> = rows.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(trimmed, ["alpha beta", "gamma delta"]);
+    assert!(drawn.iter().all(|line| line.width() == 12), "{rows:?}");
+    assert!(
+        rows.iter().all(|row| !row.contains(UNICODE.ellipsis)),
+        "{rows:?}"
+    );
+}
