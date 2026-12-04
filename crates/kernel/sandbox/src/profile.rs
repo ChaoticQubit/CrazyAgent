@@ -37,8 +37,8 @@ use crate::host::LinuxHost;
 use crate::lines::*;
 use crate::net::{SandboxNetwork, SandboxRemote};
 use crate::paths::{
-    Kept, any_case, at_or_below, canonical, clean_absolute, fold_case, harness_homes, owner_home,
-    owner_secrets, plain_top, regex_escape, sits_in_folder,
+    Kept, SECRET_ROOT_REFUSED, any_case, at_or_below, canonical, clean_absolute, fold_case,
+    harness_homes, owner_home, owner_secrets, plain_top, regex_escape, sits_in_folder,
 };
 use crate::ports::{
     BRIDGE_PORT_MIN, KEPT_PORTS_MAX, OWNER_PORTS, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX,
@@ -276,6 +276,7 @@ pub struct ProjectSandbox {
     kept_ports: Vec<u16>,
     owner_home: PathBuf,
     engine_secrets: Vec<PathBuf>,
+    retained: Vec<PathBuf>,
     /// The walks this build took of the owner home, the harness homes and each secret, and of
     /// each path it granted, from [`Self::new`] until its install, which walks every secret
     /// again and checks each granted path against them; it is never shared with another build.
@@ -386,6 +387,7 @@ impl ProjectSandbox {
             kept_ports: Vec::new(),
             owner_home: owner,
             engine_secrets: Vec::new(),
+            retained: Vec::new(),
             kept,
             carved_home: None,
             checkout: None,
@@ -483,8 +485,13 @@ impl ProjectSandbox {
                         owner_secrets(&self.owner_home, &(self.hooks.access.harness_folders)())
                             .collect();
                     self.kept.grant(tmp, &secrets)?;
-                    let engine = self.engine_secrets.clone();
-                    self.kept.clear(tmp, &engine)?;
+                    let kept_out: Vec<PathBuf> = self
+                        .engine_secrets
+                        .iter()
+                        .chain(&self.retained)
+                        .cloned()
+                        .collect();
+                    self.kept.clear(tmp, &kept_out)?;
                     self.owner_tmp = Some(tmp.to_path_buf());
                 }
             }
@@ -765,12 +772,48 @@ impl ProjectSandbox {
 
     /// Every path this sandbox denies to the agent although an allowed root might cover
     /// it: the owner's Keychains, SSH, GPG, cloud, gh, git, Codex and Claude credentials,
-    /// the system Keychains and, once guarded, the engine runtime's secrets.
+    /// the system Keychains and, once guarded, the engine runtime's secrets and each retained
+    /// root ([`Self::guard_retained`]), in that order.
     pub fn secret_paths(&self) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> =
             owner_secrets(&self.owner_home, &(self.hooks.access.harness_folders)()).collect();
         paths.extend(self.engine_secrets.iter().cloned());
+        paths.extend(self.retained.iter().cloned());
         paths
+    }
+
+    /// Keeps one retained engine root of an earlier release out of the sandbox as a whole
+    /// secret path, beside any engine guard: no granted root may hold or sit in it, present or
+    /// still missing. Input: a plain absolute path; an existing one is kept as the folder it
+    /// resolves to. Output: the guarded sandbox, or `Invalid` past [`RETAINED_MAX`] roots, for a
+    /// path that is not plain absolute, or with [`SECRET_ROOT_REFUSED`].
+    pub fn guard_retained(mut self, root: &Path) -> Result<Self, SandboxError> {
+        if self.retained.len() >= RETAINED_MAX {
+            return Err(invalid("too many retained roots"));
+        }
+        if !clean_absolute(root) {
+            return Err(invalid("retained roots must be plain absolute paths"));
+        }
+        let stored = match canonical(root) {
+            Ok(resolved) => resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => root.to_path_buf(),
+            Err(_) => return Err(invalid(SECRET_ROOT_REFUSED)),
+        };
+        if !clean_absolute(&stored) {
+            return Err(invalid("retained roots must be plain absolute paths"));
+        }
+        let secrets = [stored.clone()];
+        for path in self.guarded_paths() {
+            self.kept.clear(&path, &secrets)?;
+        }
+        assert!(
+            self.guarded_paths()
+                .iter()
+                .all(|path| !path.starts_with(&stored) && !stored.starts_with(path))
+        );
+        self.retained.push(stored);
+        assert!(self.retained.len() <= RETAINED_MAX);
+        Ok(self)
     }
 
     /// The paths a guard checks against the engine secrets it adds: every writable root, read
