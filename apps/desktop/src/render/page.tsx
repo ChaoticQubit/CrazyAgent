@@ -245,7 +245,7 @@ const DIFF_MARKS: Readonly<Record<DiffKind, string>> = { hunk: "", context: " ",
  * del with a hidden label, and a clipped line ending in an ellipsis. Every text is drawn as
  * text, and nothing in it is a link. Inputs: the path and the lines. */
 function DiffNode({ path, lines }: { path: string; lines: readonly DiffLine[] }) {
-  return <div className="ui-diff" role="group" aria-label={`Diff of ${path}`}>
+  return <div className="ui-diff" role="group" aria-label={`Diff of ${path}`} tabIndex={0}>
     <div className="ui-diff-path">{path}</div>
     {lines.map((line, index) => {
       const shown = `${DIFF_MARKS[line.kind]}${line.text}${line.clipped ? "\u2026" : ""}`;
