@@ -1081,6 +1081,28 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
+    seen(
+        sdk::generated::exec::Provide::start(
+            none.exec,
+            "plugin",
+            sdk::generated::exec::Launch {
+                kind: sdk::generated::exec::LaunchKind::Pipe,
+                program: String::new(),
+                args: Vec::new(),
+                folder: String::new(),
+                env: Vec::new(),
+                terminal: false,
+                rows: 0,
+                cols: 0,
+            },
+        )
+        .map(drop),
+    );
+    let run = sdk::generated::exec::Run::from_kernel(1);
+    seen(sdk::generated::exec::Provide::read(none.exec, "plugin", run, 0).map(drop));
+    seen(sdk::generated::exec::Provide::write(none.exec, "plugin", run, Vec::new()).map(drop));
+    seen(sdk::generated::exec::Provide::resize(none.exec, "plugin", run, 0, 0).map(drop));
+    seen(sdk::generated::exec::Provide::stop(none.exec, "plugin", run).map(drop));
     seen(sdk::generated::fs::Provide::watch_home(none.fs, "plugin", None, 0).map(drop));
     seen(
         sdk::generated::fs::Provide::move_project(none.fs, "plugin", String::new(), String::new())
@@ -1307,5 +1329,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 42);
+    assert_eq!(kernel, 47);
 }
