@@ -454,25 +454,10 @@ fn run_call(
     let emits = EngineEmits::new(&log, Clock::System.now_ms());
     let switches = crate::app_plugins::switches();
     let gateway = Gateway::new(grants, &record, switches).with_emits(&emits);
-    let none = &host::security_caps::Absent;
     let rows = crate::sdk_projects::RowsProvider::any_page(&tx);
     let providers = Providers {
-        context_rows: none,
-        editor: none,
-        events: none,
-        fs: none,
-        message_rows: none,
-        model_rows: none,
-        net: none,
-        process: none,
         project_rows: &rows,
-        sandbox: none,
-        secrets: none,
-        settings: none,
-        service: none,
-        storage: none,
-        update: none,
-        workflow_graphs: none,
+        ..Providers::NONE
     };
     let result = sessions.call(call, &gateway, &providers);
     log.healthy()?;

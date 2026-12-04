@@ -8,7 +8,6 @@ use sdk_host::{Bound, Providers};
 
 use super::{ServiceProvider, UpdateProvider};
 use host::gateway::HostRefusals;
-use host::security_caps::Absent;
 
 /// The agent-quit plugin's id, from the engine's own table.
 const QUIT: &str = BUNDLED_GRANTS[0].plugin;
@@ -49,22 +48,9 @@ fn agent_quit_calling_each_update_and_service_capability_is_refused_once_each() 
     let refusals = HostRefusals::new();
     let gateway = Gateway::new(host::gateway::bundled_grants(), &refusals, &AllOn);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &Absent,
-        events: &host::security_caps::Absent,
-        fs: &Absent,
-        net: &Absent,
-        process: &Absent,
-        message_rows: &Absent,
-        model_rows: &Absent,
-        project_rows: &Absent,
-        sandbox: &Absent,
-        secrets: &Absent,
-        settings: &Absent,
         service: &service,
-        storage: &host::security_caps::Absent,
         update: &update,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let host = Bound::new(gateway.bind(QUIT), &providers);
     let refused = |result: Result<(), Refusal>, capability: &'static str, needs: &'static str| {
@@ -111,22 +97,8 @@ fn a_test_grant_reaches_the_update_provider() {
     let refusals = HostRefusals::new();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &Absent,
-        events: &host::security_caps::Absent,
-        fs: &Absent,
-        net: &Absent,
-        process: &Absent,
-        message_rows: &Absent,
-        model_rows: &Absent,
-        project_rows: &Absent,
-        sandbox: &Absent,
-        secrets: &Absent,
-        settings: &Absent,
-        service: &Absent,
-        storage: &host::security_caps::Absent,
         update: &update,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     };
     let host = Bound::new(gateway.bind(SETTINGS_ROW), &providers);
     assert_eq!(

@@ -6,6 +6,10 @@ use crate::{CAP_FILES_MAX, CapgenError};
 
 #[path = "emit.rs"]
 mod emit;
+#[path = "unprovided.rs"]
+mod unprovided;
+
+pub(crate) use unprovided::unprovided;
 
 /// The longest line rustfmt keeps on one line; a longer list is written one entry per line.
 const LINE_MAX: usize = 100;
@@ -448,6 +452,9 @@ pub(crate) fn binding(
         emit::bound_methods(&mut text, call, &events, root, &mut emits);
     }
     text.push_str("}\n");
+    if root.modules == PROD.modules {
+        text.push_str("\nmod unprovided;\npub use unprovided::Unprovided;\n");
+    }
     Ok(vec![("mod.rs".to_owned(), text)])
 }
 

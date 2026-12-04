@@ -26,7 +26,7 @@ const USAGE: &str = "usage: capgen --write|--check|--write-ts|--check-ts|--write
 
 /// Runs capgen: `--write`/`--check` write or compare the Rust SDK files, `--write-ts`/
 /// `--check-ts` the TS ones, `--write-wit`/`--check-wit` the WIT one and `--write-host`/
-/// `--check-host` the SDK host crate's binding and `--write-test-host`/`--check-test-host`
+/// `--check-host` the SDK host binding and its none base, `--write-test-host`/`--check-test-host`
 /// its test binding over the SDK's `fixture_served` modules, from `<caps dir>` into
 /// `<generated dir>`; `--write-permissions`/`--check-permissions` plugin_host's permission
 /// table and `--write-served`/`--check-served` the host's served wiring, from
@@ -110,7 +110,8 @@ fn permissions(mode: &str, caps: &Path, plugins: &Path, generated: &Path) -> Exi
 }
 
 /// Generates the files of one mode's target: Rust for `--write`/`--check`, TS for the
-/// `-ts` modes, WIT for the `-wit` modes, the SDK host binding for the `-host` modes.
+/// `-ts` modes, WIT for the `-wit` modes, the SDK host binding and its none base for
+/// the `-host` modes.
 /// Inputs: one of [`MODES`] and the parsed files.
 /// Output: the generated files, or the refusal.
 fn emit(
@@ -121,7 +122,11 @@ fn emit(
         "--write" | "--check" => crazyagent_capgen::rust(files),
         "--write-ts" | "--check-ts" => crazyagent_capgen::ts(files),
         "--write-wit" | "--check-wit" => crazyagent_capgen::wit(files),
-        "--write-host" | "--check-host" => crazyagent_capgen::binding(files),
+        "--write-host" | "--check-host" => {
+            let mut host = crazyagent_capgen::binding(files)?;
+            host.extend(crazyagent_capgen::unprovided(files)?);
+            Ok(host)
+        }
         "--write-test-host" | "--check-test-host" => crazyagent_capgen::test_binding(files),
         _ => unreachable!("{mode} is one of MODES"),
     }
