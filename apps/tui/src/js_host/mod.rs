@@ -128,6 +128,14 @@ impl JsPlugin {
     pub fn open(name: &str, source: &str, limits: Limits) -> Result<Self, Stop> {
         assert!(!name.is_empty());
         assert!(limits.memory_bytes > 0 && !limits.wall.is_zero());
+        assert!(
+            limits.memory_bytes <= PLUGIN_MEMORY_BYTES_MAX,
+            "a plugin memory cap above the most a plugin may hold"
+        );
+        assert!(
+            limits.wall <= Duration::from_millis(PLUGIN_WALL_MS_MAX),
+            "a plugin wall clock cap above the most a call may take"
+        );
         if source.len() > SOURCE_BYTES_MAX {
             return Err(Stop::Refused("ui_plugin_too_large"));
         }
