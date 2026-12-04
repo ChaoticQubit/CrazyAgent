@@ -571,3 +571,42 @@ fn a_start_settle_with_the_new_home_inside_the_state_root_records_nothing_and_re
     assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
     assert_eq!(pending_exchange(&db), None);
 }
+
+#[test]
+#[should_panic(expected = "a home move settles outside any open transaction")]
+fn a_settle_inside_an_open_transaction_panics() {
+    let case = Case::new();
+    let db = case.store(&case.next);
+    db.execute_batch("BEGIN").unwrap();
+    let _settled = settle(&db, &case.state, None, true, None);
+}
+
+#[test]
+fn a_folder_named_out_of_the_old_home_is_refused_before_any_disk_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    let home = root.join("a").join("home");
+    let next = root.join("b").join("next");
+    let sibling = root.join("a").join("x");
+    for folder in [&home, &next, &sibling] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(sibling.join("marker"), "x").unwrap();
+    let from = hold(&home).unwrap();
+    let to = hold(&next).unwrap();
+    let moved = move_folders(&from, &to, &["../x".to_owned()], EXCHANGE);
+    assert_eq!(
+        moved.map_err(|error| error.0),
+        Err("home_folder_name_invalid".to_owned()),
+        "a folder named out of the old home is refused"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sibling.join("marker")).unwrap(),
+        "x",
+        "the old home's sibling stays"
+    );
+    assert!(
+        std::fs::symlink_metadata(root.join("b").join("x")).is_err(),
+        "nothing lands beside the new home"
+    );
+}

@@ -2,6 +2,7 @@ use kernel_storage::fs_home::home::{
     PendingHome, clear_pending, home, initialize, pending, record_pending, set_home,
 };
 use kernel_storage::fs_home::pick::{PICKS_MAX, PickKind, Picks};
+use kernel_storage::fs_home::watch::plain_name;
 use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ const EXCHANGE: u64 = 17;
 const PATH_BYTES_MAX: usize = 1024;
 const REQUEST_BYTES_MAX: usize = 128;
 const FOLDERS_BYTES_MAX: usize = 1024 * 1024;
+const BOUND_NAME_BYTES: usize = 202;
+const BOUND_NAMES: usize = (FOLDERS_BYTES_MAX - 1) / (BOUND_NAME_BYTES + 3);
 
 fn store(path: &Path) -> Connection {
     let db = Connection::open(path.join("home-test.sqlite")).unwrap();
@@ -223,11 +226,13 @@ fn record_pending_folders_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = store(dir.path());
     let mut record = move_to(dir.path());
-    record.folders = vec!["f".repeat(FOLDERS_BYTES_MAX - 3)];
+    record.folders = vec!["f".repeat(BOUND_NAME_BYTES); BOUND_NAMES];
+    record.folders[0].push('f');
     assert_eq!(
         serde_json::to_vec(&record.folders).unwrap().len(),
         FOLDERS_BYTES_MAX + 1
     );
+    assert!(record.folders.iter().all(|name| plain_name(name)));
     record_refused(&mut db, &record, "home_move_folders_invalid");
 
     record.folders.clear();
@@ -237,11 +242,12 @@ fn record_pending_folders_bounds() {
     assert!(clear_pending(&tx, EXCHANGE).unwrap());
     tx.commit().unwrap();
 
-    record.folders = vec!["f".repeat(FOLDERS_BYTES_MAX - 4)];
+    record.folders = vec!["f".repeat(BOUND_NAME_BYTES); BOUND_NAMES];
     assert_eq!(
         serde_json::to_vec(&record.folders).unwrap().len(),
         FOLDERS_BYTES_MAX
     );
+    assert!(record.folders.iter().all(|name| plain_name(name)));
     commit_pending(&mut db, &record);
     assert_pending(&db, &record);
 }

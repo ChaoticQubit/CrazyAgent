@@ -176,6 +176,8 @@ impl fs::Provide for FsCaps<'_> {
 }
 
 #[cfg(test)]
+mod home_tests;
+#[cfg(test)]
 mod move_tests;
 #[cfg(test)]
 mod tests;
