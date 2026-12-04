@@ -919,3 +919,92 @@ fn a_restore_puts_a_leftover_claimed_entry_back_before_it_refills() {
     );
     assert!(fs::symlink_metadata(&copy).is_err(), "the copy is removed");
 }
+
+#[test]
+fn a_claim_folder_under_a_folder_it_cannot_read_stops_the_move_before_any_copy() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    let locked = source.join("locked");
+    let claim = locked.join(format!("{CLAIM_PREFIX}0123456789abcdef"));
+    fs::create_dir_all(&claim).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    fs::write(claim.join("b.txt"), "b\n").unwrap();
+    set_bits(&locked, 0o000);
+    let readable = fs::read_dir(&locked).is_ok();
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    set_bits(&locked, 0o755);
+    if readable && rustix::process::geteuid().is_root() {
+        return;
+    }
+    assert!(
+        !readable,
+        "this user reads a 000 folder, so the row proves nothing"
+    );
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a claim folder under a folder it cannot read stops the move"
+    );
+    assert_eq!(
+        names(&base),
+        ["src"],
+        "nothing is copied and no staging folder stays"
+    );
+    assert_eq!(
+        fs::read_to_string(claim.join("b.txt")).ok().as_deref(),
+        Some("b\n"),
+        "the claim folder stays whole"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("a\n"),
+        "the source stays whole"
+    );
+}
+
+#[test]
+fn a_claim_folder_in_a_folder_it_can_list_but_not_search_stops_the_move_before_any_copy() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    let listed = source.join("listed");
+    let claim = listed.join(format!("{CLAIM_PREFIX}0123456789abcdef"));
+    fs::create_dir_all(&claim).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    fs::write(claim.join("b.txt"), "b\n").unwrap();
+    set_bits(&listed, 0o400);
+    let listable = fs::read_dir(&listed).is_ok();
+    let searchable = fs::symlink_metadata(&claim).is_ok();
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    set_bits(&listed, 0o755);
+    if searchable && rustix::process::geteuid().is_root() {
+        return;
+    }
+    assert!(
+        listable && !searchable,
+        "this user cannot list a 0o400 folder or can search it, so the row proves nothing"
+    );
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a claim folder in a folder it can list but not search stops the move"
+    );
+    assert_eq!(
+        names(&base),
+        ["src"],
+        "nothing is copied and no staging folder stays"
+    );
+    assert_eq!(
+        fs::read_to_string(claim.join("b.txt")).ok().as_deref(),
+        Some("b\n"),
+        "the claim folder stays whole"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("a\n"),
+        "the source stays whole"
+    );
+}
