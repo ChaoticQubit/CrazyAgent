@@ -30,6 +30,9 @@ thread_local! {
     pub(super) static BEFORE_CLEAR_SOURCE: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_PLACE: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_RESTORE_CLEAR: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_CLAIM_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static AFTER_CLAIM_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_REMOVE_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static CLOCK_AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
@@ -255,6 +258,7 @@ pub fn move_by_copy(
     destination: Spot<'_>,
     staging: &str,
 ) -> Result<(), StorageError> {
+    unclaim(source)?;
     let bounds = super::copy::COPY_BOUNDS;
     let left = std::cell::RefCell::new(Vec::new());
     let skip = |_: &Path, _: bool| false;
@@ -545,10 +549,23 @@ pub(super) fn remove_verified(
             if entry.is_dir() && !entry.dataless() && depth < bounds.depth {
                 folders.push(inner.clone());
                 stack.push((inner, depth + 1));
-            } else if entry.is_dir()
-                || !verified.removable(&below, &name, &entry, &folder, twin.as_ref())
-                || folder.remove_file(&name).is_err()
-            {
+                continue;
+            }
+            if entry.is_dir() {
+                kept += 1;
+                continue;
+            }
+            #[cfg(test)]
+            run_step(&BEFORE_CLAIM_ENTRY);
+            #[cfg(test)]
+            run_step(&AFTER_CLAIM_ENTRY);
+            if !verified.removable(&below, &name, &entry, &folder, twin.as_ref()) {
+                kept += 1;
+                continue;
+            }
+            #[cfg(test)]
+            run_step(&BEFORE_REMOVE_ENTRY);
+            if folder.remove_file(&name).is_err() {
                 kept += 1;
             }
         }
@@ -581,6 +598,7 @@ pub(super) fn remove_verified(
 /// the source may hold entries the copy no longer does. Inputs: the copy and the source.
 /// Output: Ok, or the code, `home_move_partial` when part of the copy stayed.
 pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
+    unclaim(copy).map_err(|_| refused("home_move_partial"))?;
     let bounds = super::copy::COPY_BOUNDS;
     fill_tree(copy, source)?;
     let verified = check_within(copy, source, bounds, &CopyProgress::default(), &[], false)?;
@@ -756,6 +774,18 @@ pub fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
     }
     assert!(removed <= STAGING_SCAN_MAX);
     removed
+}
+
+/// The name prefix of the folder a removal claims an entry into before it unlinks it, inside
+/// the folder that held the entry, followed by a random token.
+pub const CLAIM_PREFIX: &str = ".crazyagent-claim-";
+
+/// The put-back of entries a stopped removal left in its claim folders below `source`.
+/// Nothing claims an entry yet, so there is nothing to put back. Input: the source.
+/// Output: Ok.
+pub fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
+    let _ = source;
+    Ok(())
 }
 
 #[cfg(test)]
