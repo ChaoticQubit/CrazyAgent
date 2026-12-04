@@ -1051,6 +1051,8 @@ impl Checkout {
 mod engine_entries_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod interpreter_tests;
+#[cfg(test)]
+mod retained_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
