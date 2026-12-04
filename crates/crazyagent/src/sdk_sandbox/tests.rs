@@ -11,7 +11,6 @@ use super::{SandboxProvider, kernel_settings, sdk_settings};
 use crate::protocol::{Command, Outcome};
 use crate::settings_log::tests::{moved, store};
 use host::gateway::HostRefusals;
-use host::security_caps::Absent;
 
 /// The agent-quit plugin's id, from the engine's own table.
 const QUIT: &str = BUNDLED_GRANTS[0].plugin;
@@ -107,22 +106,8 @@ fn as_plugin<T>(
         revision: u64::try_from(moved(tx).0).unwrap(),
     };
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &Absent,
-        events: &host::security_caps::Absent,
-        fs: &Absent,
-        net: &Absent,
-        process: &Absent,
-        message_rows: &Absent,
-        model_rows: &Absent,
-        project_rows: &Absent,
         sandbox: &provider,
-        secrets: &Absent,
-        settings: &Absent,
-        service: &Absent,
-        storage: &host::security_caps::Absent,
-        update: &Absent,
-        workflow_graphs: &Absent,
+        ..Providers::NONE
     };
     let result = call(&Bound::new(gateway.bind(plugin), &providers));
     (result, refusals.count(plugin))

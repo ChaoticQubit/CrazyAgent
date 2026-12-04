@@ -155,24 +155,11 @@ pub(crate) fn resume_in<'a, 'c>(
     let storage = StorageProvider::writing(tx, log, at_ms, &BUNDLED_GRANTS, &PERMISSIONS);
     let emits = EngineEmits::new(log, at_ms);
     let gateway = Gateway::new(grants, &refusals, switches).with_emits(&emits);
-    let absent = &host::security_caps::Absent;
     let providers = Providers {
-        context_rows: absent,
-        editor: absent,
-        events: absent,
-        fs: absent,
-        message_rows: absent,
-        model_rows: absent,
-        net: absent,
         process: &host::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: absent,
-        sandbox: absent,
-        secrets: absent,
-        service: absent,
-        settings: absent,
         storage: &storage,
-        update: absent,
         workflow_graphs: &Graphs,
+        ..Providers::NONE
     };
     let resumed = gateway.bind_for(WORKFLOW_PLUGIN, &workflow::RESUME, |caller| {
         crazyagent_plugin_workflow::serve::resume(&Bound::new(caller, &providers))

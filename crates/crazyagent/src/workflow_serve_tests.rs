@@ -61,22 +61,11 @@ fn request<T>(
     let emits = EngineEmits::new(&log, AT);
     let gateway = Gateway::new(&grants, &refusals, &AllOn).with_emits(&emits);
     let providers = Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &host::security_caps::Absent,
         events: &storage,
-        fs: &host::security_caps::Absent,
-        message_rows: &host::security_caps::Absent,
-        model_rows: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
         process: &host::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
         storage: &storage,
-        update: &host::security_caps::Absent,
         workflow_graphs: &graphs,
+        ..Providers::NONE
     };
     let result = gateway.bind_for(PLUGIN, capability, |caller| {
         act(&Bound::new(caller, &providers))

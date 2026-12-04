@@ -139,22 +139,12 @@ fn providers<'p>(
     update: &'p dyn update::Provide,
 ) -> Providers<'p> {
     Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &Absent,
-        events: &Absent,
-        fs: &Absent,
         net,
-        process: &Absent,
-        message_rows: &Absent,
-        model_rows: &Absent,
-        project_rows: &Absent,
         sandbox,
         secrets,
         service,
-        settings: &Absent,
-        storage: &Absent,
         update,
-        workflow_graphs: &Absent,
+        ..Providers::NONE
     }
 }
 

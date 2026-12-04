@@ -10,7 +10,6 @@ use crate::{engine::EngineError, protocol::ProjectId};
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_comms as comms;
 use host::gateway::{HostRefusals, bundled_grants, host_refusals};
-use host::security_caps::Absent;
 use rusqlite::{Connection, OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::message_rows;
@@ -804,22 +803,8 @@ fn through<T>(
     };
     let gateway = Gateway::new(grants, &record, switches);
     let providers = Providers {
-        context_rows: &Absent,
-        editor: &Absent,
-        events: &Absent,
-        fs: &Absent,
-        net: &Absent,
-        process: &Absent,
         message_rows: &provider,
-        model_rows: &Absent,
-        project_rows: &Absent,
-        sandbox: &Absent,
-        secrets: &Absent,
-        settings: &Absent,
-        service: &Absent,
-        storage: &Absent,
-        update: &Absent,
-        workflow_graphs: &Absent,
+        ..Providers::NONE
     };
     let host = Bound::new(gateway.bind(COMMS_PLUGIN), &providers);
     let result = call(&host);
