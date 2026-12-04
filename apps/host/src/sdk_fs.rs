@@ -1,4 +1,6 @@
-use kernel_storage::fs_home::{home, watch};
+use kernel_storage::fs_home::home::{self, MoveMode};
+use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
+use kernel_storage::fs_home::{ticket::Tickets, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
@@ -9,20 +11,30 @@ const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
 /// The most folder names one snapshot holds, the kernel watch's own cap.
 const FOLDERS_MAX: usize = watch::FOLDERS_MAX;
 
-/// The `fs.watch_home` provider of one read over the 2.5 state: the saved home it reads at
-/// call time, served from the host's live watch when that watch covers the saved home, else
-/// from a scan. It never waits and refuses both moves.
+/// The `fs` provider of one read over the 2.5 state: `fs.watch_home` serves the saved home
+/// it reads at call time, from the host's live watch when that watch covers the saved home,
+/// else from a scan; `fs.move_project` carries out only the pending project move whose
+/// ticket is held. It never waits and refuses every home move.
 pub struct FsCaps<'a> {
     state: &'a Connection,
     watch: Option<&'a watch::HomeWatch>,
+    tickets: &'a Tickets,
 }
 
 impl<'a> FsCaps<'a> {
-    /// A provider over one state connection and the host's watch slot. Inputs: the connection
-    /// that holds the saved home and the host's live watch, if any, of any folder. Output:
-    /// the provider.
-    pub fn new(state: &'a Connection, watch: Option<&'a watch::HomeWatch>) -> Self {
-        Self { state, watch }
+    /// A provider over one state connection, the host's watch slot and the move tickets.
+    /// Inputs: the connection that holds the saved home, the host's live watch, if any, of
+    /// any folder, and the table of held move tickets. Output: the provider.
+    pub fn new(
+        state: &'a Connection,
+        watch: Option<&'a watch::HomeWatch>,
+        tickets: &'a Tickets,
+    ) -> Self {
+        Self {
+            state,
+            watch,
+            tickets,
+        }
     }
 
     /// The saved home's folders as this call sees them. Input: whether to rescan a live
@@ -52,11 +64,23 @@ impl<'a> FsCaps<'a> {
     }
 }
 
+/// The refusal an `fs.move_project` call gets for a code. Inputs: whether the call was
+/// refused before any disk work and the code. Output: the refusal.
+fn move_refusal(rejected: bool, code: &str) -> Refusal {
+    let code = code.to_owned();
+    if rejected {
+        Refusal::Rejected { code }
+    } else {
+        Refusal::Failed { code }
+    }
+}
+
 impl fs::Provide for FsCaps<'_> {
-    /// Serves one page of the saved home's top-level folders in name order, from one
-    /// snapshot that is rescanned only for the first page. Inputs: the caller, the name the
-    /// page starts after (none for the first page) and the page size, 1 to `PAGE_MAX`.
-    /// Output: the page, `fs_watch_invalid` for another size, or the snapshot's refusal.
+    /// Serves one page of the saved home's top-level folders in name order: from one live-watch
+    /// snapshot rescanned only for the first page; without a live watch each page scans the
+    /// saved home again at generation 0, so pages may show two folder states. Inputs: the
+    /// caller, the name the page starts after (none for the first page) and the page size, 1
+    /// to `PAGE_MAX`. Output: the page, `fs_watch_invalid` for another size, or the refusal.
     fn watch_home(
         &self,
         _: &'static str,
@@ -82,16 +106,54 @@ impl fs::Provide for FsCaps<'_> {
         })
     }
 
-    /// Refuses every project move: this provider serves only `fs.watch_home`. Inputs: the
-    /// caller, the project and the folder name, all unused. Output: `fs_scope`.
-    fn move_project(&self, _: &'static str, _: String, _: String) -> Result<fs::Moved, Refusal> {
-        Err(Refusal::Rejected {
-            code: "fs_scope".to_owned(),
-        })
+    /// Moves the project's folder into the saved home as `name` when the pending project
+    /// move is a move of that project into that folder and its ticket is held. Inputs: the
+    /// caller, the project id and the folder name. Output: the name, or `fs_scope`,
+    /// `fs_link`, `fs_owner`, `fs_exists`, `fs_cross_volume`, `fs_home_unset` or
+    /// `fs_move_failed`.
+    fn move_project(
+        &self,
+        _: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<fs::Moved, Refusal> {
+        let home = match home::home(self.state) {
+            Ok(Some(home)) => home,
+            Ok(None) => return Err(move_refusal(false, "fs_home_unset")),
+            Err(_) => return Err(move_refusal(false, "fs_move_failed")),
+        };
+        if !watch::plain_name(&name) {
+            return Err(move_refusal(true, "fs_scope"));
+        }
+        let target = home.join(&name);
+        let pending = match home::project_pending(self.state) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return Err(move_refusal(true, "fs_scope")),
+            Err(_) => return Err(move_refusal(false, "fs_move_failed")),
+        };
+        if pending.project != project
+            || pending.target != target
+            || pending.mode != MoveMode::Move
+            || !self.tickets.held(&project, &target)
+        {
+            return Err(move_refusal(true, "fs_scope"));
+        }
+        match move_into(&home, &pending.origin, &name) {
+            Ok(()) => Ok(fs::Moved { name }),
+            Err(MoveRefusal::Scope) => Err(move_refusal(true, "fs_scope")),
+            Err(MoveRefusal::Link) => Err(move_refusal(true, "fs_link")),
+            Err(MoveRefusal::Owner) => Err(move_refusal(true, "fs_owner")),
+            Err(MoveRefusal::Exists) => Err(move_refusal(true, "fs_exists")),
+            Err(MoveRefusal::CrossVolume) => Err(move_refusal(false, "fs_cross_volume")),
+            Err(MoveRefusal::Failed(step)) => {
+                eprintln!("fs_move_failed step={step}");
+                Err(move_refusal(false, "fs_move_failed"))
+            }
+        }
     }
 
-    /// Refuses every home move: this provider serves only `fs.watch_home`. Inputs: the
-    /// caller and the pick, both unused. Output: `fs_scope`.
+    /// Refuses every home move: this provider does not move the home. Inputs: the caller and
+    /// the pick, both unused. Output: `fs_scope`.
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
         Err(Refusal::Rejected {
             code: "fs_scope".to_owned(),
@@ -99,6 +161,8 @@ impl fs::Provide for FsCaps<'_> {
     }
 }
 
+#[cfg(test)]
+mod move_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
