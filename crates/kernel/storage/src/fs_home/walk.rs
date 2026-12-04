@@ -158,17 +158,20 @@ impl Verified {
         let Some(copy) = copy else {
             return false;
         };
-        let kept = copy.entry(name).ok().and_then(|kept| kept.stamp());
-        if !kept.is_some_and(|kept| kept.same_entry(landed)) {
+        let Some(kept) = copy.entry(name).ok().and_then(|kept| kept.stamp()) else {
+            return false;
+        };
+        if !kept.same_entry(landed) {
             return false;
         }
-        if !unproven && now == *checked {
+        if !unproven && now == *checked && kept == *landed {
             return true;
         }
         if entry.is_link() {
-            return folder
-                .read_link(name)
-                .is_ok_and(|target| copy.read_link(name).is_ok_and(|kept| kept == target));
+            return folder.read_link(name).is_ok_and(|target| {
+                copy.read_link(name)
+                    .is_ok_and(|kept| kept.as_os_str() == target.as_os_str())
+            });
         }
         copy.entry(name).is_ok_and(|kept| {
             kept.is_file()
@@ -360,6 +363,21 @@ pub(super) fn verify_within(
     tally: &CopyProgress,
     skipped: &[PathBuf],
 ) -> Result<Verified, StorageError> {
+    check_within(source, copy, bounds, tally, skipped, true)
+}
+
+/// Checks each entry of `source` against its counterpart in `copy`, every entry read under
+/// its open parent: the same kinds, link targets, permissions and bytes. Inputs: both
+/// spots, the bounds, the tally, the source paths a copy left out and whether `copy` must
+/// hold nothing more. Output: the checked entries, or `home_copy_unverified`.
+fn check_within(
+    source: Spot<'_>,
+    copy: Spot<'_>,
+    bounds: CopyBounds,
+    tally: &CopyProgress,
+    skipped: &[PathBuf],
+    exact: bool,
+) -> Result<Verified, StorageError> {
     let differs = || refused("home_copy_unverified");
     let a = source.entry().map_err(|_| differs())?;
     let b = copy.entry().map_err(|_| differs())?;
@@ -389,7 +407,11 @@ pub(super) fn verify_within(
         let right = SourceFolder::open(right_tree, &below, &b).map_err(|_| differs())?;
         let mut left_names = sorted(&left).ok_or_else(differs)?;
         left_names.retain(|name| !skipped.contains(&below.join(name)));
-        if left_names != sorted(&right).ok_or_else(differs)? {
+        let mut right_names = sorted(&right).ok_or_else(differs)?;
+        if !exact {
+            right_names.retain(|name| left_names.binary_search(name).is_ok());
+        }
+        if left_names != right_names {
             return Err(differs());
         }
         for name in left_names {
@@ -418,7 +440,7 @@ pub(super) fn verify_within(
             }
             if a.is_link() {
                 match (left.read_link(&name), right.read_link(&name)) {
-                    (Ok(first), Ok(second)) if first == second => {}
+                    (Ok(first), Ok(second)) if first.as_os_str() == second.as_os_str() => {}
                     _ => return Err(differs()),
                 }
                 verified.record(&inner, &a, &b, seen);
@@ -550,14 +572,15 @@ pub(super) fn remove_verified(
     Ok(())
 }
 
-/// Puts a copy back over its source: what the source lacks is copied in, the copy is
-/// checked against it, then each copy entry still as the check saw it is removed. Inputs:
-/// the copy and the source. Output: Ok, or the code, `home_move_partial` when part of the
-/// copy stayed.
+/// Puts a copy back over its source: what the source lacks is copied in, each copy entry is
+/// checked against its counterpart there, then each copy entry still as the check saw it is
+/// removed. An earlier restore that left part of the copy is finished the same way, since
+/// the source may hold entries the copy no longer does. Inputs: the copy and the source.
+/// Output: Ok, or the code, `home_move_partial` when part of the copy stayed.
 pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
     let bounds = super::copy::COPY_BOUNDS;
     fill_tree(copy, source)?;
-    let verified = verify_within(copy, source, bounds, &CopyProgress::default(), &[])?;
+    let verified = check_within(copy, source, bounds, &CopyProgress::default(), &[], false)?;
     #[cfg(test)]
     run_step(&BEFORE_RESTORE_CLEAR);
     copy.open()
