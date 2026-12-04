@@ -1148,6 +1148,7 @@ name = "crazyagent-kernel-storage"
 version = "2.4.4"
 dependencies = [
  "base64 0.22.1",
+ "crazyagent-kernel-common",
  "crazyagent-win-sandbox",
  "getrandom 0.4.3",
  "notify",
