@@ -29,4 +29,5 @@ rusqlite = { version = "=0.40.2", default-features = false }
 
 [dev-dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 tempfile = "=3.27.0"
