@@ -59,6 +59,15 @@ test("fenced code keeps its text exactly and ignores markdown inside", () => {
   assert.deepEqual(unclosed, [{ kind: "code", lang: "", text: "open" }]);
 });
 
+test("a fence closes only on its own marker at least as long, at three spaces of indent or less", () => {
+  assert.deepEqual(md.parseMarkdown("````\nouter\n```\nstill\n````\nafter"), [
+    { kind: "code", lang: "", text: "outer\n```\nstill" },
+    { kind: "paragraph", children: [{ kind: "text", text: "after" }] },
+  ]);
+  assert.deepEqual(md.parseMarkdown("```\na\n    ```\nb\n```"), [{ kind: "code", lang: "", text: "a\n    ```\nb" }]);
+  assert.deepEqual(md.parseMarkdown("    ```\nx"), [{ kind: "paragraph", children: [{ kind: "text", text: "    ```\nx" }] }]);
+});
+
 test("pipe tables parse header and rows with inline content", () => {
   const blocks = md.parseMarkdown("| Name | Price |\n|:---|---:|\n| **Acme** | $5 \\| month |\n| Beta |\n\nafter");
   assert.equal(blocks[0].kind, "table");
