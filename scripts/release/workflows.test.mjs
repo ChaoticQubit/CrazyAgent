@@ -745,16 +745,16 @@ test("the macOS Rust shards select Xcode 26.3 after tmux is built and check that
   for (const os of ["linux", "windows"]) assert(!steps(farm, `rust-${os}`).some((step) => step.includes("xcode-select")), `${os} selects no Xcode`);
 });
 
-test("the test farm macOS build gets the hosted job's 330-minute budget and two cargo jobs, logging memory and swap, and Windows leaves only the desktop crate out of its archive, whose test exe cannot load without the app manifest (DEC-191)", async () => {
+test("the test farm macOS build gets the hosted job's 330-minute budget and two cargo jobs, logging memory and swap, and every OS archives every workspace crate, the desktop crate included, whose Windows test exes carry the app manifest (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   for (const os of FARM_OS) assert(block(block(farm, 0, "jobs").join("\n"), 2, `build-${os}`).includes(`    timeout-minutes: ${os === "macos" ? 330 : 150}`), os);
   const action = await farmAction("rust-archive");
   const archive = actionSteps(action).find((step) => step.startsWith("    - name: Build and archive every workspace test\n"));
-  assert(archive.includes('if [ "$RUNNER_OS" = Windows ]; then exclude=(--exclude crazyagent-desktop); fi'));
+  assert(!/--exclude|exclude=/.test(archive), "the archive step leaves no crate out on any OS");
   assert(archive.includes("export CARGO_BUILD_JOBS=2"));
   assert(archive.includes("sysctl -n vm.swapusage"));
-  assert(archive.includes('cargo nextest archive --workspace ${exclude[@]+"${exclude[@]}"} ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline'));
-  assert.equal((farm + action).match(/--exclude /g).length, 1, "no other crate is left out of any archive");
+  assert(archive.includes('cargo nextest archive --workspace ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline'));
+  assert.equal((farm + action).match(/--exclude /g), null, "no crate is left out of any archive");
   const size = actionSteps(action).find((step) => step.startsWith("    - name: Show the free disk, the target and the archive size\n"));
   assert(size.includes("hw.memsize") && size.includes("free -g"), "every build prints its CPUs and memory");
 });
