@@ -354,20 +354,14 @@ fn a_copy_stopped_before_its_place_leaves_the_old_home_whole_and_the_sweep_takes
 #[test]
 fn a_new_home_renamed_between_move_and_settle_is_not_recorded_and_refuses_fs_scope() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     case.landed(&FOLDERS, &case.next);
     let from = hold(&case.home).unwrap();
     let to = hold(&case.next).unwrap();
     let held = case.root.join("held");
     std::fs::rename(&case.next, &held).unwrap();
     std::os::unix::fs::symlink(&held, &case.next).unwrap();
-    let settled = settle(
-        &mut db,
-        &case.state,
-        Some(EXCHANGE),
-        true,
-        Some((&from, &to)),
-    );
+    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
     assert_eq!(
         code(&settled),
         Some(Some("fs_scope".to_owned())),
@@ -387,7 +381,7 @@ fn a_new_home_renamed_between_move_and_settle_is_not_recorded_and_refuses_fs_sco
 #[test]
 fn a_user_folder_named_like_staging_in_the_saved_home_survives_a_start_sweep() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     case.landed(&FOLDERS, &case.next);
     let ours = format!("{}{TOKEN}", home_staging(EXCHANGE));
     let other = format!("{}{TOKEN}", home_staging(EXCHANGE + 1));
@@ -403,7 +397,7 @@ fn a_user_folder_named_like_staging_in_the_saved_home_survives_a_start_sweep() {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("inside"), "inside").unwrap();
     }
-    let settled = settle(&mut db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, true, None);
     assert!(
         settled.as_ref().is_ok_and(Option::is_some),
         "the start settle finishes the pending move"
@@ -427,7 +421,7 @@ fn a_user_folder_named_like_staging_in_the_saved_home_survives_a_start_sweep() {
 #[test]
 fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     case.landed(&["beta"], &case.next);
     let staging = case.next.join(format!("{}{TOKEN}", home_staging(EXCHANGE)));
     std::fs::create_dir(&staging).unwrap();
@@ -441,13 +435,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
     let to = hold(&case.next).unwrap();
     BETWEEN_SETTLE_TXS.with(|step| *step.borrow_mut() = Some(Box::new(crash)));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        settle(
-            &mut db,
-            &case.state,
-            Some(EXCHANGE),
-            true,
-            Some((&from, &to)),
-        )
+        settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)))
     }));
     assert!(
         stopped.is_err(),
@@ -460,7 +448,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
     );
     assert!(staging.is_dir(), "the staging stays until the cleanup");
     assert!(claim.is_dir(), "the claim folder stays until the cleanup");
-    let settled = settle(&mut db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, true, None);
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),
@@ -480,7 +468,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
 #[test]
 fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     let from = hold(&case.home).unwrap();
     let to = hold(&case.next).unwrap();
     let moved = move_folders(&from, &to, &Case::folders(), EXCHANGE);
@@ -489,13 +477,7 @@ fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
         Ok(()),
         "every folder lands by rename"
     );
-    let settled = settle(
-        &mut db,
-        &case.state,
-        Some(EXCHANGE),
-        true,
-        Some((&from, &to)),
-    );
+    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
     assert_eq!(
         code(&settled),
         Some(None),
@@ -514,8 +496,8 @@ fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
 #[test]
 fn a_settle_for_another_exchange_leaves_the_pending_move() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
-    let settled = settle(&mut db, &case.state, Some(EXCHANGE + 1), true, None);
+    let db = case.store(&case.next);
+    let settled = settle(&db, &case.state, Some(EXCHANGE + 1), true, None);
     assert!(
         matches!(settled, Ok(None)),
         "another exchange's settle does nothing"
@@ -527,8 +509,8 @@ fn a_settle_for_another_exchange_leaves_the_pending_move() {
 #[test]
 fn a_settle_whose_move_never_ran_forgets_the_pending_and_records_nothing() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
-    let settled = settle(&mut db, &case.state, Some(EXCHANGE), false, None);
+    let db = case.store(&case.next);
+    let settled = settle(&db, &case.state, Some(EXCHANGE), false, None);
     assert!(
         matches!(settled, Ok(None)),
         "a move that never ran is forgotten"
@@ -541,17 +523,11 @@ fn a_settle_whose_move_never_ran_forgets_the_pending_and_records_nothing() {
 #[test]
 fn a_settle_with_one_folder_not_arrived_records_nothing_and_reports_partial() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     case.landed(&["alpha"], &case.next);
     let from = hold(&case.home).unwrap();
     let to = hold(&case.next).unwrap();
-    let settled = settle(
-        &mut db,
-        &case.state,
-        Some(EXCHANGE),
-        true,
-        Some((&from, &to)),
-    );
+    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),
@@ -566,10 +542,10 @@ fn a_settle_with_one_folder_not_arrived_records_nothing_and_reports_partial() {
 #[test]
 fn a_start_settle_with_the_old_home_gone_records_the_new_home() {
     let case = Case::new();
-    let mut db = case.store(&case.next);
+    let db = case.store(&case.next);
     case.landed(&FOLDERS, &case.next);
     std::fs::remove_dir_all(&case.home).unwrap();
-    let settled = settle(&mut db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, true, None);
     assert_eq!(
         code(&settled),
         Some(None),
@@ -584,9 +560,9 @@ fn a_start_settle_with_the_new_home_inside_the_state_root_records_nothing_and_re
     let case = Case::new();
     let inside = case.state.join("next");
     std::fs::create_dir(&inside).unwrap();
-    let mut db = case.store(&inside);
+    let db = case.store(&inside);
     case.landed(&FOLDERS, &inside);
-    let settled = settle(&mut db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, true, None);
     assert_eq!(
         code(&settled),
         Some(Some("fs_scope".to_owned())),
