@@ -1326,15 +1326,14 @@ mod tests {
             include_str!("../../../../../crates/crazyagent/src/projects_home/layout.rs"),
             include_str!("../../../../../crates/crazyagent/src/projects_home/icloud.rs"),
             include_str!("../../../../../crates/crazyagent/src/projects_home/move_project.rs"),
+            include_str!("../../../../../crates/crazyagent/src/projects_home/walk.rs"),
         ];
-        let mut refusals: Vec<&str> = engine
+        let refusals: std::collections::BTreeSet<&str> = engine
             .iter()
             .flat_map(|source| source.split("refused(\"").skip(1))
             .filter_map(|rest| rest.split('"').next())
             .filter(|code| !code.starts_with("home_trash_") && !code.starts_with("delete_"))
             .collect();
-        refusals.sort_unstable();
-        refusals.dedup();
         assert!(refusals.contains(&"home_copy_failed"), "{refusals:?}");
         for code in refusals.into_iter().chain([
             "home_move_in_progress",
