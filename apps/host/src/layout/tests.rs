@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
+#[cfg(unix)]
+use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 
@@ -574,6 +576,143 @@ fn the_host_callbacks_refuse_paths_outside_their_folder() {
     );
     let _scope = LayoutScope::enter(&layout);
     assert!(!in_agent_tmp(&outside.join("keep")));
+}
+
+/// Removing a run's folder removes a link planted in it as a link: what the link names
+/// stays.
+#[test]
+fn the_tree_removal_never_follows_a_planted_link() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "").unwrap();
+    let run = layout.agents().join("run");
+    let home = run.join("home");
+    fs::create_dir_all(&home).unwrap();
+    link(&outside, &home.join("out"));
+    assert!(remove_agent_tree_in(&layout, &run).is_ok());
+    assert!(fs::symlink_metadata(&run).is_err());
+    assert!(outside.join("keep").is_file());
+}
+
+/// Removing an entry of an agent home never follows a link: a link planted in the entry, or
+/// the entry itself as a link, goes as that link, and what it names stays.
+#[cfg(unix)]
+#[test]
+fn the_home_entry_removal_never_follows_a_planted_link() {
+    use std::os::fd::AsFd;
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "").unwrap();
+    let home = layout.agents().join("run").join("home");
+    fs::create_dir_all(home.join("entry")).unwrap();
+    link(&outside, &home.join("entry").join("out"));
+    link(&outside, &home.join("linked"));
+    let opened = fs::File::open(&home).unwrap();
+    assert_eq!(
+        remove_home_entry_in(&layout, opened.as_fd(), "entry", "test_refused"),
+        Ok(())
+    );
+    assert_eq!(
+        remove_home_entry_in(&layout, opened.as_fd(), "linked", "test_refused"),
+        Ok(())
+    );
+    assert!(fs::symlink_metadata(home.join("entry")).is_err());
+    assert!(fs::symlink_metadata(home.join("linked")).is_err());
+    assert!(outside.join("keep").is_file() && home.is_dir());
+}
+
+/// The agent home path the profile rule rows spell.
+#[cfg(unix)]
+const RULE_HOME: &str = "/agents/run/home";
+
+/// Profile hooks with the given pinned entries in place of the host's. Input: the pinned
+/// entries. Output: the hooks.
+#[cfg(unix)]
+fn pinned_hooks(pinned: fn() -> Vec<String>) -> &'static ProfileHooks {
+    Box::leak(Box::new(ProfileHooks {
+        pinned_entries: pinned,
+        ..HOST_HOOKS
+    }))
+}
+
+/// The host's pinned entries without one name. Input: the name. Output: the rest.
+#[cfg(unix)]
+fn pinned_without(name: &str) -> Vec<String> {
+    let mut pinned = (HOST_HOOKS.pinned_entries)();
+    pinned.retain(|entry| entry != name);
+    pinned
+}
+
+/// Whether a profile rule writer panics for some hooks. Inputs: the writer and the hooks.
+/// Output: the answer.
+#[cfg(unix)]
+fn writer_panics(writer: fn(&ProfileHooks, &Path) -> String, hooks: &'static ProfileHooks) -> bool {
+    std::panic::catch_unwind(|| writer(hooks, Path::new(RULE_HOME))).is_err()
+}
+
+/// The host's pinned entries are the folders and links the profile rules require: both rule
+/// writers accept them, and each writer refuses them with a required name left out.
+#[cfg(unix)]
+#[test]
+fn the_pinned_entries_meet_the_profile_asserts() {
+    use kernel_sandbox::profile::seatbelt::{agent_config_denies, launch_denies};
+    assert_eq!(
+        (HOST_HOOKS.pinned_entries)(),
+        [
+            "Library",
+            ".cargo",
+            ".cargo/registry",
+            ".cargo/git",
+            ".config"
+        ]
+    );
+    let home = Path::new(RULE_HOME);
+    assert!(!launch_denies(&HOST_HOOKS, home).is_empty());
+    assert!(!agent_config_denies(&HOST_HOOKS, home).is_empty());
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without("Library"))
+    ));
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without(".cargo/registry"))
+    ));
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without(".config"))
+    ));
+    assert!(writer_panics(
+        agent_config_denies,
+        pinned_hooks(|| pinned_without(".cargo"))
+    ));
+}
+
+/// Each entry the host keeps in an agent home gets its own flag and ACL deny, and an empty
+/// list would leave that deny with no filter, so it would cover every path.
+#[cfg(unix)]
+#[test]
+fn the_kept_entries_each_get_a_flags_deny() {
+    use kernel_sandbox::profile::seatbelt::agent_config_denies;
+    const FLAGS: &str = "(deny file-write-flags file-write-acl";
+    assert_eq!(
+        (HOST_HOOKS.kept_entries)(),
+        [HOST_HOOKS.launch_state, HOST_HOOKS.launch_lock]
+    );
+    let home = Path::new(RULE_HOME);
+    let text = agent_config_denies(&HOST_HOOKS, home);
+    let flags = text.split(FLAGS).nth(1).unwrap();
+    assert_eq!(flags.matches("(regex #\"^/").count(), 2);
+    let bare: &'static ProfileHooks = Box::leak(Box::new(ProfileHooks {
+        kept_entries: Vec::new,
+        ..HOST_HOOKS
+    }));
+    assert!(agent_config_denies(bare, home).contains(&format!("{FLAGS})\n")));
 }
 
 /// A state root whose agents folder holds more run folders than one runtime folder may
