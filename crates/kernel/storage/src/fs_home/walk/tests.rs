@@ -1,14 +1,16 @@
-use super::super::copy::ADD_STAGING;
+use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
 use super::super::icloud::fake;
 use super::super::platform::Tree;
 use super::{
-    BEFORE_REFILL_FOLDER, BEFORE_WRITABLE_FOLDER, Spot, fill_tree, make_writable_but, move_by_copy,
-    restore, sweep,
+    BEFORE_CHECK_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REFILL_FOLDER,
+    BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, CLOCK_AHEAD, ClockReset, Spot, fill_tree,
+    make_writable_but, move_by_copy, restore, sweep, verify_within,
 };
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A fresh canonical temp folder. Output: its guard and its path.
 fn base() -> (tempfile::TempDir, PathBuf) {
@@ -52,6 +54,26 @@ fn bits(path: &Path) -> u32 {
 /// Gives an entry the permission bits. Inputs: the path and the bits.
 fn set_bits(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Sets a file's modify time an hour before the one its last write gave it, so its stamp
+/// alone proves it. Input: the file.
+fn back_an_hour(path: &Path) {
+    let written = fs::metadata(path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(written - Duration::from_secs(3600))
+        .unwrap();
+}
+
+/// Makes the folders `src` and `copy` in a folder, each holding the same files. Inputs: the
+/// folder and the files' names. Output: none.
+fn twin_folders(base: &Path, files: &[&str]) {
+    for side in ["src", "copy"] {
+        fs::create_dir(base.join(side)).unwrap();
+        for file in files {
+            fs::write(base.join(side).join(file), "same\n").unwrap();
+        }
+    }
 }
 
 #[test]
@@ -210,4 +232,170 @@ fn a_source_entry_only_in_icloud_is_refused_and_nothing_moves() {
     assert_eq!(moved, Err("home_icloud_not_downloaded".to_owned()));
     assert_eq!(names(&base), ["src"], "no destination and no staging");
     assert_eq!(names(&source), ["cloud.txt"]);
+}
+
+#[test]
+fn a_source_entry_whose_landed_copy_is_gone_is_kept_and_the_move_reports_source_left() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    back_an_hour(&source.join("a.txt"));
+    let landed = base.join("dst").join("a.txt");
+    BEFORE_CLEAR_SOURCE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::remove_file(&landed).unwrap()));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a source file whose landed copy went is kept"
+    );
+    assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "a\n");
+}
+
+#[test]
+fn a_link_whose_target_cannot_be_read_on_either_side_is_unverified() {
+    let (_temp, base) = base();
+    twin_folders(&base, &[]);
+    let links = [base.join("src/l"), base.join("copy/l")];
+    for link in &links {
+        std::os::unix::fs::symlink("target", link).unwrap();
+    }
+    BEFORE_CHECK_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            for link in &links {
+                fs::remove_file(link).unwrap();
+                fs::write(link, "").unwrap();
+            }
+        }));
+    });
+    let parent = tree(&base);
+    let checked = verify_within(
+        spot(&parent, "src"),
+        spot(&parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map(|_| ())
+    .map_err(|error| error.0);
+    assert_eq!(
+        checked,
+        Err("home_copy_unverified".to_owned()),
+        "a link no side can read back is unverified"
+    );
+}
+
+#[test]
+fn a_recent_entry_stays_unproven_however_long_its_check_takes() {
+    let _clock = ClockReset;
+    let (_temp, base) = base();
+    twin_folders(&base, &["recent.txt"]);
+    BEFORE_CHECK_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(|| {
+            CLOCK_AHEAD.with(|ahead| ahead.set(STAMP_SETTLE + Duration::from_secs(1)));
+        }));
+    });
+    let parent = tree(&base);
+    let verified = verify_within(
+        spot(&parent, "src"),
+        spot(&parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map_err(|error| error.0)
+    .unwrap();
+    assert_eq!(
+        verified.unproven(Path::new("recent.txt")),
+        Some(true),
+        "a recent entry stays unproven however long its check takes"
+    );
+}
+
+#[test]
+fn a_rollback_keeps_an_entry_added_to_the_copy_after_its_check_and_reports_partial() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    fs::create_dir_all(copy.join("ro")).unwrap();
+    fs::write(copy.join("ro/kept.txt"), "kept\n").unwrap();
+    set_bits(&copy.join("ro"), 0o500);
+    fs::create_dir(&source).unwrap();
+    let late = copy.join("late.txt");
+    let written = late.clone();
+    BEFORE_RESTORE_CLEAR.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::write(&written, "late\n").unwrap()));
+    });
+    let parent = tree(&base);
+    let restored = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    set_bits(&source.join("ro"), 0o755);
+    assert_eq!(
+        restored,
+        Err("home_move_partial".to_owned()),
+        "an entry added to the copy after its check is kept"
+    );
+    assert!(late.is_file(), "the late entry was removed");
+}
+
+#[test]
+fn rename_onto_an_empty_folder_is_refused_and_keeps_it() {
+    let (_temp, base) = base();
+    fs::create_dir(base.join("a")).unwrap();
+    fs::write(base.join("a/marker"), "m\n").unwrap();
+    fs::create_dir(base.join("b")).unwrap();
+    let parent = tree(&base);
+    let renamed = parent.folder().rename(OsStr::new("a"), OsStr::new("b"));
+    assert_eq!(
+        renamed.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a rename never replaces an empty folder"
+    );
+    assert!(base.join("a/marker").is_file());
+    assert!(names(&base.join("b")).is_empty());
+}
+
+#[test]
+fn a_folder_raced_in_at_the_name_is_kept_and_the_copy_reports_destination_exists() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let raced = base.join("dst");
+    let made = raced.clone();
+    BEFORE_PLACE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::create_dir(&made).unwrap()));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_destination_exists".to_owned()),
+        "a folder raced in at the name is kept"
+    );
+    assert!(raced.is_dir() && names(&raced).is_empty());
+    assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "a\n");
+    assert_eq!(names(&base), ["dst", "src"], "no staging folder is left");
+}
+
+#[test]
+fn an_entry_written_now_is_unproven_and_one_an_hour_old_is_proven() {
+    let (_temp, base) = base();
+    twin_folders(&base, &["now.txt", "old.txt"]);
+    back_an_hour(&base.join("src/old.txt"));
+    let parent = tree(&base);
+    let verified = verify_within(
+        spot(&parent, "src"),
+        spot(&parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map_err(|error| error.0)
+    .unwrap();
+    assert_eq!(verified.unproven(Path::new("now.txt")), Some(true));
+    assert_eq!(verified.unproven(Path::new("old.txt")), Some(false));
 }

@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
+#[cfg(test)]
+use std::cell::Cell;
+#[cfg(test)]
+use std::time::Duration;
+
 #[cfg(all(test, unix))]
 pub(super) type TestStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 
@@ -21,6 +26,36 @@ pub(super) type TestStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 thread_local! {
     pub(super) static BEFORE_WRITABLE_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_REFILL_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_CHECK_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_CLEAR_SOURCE: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_PLACE: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_RESTORE_CLEAR: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static CLOCK_AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Puts this thread's clock back to the wall clock when dropped, so a row that moved it
+/// ahead never leaves it moved. A row holds one for as long as it moves the clock.
+#[cfg(test)]
+pub(super) struct ClockReset;
+
+#[cfg(test)]
+impl Drop for ClockReset {
+    fn drop(&mut self) {
+        CLOCK_AHEAD.with(|ahead| ahead.set(Duration::ZERO));
+    }
+}
+
+/// The time a check measures a stamp against: the wall clock. Output: the time.
+#[cfg(not(test))]
+fn clock() -> SystemTime {
+    SystemTime::now()
+}
+
+/// The time a check measures a stamp against: the wall clock, moved ahead by what a row
+/// set on this thread. Output: the time.
+#[cfg(test)]
+fn clock() -> SystemTime {
+    SystemTime::now() + CLOCK_AHEAD.with(Cell::get)
 }
 
 /// Runs and clears the step a test set on this thread. Input: the step.
@@ -82,9 +117,17 @@ impl Verified {
     fn record(&mut self, below: &Path, entry: &Entry) {
         assert!(!entry.is_dir());
         if let Some(checked) = entry.stamp() {
-            let unproven = checked.modified_since(SystemTime::now(), STAMP_SETTLE);
+            let unproven = checked.modified_since(clock(), STAMP_SETTLE);
             self.0.insert(Self::key(below), (checked, unproven));
         }
+    }
+
+    /// Whether the check found the entry at a path below the copied folder too recently
+    /// changed for its stamp to prove it. Input: the path. Output: the answer, or None when
+    /// the check recorded no such entry.
+    #[cfg(test)]
+    pub(super) fn unproven(&self, below: &Path) -> Option<bool> {
+        self.0.get(&Self::key(below)).map(|(_, unproven)| *unproven)
     }
 
     /// Whether the entry `name` in a source folder is still the one the check matched, or,
@@ -168,6 +211,8 @@ pub(super) fn copy_into(
             if matches!(into.holds(destination.name), Ok(Held::Folder | Held::Other)) {
                 return Err(refused("home_destination_exists"));
             }
+            #[cfg(test)]
+            run_step(&BEFORE_PLACE);
             into.rename(&staging, destination.name)
                 .map(|()| Copied {
                     verified,
@@ -208,6 +253,8 @@ pub fn move_by_copy(
         .open()
         .and_then(|root| make_writable_but(&root, &copied.left))
         .map_err(|_| source_left(1))?;
+    #[cfg(test)]
+    run_step(&BEFORE_CLEAR_SOURCE);
     remove_verified(source, destination, &copied.verified, bounds, &copied.left)
 }
 
@@ -344,6 +391,8 @@ pub(super) fn verify_within(
                 stack.push((inner, depth + 1, a, b));
                 continue;
             }
+            #[cfg(test)]
+            run_step(&BEFORE_CHECK_ENTRY);
             tally.go_on()?;
             checked += 1;
             tally.checked.fetch_add(1, Ordering::SeqCst);
@@ -498,6 +547,8 @@ pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
         &CopyProgress::default(),
         &[],
     )?;
+    #[cfg(test)]
+    run_step(&BEFORE_RESTORE_CLEAR);
     remove_tree(copy.folder, copy.name).map_err(|_| refused("home_move_partial"))
 }
 
