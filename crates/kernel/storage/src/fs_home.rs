@@ -1,3 +1,6 @@
+/// The folders a projects home move holds for the whole call and the scope check on them,
+/// the kernel side of the `fs.move_home` capability's guard.
+pub mod held;
 pub mod home;
 /// The one-rename move of a project folder into the projects home, the kernel side of the
 /// `fs.move_project` capability.
