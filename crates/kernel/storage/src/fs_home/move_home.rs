@@ -83,3 +83,6 @@ pub(crate) fn sweep_target(home: &Held, exchange: u64) -> usize {
     let _ = (home, exchange);
     0
 }
+
+#[cfg(test)]
+mod tests;
