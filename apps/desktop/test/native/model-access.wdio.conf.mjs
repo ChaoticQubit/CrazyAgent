@@ -27,6 +27,7 @@ const SPECS = {
   "refused-tool": "refused-tool.e2e.mjs",
   "app-theme": "app-theme.e2e.mjs",
   "harness-states": "harness-states.e2e.mjs",
+  "app-window-deny": "app-window-deny.e2e.mjs",
 };
 assert(SPECS[process.env.CRAZYAGENT_DESKTOP_TEST_SUITE], "a suite this configuration runs");
 

@@ -2756,22 +2756,11 @@ fn build_wall(
 ) -> Result<(), BridgeError> {
     assert!(bridge::terminal::window_label_valid(label));
     let url = bridge::terminal::wall_url(project, page, name);
-    let wall = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .on_web_resource_request(app_window::secure)
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(1280.0, 820.0)
-        .min_inner_size(640.0, 420.0)
-        .on_navigation(app_window::app_page)
-        .on_page_load(|window, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                #[cfg(any(target_os = "macos", windows))]
-                native_term::host::window_gone(window.app_handle(), window.label());
-                window
-                    .state::<TerminalState>()
-                    .0
-                    .page_started(window.label());
-            }
-        })
+        .min_inner_size(640.0, 420.0);
+    let wall = app_window::guarded(builder)
         .build()
         .map_err(|_| engine_failure("terminal_window_failed"))?;
     theme::dress(&wall);
@@ -6327,22 +6316,10 @@ pub fn run() {
             #[cfg(windows)]
             native_term::host::mark_main();
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .on_web_resource_request(app_window::secure)
                 .title("CrazyAgent")
                 .inner_size(1180.0, 800.0)
-                .min_inner_size(760.0, 560.0)
-                .on_navigation(app_window::app_page)
-                .on_page_load(|window, payload| {
-                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                        #[cfg(any(target_os = "macos", windows))]
-                        native_term::host::window_gone(window.app_handle(), window.label());
-                        window
-                            .state::<TerminalState>()
-                            .0
-                            .page_started(window.label());
-                    }
-                });
-            let main = placed(main)?.build()?;
+                .min_inner_size(760.0, 560.0);
+            let main = placed(app_window::guarded(main))?.build()?;
             let handle = app.handle().clone();
             main.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
