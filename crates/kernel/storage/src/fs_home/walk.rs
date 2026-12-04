@@ -303,10 +303,10 @@ fn token() -> Option<String> {
 }
 
 /// Moves `source` to `destination` by a checked copy: entries a stopped removal left claimed
-/// are put back first, the copy lands beside the new name in a staging folder named from
-/// `staging`, is checked and placed, then each source entry still as the check saw it is
-/// removed. Inputs: both spots and the staging prefix. Output: Ok, or the code,
-/// `home_move_source_left` when part of the source stayed.
+/// are put back first, then the copy lands in a staging folder named from `staging`, is
+/// checked and placed, and each source entry still as the check saw it is removed. Inputs:
+/// both spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when
+/// part of the source stayed, which, returned before the copy, means nothing was placed.
 #[cfg(unix)]
 pub fn move_by_copy(
     source: Spot<'_>,
@@ -937,39 +937,56 @@ fn claim_shaped(name: &OsStr) -> bool {
 
 /// Puts back each entry a stopped removal left claimed below `source`: only real claim-shaped
 /// folders, never through a link, each entry renamed one level up without replacing, then
-/// the emptied claim folder removed; nothing is unlinked. A claim folder under a folder it
-/// cannot read stays put. Input: the source. Output: Ok, or `home_move_source_left` for a
-/// taken name or a walk past the copy bounds.
+/// the emptied claim folder removed; nothing is unlinked. Input: the source. Output: Ok, also
+/// for a source missing or not a folder, else `home_move_source_left` for a taken name, any
+/// folder or entry it could not read, another open error or a walk past the copy bounds.
 pub fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
-    let Ok(root) = source.open() else {
-        return Ok(());
+    let root = match source.open() {
+        Ok(root) => root,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || super::platform::is_swapped(&error) =>
+        {
+            return Ok(());
+        }
+        Err(_) => return Err(source_left(1)),
     };
     let mut stack = vec![(PathBuf::new(), 0usize)];
     let mut entries = 0u64;
     let mut kept = 0u64;
     'walk: while let Some((below, depth)) = stack.pop() {
         let Ok(folder) = TargetFolder::open(&root, &below) else {
+            kept += 1;
             continue;
         };
         let Ok(names) = folder.names().map(Iterator::collect::<Vec<_>>) else {
+            kept += 1;
             continue;
         };
-        for name in names.into_iter().flatten() {
+        for name in names {
             entries += 1;
             if entries > ENTRIES_MAX {
                 kept += 1;
                 break 'walk;
             }
-            if folder.holds(&name).ok() != Some(Held::Folder) {
-                continue;
-            }
-            if claim_shaped(&name) {
-                kept += put_back(&root, &folder, &below, &name);
-            } else if depth < DEPTH_MAX {
-                stack.push((below.join(name), depth + 1));
-            } else {
+            let Ok(name) = name else {
                 kept += 1;
-                break 'walk;
+                continue;
+            };
+            let Ok(held) = folder.holds(&name) else {
+                kept += 1;
+                continue;
+            };
+            match held {
+                Held::Folder if claim_shaped(&name) => {
+                    kept += put_back(&root, &folder, &below, &name);
+                }
+                Held::Folder if depth < DEPTH_MAX => stack.push((below.join(name), depth + 1)),
+                Held::Folder => {
+                    kept += 1;
+                    break 'walk;
+                }
+                Held::Nothing | Held::Other => {}
             }
         }
     }
