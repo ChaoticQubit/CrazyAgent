@@ -152,6 +152,12 @@ impl Entry {
             && self.kind() == other.kind()
     }
 
+    /// The entry's device and inode, which name it however its times move. Output: them, or
+    /// None when a number does not fit.
+    pub(super) fn id(&self) -> Option<(u64, u64)> {
+        Some((wide(self.0.st_dev)?, wide(self.0.st_ino)?))
+    }
+
     /// The entry's stamp. Output: it, or None when a number does not fit.
     pub(super) fn stamp(&self) -> Option<Stamp> {
         Some(Stamp {
@@ -429,6 +435,25 @@ impl TargetFolder {
             &self.0,
             from,
             &self.0,
+            to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        Ok(())
+    }
+
+    /// Renames `from` in this folder to `to` in the folder `into`, never over an entry already
+    /// at `to`. Inputs: both names and the other folder. Output: Ok, or the I/O error,
+    /// `AlreadyExists` when `to` is taken.
+    pub(super) fn rename_to(
+        &self,
+        from: &std::ffi::OsStr,
+        into: &TargetFolder,
+        to: &std::ffi::OsStr,
+    ) -> std::io::Result<()> {
+        rustix::fs::renameat_with(
+            &self.0,
+            from,
+            &into.0,
             to,
             rustix::fs::RenameFlags::NOREPLACE,
         )?;
