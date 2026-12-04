@@ -524,4 +524,34 @@ mod tests {
         assert_eq!(lines[4], [("plain".into(), Role::Plain)]);
         assert_eq!(texts(&render("\u{a0}~~~\nx", 40)), ["~~~", "x"]);
     }
+
+    #[test]
+    fn a_code_span_closes_only_on_a_backtick_run_of_its_own_length() {
+        assert_eq!(texts(&render("`a``b`", 40)), ["a``b"]);
+        assert_eq!(render("`a``b`", 40)[0], [("a``b".into(), Role::Code)]);
+        let lines = render("    ```\nx", 40);
+        assert_eq!(texts(&lines), ["```", "x"]);
+        assert_eq!(lines[0], [("```".into(), Role::Plain)]);
+        assert_eq!(
+            render("x ``` y `z`", 40)[0],
+            [("x ``` y ".into(), Role::Plain), ("z".into(), Role::Code)]
+        );
+        assert_eq!(render("` `` `", 40)[0], [("``".into(), Role::Code)]);
+        assert_eq!(render("`  `", 40)[0], [("  ".into(), Role::Code)]);
+        let mut ticks = String::new();
+        for run in (1..=1500).rev() {
+            if ticks.len() + run + 1 > ui::MARKDOWN_BYTES_MAX {
+                break;
+            }
+            ticks.push_str(&"`".repeat(run));
+            ticks.push(' ');
+        }
+        let drawn = inline(&ticks, Role::Plain);
+        assert_eq!(drawn.len(), ticks.chars().count());
+        assert!(
+            drawn
+                .iter()
+                .all(|(c, role)| *role == Role::Plain && (*c == '`' || *c == ' '))
+        );
+    }
 }
