@@ -101,10 +101,10 @@ pub(super) struct Copied {
     pub(super) left: Vec<PathBuf>,
 }
 
-/// The stamp of each entry a copy's check matched, by its path below the copied folder,
-/// with whether it changed too recently for the stamp alone to prove it.
+/// The stamp of each entry a copy's check matched and of its copy, by its path below the
+/// copied folder, with whether it changed too recently for the stamp alone to prove it.
 #[derive(Debug, Default)]
-pub(super) struct Verified(pub(super) HashMap<u64, (Stamp, bool)>);
+pub(super) struct Verified(pub(super) HashMap<u64, (Stamp, Stamp, bool)>);
 
 impl Verified {
     /// The key of a path below the copied folder. Input: the path. Output: its hash.
@@ -112,13 +112,13 @@ impl Verified {
         BuildHasherDefault::<DefaultHasher>::default().hash_one(below)
     }
 
-    /// Records a checked entry that is not a folder. Inputs: its path below the copied
-    /// folder and its stat.
-    fn record(&mut self, below: &Path, entry: &Entry) {
-        assert!(!entry.is_dir());
-        if let Some(checked) = entry.stamp() {
-            let unproven = checked.modified_since(clock(), STAMP_SETTLE);
-            self.0.insert(Self::key(below), (checked, unproven));
+    /// Records a checked entry that is not a folder, with its copy. Inputs: its path below
+    /// the copied folder, its stat, its copy's stat and the time read before the stats.
+    fn record(&mut self, below: &Path, entry: &Entry, copy: &Entry, seen: SystemTime) {
+        assert!(!entry.is_dir() && !copy.is_dir());
+        if let (Some(checked), Some(landed)) = (entry.stamp(), copy.stamp()) {
+            let unproven = checked.modified_since(seen, STAMP_SETTLE);
+            self.0.insert(Self::key(below), (checked, landed, unproven));
         }
     }
 
@@ -127,11 +127,14 @@ impl Verified {
     /// the check recorded no such entry.
     #[cfg(test)]
     pub(super) fn unproven(&self, below: &Path) -> Option<bool> {
-        self.0.get(&Self::key(below)).map(|(_, unproven)| *unproven)
+        self.0
+            .get(&Self::key(below))
+            .map(|(_, _, unproven)| *unproven)
     }
 
-    /// Whether the entry `name` in a source folder is still the one the check matched, or,
-    /// changed too recently to tell by its stamp, still equal to its copy. Inputs: the
+    /// Whether the entry `name` in a source folder is still the one the check matched, with
+    /// its copy still in place as the check saw it, and, changed too recently to tell by
+    /// its stamp, still equal to that copy. Inputs: the
     /// folder's path below the copied folder, the name, its stat, the folder and the same
     /// folder in the copy when it opened. Output: the answer.
     fn removable(
@@ -143,7 +146,7 @@ impl Verified {
         copy: Option<&TargetFolder>,
     ) -> bool {
         assert!(!entry.is_dir());
-        let Some((checked, unproven)) = self.0.get(&Self::key(&below.join(name))) else {
+        let Some((checked, landed, unproven)) = self.0.get(&Self::key(&below.join(name))) else {
             return false;
         };
         let Some(now) = entry.stamp() else {
@@ -152,12 +155,16 @@ impl Verified {
         if !now.same_entry(checked) {
             return false;
         }
-        if !unproven && now == *checked {
-            return true;
-        }
         let Some(copy) = copy else {
             return false;
         };
+        let kept = copy.entry(name).ok().and_then(|kept| kept.stamp());
+        if !kept.is_some_and(|kept| kept.same_entry(landed)) {
+            return false;
+        }
+        if !unproven && now == *checked {
+            return true;
+        }
         if entry.is_link() {
             return folder
                 .read_link(name)
@@ -218,7 +225,13 @@ pub(super) fn copy_into(
                     verified,
                     left: left.take(),
                 })
-                .map_err(|e| failed_step("place", &e, "home_copy_failed"))
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        refused("home_destination_exists")
+                    } else {
+                        failed_step("place", &e, "home_copy_failed")
+                    }
+                })
         });
     if result.is_err() && into.holds(&staging).is_ok_and(|held| held == Held::Folder) {
         let _ = remove_tree(destination.folder, &staging);
@@ -385,6 +398,7 @@ pub(super) fn verify_within(
                 return Err(differs());
             }
             let inner = below.join(&name);
+            let seen = clock();
             let a = left.entry(&name).map_err(|_| differs())?;
             let b = right.entry(&name).map_err(|_| differs())?;
             if a.is_dir() {
@@ -403,10 +417,11 @@ pub(super) fn verify_within(
                 return Err(differs());
             }
             if a.is_link() {
-                if left.read_link(&name).ok() != right.read_link(&name).ok() {
-                    return Err(differs());
+                match (left.read_link(&name), right.read_link(&name)) {
+                    (Ok(first), Ok(second)) if first == second => {}
+                    _ => return Err(differs()),
                 }
-                verified.record(&inner, &a);
+                verified.record(&inner, &a, &b, seen);
                 continue;
             }
             if !a.is_file() || !a.same_mode(&b) || a.len() != b.len() {
@@ -417,7 +432,7 @@ pub(super) fn verify_within(
             if !same_bytes(first, second)? {
                 return Err(differs());
             }
-            verified.record(&inner, &a);
+            verified.record(&inner, &a, &b, seen);
         }
     }
     assert!(verified.0.len() as u64 <= entries + 1);
@@ -536,20 +551,19 @@ pub(super) fn remove_verified(
 }
 
 /// Puts a copy back over its source: what the source lacks is copied in, the copy is
-/// checked against it, then the copy is removed. Inputs: the copy and the source. Output:
-/// Ok, or the code, `home_move_partial` when the copy could not be removed.
+/// checked against it, then each copy entry still as the check saw it is removed. Inputs:
+/// the copy and the source. Output: Ok, or the code, `home_move_partial` when part of the
+/// copy stayed.
 pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
+    let bounds = super::copy::COPY_BOUNDS;
     fill_tree(copy, source)?;
-    verify_within(
-        copy,
-        source,
-        super::copy::COPY_BOUNDS,
-        &CopyProgress::default(),
-        &[],
-    )?;
+    let verified = verify_within(copy, source, bounds, &CopyProgress::default(), &[])?;
     #[cfg(test)]
     run_step(&BEFORE_RESTORE_CLEAR);
-    remove_tree(copy.folder, copy.name).map_err(|_| refused("home_move_partial"))
+    copy.open()
+        .and_then(|root| make_writable_but(&root, &[]))
+        .map_err(|_| refused("home_move_partial"))?;
+    remove_verified(copy, source, &verified, bounds, &[]).map_err(|_| refused("home_move_partial"))
 }
 
 /// Copies into `target` each entry of `copy` it lacks, every entry under its open parent,

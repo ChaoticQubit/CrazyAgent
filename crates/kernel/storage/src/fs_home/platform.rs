@@ -415,13 +415,20 @@ impl TargetFolder {
         Ok(())
     }
 
-    /// Renames `from` in this folder to `to` in it. Output: Ok, or the I/O error.
+    /// Renames `from` in this folder to `to` in it, never over an entry already at `to`.
+    /// Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken.
     pub(super) fn rename(
         &self,
         from: &std::ffi::OsStr,
         to: &std::ffi::OsStr,
     ) -> std::io::Result<()> {
-        rustix::fs::renameat(&self.0, from, &self.0, to)?;
+        rustix::fs::renameat_with(
+            &self.0,
+            from,
+            &self.0,
+            to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
         Ok(())
     }
 
