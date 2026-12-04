@@ -5,6 +5,11 @@ use super::refused;
 use crate::StorageError;
 use std::path::Path;
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static BETWEEN_SCOPE_CHAINS: super::walk::TestStep = const { std::cell::RefCell::new(None) };
+}
+
 /// The most folders a walk up a held folder's `..` chain visits before it gives up.
 #[cfg(unix)]
 const CHAIN_MAX: usize = 4096;
@@ -141,6 +146,8 @@ pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), Stor
     let state = rustix::fs::stat(state_root).map_err(|_| refused("fs_move_failed"))?;
     let state = folder_id(&state);
     let target = chain(to)?;
+    #[cfg(test)]
+    super::walk::run_step(&BETWEEN_SCOPE_CHAINS);
     let home = chain(from)?;
     assert!(!target.is_empty() && !home.is_empty());
     if target.contains(&state) || target.contains(&home[0]) || home.contains(&target[0]) {
