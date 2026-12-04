@@ -30,6 +30,9 @@ thread_local! {
     pub(super) static BEFORE_CLEAR_SOURCE: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_PLACE: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_RESTORE_CLEAR: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_CLAIM_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static AFTER_CLAIM_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_REMOVE_ENTRY: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static CLOCK_AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
@@ -101,10 +104,17 @@ pub(super) struct Copied {
     pub(super) left: Vec<PathBuf>,
 }
 
-/// The stamp of each entry a copy's check matched and of its copy, by its path below the
-/// copied folder, with whether it changed too recently for the stamp alone to prove it.
+/// A folder's device and inode.
+type FolderId = (u64, u64);
+
+/// What a copy's check matched, by path below the copied folder: the stamp of each entry
+/// and of its copy, with whether it changed too recently for the stamp alone to prove it,
+/// and the device and inode of each folder and of its copy.
 #[derive(Debug, Default)]
-pub(super) struct Verified(pub(super) HashMap<u64, (Stamp, Stamp, bool)>);
+pub(super) struct Verified(
+    pub(super) HashMap<u64, (Stamp, Stamp, bool)>,
+    HashMap<u64, (FolderId, FolderId)>,
+);
 
 impl Verified {
     /// The key of a path below the copied folder. Input: the path. Output: its hash.
@@ -125,6 +135,34 @@ impl Verified {
         }
     }
 
+    /// Records a checked folder and its copy by device and inode, since a folder's times move
+    /// with every entry removed from it. Inputs: its path below the copied folder, its stat
+    /// and its copy's stat.
+    fn folder(&mut self, below: &Path, entry: &Entry, copy: &Entry) {
+        if let (Some(checked), Some(landed)) = (entry.id(), copy.id()) {
+            self.1.insert(Self::key(below), (checked, landed));
+        }
+    }
+
+    /// Whether a folder and its copy are still the ones the check recorded. Inputs: its path
+    /// below the copied folder, its stat now and its copy's stat now. Output: the answer.
+    fn folder_removable(&self, below: &Path, entry: &Entry, copy: Option<&Entry>) -> bool {
+        let Some((checked, landed)) = self.1.get(&Self::key(below)) else {
+            return false;
+        };
+        entry.id().as_ref() == Some(checked) && copy.and_then(Entry::id).as_ref() == Some(landed)
+    }
+
+    /// Whether the entry `name` in a source folder still has the stamp the check recorded for
+    /// it, every field but the change time equal. Inputs: the folder's path below the copied
+    /// folder, the name and its stat. Output: the answer.
+    fn known(&self, below: &Path, name: &OsStr, entry: &Entry) -> bool {
+        let Some((checked, _, _)) = self.0.get(&Self::key(&below.join(name))) else {
+            return false;
+        };
+        entry.stamp().is_some_and(|now| now.same_entry(checked))
+    }
+
     /// Whether the check found the entry at a path below the copied folder too recently
     /// changed for its stamp to prove it. Input: the path. Output: the answer, or None when
     /// the check recorded no such entry.
@@ -135,27 +173,28 @@ impl Verified {
             .map(|(_, _, unproven)| *unproven)
     }
 
-    /// Whether the entry `name` in a source folder is still the one the check matched, with
-    /// its copy still in place as the check saw it, and, changed too recently to tell by
-    /// its stamp, still equal to that copy. Inputs: the
-    /// folder's path below the copied folder, the name, its stat, the folder and the same
-    /// folder in the copy when it opened. Output: the answer.
+    /// Whether a claimed entry is still the one the check matched, with its copy still in
+    /// place as the check saw it, and, changed too recently to tell by its stamp, still equal
+    /// to that copy. Inputs: the folder's path below the copied folder, the name, its stat
+    /// before the claim and in the claim folder, the claim folder and the same folder in the
+    /// copy when it opened. Output: the answer.
     fn removable(
         &self,
         below: &Path,
         name: &OsStr,
-        entry: &Entry,
+        seen: &Entry,
+        claimed: &Entry,
         folder: &TargetFolder,
         copy: Option<&TargetFolder>,
     ) -> bool {
-        assert!(!entry.is_dir());
+        assert!(!seen.is_dir());
         let Some((checked, landed, unproven)) = self.0.get(&Self::key(&below.join(name))) else {
             return false;
         };
-        let Some(now) = entry.stamp() else {
+        let (Some(now), Some(taken)) = (seen.stamp(), claimed.stamp()) else {
             return false;
         };
-        if !now.same_entry(checked) {
+        if !now.same_entry(checked) || !taken.same_entry(&now) {
             return false;
         }
         let Some(copy) = copy else {
@@ -170,7 +209,7 @@ impl Verified {
         if !unproven && now == *checked && kept == *landed {
             return true;
         }
-        if entry.is_link() {
+        if claimed.is_link() {
             return folder.read_link(name).is_ok_and(|target| {
                 copy.read_link(name)
                     .is_ok_and(|kept| kept.as_os_str() == target.as_os_str())
@@ -179,7 +218,7 @@ impl Verified {
         copy.entry(name).is_ok_and(|kept| {
             kept.is_file()
                 && folder
-                    .open_file(name, entry)
+                    .open_file(name, claimed)
                     .and_then(|a| copy.open_file(name, &kept).map(|b| (a, b)))
                     .ok()
                     .is_some_and(|(a, b)| same_bytes(a, b).unwrap_or(false))
@@ -187,12 +226,11 @@ impl Verified {
     }
 }
 
-/// Copies `source` into a staging folder beside `destination`, named `staging` followed by
-/// a random token, checks it for an exact copy, then names it `destination`, removing the
-/// staging folder when any step fails. Inputs: both spots, the staging prefix, how, the
-/// bounds, the tally, which entries to skip by their path below the source and whether a
-/// folder, and where the skip records the folders it left out. Output: what was copied,
-/// or the code.
+/// Copies `source` into a staging folder beside `destination`, named `staging` plus a random
+/// token and held open from its making, checks it, then names it `destination` only if that
+/// name then holds the same folder; a failed step removes only the folder it made. Inputs:
+/// both spots, the staging prefix, how, the bounds, the tally, the skip test and its record
+/// of left-out folders. Output: what was copied, or the code.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn copy_into(
     source: Spot<'_>,
@@ -205,18 +243,16 @@ pub(super) fn copy_into(
     left: &std::cell::RefCell<Vec<PathBuf>>,
 ) -> Result<Copied, StorageError> {
     assert!(staging.starts_with(super::copy::ADD_STAGING));
-    let mut token = [0u8; 8];
-    getrandom::fill(&mut token).map_err(|_| refused("home_copy_failed"))?;
-    let staging = OsString::from(format!(
-        "{staging}{}",
-        token.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
+    let token = token().ok_or_else(|| refused("home_copy_failed"))?;
+    let staging = OsString::from(format!("{staging}{token}"));
     let stage = Spot {
         folder: destination.folder,
         name: &staging,
     };
     let into = destination.folder.folder();
-    let result = copy_entries(source, stage, skip, bounds, tally)
+    let made = make_copy_root(source, stage, tally)?;
+    let ours = || made.2.folder().own().ok().and_then(|own| own.id());
+    let result = copy_made(&made, skip, bounds, tally)
         .and_then(|()| match how {
             Copying::Exact => verify_within(source, stage, bounds, tally, &left.borrow()),
         })
@@ -226,35 +262,58 @@ pub(super) fn copy_into(
             }
             #[cfg(test)]
             run_step(&BEFORE_PLACE);
-            into.rename(&staging, destination.name)
-                .map(|()| Copied {
-                    verified,
-                    left: left.take(),
-                })
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        refused("home_destination_exists")
-                    } else {
-                        failed_step("place", &e, "home_copy_failed")
-                    }
-                })
+            into.rename(&staging, destination.name).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    refused("home_destination_exists")
+                } else {
+                    failed_step("place", &e, "home_copy_failed")
+                }
+            })?;
+            let placed = into
+                .entry(destination.name)
+                .ok()
+                .and_then(|entry| entry.id());
+            if placed.is_none() || placed != ours() {
+                return Err(refused("home_copy_unverified"));
+            }
+            Ok(Copied {
+                verified,
+                left: left.take(),
+            })
         });
-    if result.is_err() && into.holds(&staging).is_ok_and(|held| held == Held::Folder) {
+    let held = into
+        .entry(&staging)
+        .ok()
+        .filter(Entry::is_dir)
+        .and_then(|entry| entry.id());
+    if result.is_err() && held.is_some() && held == ours() {
         let _ = remove_tree(destination.folder, &staging);
     }
     result
 }
 
-/// Moves `source` to `destination` by a checked copy: the copy lands beside the new name
-/// in a staging folder named from `staging`, is checked and placed, then each source entry
-/// still as the check saw it is removed. Inputs: both spots and the staging prefix. Output:
-/// Ok, or the code, `home_move_source_left` when part of the source stayed.
+/// A fresh random token of 16 lowercase hex characters, for a name no other process
+/// reaches. Output: it, or None when the system gave no random bytes.
+fn token() -> Option<String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).ok()?;
+    let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(token.len(), 16);
+    Some(token)
+}
+
+/// Moves `source` to `destination` by a checked copy: entries a stopped removal left claimed
+/// are put back first, then the copy lands in a staging folder named from `staging`, is
+/// checked and placed, and each source entry still as the check saw it is removed. Inputs:
+/// both spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when
+/// part of the source stayed, which, returned before the copy, means nothing was placed.
 #[cfg(unix)]
 pub fn move_by_copy(
     source: Spot<'_>,
     destination: Spot<'_>,
     staging: &str,
 ) -> Result<(), StorageError> {
+    unclaim(source)?;
     let bounds = super::copy::COPY_BOUNDS;
     let left = std::cell::RefCell::new(Vec::new());
     let skip = |_: &Path, _: bool| false;
@@ -287,6 +346,17 @@ pub(super) fn copy_entries(
     bounds: CopyBounds,
     tally: &CopyProgress,
 ) -> Result<(), StorageError> {
+    copy_made(&make_copy_root(source, target, tally)?, skip, bounds, tally)
+}
+
+/// Makes the new folder `target` for a copy of the folder `source` and opens both. Inputs:
+/// both spots and the tally. Output: the source's stat, the open source and the open new
+/// folder, or the code.
+fn make_copy_root(
+    source: Spot<'_>,
+    target: Spot<'_>,
+    tally: &CopyProgress,
+) -> Result<(Entry, Tree, Tree), StorageError> {
     let failed = |e: std::io::Error| copy_failed("copy", &e, true);
     let root = source.entry().map_err(failed)?;
     if !root.is_dir() {
@@ -302,14 +372,31 @@ pub(super) fn copy_entries(
         .folder()
         .make_folder(target.name)
         .map_err(failed)?;
-    let landed = target.open().map_err(failed)?;
+    let landed = target.open().map_err(|e| {
+        let _ = target.folder.folder().remove_folder(target.name);
+        failed(e)
+    })?;
+    Ok((root, from, landed))
+}
+
+/// Copies each entry of an open source into its open new folder, every entry read and
+/// written under its open parent, never through a link. Inputs: the source's stat, both
+/// open folders, which entries to skip, the bounds and the tally. Output: Ok, or the code.
+fn copy_made(
+    (root, from, landed): &(Entry, Tree, Tree),
+    skip: &dyn Fn(&Path, bool) -> bool,
+    bounds: CopyBounds,
+    tally: &CopyProgress,
+) -> Result<(), StorageError> {
+    let failed = |e: std::io::Error| copy_failed("copy", &e, true);
+    let root = root.clone();
     let mut copied = 0u64;
     let mut folders = vec![(PathBuf::new(), root.clone())];
     let mut stack = vec![(PathBuf::new(), 0usize, root)];
     let mut entries = 0u64;
     while let Some((below, depth, seen)) = stack.pop() {
-        let folder = SourceFolder::open(&from, &below, &seen).map_err(failed)?;
-        let into = TargetFolder::open(&landed, &below).map_err(failed)?;
+        let folder = SourceFolder::open(from, &below, &seen).map_err(failed)?;
+        let into = TargetFolder::open(landed, &below).map_err(failed)?;
         for name in folder.names().map_err(failed)? {
             entries += 1;
             if entries > bounds.entries {
@@ -346,7 +433,7 @@ pub(super) fn copy_entries(
         }
     }
     for (below, wanted) in folders.into_iter().rev() {
-        TargetFolder::open(&landed, &below)
+        TargetFolder::open(landed, &below)
             .and_then(|folder| folder.set_mode(&wanted))
             .map_err(failed)?;
     }
@@ -408,6 +495,7 @@ fn check_within(
         };
         let left = SourceFolder::open(left_tree, &below, &a).map_err(|_| differs())?;
         let right = SourceFolder::open(right_tree, &below, &b).map_err(|_| differs())?;
+        verified.folder(&below, &a, &b);
         let mut left_names = sorted(&left).ok_or_else(differs)?;
         left_names.retain(|name| !skipped.contains(&below.join(name)));
         let mut right_names = sorted(&right).ok_or_else(differs)?;
@@ -461,6 +549,7 @@ fn check_within(
         }
     }
     assert!(verified.0.len() as u64 <= entries + 1);
+    assert!(verified.1.len() as u64 <= entries + 1);
     assert_eq!(checked, entries + 1);
     Ok(verified)
 }
@@ -496,10 +585,11 @@ pub(super) fn same_bytes(mut a: fs::File, mut b: fs::File) -> Result<bool, Stora
     }
 }
 
-/// Clears a moved source after its copy was checked: each entry still as the check saw it
-/// is removed under its open parent, then each folder left empty. Inputs: the source and
-/// its copy, the checked entries, the bounds and the folders a copy left out, by their
-/// path below the source. Output: Ok once all went, else `home_move_source_left`.
+/// Clears a moved source after its check: each matched entry is renamed into a claim folder
+/// inside its own folder, checked there and unlinked only on a match, else renamed back or,
+/// with its name taken, left claimed; each folder still the one checked, with its copy, then
+/// goes once empty. Inputs: the source, its copy, the checked entries, the bounds and the
+/// left-out folders. Output: Ok once all went, else `home_move_source_left`.
 pub(super) fn remove_verified(
     source: Spot<'_>,
     landed: Spot<'_>,
@@ -509,6 +599,11 @@ pub(super) fn remove_verified(
 ) -> Result<(), StorageError> {
     let root = source.open().map_err(|_| source_left(1))?;
     let copy = landed.open().ok();
+    let claim_name = OsString::from(format!(
+        "{CLAIM_PREFIX}{}",
+        token().ok_or_else(|| source_left(1))?
+    ));
+    assert!(claim_shaped(&claim_name));
     let mut folders = vec![PathBuf::new()];
     let mut stack = vec![(PathBuf::new(), 0usize)];
     let mut entries = 0u64;
@@ -525,10 +620,13 @@ pub(super) fn remove_verified(
         let twin = copy
             .as_ref()
             .and_then(|copy| TargetFolder::open(copy, &below).ok());
+        let mut claim: Option<TargetFolder> = None;
+        let mut over = false;
         for name in names {
             entries += 1;
             if entries > bounds.entries {
-                return Err(source_left(kept + 1));
+                over = true;
+                break;
             }
             let Ok(name) = name else {
                 kept += 1;
@@ -545,16 +643,77 @@ pub(super) fn remove_verified(
             if entry.is_dir() && !entry.dataless() && depth < bounds.depth {
                 folders.push(inner.clone());
                 stack.push((inner, depth + 1));
-            } else if entry.is_dir()
-                || !verified.removable(&below, &name, &entry, &folder, twin.as_ref())
-                || folder.remove_file(&name).is_err()
-            {
-                kept += 1;
+                continue;
             }
+            if entry.is_dir() {
+                kept += 1;
+                continue;
+            }
+            if !verified.known(&below, &name, &entry) {
+                kept += 1;
+                continue;
+            }
+            if claim.is_none() {
+                claim = folder.make_folder(&claim_name).ok().and_then(|()| {
+                    let opened = TargetFolder::open(&root, &below.join(&claim_name)).ok();
+                    if opened.is_none() {
+                        let _ = folder.remove_folder(&claim_name);
+                    }
+                    opened
+                });
+            }
+            let Some(into) = claim.as_ref() else {
+                kept += 1;
+                continue;
+            };
+            #[cfg(test)]
+            run_step(&BEFORE_CLAIM_ENTRY);
+            if folder.rename_to(&name, into, &name).is_err() {
+                kept += 1;
+                continue;
+            }
+            #[cfg(test)]
+            run_step(&AFTER_CLAIM_ENTRY);
+            let matched = into.entry(&name).is_ok_and(|claimed| {
+                verified.removable(&below, &name, &entry, &claimed, into, twin.as_ref())
+            });
+            if matched {
+                #[cfg(test)]
+                run_step(&BEFORE_REMOVE_ENTRY);
+                if into.remove_file(&name).is_ok() {
+                    continue;
+                }
+            }
+            kept += 1;
+            if into.rename_to(&name, &folder, &name).is_err() {
+                eprintln!("home_move_claim_kept");
+            }
+        }
+        if claim.take().is_some() && folder.remove_folder(&claim_name).is_err() {
+            kept += 1;
+        }
+        if over {
+            return Err(source_left(kept + 1));
         }
     }
     for below in folders.iter().rev() {
         if left.iter().any(|stays| stays.starts_with(below)) {
+            continue;
+        }
+        let (own, twin) = match (below.parent(), below.file_name()) {
+            (Some(up), Some(name)) => (
+                TargetFolder::open(&root, up).and_then(|folder| folder.entry(name)),
+                copy.as_ref()
+                    .ok_or_else(swapped)
+                    .and_then(|copy| TargetFolder::open(copy, up))
+                    .and_then(|folder| folder.entry(name)),
+            ),
+            _ => (source.entry(), landed.entry()),
+        };
+        let checked =
+            own.is_ok_and(|own| verified.folder_removable(below, &own, twin.ok().as_ref()));
+        if !checked {
+            kept += 1;
             continue;
         }
         let removed = match (below.parent(), below.file_name()) {
@@ -575,12 +734,13 @@ pub(super) fn remove_verified(
     Ok(())
 }
 
-/// Puts a copy back over its source: what the source lacks is copied in, each copy entry is
-/// checked against its counterpart there, then each copy entry still as the check saw it is
-/// removed. An earlier restore that left part of the copy is finished the same way, since
-/// the source may hold entries the copy no longer does. Inputs: the copy and the source.
-/// Output: Ok, or the code, `home_move_partial` when part of the copy stayed.
+/// Puts a copy back over its source: entries a stopped removal left claimed in the copy are
+/// put back first, what the source lacks is copied in, each copy entry is checked against
+/// its counterpart there, then each copy entry still as the check saw it is removed. An
+/// earlier restore that left part of the copy is finished the same way. Inputs: the copy
+/// and the source. Output: Ok, or the code, `home_move_partial` when part of the copy stayed.
 pub fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageError> {
+    unclaim(copy).map_err(|_| refused("home_move_partial"))?;
     let bounds = super::copy::COPY_BOUNDS;
     fill_tree(copy, source)?;
     let verified = check_within(copy, source, bounds, &CopyProgress::default(), &[], false)?;
@@ -756,6 +916,114 @@ pub fn sweep(folder: &Tree, wanted: &dyn Fn(&str) -> bool) -> usize {
     }
     assert!(removed <= STAGING_SCAN_MAX);
     removed
+}
+
+/// The name prefix of the folder a removal claims an entry into before it unlinks it, inside
+/// the folder that held the entry, followed by a random token of 16 lowercase hex.
+pub const CLAIM_PREFIX: &str = ".crazyagent-claim-";
+
+/// Whether a name is a claim folder's: the prefix followed by exactly 16 lowercase hex.
+/// Input: the name. Output: the answer.
+fn claim_shaped(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(CLAIM_PREFIX))
+        .is_some_and(|token| {
+            token.len() == 16
+                && token
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Puts back each entry a stopped removal left claimed below `source`: only real claim-shaped
+/// folders, never through a link, each entry renamed one level up without replacing, then
+/// the emptied claim folder removed; nothing is unlinked. Input: the source. Output: Ok, also
+/// for a source missing or not a folder, else `home_move_source_left` for a taken name, any
+/// folder or entry it could not read, another open error or a walk past the copy bounds.
+pub fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
+    let root = match source.open() {
+        Ok(root) => root,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || super::platform::is_swapped(&error) =>
+        {
+            return Ok(());
+        }
+        Err(_) => return Err(source_left(1)),
+    };
+    let mut stack = vec![(PathBuf::new(), 0usize)];
+    let mut entries = 0u64;
+    let mut kept = 0u64;
+    'walk: while let Some((below, depth)) = stack.pop() {
+        let Ok(folder) = TargetFolder::open(&root, &below) else {
+            kept += 1;
+            continue;
+        };
+        let Ok(names) = folder.names().map(Iterator::collect::<Vec<_>>) else {
+            kept += 1;
+            continue;
+        };
+        for name in names {
+            entries += 1;
+            if entries > ENTRIES_MAX {
+                kept += 1;
+                break 'walk;
+            }
+            let Ok(name) = name else {
+                kept += 1;
+                continue;
+            };
+            let Ok(held) = folder.holds(&name) else {
+                kept += 1;
+                continue;
+            };
+            match held {
+                Held::Folder if claim_shaped(&name) => {
+                    kept += put_back(&root, &folder, &below, &name);
+                }
+                Held::Folder if depth < DEPTH_MAX => stack.push((below.join(name), depth + 1)),
+                Held::Folder => {
+                    kept += 1;
+                    break 'walk;
+                }
+                Held::Nothing | Held::Other => {}
+            }
+        }
+    }
+    if kept > 0 {
+        return Err(source_left(kept));
+    }
+    Ok(())
+}
+
+/// Puts each entry of one claim folder back into the folder holding it, never over an
+/// entry there, then removes the claim folder once empty. Inputs: the tree's root, the
+/// open folder, its path below the root and the claim folder's name. Output: how many
+/// entries or folders stayed.
+fn put_back(root: &Tree, folder: &TargetFolder, below: &Path, name: &OsStr) -> u64 {
+    let Ok(claim) = TargetFolder::open(root, &below.join(name)) else {
+        return 1;
+    };
+    let Ok(inner) = claim.names().map(|names| {
+        names
+            .take(STAGING_SCAN_MAX)
+            .collect::<std::io::Result<Vec<_>>>()
+    }) else {
+        return 1;
+    };
+    let Ok(inner) = inner else {
+        return 1;
+    };
+    let mut kept = 0u64;
+    for entry in inner {
+        if claim.rename_to(&entry, folder, &entry).is_err() {
+            kept += 1;
+        }
+    }
+    if kept == 0 && folder.remove_folder(name).is_err() {
+        kept += 1;
+    }
+    kept
 }
 
 #[cfg(test)]
