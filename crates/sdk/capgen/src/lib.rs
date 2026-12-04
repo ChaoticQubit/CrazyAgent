@@ -67,6 +67,20 @@ pub fn binding(files: &[(&str, File)]) -> Result<Vec<(String, String)>, CapgenEr
         .collect()
 }
 
+/// Writes the SDK host crate's none base, `unprovided.rs` (`Unprovided` implementing every
+/// provided namespace's `Provide`, each call answering `cap_provider_absent`, and
+/// `Providers::NONE`), laid out by rustfmt. Input: stems with parsed files, any order.
+/// Output: the one file, or the first refusal of [`binding`].
+pub fn unprovided(files: &[(&str, File)]) -> Result<Vec<(String, String)>, CapgenError> {
+    rust::unprovided(files)?
+        .into_iter()
+        .map(|(path, text)| {
+            let formatted = rustfmt(&path, &text)?;
+            Ok((path, formatted))
+        })
+        .collect()
+}
+
 /// Writes the SDK host crate's test binding, `mod.rs`, over the SDK's `fixture_served`
 /// modules, laid out by rustfmt. Input: stems with parsed files. Output: the one file, or
 /// the first refusal of [`binding`].

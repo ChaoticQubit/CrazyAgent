@@ -139,26 +139,14 @@ fn serve(
 }
 
 /// The providers the rows call through: the given one for `storage` and `events`, and
-/// `Absent` or an unregistered provider for every other stem. Input: the provider.
+/// `Providers::NONE` or an unregistered provider for every other stem. Input: the provider.
 /// Output: them.
 fn providers<'p>(provider: &'p StorageProvider<'_, '_, '_>) -> Providers<'p> {
     Providers {
-        context_rows: &host::security_caps::Absent,
-        editor: &host::security_caps::Absent,
         events: provider,
-        fs: &host::security_caps::Absent,
-        message_rows: &host::security_caps::Absent,
-        model_rows: &host::security_caps::Absent,
-        net: &host::security_caps::Absent,
         process: &host::sdk_install::InstallCaps::UNREGISTERED,
-        project_rows: &host::security_caps::Absent,
-        sandbox: &host::security_caps::Absent,
-        secrets: &host::security_caps::Absent,
-        service: &host::security_caps::Absent,
-        settings: &host::security_caps::Absent,
         storage: provider,
-        update: &host::security_caps::Absent,
-        workflow_graphs: &host::security_caps::Absent,
+        ..Providers::NONE
     }
 }
 
