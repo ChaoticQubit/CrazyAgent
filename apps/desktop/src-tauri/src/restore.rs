@@ -203,8 +203,13 @@ mod tests {
         assert_eq!(epoch_ms(SystemTime::UNIX_EPOCH), None);
         let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(epoch_ms(before), None);
-        let far = SystemTime::UNIX_EPOCH + Duration::from_millis(9_007_199_254_740_992);
-        assert_eq!(epoch_ms(far), None);
+        let far = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(9_007_199_254_740_992));
+        assert_eq!(
+            far.is_none(),
+            cfg!(windows),
+            "only Windows refuses a time this far"
+        );
+        assert_eq!(far.and_then(epoch_ms), None);
     }
 
     #[test]
