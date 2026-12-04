@@ -108,7 +108,7 @@ fn a_plugin_over_its_memory_cap_is_stopped() {
         "(() => { const kept = []; for (;;) kept.push(\"x\".repeat(1 << 20) + kept.length); })()";
     let limits = Limits {
         memory_bytes: 8 * 1024 * 1024,
-        wall: Duration::from_secs(30),
+        wall: Duration::from_millis(super::PLUGIN_WALL_MS_MAX),
     };
     let (_, pump) = rendered(&heading_plugin(text), limits);
     assert!(matches!(pump, Pump::Stopped(Stop::Memory)), "{pump:?}");
@@ -254,4 +254,24 @@ fn a_render_input_the_ui_check_refuses_stops_the_plugin_before_it_runs() {
         plugin.start_render(Vec::new(), arrows(), Instant::now()),
         refused
     );
+}
+
+#[test]
+#[should_panic(expected = "memory cap above")]
+fn a_memory_cap_over_the_maximum_is_refused_at_open() {
+    let limits = Limits {
+        memory_bytes: super::PLUGIN_MEMORY_BYTES_MAX + 1,
+        wall: Duration::from_millis(super::PLUGIN_WALL_MS_MAX),
+    };
+    let _ = JsPlugin::open("probe", &heading_plugin("\"a\""), limits);
+}
+
+#[test]
+#[should_panic(expected = "wall clock cap above")]
+fn a_wall_cap_over_the_maximum_is_refused_at_open() {
+    let limits = Limits {
+        memory_bytes: super::PLUGIN_MEMORY_BYTES_MAX,
+        wall: Duration::from_millis(super::PLUGIN_WALL_MS_MAX + 1),
+    };
+    let _ = JsPlugin::open("probe", &heading_plugin("\"a\""), limits);
 }
