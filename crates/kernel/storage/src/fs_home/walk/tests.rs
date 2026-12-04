@@ -2,14 +2,17 @@ use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
 use super::super::icloud::fake;
 use super::super::platform::Tree;
 use super::{
-    BEFORE_CHECK_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REFILL_FOLDER,
-    BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, CLOCK_AHEAD, ClockReset, Spot, Verified,
-    fill_tree, make_writable_but, move_by_copy, restore, sweep, verify_within,
+    AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
+    BEFORE_REFILL_FOLDER, BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER,
+    CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, fill_tree, make_writable_but,
+    move_by_copy, restore, sweep, unclaim, verify_within,
 };
-use std::ffi::OsStr;
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A fresh canonical temp folder. Output: its guard and its path.
@@ -576,4 +579,343 @@ fn a_landed_copy_written_within_the_window_keeps_its_entry_unproven_however_sett
         Some(true),
         "a landed copy written within the window keeps its entry unproven however settled its source"
     );
+}
+
+/// Saves `text` over a file the way an editor does: written beside it, then renamed over
+/// it, so the name holds a new entry. Inputs: the file and the text.
+fn save_over(path: &Path, text: &str) {
+    let beside = path.with_extension("tmp");
+    fs::write(&beside, text).unwrap();
+    fs::rename(&beside, path).unwrap();
+}
+
+/// The entries inside each claim folder of a folder, by name with their text. Input: the
+/// folder. Output: them, sorted.
+fn claimed_in(folder: &Path) -> Vec<(OsString, String)> {
+    let mut found = Vec::new();
+    for name in names(folder) {
+        let claim = folder.join(&name);
+        if name.starts_with(CLAIM_PREFIX) && claim.is_dir() {
+            for inner in names(&claim) {
+                let text = fs::read_to_string(claim.join(&inner)).unwrap();
+                found.push((OsString::from(inner), text));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Swaps a copy's staging folder in a folder for a racer's folder holding a marker, as a
+/// process that replaced it before placement would. Input: the folder. Output: the staging
+/// name.
+fn swap_staging(base: &Path) -> String {
+    let name = names(base)
+        .into_iter()
+        .find(|name| name.starts_with(ADD_STAGING))
+        .unwrap();
+    fs::rename(base.join(&name), base.join("aside")).unwrap();
+    fs::create_dir(base.join(&name)).unwrap();
+    fs::write(base.join(&name).join("marker"), "racer\n").unwrap();
+    name
+}
+
+#[test]
+fn an_entry_saved_over_after_its_check_is_kept_and_the_move_reports_source_left() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let saved = source.join("a.txt");
+    BEFORE_REMOVE_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || save_over(&saved, "new\n")));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "an entry saved over after its check is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("new\n"),
+        "the saved entry stays at its name"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("dst/a.txt")).unwrap(),
+        "a\n",
+        "the copy holds the checked version"
+    );
+}
+
+#[test]
+fn a_restore_keeps_a_copy_entry_saved_over_after_its_check() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("top.txt"), "top\n").unwrap();
+    fs::create_dir(&source).unwrap();
+    let saved = copy.join("top.txt");
+    BEFORE_REMOVE_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || save_over(&saved, "new\n")));
+    });
+    let parent = tree(&base);
+    let restored = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    assert_eq!(
+        restored,
+        Err("home_move_partial".to_owned()),
+        "a copy entry saved over after its check is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("top.txt")).ok().as_deref(),
+        Some("new\n"),
+        "the saved entry stays at its name"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("top.txt")).unwrap(),
+        "top\n",
+        "the source holds the checked version"
+    );
+}
+
+#[test]
+fn an_entry_saved_over_before_its_claim_is_kept_and_the_move_reports_source_left() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let _clock = ClockReset;
+    CLOCK_AHEAD.with(|clock| clock.set(STAMP_SETTLE + Duration::from_secs(1)));
+    let saved = source.join("a.txt");
+    BEFORE_CLAIM_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || save_over(&saved, "new\n")));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a proven entry saved over before its claim is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("new\n"),
+        "the saved entry stays at its name"
+    );
+}
+
+#[test]
+fn a_put_back_refused_by_a_new_file_keeps_both_and_the_claim_folder() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "old\n").unwrap();
+    let (written, twin) = (source.join("a.txt"), base.join("dst").join("a.txt"));
+    AFTER_CLAIM_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            fs::remove_file(&twin).unwrap();
+            fs::write(&written, "new\n").unwrap();
+        }));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a put-back refused by a new file reports source left"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("new\n"),
+        "the new file stays at the name"
+    );
+    assert_eq!(
+        claimed_in(&source),
+        [(OsString::from("a.txt"), "old\n".to_owned())],
+        "the claimed entry stays whole in its claim folder"
+    );
+}
+
+#[test]
+fn a_folder_made_in_the_source_after_the_check_is_kept() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let late = source.join("late");
+    let made = late.clone();
+    BEFORE_CLEAR_SOURCE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::create_dir(&made).unwrap()));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a folder made in the source after the check is kept"
+    );
+    assert!(late.is_dir(), "the folder made after the check stays");
+}
+
+#[test]
+fn a_source_folder_whose_landed_twin_went_is_kept() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir_all(source.join("empty")).unwrap();
+    let twin = base.join("dst").join("empty");
+    BEFORE_CLEAR_SOURCE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::remove_dir(&twin).unwrap()));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_move_source_left".to_owned()),
+        "a source folder whose landed twin went is kept"
+    );
+    assert!(
+        source.join("empty").is_dir(),
+        "the folder whose twin went stays"
+    );
+}
+
+#[test]
+fn a_folder_swapped_in_at_the_staging_name_is_never_published() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let racer = base.clone();
+    BEFORE_PLACE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            swap_staging(&racer);
+        }));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_copy_unverified".to_owned()),
+        "a folder swapped in at the staging name is never taken as the checked copy"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).unwrap(),
+        "a\n",
+        "the source stays whole"
+    );
+    assert!(
+        base.join("dst/marker").is_file(),
+        "the racer's folder at the name is kept"
+    );
+}
+
+#[test]
+fn a_failed_copy_removes_no_folder_it_did_not_make() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a.txt"), "a\n").unwrap();
+    let swapped = Rc::new(RefCell::new(None));
+    let (racer, seen) = (base.clone(), Rc::clone(&swapped));
+    BEFORE_PLACE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            *seen.borrow_mut() = Some(swap_staging(&racer));
+            fs::create_dir(racer.join("dst")).unwrap();
+        }));
+    });
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(
+        moved,
+        Err("home_destination_exists".to_owned()),
+        "a folder raced in at the name stops the copy"
+    );
+    let staging = swapped.borrow().clone().unwrap();
+    assert!(
+        base.join(staging).join("marker").is_file(),
+        "a failed copy keeps the racer's folder at its staging name"
+    );
+}
+
+#[test]
+fn unclaim_puts_each_claimed_entry_back_and_leaves_other_names() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    let top = source.join(format!("{CLAIM_PREFIX}0123456789abcdef"));
+    let deep = source
+        .join("sub")
+        .join(format!("{CLAIM_PREFIX}fedcba9876543210"));
+    let foreign = source.join(format!("{CLAIM_PREFIX}NOTHEX"));
+    let shaped = source.join(format!("{CLAIM_PREFIX}00112233445566ff"));
+    for folder in [&top, &deep, &foreign] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(top.join("a.txt"), "a\n").unwrap();
+    fs::write(deep.join("b.txt"), "b\n").unwrap();
+    fs::write(foreign.join("c.txt"), "c\n").unwrap();
+    fs::write(&shaped, "file\n").unwrap();
+    let parent = tree(&base);
+    let unclaimed = unclaim(spot(&parent, "src")).map_err(|error| error.0);
+    assert_eq!(unclaimed, Ok(()), "every claimed entry has a free name");
+    assert_eq!(
+        fs::read_to_string(source.join("a.txt")).ok().as_deref(),
+        Some("a\n"),
+        "an entry claimed at the top goes back to its name"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("sub/b.txt")).ok().as_deref(),
+        Some("b\n"),
+        "an entry claimed below goes back to its name"
+    );
+    assert!(
+        fs::symlink_metadata(&top).is_err() && fs::symlink_metadata(&deep).is_err(),
+        "each emptied claim folder is removed"
+    );
+    assert_eq!(
+        fs::read_to_string(foreign.join("c.txt")).unwrap(),
+        "c\n",
+        "a folder of another shape is left as it is"
+    );
+    assert_eq!(
+        fs::read_to_string(&shaped).unwrap(),
+        "file\n",
+        "a file named like a claim folder is left as it is"
+    );
+}
+
+#[test]
+fn a_restore_puts_a_leftover_claimed_entry_back_before_it_refills() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    let claim = copy.join(format!("{CLAIM_PREFIX}0123456789abcdef"));
+    fs::create_dir_all(&claim).unwrap();
+    fs::write(claim.join("top.txt"), "top\n").unwrap();
+    fs::create_dir(&source).unwrap();
+    let parent = tree(&base);
+    let restored = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    assert_eq!(
+        restored,
+        Ok(()),
+        "a restore after a stopped removal finishes"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("top.txt")).ok().as_deref(),
+        Some("top\n"),
+        "the claimed entry lands at its name"
+    );
+    assert!(
+        names(&source)
+            .iter()
+            .all(|name| !name.starts_with(CLAIM_PREFIX)),
+        "no claim folder is refilled into the source"
+    );
+    assert!(fs::symlink_metadata(&copy).is_err(), "the copy is removed");
 }
