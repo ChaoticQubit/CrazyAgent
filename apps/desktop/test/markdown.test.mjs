@@ -49,6 +49,14 @@ test("inline code, strong, emphasis and links parse without nesting surprises", 
   assert.deepEqual(md.parseInline("\\*not em\\*"), [{ kind: "text", text: "*not em*" }]);
 });
 
+test("a code span closes only on a backtick run of its own length", () => {
+  assert.deepEqual(md.parseInline("`a``b`"), [{ kind: "code", text: "a``b" }]);
+  assert.deepEqual(md.parseInline("x ``` y `z`"), [{ kind: "text", text: "x ``` y " }, { kind: "code", text: "z" }]);
+  assert.deepEqual(md.parseInline("` `` `"), [{ kind: "code", text: "``" }]);
+  assert.deepEqual(md.parseInline("`  `"), [{ kind: "code", text: "  " }]);
+  assert.deepEqual(md.parseInline("`a\nb`"), [{ kind: "code", text: "a b" }]);
+});
+
 test("fenced code keeps its text exactly and ignores markdown inside", () => {
   const blocks = md.parseMarkdown("```ts\nconst a = '<b>**x**</b>';\n\n# not heading\n```\nafter");
   assert.equal(blocks[0].kind, "code");
