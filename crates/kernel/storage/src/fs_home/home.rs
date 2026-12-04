@@ -12,6 +12,7 @@ const TARGET_INVALID: &str = "home_move_target_invalid";
 const REQUEST_INVALID: &str = "home_move_request_invalid";
 const EXCHANGE_INVALID: &str = "home_move_exchange_invalid";
 const FOLDERS_INVALID: &str = "home_move_folders_invalid";
+const FOLDER_NAME_INVALID: &str = "home_folder_name_invalid";
 const PROJECT_RECORD_INVALID: &str = "move_project_record_invalid";
 
 #[derive(Debug)]
@@ -145,6 +146,13 @@ pub fn record_pending(tx: &Transaction<'_>, pending: &PendingHome) -> Result<(),
     let origin = path_text(&pending.origin, ORIGIN_INVALID)?;
     let target = path_text(&pending.target, TARGET_INVALID)?;
     let folders = encode_folders(&pending.folders)?;
+    if !pending
+        .folders
+        .iter()
+        .all(|name| super::watch::plain_name(name))
+    {
+        return Err(error(FOLDER_NAME_INVALID));
+    }
     let rows = tx
         .execute(
             "INSERT INTO fs_home_pending (singleton, request, exchange, origin, target, folders)

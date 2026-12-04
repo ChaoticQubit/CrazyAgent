@@ -48,13 +48,17 @@ enum Went {
 /// volume, else on Unix a checked copy whose source is cleared only after its check, putting
 /// every moved folder back when one fails or when the new home's path no longer names the
 /// held folder. Callers pass `std::fs::canonicalize` paths. Inputs: both held homes, the
-/// names and the exchange. Output: Ok, `fs_scope` for a moved new home, or the move's code.
+/// names and the exchange. Output: Ok, `home_folder_name_invalid` before any disk work for a
+/// name that is not one plain path part, `fs_scope` for a moved new home, or the move's code.
 pub fn move_folders(
     from: &Held,
     to: &Held,
     folders: &[String],
     exchange: u64,
 ) -> Result<(), StorageError> {
+    if !folders.iter().all(|name| super::watch::plain_name(name)) {
+        return Err(refused("home_folder_name_invalid"));
+    }
     #[cfg(unix)]
     let staging = home_staging(exchange);
     #[cfg(windows)]
