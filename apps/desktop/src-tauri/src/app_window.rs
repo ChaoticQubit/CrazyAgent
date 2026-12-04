@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
 use tauri::http::{HeaderValue, Request, Response, header::CONTENT_SECURITY_POLICY};
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::{Manager, WebviewWindowBuilder, Wry};
 
 /// Whether a webview may load a URL: the app's own pages only, and the dev server in a
 /// debug build. Takes the URL. Returns the answer.
@@ -11,6 +13,29 @@ pub fn app_page(url: &tauri::Url) -> bool {
             && url.scheme() == "http"
             && url.host_str() == Some("127.0.0.1")
             && url.port() == Some(1420))
+}
+
+/// The rules every app window shares: the plugin worker policy on responses, the app-page
+/// navigation rule, a deny for every new window its page asks for (nothing is opened), and a
+/// page load that clears the window's own terminal views. Input: the window's builder.
+/// Output: the builder with the rules.
+pub fn guarded<'a, M: Manager<Wry>>(
+    builder: WebviewWindowBuilder<'a, Wry, M>,
+) -> WebviewWindowBuilder<'a, Wry, M> {
+    builder
+        .on_web_resource_request(secure)
+        .on_navigation(app_page)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                #[cfg(any(target_os = "macos", windows))]
+                crate::native_term::host::window_gone(window.app_handle(), window.label());
+                window
+                    .state::<crate::TerminalState>()
+                    .0
+                    .page_started(window.label());
+            }
+        })
 }
 
 /// The policy every UI plugin worker runs under: its own script from the app and nothing
