@@ -655,6 +655,92 @@ fn the_removal_walk_asserts_one_plain_name() {
     let _ = remove_below(opened.as_fd(), c"a/b", 0, &mut left);
 }
 
+/// A folder name holding the given bytes, which need not be UTF-8. Inputs: the parent and
+/// the bytes. Output: the path.
+#[cfg(unix)]
+fn byte_named(parent: &Path, bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    parent.join(OsString::from_vec(bytes.to_vec()))
+}
+
+/// Retained roots whose names differ only in bytes that are not UTF-8 stay two roots, and
+/// the same native root named twice stays one.
+#[cfg(unix)]
+#[test]
+fn retained_roots_differing_in_non_utf8_bytes_stay_apart() {
+    let folders = fixture();
+    let base = byte_named(&folders.root, b"h\xff");
+    let own = vendor(&base).join("engine");
+    let other = vendor(&byte_named(&folders.root, b"h\xfe")).join("engine");
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert!(
+        layout.retained().contains(&other),
+        "the override under h<FE> is retained"
+    );
+    assert!(
+        layout.retained().contains(&own),
+        "the default root under h<FF> is retained"
+    );
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&own))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert_eq!(
+        layout
+            .retained()
+            .iter()
+            .filter(|root| **root == own)
+            .count(),
+        1,
+        "the same native root named twice is kept once"
+    );
+}
+
+/// A state root is not judged inside a retained root whose name differs from its own only
+/// in bytes that are not UTF-8.
+#[cfg(unix)]
+#[test]
+fn a_state_root_is_not_inside_a_root_differing_in_non_utf8_bytes() {
+    let folders = fixture();
+    let base = byte_named(&folders.root, b"h\xff");
+    let other = vendor(&byte_named(&folders.root, b"h\xfe"));
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    assert!(
+        HostLayout::from_env(env(&vars)).is_ok(),
+        "a state root under h<FF> is not inside vendor(h<FE>)"
+    );
+}
+
+/// Retained roots whose Windows names differ only in unpaired surrogates stay two roots,
+/// and a state root is not judged inside a root that differs from it only in such units.
+#[cfg(windows)]
+#[test]
+fn retained_roots_differing_in_unpaired_surrogates_stay_apart() {
+    use std::os::windows::ffi::OsStringExt;
+    let folders = fixture();
+    let named = |unit: u16| {
+        folders
+            .root
+            .join(OsString::from_wide(&[u16::from(b'h'), unit]))
+    };
+    let base = named(0xD800);
+    let own = vendor(&base).join("engine");
+    let other = vendor(&named(0xDC00)).join("engine");
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert!(
+        layout.retained().contains(&own),
+        "the default root under h<D800> is retained"
+    );
+    let vars = [
+        (BASE, os(&base)),
+        ("CRAZYAGENT_HOME", os(&vendor(&named(0xDC00)))),
+    ];
+    assert!(
+        HostLayout::from_env(env(&vars)).is_ok(),
+        "a state root under h<D800> is not inside vendor(h<DC00>)"
+    );
+}
+
 /// The agent home path the profile rule rows spell.
 #[cfg(unix)]
 const RULE_HOME: &str = "/agents/run/home";
