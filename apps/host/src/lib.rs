@@ -9,6 +9,9 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The `fs.watch_home` provider over the 2.5 state: the saved projects home read at call
+/// time, paged from the host's live watch of it or from a scan.
+pub mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the host's executor, with its output redacted and bounded.
 pub mod sdk_install;

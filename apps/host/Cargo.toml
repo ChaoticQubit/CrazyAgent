@@ -18,12 +18,15 @@ crazyagent-kernel-common = { path = "../../crates/kernel/common" }
 crazyagent-kernel-plugin-host = { path = "../../crates/kernel/plugin_host" }
 crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
+crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
 crazyagent-sdk = { path = "../../crates/sdk/rust" }
 crazyagent-sdk-host = { path = "../../crates/sdk/host" }
+rusqlite = { version = "=0.40.2", default-features = false }
 
 [dev-dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+tempfile = "=3.27.0"
