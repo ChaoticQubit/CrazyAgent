@@ -202,6 +202,22 @@ test("the plain text helper gives each shared output and it passes the text rule
   }
 });
 
+test("the plain text helper turns a lone surrogate into U+FFFD and keeps a pair", () => {
+  const cases = [
+    ["lone high", "a\ud800b", "a�b"],
+    ["lone low", "\udc00", "�"],
+    ["reversed pair", "\udc00\ud800", "��"],
+    ["lone high before a pair", "\ud800\u{1f600}", "�\u{1f600}"],
+    ["pair", "\u{1f600}", "\u{1f600}"],
+    ["tab after a lone high", "\ud800\tx", "�   x"],
+  ];
+  for (const [name, input, output] of cases) {
+    assert.equal(plainText(input), output, `case: ${name}`);
+    assert.equal(plainText(output), output, `case: ${name}`);
+    assert.equal(verdict(reply([text(output)])), "ok", `case: ${name}`);
+  }
+});
+
 /** A leaf diff node with each line's kind and text, none clipped. */
 function diff(path, lines) {
   return { component: { kind: "diff", path, lines: lines.map(([kind, value]) => ({ kind, text: value, clipped: false })) } };
