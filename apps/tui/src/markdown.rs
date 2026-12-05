@@ -1384,6 +1384,40 @@ mod tests {
     }
 
     #[test]
+    fn a_link_hides_its_destination_only_when_its_drawn_label_reads_the_same() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("[https://x.dev/*foo*](https://x.dev/*foo*)"),
+            [
+                piece("https://x.dev/", Role::Plain),
+                piece("foo", Role::Italic),
+                piece("  ", Role::Plain),
+                piece("https://x.dev/*foo*", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[a\\*b](a\\*b)"),
+            [piece("a*b  ", Role::Plain), piece("a\\*b", Role::Link)]
+        );
+        assert_eq!(
+            line("[`a`](`a`)"),
+            [
+                piece("a", Role::Code),
+                piece("  ", Role::Plain),
+                piece("`a`", Role::Link)
+            ]
+        );
+        assert_eq!(line("[*u*](u)"), [piece("u", Role::Italic)]);
+        assert_eq!(line("[`u`](u)"), [piece("u", Role::Code)]);
+        assert_eq!(
+            line("[https://a.dev](https://a.dev)"),
+            [piece("https://a.dev", Role::Plain)]
+        );
+        assert_eq!(line("[guide](guide)"), [piece("guide", Role::Plain)]);
+    }
+
+    #[test]
     fn a_full_size_line_of_emphasis_markers_draws_in_linear_time() {
         let size = ui::MARKDOWN_BYTES_MAX;
         for text in [
