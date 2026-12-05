@@ -22,7 +22,7 @@ mod master_rebind_tests;
 mod master_resolve;
 mod master_runtime;
 use crate::coordination::{Role, WorkerBinding};
-use crate::engine::secret_frame::{OwnerToken, owner_token};
+use crate::engine::secret_frame::{OwnerToken, client_tag, owner_token};
 use crate::engine::{
     Engine, io_error, owner_trace as trace, read_frame, verify_client, verify_server,
 };
@@ -37,6 +37,9 @@ use bus_gateway::endpoint::{self, Listener, Stream};
 use deferral::Deferral;
 #[cfg(unix)]
 use dispatch_fs::dispatch_files;
+#[cfg(windows)]
+use host::owner_auth::plain_entry;
+use host::owner_auth::{Identity, KEYS, KeyRoot, OwnerError, OwnerKeys, Published};
 #[cfg(unix)]
 use rustix::fs::{Mode, OFlags};
 use stale_runner::clear_stale_runner;
@@ -124,38 +127,6 @@ const DEFERRED_MAX: usize = 4;
 const _: () = assert!(2 * crate::instruction_cleanup::CLEANUPS_MAX <= DEFERRED_MAX);
 const HANDSHAKES_MAX: usize = crate::protocol::OWNER_CLIENTS_MAX;
 const REFUSALS_MAX: usize = 4;
-const KEYS: [&str; 2] = ["owner-tui.cap", "owner-desktop.cap"];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-}
-
-impl Identity {
-    #[cfg(unix)]
-    fn of(m: &std::fs::Metadata) -> Self {
-        Self {
-            device: m.dev(),
-            inode: m.ino(),
-        }
-    }
-
-    /// The identity of an open file or folder: its device and inode on Unix, its volume
-    /// serial number and 64-bit file id on Windows (W1 `private::identity`, which refuses an
-    /// id that needs 128 bits). Input: the handle. Output: the identity, or the I/O error.
-    fn of_file(file: &File) -> Result<Self, EngineError> {
-        #[cfg(unix)]
-        let identity = Self::of(&file.metadata().map_err(io_error)?);
-        #[cfg(windows)]
-        let identity = {
-            let (device, inode) =
-                crazyagent_win_sandbox::private::identity(file).map_err(io_error)?;
-            Self { device, inode }
-        };
-        Ok(identity)
-    }
-}
 
 /// What a client compares before and after it connects to an owner-class endpoint: the
 /// socket file's identity on Unix, the published random part and engine pin on Windows,
@@ -168,126 +139,30 @@ type SocketIdentity = Identity;
 #[cfg(windows)]
 type SocketIdentity = endpoint::Published;
 
-/// Whether `name` is one plain entry of a folder: not empty, no separator, drive colon or
-/// parent step, so joining it to a held root never leaves that root. Input: the name.
-/// Output: the answer.
-#[cfg(windows)]
-fn plain_entry(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['\\', '/', ':']) && name != "." && name != ".."
-}
-
-/// Maps a W1 private-object error to an owner refusal: a judge refusal (`PermissionDenied`)
-/// becomes `code`, any other error stays the I/O error it is. Inputs: the error and the
-/// refusal code. Output: the engine error.
+/// Maps a private-object error to an owner refusal, as the host's key root does.
+/// Inputs: the error and the refusal code. Output: the engine error.
 #[cfg(windows)]
 fn private_refusal(error: std::io::Error, code: &str) -> EngineError {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-        failure(code)
-    } else {
-        io_error(error)
-    }
+    host::owner_auth::private_refusal(error, code).into()
 }
 
-struct Root {
-    path: PathBuf,
-    directory: File,
-    identity: Identity,
+/// An owner runtime folder the engine holds: the host's key root, which opens, checks and
+/// deletes the capability files in it, plus the engine's socket and folder steps on it.
+struct Root(KeyRoot);
+
+impl std::ops::Deref for Root {
+    type Target = KeyRoot;
+
+    fn deref(&self) -> &KeyRoot {
+        &self.0
+    }
 }
 
 impl Root {
-    /// Opens an owner root on Windows (DESIGN-0256 D11, rv-sec2 #708): the folder must
-    /// already exist and is held through W1 `open_dir`, so neither it nor a folder above it
-    /// can be renamed while held. The path is first put in the one plain spelling (rv-sec2
-    /// #717 C1, `one_spelling`), and anything that is not then plain is refused. Then the twin
-    /// of the Unix canonical check, in one walk: the held folder's real place (W1 `place`)
-    /// must be `\\?\` plus the plain path, ordinal, so a junction or link anywhere on the
-    /// path, a short name or another case fails. Input: the root path. Output: the held root,
-    /// stored plain, or the refusal.
-    #[cfg(windows)]
+    /// Opens an owner root through the host's key root. Input: the root path. Output: the
+    /// held root, or the refusal.
     fn open(path: &Path) -> Result<Self, EngineError> {
-        use crazyagent_win_sandbox::private;
-        use std::os::windows::ffi::OsStrExt;
-        let path = kernel_sandbox::paths::one_spelling(path.to_path_buf());
-        if !path
-            .to_str()
-            .is_some_and(kernel_sandbox::paths::windows_clean_text)
-        {
-            return Err(failure("owner_root_requires_canonical_trusted_path"));
-        }
-        let directory = private::open_dir(&path)
-            .map_err(|e| private_refusal(e, "owner_root_requires_private_owner_directory"))?;
-        let spelled: Vec<u16> = std::ffi::OsStr::new(r"\\?\")
-            .encode_wide()
-            .chain(path.as_os_str().encode_wide())
-            .collect();
-        if private::place(&directory).map_err(io_error)? != spelled {
-            return Err(failure("owner_root_requires_canonical_trusted_path"));
-        }
-        let root = Self {
-            path,
-            identity: Identity::of_file(&directory)?,
-            directory,
-        };
-        root.verify()?;
-        Ok(root)
-    }
-
-    #[cfg(unix)]
-    fn open(path: &Path) -> Result<Self, EngineError> {
-        if !path.is_absolute() || std::fs::canonicalize(path).map_err(io_error)? != path {
-            return Err(failure("owner_root_requires_canonical_trusted_path"));
-        }
-        let directory = File::from(
-            rustix::fs::open(
-                path,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(io_error)?,
-        );
-        let m = directory.metadata().map_err(io_error)?;
-        if !m.is_dir()
-            || m.uid() != rustix::process::getuid().as_raw()
-            || m.mode() & 0o7777 != 0o700
-        {
-            return Err(failure("owner_root_requires_private_owner_directory"));
-        }
-        let root = Self {
-            path: path.to_path_buf(),
-            directory,
-            identity: Identity::of(&m),
-        };
-        root.verify()?;
-        Ok(root)
-    }
-
-    /// Confirms on Windows that the root is still the folder opened (D11): the held handle
-    /// is still private (W1 `check`), and the folder at the path, reopened without creating
-    /// it, is private and has the file id recorded at open. Input: the root. Output: Ok, or
-    /// `owner_root_replaced_or_unsafe`.
-    #[cfg(windows)]
-    fn verify(&self) -> Result<(), EngineError> {
-        use crazyagent_win_sandbox::private;
-        let replaced = "owner_root_replaced_or_unsafe";
-        private::check(&self.directory).map_err(|e| private_refusal(e, replaced))?;
-        let again = private::open_dir(&self.path).map_err(|e| private_refusal(e, replaced))?;
-        if Identity::of_file(&again)? != self.identity {
-            return Err(failure(replaced));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn verify(&self) -> Result<(), EngineError> {
-        let m = std::fs::symlink_metadata(&self.path).map_err(io_error)?;
-        if !m.is_dir()
-            || Identity::of(&m) != self.identity
-            || m.uid() != rustix::process::getuid().as_raw()
-            || m.mode() & 0o7777 != 0o700
-        {
-            return Err(failure("owner_root_replaced_or_unsafe"));
-        }
-        Ok(())
+        Ok(Self(KeyRoot::open(path)?))
     }
 
     /// The engine root around this per-start owner folder, which holds `engine.db` and the
@@ -298,114 +173,6 @@ impl Root {
         self.path
             .parent()
             .ok_or_else(|| failure("owner_root_unavailable"))
-    }
-
-    /// Opens a capability file in this root on Windows (DESIGN-0256 D12), never following a
-    /// link. A create makes it with W1 `secret_file_deletable`: private, the medium
-    /// no-write-up, no-read-up and no-execute-up label, and a handle with delete access, so
-    /// it is later deleted through that handle. An open reads it through W1 `read_secret`,
-    /// which shares delete so it works while the engine holds the file. The held root cannot
-    /// move, so the path resolves through it; `verify_key` then checks the entry is this
-    /// handle. Inputs: one plain file name and whether to create. Output: the open file, or
-    /// the refusal or I/O error.
-    #[cfg(windows)]
-    fn open_key(&self, name: &str, create: bool) -> Result<File, EngineError> {
-        use crazyagent_win_sandbox::private;
-        assert!(plain_entry(name));
-        self.verify()?;
-        let path = self.path.join(name);
-        let opened = if create {
-            private::secret_file_deletable(&path)
-        } else {
-            private::read_secret(&path)
-        };
-        opened.map_err(|e| private_refusal(e, "owner_capability_replaced_or_unsafe"))
-    }
-
-    /// Requires on Windows that an open file in this root is the private, labelled entry
-    /// `name` names: a file, W1 `check` passes (owner, list, label policy, no reparse point,
-    /// one link, local), its own label is the medium full label of W1 `secret_file_label`,
-    /// and its real place (W1 `place`) is this root's place plus `\` and the name, both read
-    /// with the same flags. Inputs: the name, the file and the refusal code. Output: Ok, or
-    /// the refusal.
-    #[cfg(windows)]
-    fn held_entry(&self, name: &str, file: &File, code: &str) -> Result<(), EngineError> {
-        use crazyagent_win_sandbox::{dacl, private};
-        use std::os::windows::ffi::OsStrExt;
-        assert!(plain_entry(name));
-        if !file.metadata().map_err(io_error)?.is_file() {
-            return Err(failure(code));
-        }
-        private::check(file).map_err(|e| private_refusal(e, code))?;
-        let wanted = dacl::label(&private::secret_file_label()).map_err(|_| failure(code))?;
-        let held = match private::facts(file).map_err(io_error)?.label {
-            Some(sacl) => dacl::label(&sacl).map_err(|_| failure(code))?,
-            None => None,
-        };
-        if wanted.is_none() || held != wanted {
-            return Err(failure(code));
-        }
-        let mut expected = private::place(&self.directory).map_err(io_error)?;
-        expected.push(u16::from(b'\\'));
-        expected.extend(std::ffi::OsStr::new(name).encode_wide());
-        if private::place(file).map_err(io_error)? != expected {
-            return Err(failure(code));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn open_key(&self, name: &str, create: bool) -> Result<File, EngineError> {
-        self.verify()?;
-        let flags = if create {
-            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL
-        } else {
-            OFlags::RDONLY
-        };
-        let f = File::from(
-            rustix::fs::openat(
-                &self.directory,
-                name,
-                flags | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(io_error)?,
-        );
-        Ok(f)
-    }
-
-    /// Confirms on Windows that a capability file is still the one recorded (D12): the root
-    /// verifies, the handle has the file id recorded at create, it holds exactly 32 bytes,
-    /// and `held_entry` passes. Inputs: the name, the open file and the recorded identity.
-    /// Output: Ok, or `owner_capability_replaced_or_unsafe`.
-    #[cfg(windows)]
-    fn verify_key(&self, name: &str, file: &File, id: Identity) -> Result<(), EngineError> {
-        let refused = "owner_capability_replaced_or_unsafe";
-        self.verify()?;
-        if Identity::of_file(file)? != id || file.metadata().map_err(io_error)?.len() != 32 {
-            return Err(failure(refused));
-        }
-        self.held_entry(name, file, refused)
-    }
-
-    #[cfg(unix)]
-    fn verify_key(&self, name: &str, file: &File, id: Identity) -> Result<(), EngineError> {
-        self.verify()?;
-        let m = file.metadata().map_err(io_error)?;
-        let p = rustix::fs::statat(&self.directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(io_error)?;
-        if !m.is_file()
-            || Identity::of(&m) != id
-            || m.uid() != rustix::process::getuid().as_raw()
-            || m.mode() & 0o7777 != 0o600
-            || m.nlink() != 1
-            || m.len() != 32
-            || p.st_ino != m.ino()
-            || p.st_dev as u64 != m.dev()
-        {
-            return Err(failure("owner_capability_replaced_or_unsafe"));
-        }
-        Ok(())
     }
 
     fn socket_identity(&self) -> Result<SocketIdentity, EngineError> {
@@ -505,61 +272,6 @@ impl Root {
         Ok(Identity::of(&m))
     }
 
-    /// Deletes a file this root made on Windows through its held handle, never by path
-    /// (rv-sec2 #702 R7): only while the handle has the recorded file id and the name still
-    /// names that handle (`held_entry`), then W1 `delete` with POSIX semantics, so the name
-    /// goes when the handle closes. A socket has no file here; the owner pipe is W3-3's.
-    /// Inputs: the name, the recorded identity, the socket flag and the held handle. Output:
-    /// Ok, `owner_socket_unavailable`, or `owner_cleanup_replaced_artifact_preserved`.
-    #[cfg(windows)]
-    fn unlink_owned(
-        &self,
-        name: &str,
-        id: Identity,
-        socket: bool,
-        held: Option<&File>,
-    ) -> Result<(), EngineError> {
-        let preserved = "owner_cleanup_replaced_artifact_preserved";
-        if socket {
-            return Err(failure("owner_socket_unavailable"));
-        }
-        self.verify()?;
-        let Some(file) = held else {
-            return Err(failure(preserved));
-        };
-        if Identity::of_file(file)? != id {
-            return Err(failure(preserved));
-        }
-        self.held_entry(name, file, preserved)?;
-        crazyagent_win_sandbox::private::delete(file).map_err(io_error)
-    }
-
-    /// Unlinks an artifact this root made, relative to the held folder, only while the name
-    /// still holds the recorded identity, owner, mode and one link. Inputs: the name, the
-    /// identity, whether it is a socket, and the artifact's held handle, which Unix does not
-    /// need (Windows deletes through it). Output: Ok, or the preserved-artifact refusal.
-    #[cfg(unix)]
-    fn unlink_owned(
-        &self,
-        name: &str,
-        id: Identity,
-        socket: bool,
-        _held: Option<&File>,
-    ) -> Result<(), EngineError> {
-        self.verify()?;
-        let m = std::fs::symlink_metadata(self.path.join(name)).map_err(io_error)?;
-        if Identity::of(&m) != id
-            || (socket && !m.file_type().is_socket())
-            || (!socket && !m.is_file())
-            || m.uid() != rustix::process::getuid().as_raw()
-            || m.mode() & 0o7777 != 0o600
-            || m.nlink() != 1
-        {
-            return Err(failure("owner_cleanup_replaced_artifact_preserved"));
-        }
-        rustix::fs::unlinkat(&self.directory, name, rustix::fs::AtFlags::empty()).map_err(io_error)
-    }
-
     /// Creates one private 0700 directory inside this root, relative to its open handle.
     /// Takes the new directory's name. Returns once it exists, or the I/O error.
     #[cfg(unix)]
@@ -589,36 +301,6 @@ impl Root {
             return Err(failure("owner_root_replaced_or_unsafe"));
         }
         Ok(())
-    }
-
-    /// Writes this root's entries to disk after a create, rename or delete in it: Unix
-    /// flushes the held folder, Windows reopens it for writing through W1 `sync_folder`,
-    /// since the held handle only lists it. Input: the root. Output: Ok, or the I/O error.
-    fn sync(&self) -> Result<(), EngineError> {
-        #[cfg(unix)]
-        let synced = self.directory.sync_all();
-        #[cfg(windows)]
-        let synced = crazyagent_win_sandbox::private::sync_folder(&self.path);
-        synced.map_err(io_error)
-    }
-}
-
-struct Slot {
-    registration: Registration,
-    token: OwnerToken,
-    file: Option<File>,
-    identity: Identity,
-    closed: u64,
-}
-
-impl Slot {
-    /// The slot's held capability file, which Windows cleanup closes after it marks the
-    /// delete, so the name goes then. Output: the file, or `owner_authority_unavailable`
-    /// once cleanup has closed it.
-    fn held(&self) -> Result<&File, EngineError> {
-        self.file
-            .as_ref()
-            .ok_or_else(|| failure("owner_authority_unavailable"))
     }
 }
 
@@ -800,7 +482,7 @@ struct Authority {
     engine_root: kernel_sandbox::engine_root::EngineRoot,
     socket: SocketIdentity,
     host: HostStamp,
-    slots: Mutex<[Slot; 2]>,
+    owners: OwnerKeys<Admission>,
     runners: Mutex<Vec<Option<RunnerSlot>>>,
     native_auth: Mutex<Option<Box<NativeAuthSlot>>>,
     native_auth_host: Mutex<NativeAuthHostRegistration>,
@@ -1124,34 +806,37 @@ impl Authority {
     }
 
     fn authenticate(&self, packet: &[u8; 37]) -> Result<Admission, EngineError> {
-        use std::sync::atomic::Ordering;
-        if !self.usable.load(Ordering::SeqCst) || &packet[..4] != b"CAO1" {
+        if !self.usable.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(failure("owner_authentication_failed"));
         }
-        let i = match packet[4] {
-            0 => 0,
-            1 => 1,
-            _ => return Err(failure("owner_authentication_failed")),
-        };
-        let slots = self
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        let slot = &slots[i];
-        let file = slot.held()?;
-        self.root.verify_key(KEYS[i], file, slot.identity)?;
-        let mut observed = owner_token();
-        file.read_exact_at(&mut **observed, 0).map_err(io_error)?;
-        if !bool::from(slot.token.ct_eq(&**observed)) {
-            return Err(failure("owner_capability_content_changed"));
-        }
-        if self.root.socket_identity()? != self.socket {
-            return Err(failure("owner_socket_replaced"));
-        }
-        if !slot.registration.active || !bool::from(slot.token.ct_eq(&packet[5..])) {
-            return Err(failure("owner_authentication_failed"));
-        }
-        Ok(slot.registration.admission.clone())
+        Ok(self
+            .owners
+            .authenticate(packet, || self.socket_unchanged())?)
+    }
+
+    /// Both owner registrations as this engine admits them, in slot order: the terminal
+    /// client's, then the desktop app's. Output: the registrations, or the lock refusal.
+    fn registrations(&self) -> Result<[Registration; 2], OwnerError> {
+        let [tui, desktop] = self.owners.registrations()?;
+        let kinds = [
+            (OwnerClientKind::Tui, tui),
+            (OwnerClientKind::Desktop, desktop),
+        ];
+        Ok(kinds.map(|(kind, (active, admission))| Registration {
+            kind,
+            admission,
+            active,
+        }))
+    }
+
+    /// Whether the owner socket is still the one this server bound, for the host's owner
+    /// check. Output: the answer, or the error reading the socket.
+    fn socket_unchanged(&self) -> Result<bool, OwnerError> {
+        let socket = self
+            .root
+            .socket_identity()
+            .map_err(|error| OwnerError(error.0))?;
+        Ok(socket == self.socket)
     }
 
     /// Makes a registration storage committed the one this engine admits, with a fresh
@@ -1159,51 +844,16 @@ impl Authority {
     /// owner nor reopens a slot closed at its own epoch, and one from a control sent before
     /// the slot's last close is adopted closed. Inputs: the registration and its control's
     /// place in submit order. Output: Ok, or a capability write or native sign-in failure.
-    fn publish(&self, mut registration: Registration, submitted: u64) -> Result<(), EngineError> {
-        let i = match registration.kind {
-            OwnerClientKind::Tui => 0,
-            OwnerClientKind::Desktop => 1,
-        };
-        let mut slots = self
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        let slot = &mut slots[i];
-        registration.active &= submitted > slot.closed;
-        if slot.registration.admission == registration.admission
-            && slot.registration.active == registration.active
-        {
-            return Ok(());
-        }
-        let (held, next) = (&slot.registration.admission, &registration.admission);
-        if (&held.db_instance, &held.engine_epoch, &held.owner_id)
-            == (&next.db_instance, &next.engine_epoch, &next.owner_id)
-            && (next.owner_epoch < held.owner_epoch
-                || next.owner_epoch == held.owner_epoch
-                    && registration.active
-                    && !slot.registration.active)
-        {
-            return Ok(());
-        }
-        let previous = slot.registration.admission.clone();
-        let result = (|| {
-            slot.registration.active = false;
-            if registration.active {
-                let mut token = owner_token();
-                getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
-                let file = slot.held()?;
-                self.root.verify_key(KEYS[i], file, slot.identity)?;
-                file.write_all_at(&**token, 0).map_err(io_error)?;
-                file.sync_all().map_err(io_error)?;
-                self.root.verify_key(KEYS[i], file, slot.identity)?;
-                slot.token = token;
+    fn publish(&self, registration: Registration, submitted: u64) -> Result<(), EngineError> {
+        let i = usize::from(client_tag(registration.kind));
+        let (active, admission) = (registration.active, registration.admission);
+        match self.owners.publish(i, active, admission, submitted)? {
+            Published::Unchanged => Ok(()),
+            Published::Changed { previous, written } => {
+                let cleanup = self.invalidate_native_auth_dispatch(Some(&previous));
+                written.map_err(EngineError::from).and(cleanup)
             }
-            slot.registration = registration;
-            Ok(())
-        })();
-        drop(slots);
-        let cleanup = self.invalidate_native_auth_dispatch(Some(&previous));
-        result.and(cleanup)
+        }
     }
 
     /// Refuses one client kind at once and keeps its epoch, for a revocation that did not
@@ -1211,18 +861,9 @@ impl Authority {
     /// Inputs: the client kind and the revocation's place in submit order.
     /// Output: Ok, or a lock or native sign-in cleanup failure.
     fn close(&self, kind: OwnerClientKind, submitted: u64) -> Result<(), EngineError> {
-        let i = match kind {
-            OwnerClientKind::Tui => 0,
-            OwnerClientKind::Desktop => 1,
-        };
-        let mut slots = self
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        let previous = slots[i].registration.admission.clone();
-        slots[i].registration.active = false;
-        slots[i].closed = slots[i].closed.max(submitted);
-        drop(slots);
+        let previous = self
+            .owners
+            .close(usize::from(client_tag(kind)), submitted)?;
         self.invalidate_native_auth_dispatch(Some(&previous))
     }
 
@@ -1240,35 +881,21 @@ impl Authority {
     /// deletes its pipes file. Input: none. Output: Ok, or the first failure.
     fn cleanup(&self) -> Result<(), EngineError> {
         #[cfg(unix)]
-        let mut result = self.root.unlink_owned(SOCKET, self.socket, true, None);
+        let mut result = (self.root)
+            .unlink_owned(SOCKET, self.socket, true, None)
+            .map_err(EngineError::from);
         #[cfg(windows)]
         let mut result = Ok(());
         result = result.and(self.ide.revoke_all());
-        match self.slots.lock() {
-            Ok(mut slots) => {
-                for (i, slot) in slots.iter_mut().enumerate() {
-                    result = result.and(self.root.unlink_owned(
-                        KEYS[i],
-                        slot.identity,
-                        false,
-                        slot.file.as_ref(),
-                    ));
-                    #[cfg(windows)]
-                    drop(slot.file.take());
-                }
-            }
-            Err(_) => result = result.and(Err(failure("owner_authority_unavailable"))),
-        }
+        result = result.and(self.owners.cleanup().map_err(EngineError::from));
         match self.runners.lock() {
             Ok(mut runners) => {
                 for slot in runners.iter_mut().flatten() {
                     if let Some(key) = &slot.key {
-                        result = result.and(self.root.unlink_owned(
-                            &format!("r{:02x}.cap", slot.prepared.slot),
-                            key.identity,
-                            false,
-                            Some(&key.file),
-                        ));
+                        let name = format!("r{:02x}.cap", slot.prepared.slot);
+                        let held = Some(&key.file);
+                        let unlinked = self.root.unlink_owned(&name, key.identity, false, held);
+                        result = result.and(unlinked.map_err(EngineError::from));
                     }
                     #[cfg(windows)]
                     drop(slot.key.take());
@@ -1451,32 +1078,17 @@ impl OwnerRuntimeHandle {
     /// `owner_authority_unavailable`.
     #[cfg(unix)]
     pub(crate) fn active_kinds(&self) -> Result<Vec<OwnerClientKind>, EngineError> {
-        let slots = self
-            .authority
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        assert!(slots.len() <= KEYS.len());
-        Ok(slots
+        let owners = self.authority.registrations()?;
+        Ok(owners
             .iter()
-            .filter(|slot| slot.registration.active)
-            .map(|slot| slot.registration.kind)
+            .filter(|slot| slot.active)
+            .map(|slot| slot.kind)
             .collect())
     }
 
     pub fn epoch(&self, kind: OwnerClientKind) -> Result<i64, EngineError> {
-        let slots = self
-            .authority
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        Ok(slots
-            .iter()
-            .find(|s| s.registration.kind == kind)
-            .ok_or_else(|| failure("owner_registration_missing"))?
-            .registration
-            .admission
-            .owner_epoch)
+        let owners = self.authority.registrations()?;
+        Ok(owners[usize::from(client_tag(kind))].admission.owner_epoch)
     }
 
     /// Orders a trusted host grant change with actor work and response delivery.
@@ -1621,11 +1233,7 @@ impl OwnerServer {
                 _ => return Err(failure("owner_bootstrap_artifact_already_exists")),
             }
         }
-        let rollback = Root {
-            path: root.path.clone(),
-            directory: root.directory.try_clone().map_err(io_error)?,
-            identity: root.identity,
-        };
+        let rollback = root.try_clone()?;
         let _barrier = tokio::time::timeout(engine.timeout, engine.owner_egress.write())
             .await
             .map_err(|_| failure("owner_start_not_submitted"))?;
@@ -1634,32 +1242,13 @@ impl OwnerServer {
         let mut created_keys = Vec::new();
         let mut created_socket = None;
         let result = (|| {
-            let mut slots = Vec::new();
-            for (i, registration) in started.owners.into_iter().enumerate() {
-                let file = root.open_key(KEYS[i], true)?;
-                created_keys.push((
-                    KEYS[i],
-                    Identity::of_file(&file)?,
-                    file.try_clone().map_err(io_error)?,
-                ));
-                let mut token = owner_token();
-                getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
-                file.write_all_at(&**token, 0).map_err(io_error)?;
-                file.sync_all().map_err(io_error)?;
-                let identity = Identity::of_file(&file)?;
-                root.verify_key(KEYS[i], &file, identity)?;
-                slots.push(Slot {
-                    registration,
-                    token,
-                    file: Some(file),
-                    identity,
-                    closed: 0,
-                });
-            }
-            root.verify()?;
-            let slots: [Slot; 2] = slots
-                .try_into()
-                .map_err(|_| failure("owner_registration_count"))?;
+            let kinds = started
+                .owners
+                .iter()
+                .map(|owner| usize::from(client_tag(owner.kind)));
+            assert!(kinds.eq(0..KEYS.len()), "the owners come in slot order");
+            let registrations = started.owners.map(|owner| (owner.active, owner.admission));
+            let owners = OwnerKeys::create(&root, registrations, &mut created_keys)?;
             let ide = Arc::new(crate::ide::bridge::Grants::default());
             #[cfg(unix)]
             let ide_servers = crate::ide::server::Servers::new(
@@ -1678,7 +1267,7 @@ impl OwnerServer {
                 engine_root,
                 socket,
                 host: host.clone(),
-                slots: Mutex::new(slots),
+                owners,
                 runners: Mutex::new(Vec::new()),
                 native_auth: Mutex::new(None),
                 native_auth_host: Mutex::new(NativeAuthHostRegistration::default()),
@@ -1714,8 +1303,9 @@ impl OwnerServer {
                 {
                     errors.push(error.0);
                 }
-                for (name, identity, held) in created_keys {
-                    if let Err(error) = rollback.unlink_owned(name, identity, false, Some(&held)) {
+                for key in created_keys {
+                    let (name, identity, held) = (key.name, key.identity, Some(&key.file));
+                    if let Err(error) = rollback.unlink_owned(name, identity, false, held) {
                         errors.push(error.0);
                     }
                 }
@@ -3615,16 +3205,7 @@ impl OwnerClient {
             return Err(failure("owner_timeout_invalid"));
         }
         let root = Root::open(path)?;
-        let i = match kind {
-            OwnerClientKind::Tui => 0,
-            OwnerClientKind::Desktop => 1,
-        };
-        let file = root.open_key(KEYS[i], false)?;
-        let identity = Identity::of_file(&file)?;
-        root.verify_key(KEYS[i], &file, identity)?;
-        let mut token = owner_token();
-        file.read_exact_at(&mut **token, 0).map_err(io_error)?;
-        root.verify_key(KEYS[i], &file, identity)?;
+        let token = host::owner_auth::read_capability(&root, usize::from(client_tag(kind)))?;
         let socket = root.socket_identity()?;
         Ok(Self {
             root,
@@ -4172,29 +3753,6 @@ fallback_allowed = false
             }))
             .is_err()
         );
-    }
-
-    #[test]
-    fn cleanup_preserves_hardlinked_capability() {
-        let directory = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let root = Root::open(directory.path()).unwrap();
-        let file = root.open_key(KEYS[0], true).unwrap();
-        file.write_all_at(&[1; 32], 0).unwrap();
-        let identity = Identity::of(&file.metadata().unwrap());
-        std::fs::hard_link(
-            directory.path().join(KEYS[0]),
-            directory.path().join("extra"),
-        )
-        .unwrap();
-        assert_eq!(
-            root.unlink_owned(KEYS[0], identity, false, None)
-                .unwrap_err()
-                .0,
-            "owner_cleanup_replaced_artifact_preserved"
-        );
-        assert!(directory.path().join(KEYS[0]).exists());
-        assert!(directory.path().join("extra").exists());
     }
 
     #[cfg(target_os = "macos")]

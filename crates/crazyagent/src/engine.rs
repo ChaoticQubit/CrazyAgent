@@ -90,6 +90,12 @@ impl std::fmt::Display for EngineError {
 }
 impl std::error::Error for EngineError {}
 
+impl From<host::owner_auth::OwnerError> for EngineError {
+    fn from(error: host::owner_auth::OwnerError) -> Self {
+        Self(error.0)
+    }
+}
+
 impl From<kernel_storage::StorageError> for EngineError {
     fn from(error: kernel_storage::StorageError) -> Self {
         EngineError(error.0)
