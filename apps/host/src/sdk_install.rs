@@ -38,21 +38,37 @@ pub(crate) struct Ran {
 pub(crate) type Executor = fn(&Recipe) -> Result<Ran, &'static str>;
 
 /// The `process.install` provider: it maps a plugin's recipe onto the kernel recipe,
-/// validates it, hands it to the engine's executor, and redacts and bounds the output.
-/// With no executor registered every call is refused.
+/// validates it, hands it to the engine's executor, and redacts and bounds the output
+/// against the engine values its source gives. With no executor registered every call is
+/// refused.
 pub struct InstallCaps {
     executor: Option<Executor>,
+    engine: fn() -> Vec<OsString>,
 }
 
 impl InstallCaps {
     /// The provider the engine registers: no executor, so every call fails closed.
-    pub const UNREGISTERED: InstallCaps = InstallCaps { executor: None };
+    pub const UNREGISTERED: InstallCaps = InstallCaps {
+        executor: None,
+        engine: engine_values,
+    };
 
-    /// A provider over one executor. Input: the executor. Output: the provider.
+    /// A provider over one executor whose output is redacted against no engine value, so
+    /// no row depends on the process environment. Input: the executor. Output: the
+    /// provider.
     #[cfg(test)]
     pub(crate) const fn with(executor: Executor) -> Self {
+        Self::with_engine(executor, Vec::new)
+    }
+
+    /// A provider over one executor whose output is redacted against a fixed set of engine
+    /// values instead of the process environment. Inputs: the executor and the set.
+    /// Output: the provider.
+    #[cfg(test)]
+    pub(crate) const fn with_engine(executor: Executor, engine: fn() -> Vec<OsString>) -> Self {
         Self {
             executor: Some(executor),
+            engine,
         }
     }
 }
@@ -69,7 +85,7 @@ impl process::Provide for InstallCaps {
         kernel_install::validate(&mapped).map_err(rejected)?;
         let executor = self.executor.ok_or_else(|| failed(INSTALLER_MISSING))?;
         let ran = executor(&mapped).map_err(failed)?;
-        Ok(bounded(ran, &engine_values()))
+        Ok(bounded(ran, &(self.engine)()))
     }
 }
 
