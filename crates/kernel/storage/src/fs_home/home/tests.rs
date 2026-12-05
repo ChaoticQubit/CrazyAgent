@@ -249,3 +249,23 @@ fn the_project_move_pending_and_the_home_move_pending_are_apart() {
         "clearing the home move keeps the project move"
     );
 }
+
+#[test]
+fn a_pending_move_naming_a_folder_out_of_the_home_is_not_recorded() {
+    let mut db = store();
+    let home = PendingHome {
+        request: "home-req".to_owned(),
+        exchange: 3,
+        origin: spot("old-home"),
+        target: spot("new-home"),
+        folders: vec!["../x".to_owned()],
+    };
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        record_pending(&tx, &home).map_err(|error| error.0),
+        Err("home_folder_name_invalid".to_owned()),
+        "a folder named out of the home is refused"
+    );
+    tx.commit().unwrap();
+    assert!(super::pending(&db).unwrap().is_none());
+}

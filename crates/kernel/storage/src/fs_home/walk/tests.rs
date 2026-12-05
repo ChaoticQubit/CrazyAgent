@@ -1008,3 +1008,87 @@ fn a_claim_folder_in_a_folder_it_can_list_but_not_search_stops_the_move_before_a
         "the source stays whole"
     );
 }
+
+#[test]
+fn a_setuid_or_setgid_file_lands_without_either_bit() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("u"), "u\n").unwrap();
+    fs::write(source.join("g"), "g\n").unwrap();
+    set_bits(&source.join("u"), 0o4755);
+    set_bits(&source.join("g"), 0o2755);
+    assert_eq!(
+        bits(&source.join("u")),
+        0o4755,
+        "the source kept its setuid bit"
+    );
+    assert_eq!(
+        bits(&source.join("g")),
+        0o2755,
+        "the source kept its setgid bit"
+    );
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(moved, Ok(()));
+    let landed = base.join("dst");
+    assert_eq!(
+        bits(&landed.join("u")),
+        0o755,
+        "the copy kept the setuid bit"
+    );
+    assert_eq!(
+        bits(&landed.join("g")),
+        0o755,
+        "the copy kept the setgid bit"
+    );
+}
+
+#[test]
+fn a_setgid_sticky_folder_keeps_both_bits() {
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir_all(source.join("shared")).unwrap();
+    set_bits(&source.join("shared"), 0o3775);
+    assert_eq!(
+        bits(&source.join("shared")),
+        0o3775,
+        "the source kept both bits"
+    );
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(moved, Ok(()));
+    assert_eq!(bits(&base.join("dst/shared")), 0o3775);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_setuid_file_copied_without_a_clone_lands_without_setuid() {
+    super::super::platform::CLONE_REFUSED.with(|refused| refused.set(true));
+    let (_temp, base) = base();
+    let source = base.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("u"), "u\n").unwrap();
+    set_bits(&source.join("u"), 0o4755);
+    assert_eq!(
+        bits(&source.join("u")),
+        0o4755,
+        "the source kept its setuid bit"
+    );
+    let parent = tree(&base);
+    let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map_err(|error| error.0);
+    assert_eq!(moved, Ok(()));
+    assert_eq!(
+        fs::read_to_string(base.join("dst/u")).unwrap(),
+        "u\n",
+        "the fallback wrote the bytes"
+    );
+    assert_eq!(
+        bits(&base.join("dst/u")),
+        0o755,
+        "the fallback kept the setuid bit"
+    );
+}

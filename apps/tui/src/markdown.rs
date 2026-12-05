@@ -226,6 +226,7 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     let characters: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(characters.len());
     let mut runs: Option<HashMap<usize, (Vec<usize>, usize)>> = None;
+    let mut ends: Option<Ends> = None;
     let mut index = 0;
     let mut bold = false;
     let mut italic = false;
@@ -253,7 +254,11 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             continue;
         }
         if character == '['
-            && let Some((label, url, used)) = link(rest)
+            && let Some((label, url, used)) = link(
+                &characters,
+                index,
+                &ends.get_or_insert_with(|| link_ends(&characters)).links,
+            )
         {
             let role = emphasis(bold, italic);
             out.extend(label.chars().map(|c| (c, role)));
@@ -264,11 +269,13 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             index += used;
             continue;
         }
-        if starts_with(rest, "https://") || starts_with(rest, "http://") {
-            let end = rest
-                .iter()
-                .position(|c| c.is_whitespace() || matches!(c, ')' | '>' | '"'))
-                .unwrap_or(rest.len());
+        if starts_with(rest, "http")
+            && let Some(end) = ends
+                .get_or_insert_with(|| link_ends(&characters))
+                .urls
+                .get(&index)
+                .copied()
+        {
             out.extend(rest[..end].iter().map(|c| (*c, Role::Link)));
             index += end;
             continue;
@@ -350,16 +357,79 @@ fn starts_with(characters: &[char], prefix: &str) -> bool {
         .all(|(index, expected)| characters.get(index) == Some(&expected))
 }
 
-fn link(characters: &[char]) -> Option<(String, String, usize)> {
-    let close = characters.iter().position(|c| *c == ']')?;
-    if characters.get(close + 1) != Some(&'(') {
-        return None;
-    }
-    let end = characters[close + 2..].iter().position(|c| *c == ')')? + close + 2;
-    let label: String = characters[1..close].iter().collect();
+fn link(
+    characters: &[char],
+    open: usize,
+    ends: &HashMap<usize, (usize, usize)>,
+) -> Option<(String, String, usize)> {
+    let (close, end) = *ends.get(&open)?;
+    assert!(open < close && close + 1 < end && end < characters.len());
+    let label: String = characters[open + 1..close].iter().collect();
     let url: String = characters[close + 2..end].iter().collect();
     let url = url.split_whitespace().next().unwrap_or("").to_owned();
-    Some((label, url, end + 1))
+    Some((label, url, end + 1 - open))
+}
+
+/// Where a line's links and bare links sit: each opening bracket's closing bracket and
+/// parenthesis, and each bare http(s) link's length, by where it starts.
+#[derive(Default)]
+struct Ends {
+    links: HashMap<usize, (usize, usize)>,
+    urls: HashMap<usize, usize>,
+}
+
+/// Finds each link and bare link of a line as GFM scans it, left to right: a code span binds
+/// first, so a bracket inside one closes nothing; a destination is read raw once its bracket
+/// closes; and a bare http(s) link outside brackets is read whole, so the backticks in either
+/// open nothing. Every search moves forward, so the scan is linear.
+/// Input: the line's characters. Output: the ends of its links and bare links.
+fn link_ends(characters: &[char]) -> Ends {
+    let mut runs = backtick_runs(characters);
+    let mut ends = Ends::default();
+    let mut open = Vec::new();
+    let mut paren = 0;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if character == '`' {
+            let run = characters[index..]
+                .iter()
+                .take_while(|c| **c == '`')
+                .count();
+            index = next_run(&mut runs, run, index + run).unwrap_or(index) + run;
+            continue;
+        }
+        let rest = &characters[index..];
+        if open.is_empty() && (starts_with(rest, "https://") || starts_with(rest, "http://")) {
+            let end = rest
+                .iter()
+                .position(|c| c.is_whitespace() || matches!(c, ')' | '>' | '"'))
+                .unwrap_or(rest.len());
+            assert!(end >= "http://".len() && index + end <= characters.len());
+            ends.urls.insert(index, end);
+            index += end;
+            continue;
+        }
+        if character == '[' {
+            open.push(index);
+        } else if character == ']' && !open.is_empty() && characters.get(index + 1) == Some(&'(') {
+            paren = paren.max(index + 2);
+            while characters.get(paren).is_some_and(|c| *c != ')') {
+                paren += 1;
+            }
+            if paren < characters.len() {
+                ends.links
+                    .extend(open.drain(..).map(|at| (at, (index, paren))));
+                index = paren + 1;
+                continue;
+            }
+            open.clear();
+        } else if character == ']' {
+            open.clear();
+        }
+        index += 1;
+    }
+    ends
 }
 
 fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<MdLine> {
@@ -611,5 +681,106 @@ mod tests {
                 .iter()
                 .all(|(c, role)| *role == Role::Plain && (*c == '`' || *c == ' '))
         );
+    }
+
+    #[test]
+    fn a_code_span_binds_before_emphasis_and_link_brackets() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("*a`*`b*"),
+            [
+                piece("a", Role::Italic),
+                piece("*", Role::Code),
+                piece("b", Role::Italic)
+            ]
+        );
+        assert_eq!(
+            line("**a`**`b**"),
+            [
+                piece("a", Role::Bold),
+                piece("**", Role::Code),
+                piece("b", Role::Bold)
+            ]
+        );
+        assert_eq!(
+            line("[a](https://x.dev/`) *b* `c`"),
+            [
+                piece("a  ", Role::Plain),
+                piece("https://x.dev/`", Role::Link),
+                piece(" ", Role::Plain),
+                piece("b", Role::Italic),
+                piece(" ", Role::Plain),
+                piece("c", Role::Code)
+            ]
+        );
+        assert_eq!(
+            line("[not a `link](/foo`)"),
+            [
+                piece("[not a ", Role::Plain),
+                piece("link](/foo", Role::Code),
+                piece(")", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[a`]`b](https://x.dev/)"),
+            [
+                piece("a`]`b  ", Role::Plain),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_link_is_read_whole_and_the_links_after_it_still_draw() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("https://x.dev/`", Role::Link),
+                piece(" a  ", Role::Plain),
+                piece("https://y.dev/", Role::Link),
+                piece(" ", Role::Plain),
+                piece("c", Role::Code)
+            ]
+        );
+        assert_eq!(
+            line("see https://x.dev/`a`b end"),
+            [
+                piece("see ", Role::Plain),
+                piece("https://x.dev/`a`b", Role::Link),
+                piece(" end", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[see https://a.dev/](https://b.dev/)"),
+            [
+                piece("see https://a.dev/  ", Role::Plain),
+                piece("https://b.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[x https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("[x https://x.dev/", Role::Plain),
+                piece("[a](https://y.dev/)", Role::Code),
+                piece("c`", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_size_line_of_brackets_and_backticks_draws_in_linear_time() {
+        let size = ui::MARKDOWN_BYTES_MAX;
+        for text in ["[".repeat(size), "[](".repeat(size / 3)] {
+            let drawn = inline(&text, Role::Plain);
+            assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
+            assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
+        }
+        let text = "[".repeat(size / 2) + &"`]` ".repeat(size / 8);
+        let drawn = inline(&text, Role::Plain);
+        assert_eq!(drawn.len(), size / 2 + size / 4);
+        assert!(drawn.iter().all(|(_, role)| *role != Role::Link));
     }
 }

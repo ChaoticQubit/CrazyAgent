@@ -6,7 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{SPLIT_SIDE_CELLS_MIN, lines, modal};
+use super::{GRID_CELL_CELLS_MIN, SPLIT_SIDE_CELLS_MIN, lines, modal};
 use crate::glyphs::{Glyphs, UNICODE};
 use crate::modal::Modal;
 use crate::text::width;
@@ -416,6 +416,79 @@ fn a_row_split_stacks_below_its_minimum_width() {
 fn a_column_split_always_stacks() {
     let page = in_dialog(split_of(Direction::Column, 30, "top", "bottom"));
     assert_eq!(body_at(&page, 120), ["top", "", "bottom"]);
+}
+
+/// A grid of texts. Inputs: the column count and the texts. Output: the nodes, the grid
+/// first and its texts from index 2, as a dialog's only child.
+fn grid_of(columns: u8, texts: &[&str]) -> Vec<Node> {
+    let children = (2_u16..).take(texts.len()).collect();
+    let mut nodes = vec![node(Component::Grid { columns }, children)];
+    nodes.extend(texts.iter().copied().map(text));
+    nodes
+}
+
+#[test]
+fn a_grid_sets_its_children_in_rows_of_equal_cells_from_its_minimum_cell() {
+    let page = in_dialog(grid_of(2, &["a", "b", "c"]));
+    let cell = usize::from(GRID_CELL_CELLS_MIN);
+    let edge = u16::try_from(2 * cell + 2 + 4).expect("the edge fits a screen width");
+    let wide = body_at(&page, edge);
+    assert_eq!(wide.len(), 3, "{wide:?}");
+    assert_eq!(wide[0].find('b'), Some(cell + 2), "{wide:?}");
+    assert_eq!(wide[1], "");
+    assert_eq!(wide[2].trim_end(), "c");
+    assert!(
+        wide.iter().all(|line| width(line) <= 2 * cell + 2),
+        "{wide:?}"
+    );
+    assert_eq!(body_at(&page, edge - 1), ["a", "", "b", "", "c"]);
+}
+
+#[test]
+fn a_grid_stacks_at_one_column_or_on_no_room_and_a_short_row_keeps_its_cells() {
+    let one = in_dialog(grid_of(1, &["a", "b"]));
+    assert_eq!(body_at(&one, 200), ["a", "", "b"]);
+    let four = in_dialog(grid_of(4, &["a", "b"]));
+    let cell = usize::from(GRID_CELL_CELLS_MIN);
+    let edge = u16::try_from(4 * cell + 3 * 2 + 4).expect("the edge fits a screen width");
+    let short = body_at(&four, edge);
+    assert_eq!(short.len(), 1, "{short:?}");
+    assert_eq!(short[0].find('b'), Some(cell + 2), "{short:?}");
+    assert_eq!(body_at(&four, edge - 1), ["a", "", "b"]);
+    let none = lines(four.page(), 1, 2, 0, &plain(), &UNICODE);
+    assert_eq!(plain_rows(&none), ["a", "", "b"]);
+}
+
+/// A message leaf by Ana in the accent tone. Inputs: its text and time label. Output: the
+/// node.
+fn message(value: &str, time: Option<&str>) -> Node {
+    node(
+        Component::Message {
+            author: "Ana".into(),
+            tone: Tone::Accent,
+            text: value.into(),
+            time: time.map(Into::into),
+        },
+        Vec::new(),
+    )
+}
+
+#[test]
+fn a_message_draws_its_author_and_time_then_its_text_wrapped_to_the_budget() {
+    let timed = checked(Page {
+        nodes: vec![message("one two three", Some("10:42"))],
+        root: 0,
+    });
+    let drawn = lines(timed.page(), 0, 1, 9, &plain(), &UNICODE);
+    assert_eq!(plain_rows(&drawn), ["Ana  10:42", "one two", "three"]);
+    let bare = checked(Page {
+        nodes: vec![message("", None)],
+        root: 0,
+    });
+    assert_eq!(
+        plain_rows(&lines(bare.page(), 0, 1, 0, &plain(), &UNICODE)),
+        ["Ana"]
+    );
 }
 
 #[test]

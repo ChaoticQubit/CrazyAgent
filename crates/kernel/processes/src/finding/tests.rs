@@ -273,6 +273,13 @@ fn the_own_prefix_node_trips_past_the_interpreter_depth() {
     let _ = own_node(&script, &home_only(&home), INTERPRETER_DEPTH_MAX + 1);
 }
 
+/// [`links::link_hops`] walks only an absolute path, the only kind a finding hook hands it.
+#[test]
+#[should_panic(expected = "assertion failed: path.is_absolute()")]
+fn the_link_walk_trips_on_a_relative_path() {
+    let _ = links::link_hops(Path::new("relative/x"));
+}
+
 /// R-M1: the engine's data folder holds the agents' HOMEs, worktrees and team state, which
 /// agents write. A PATH folder there is refused while the engine's own `setup/bin` is kept,
 /// and a file found in `setup/bin` whose real file sits in an agent's HOME is passed over.

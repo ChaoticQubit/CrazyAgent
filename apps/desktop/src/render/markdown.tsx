@@ -201,7 +201,8 @@ function unlink(nodes: Inline[], out: Inline[] = []): Inline[] {
 }
 
 /** Parses inline Markdown: code, strong, emphasis, links and bare http(s) links. Every close
- * search is remembered, so a line of openers that never close stays linear in its length.
+ * search is remembered, so a line of openers that never close stays linear in its length. Code
+ * spans and autolinks bind first, so no marker or bracket inside one closes anything outside it.
  * Inputs: the text and the nesting depth. Output: inline nodes; anything else stays text. */
 export function parseInline(text: string, depth = 0): Inline[] {
   const out: Inline[] = [];
@@ -235,7 +236,43 @@ export function parseInline(text: string, depth = 0): Inline[] {
     return found;
   };
   const parens = new Map<number, number>();
-  let ticks: Map<number, { starts: number[]; next: number }> | null = null;
+  const paren = (bracket: number) => {
+    const end = parens.get(bracket) ?? closingParen(text, bracket + 1);
+    parens.set(bracket, end);
+    return end;
+  };
+  const autolink = (at: number) => {
+    const close = find(">", at + 1);
+    return close > at && close - at <= URL_CHARS_MAX + 1 ? safeHref(text.slice(at + 1, close)) : null;
+  };
+  const scan = () => {
+    const close = new Map<number, number>();
+    const bound = new Uint8Array(text.length);
+    const runs = tickRuns(text);
+    let bracket = false;
+    for (let at = 0; at < text.length; at += 1) {
+      const char = text[at];
+      let end = at - 1;
+      if (char === "\\" && text[at + 1] !== undefined && PUNCTUATION.includes(text[at + 1])) end = at + 1;
+      else if (char === "`") {
+        let run = 1;
+        while (text[at + run] === "`") run += 1;
+        const same = runs.get(run) ?? { starts: [], next: 0 };
+        while (same.next < same.starts.length && same.starts[same.next] < at + run) same.next += 1;
+        if (same.next < same.starts.length) close.set(at, same.starts[same.next]);
+        end = (close.get(at) ?? at) + run - 1;
+      } else if (char === "<" && autolink(at)) end = find(">", at + 1);
+      else if (char === "[") bracket ||= depth < INLINE_DEPTH_MAX;
+      else if (char === "]" && bracket) {
+        bracket = false;
+        if (text[at + 1] === "(" && paren(at) > at) at = paren(at);
+      }
+      bound.fill(1, at, end + 1);
+      at = Math.max(at, end);
+    }
+    return { close, bound };
+  };
+  let spans: ReturnType<typeof scan> | null = null;
   let index = 0;
   while (index < text.length) {
     const char = text[index];
@@ -248,9 +285,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (char === "`") {
       let run = 1;
       while (text[index + run] === "`") run += 1;
-      const same = (ticks ??= tickRuns(text)).get(run);
-      while (same && same.next < same.starts.length && same.starts[same.next] < index + run) same.next += 1;
-      const close = same && same.next < same.starts.length ? same.starts[same.next] : -1;
+      const close = (spans ??= scan()).close.get(index) ?? -1;
       if (close >= 0) {
         assert(close > index, "a code span closes after its opener");
         out.push({ kind: "code", text: spanText(text.slice(index + run, close)) });
@@ -262,7 +297,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
       continue;
     }
     if (depth < INLINE_DEPTH_MAX && (char === "*" || char === "_") && next === char && !isSpace(text[index + 2])) {
-      const close = closer(char + char, index + 2, (at) => !isSpace(text[at - 1]) && !(char === "_" && isWord(text[at + 2])), (at) => at + 1);
+      const close = closer(char + char, index + 2, (at) => !isSpace(text[at - 1]) && !(char === "_" && isWord(text[at + 2])) && !(spans ??= scan()).bound[at], (at) => at + 1);
       if (close > index + 2 && !(char === "_" && isWord(text[index - 1]))) {
         out.push({ kind: "strong", children: parseInline(text.slice(index + 2, close), depth + 1) });
         index = close + 2;
@@ -270,7 +305,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
       }
     }
     if (depth < INLINE_DEPTH_MAX && (char === "*" || char === "_") && next !== char && !isSpace(next) && !(char === "_" && isWord(text[index - 1]))) {
-      const close = closer(char, index + 1, (at) => !isSpace(text[at - 1]) && text[at + 1] !== char && !(char === "_" && isWord(text[at + 1])),
+      const close = closer(char, index + 1, (at) => !isSpace(text[at - 1]) && text[at + 1] !== char && !(char === "_" && isWord(text[at + 1])) && !(spans ??= scan()).bound[at],
         (at) => text[at + 1] === char ? at + 2 : at + 1);
       if (close > index + 1) {
         out.push({ kind: "em", children: parseInline(text.slice(index + 1, close), depth + 1) });
@@ -279,10 +314,9 @@ export function parseInline(text: string, depth = 0): Inline[] {
       }
     }
     if (char === "[" && depth < INLINE_DEPTH_MAX) {
-      const close = find("]", index + 1);
+      const close = closer("]", index + 1, (at) => !(spans ??= scan()).bound[at], (at) => at + 1);
       if (close > index && text[close + 1] === "(") {
-        const end = parens.get(close) ?? closingParen(text, close + 1);
-        parens.set(close, end);
+        const end = paren(close);
         if (end > close) {
           const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1");
           const href = safeHref(target);
@@ -295,11 +329,10 @@ export function parseInline(text: string, depth = 0): Inline[] {
       }
     }
     if (char === "<") {
-      const close = find(">", index + 1);
-      const href = close > index && close - index <= URL_CHARS_MAX + 1 ? safeHref(text.slice(index + 1, close)) : null;
+      const href = autolink(index);
       if (href) {
         out.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
-        index = close + 1;
+        index += href.length + 2;
         continue;
       }
     }

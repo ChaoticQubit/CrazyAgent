@@ -11,6 +11,8 @@ pub mod generated_served {
 }
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
+#[cfg(test)]
+mod projects_ns_tests;
 /// The `exec.*` provider: confined pipe and git runs for a plugin's bound run, each launch in
 /// its own sandbox, profile file and agent folders, with its output read back by position.
 pub mod sdk_exec;
@@ -20,6 +22,9 @@ pub mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the host's executor, with its output redacted and bounded.
 pub mod sdk_install;
+/// The `storage.*` provider over the 2.5 state: each plugin's own kernel namespace,
+/// written through one state-log appender per request transaction.
+pub mod sdk_storage;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
