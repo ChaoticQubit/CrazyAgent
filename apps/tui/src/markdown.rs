@@ -709,6 +709,45 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_link_is_read_whole_and_the_links_after_it_still_draw() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("https://x.dev/`", Role::Link),
+                piece(" a  ", Role::Plain),
+                piece("https://y.dev/", Role::Link),
+                piece(" ", Role::Plain),
+                piece("c", Role::Code)
+            ]
+        );
+        assert_eq!(
+            line("see https://x.dev/`a`b end"),
+            [
+                piece("see ", Role::Plain),
+                piece("https://x.dev/`a`b", Role::Link),
+                piece(" end", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[see https://a.dev/](https://b.dev/)"),
+            [
+                piece("see https://a.dev/  ", Role::Plain),
+                piece("https://b.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[x https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("[x https://x.dev/", Role::Plain),
+                piece("[a](https://y.dev/)", Role::Code),
+                piece("c`", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
     fn a_full_size_line_of_brackets_and_backticks_draws_in_linear_time() {
         let size = ui::MARKDOWN_BYTES_MAX;
         for text in ["[".repeat(size), "[](".repeat(size / 3)] {
