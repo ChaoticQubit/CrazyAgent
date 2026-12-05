@@ -174,6 +174,32 @@ test("split, table, kv and form are drawn by the TUI", () => {
   for (const component of kinds) assert.deepEqual(tuiForm(component), { form: "drawn" }, component.kind);
 });
 
+test("a grid holds children and a message is a leaf, both drawn by the TUI", () => {
+  const grid = { kind: "grid", columns: 2 };
+  const message = { kind: "message", author: "Ana", tone: "accent", text: "Done", time: null };
+  for (const component of [grid, message]) {
+    assert.deepEqual(tuiForm(component), { form: "drawn" }, component.kind);
+  }
+  assert.equal(verdict(reply([{ component: grid, children: [1] }, text("a")])), "ok");
+  assert.equal(verdict(reply([{ component: message, children: [1] }, text("a")])), "ui_leaf_has_children");
+});
+
+/** A message node with the given author, text and time label. */
+function message(author, value, time) {
+  return { component: { kind: "message", author, tone: "normal", text: value, time } };
+}
+
+test("each message text holds the text cap and one byte more is refused at the message", () => {
+  const full = "a".repeat(TEXT_BYTES_MAX);
+  const over = `${full}a`;
+  assert.equal(verdict(reply([message(full, full, full)])), "ok");
+  for (const each of [message(over, "a", null), message("a", over, null), message("a", "a", over)]) {
+    assert.deepEqual(checkReply(reply([stack([1]), each])), {
+      ok: false, code: "ui_text_too_long", node: 1,
+    });
+  }
+});
+
 /** A leaf markdown node. */
 function markdown(value) {
   return { component: { kind: "markdown", text: value } };
