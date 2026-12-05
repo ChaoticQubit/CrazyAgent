@@ -238,6 +238,11 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     while index < characters.len() {
         let character = characters[index];
         let rest = &characters[index..];
+        if escaped(&characters, index) {
+            out.push((characters[index + 1], emphasis(bold, italic)));
+            index += 2;
+            continue;
+        }
         if character == '`' {
             let run = rest.iter().take_while(|c| **c == '`').count();
             let runs = runs.get_or_insert_with(|| backtick_runs(&characters));
@@ -251,6 +256,18 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
                 out.extend(rest[..run].iter().map(|c| (*c, role)));
                 index += run;
             }
+            continue;
+        }
+        if character == '<'
+            && let Some(end) = ends
+                .get_or_insert_with(|| link_ends(&characters))
+                .autolinks
+                .get(&index)
+                .copied()
+        {
+            assert!(end >= 5 && index + end <= characters.len());
+            out.extend(rest[1..end - 1].iter().map(|c| (*c, Role::Link)));
+            index += end;
             continue;
         }
         if character == '['
@@ -269,7 +286,7 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             index += used;
             continue;
         }
-        if starts_with(rest, "http")
+        if matches!(character.to_ascii_lowercase(), 'h' | 'f')
             && let Some(end) = ends
                 .get_or_insert_with(|| link_ends(&characters))
                 .urls
@@ -351,10 +368,106 @@ fn emphasis_marker(characters: &[char], index: usize) -> bool {
 }
 
 fn starts_with(characters: &[char], prefix: &str) -> bool {
-    prefix
-        .chars()
-        .enumerate()
-        .all(|(index, expected)| characters.get(index) == Some(&expected))
+    prefix.chars().enumerate().all(|(index, expected)| {
+        characters
+            .get(index)
+            .is_some_and(|c| c.eq_ignore_ascii_case(&expected))
+    })
+}
+
+/// Whether a backslash at an index escapes the character after it, as CommonMark has it: a
+/// backslash before ASCII punctuation draws that punctuation and opens or closes nothing.
+/// Inputs: the line's characters and an index inside them. Output: true for an escape.
+fn escaped(characters: &[char], index: usize) -> bool {
+    characters[index] == '\\'
+        && characters
+            .get(index + 1)
+            .is_some_and(char::is_ascii_punctuation)
+}
+
+/// The length of a `<scheme:...>` autolink opening at an index, both brackets counted, as
+/// CommonMark reads one: a letter and 1 to 31 letters, digits, `+`, `.` or `-`, a colon, then
+/// no space, control character, `<` or `>` before the closing `>`. The scan stops at the next
+/// `<`, so the scans of a line are linear.
+/// Inputs: the line's characters and the `<` index. Output: the length, or none.
+fn autolink(characters: &[char], open: usize) -> Option<usize> {
+    let rest = &characters[open + 1..];
+    let scheme = rest
+        .iter()
+        .take(AUTOLINK_SCHEME_MAX + 1)
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        .count();
+    if !(2..=AUTOLINK_SCHEME_MAX).contains(&scheme)
+        || !rest[0].is_ascii_alphabetic()
+        || rest.get(scheme) != Some(&':')
+    {
+        return None;
+    }
+    let body = rest[scheme + 1..]
+        .iter()
+        .position(|c| c.is_ascii_whitespace() || c.is_control() || matches!(c, '<' | '>'))?;
+    (rest[scheme + 1 + body] == '>').then_some(scheme + body + 3)
+}
+
+const AUTOLINK_SCHEME_MAX: usize = 32;
+const URL_SCHEMES: [&str; 3] = ["http://", "https://", "ftp://"];
+
+/// The length of a bare link starting at an index, as cmark-gfm reads one: http://, https://
+/// or ftp:// in any case, not right after an ASCII letter, then a host character, then up to
+/// the first ASCII space or `<`, less the trailing punctuation `url_kept` drops.
+/// Inputs: the line's characters and an index inside them. Output: the length, or none.
+fn bare_url(characters: &[char], at: usize) -> Option<usize> {
+    if at > 0 && characters[at - 1].is_ascii_alphabetic() {
+        return None;
+    }
+    let rest = &characters[at..];
+    let scheme = URL_SCHEMES
+        .iter()
+        .find(|scheme| starts_with(rest, scheme))?
+        .len();
+    let host = *rest.get(scheme)?;
+    if host.is_whitespace() || host.is_ascii_punctuation() {
+        return None;
+    }
+    let end = rest
+        .iter()
+        .position(|c| c.is_ascii_whitespace() || *c == '<')
+        .unwrap_or(rest.len());
+    let kept = url_kept(&rest[..end]);
+    assert!(kept > scheme && kept <= end);
+    Some(kept)
+}
+
+/// How much of a bare link cmark-gfm keeps: trailing `?!.,:*_~'"` go, a trailing `)` goes while
+/// the link holds more `)` than `(`, and a trailing `;` goes with an `&name` before it.
+/// Each step drops at least one character, so the trim is linear.
+/// Input: the link up to its first space or `<`. Output: the kept length.
+fn url_kept(link: &[char]) -> usize {
+    let opening = link.iter().filter(|c| **c == '(').count();
+    let mut closing = link.iter().filter(|c| **c == ')').count();
+    let mut end = link.len();
+    while end > 0 {
+        match link[end - 1] {
+            ')' if closing > opening => {
+                closing -= 1;
+                end -= 1;
+            }
+            '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' => end -= 1,
+            ';' => {
+                let name = link[..end - 1]
+                    .iter()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphabetic())
+                    .count();
+                end = match (end - 1).checked_sub(name + 1) {
+                    Some(amp) if name > 0 && link[amp] == '&' => amp,
+                    _ => end - 1,
+                };
+            }
+            _ => break,
+        }
+    }
+    end
 }
 
 fn link(
@@ -370,19 +483,20 @@ fn link(
     Some((label, url, end + 1 - open))
 }
 
-/// Where a line's links and bare links sit: each opening bracket's closing bracket and
-/// parenthesis, and each bare http(s) link's length, by where it starts.
+/// Where a line's links sit: each opening bracket's closing bracket and parenthesis, and the
+/// length of each `<scheme:...>` autolink and bare link, by where it starts.
 #[derive(Default)]
 struct Ends {
     links: HashMap<usize, (usize, usize)>,
+    autolinks: HashMap<usize, usize>,
     urls: HashMap<usize, usize>,
 }
 
-/// Finds each link and bare link of a line as GFM scans it, left to right: a code span binds
-/// first, so a bracket inside one closes nothing; a destination is read raw once its bracket
-/// closes; and a bare http(s) link outside brackets is read whole, so the backticks in either
-/// open nothing. Every search moves forward, so the scan is linear.
-/// Input: the line's characters. Output: the ends of its links and bare links.
+/// Finds each link of a line as GFM scans it, left to right: an escape opens nothing; a code
+/// span or autolink binds first, so a bracket inside one closes nothing; a destination is read
+/// raw once its bracket closes; and a bare link outside brackets is read whole, so the
+/// backticks in any of them open nothing. Every search moves forward, so the scan is linear.
+/// Input: the line's characters. Output: the ends of its links.
 fn link_ends(characters: &[char]) -> Ends {
     let mut runs = backtick_runs(characters);
     let mut ends = Ends::default();
@@ -391,6 +505,17 @@ fn link_ends(characters: &[char]) -> Ends {
     let mut index = 0;
     while index < characters.len() {
         let character = characters[index];
+        if escaped(characters, index) {
+            index += 2;
+            continue;
+        }
+        if character == '<'
+            && let Some(end) = autolink(characters, index)
+        {
+            ends.autolinks.insert(index, end);
+            index += end;
+            continue;
+        }
         if character == '`' {
             let run = characters[index..]
                 .iter()
@@ -399,13 +524,10 @@ fn link_ends(characters: &[char]) -> Ends {
             index = next_run(&mut runs, run, index + run).unwrap_or(index) + run;
             continue;
         }
-        let rest = &characters[index..];
-        if open.is_empty() && (starts_with(rest, "https://") || starts_with(rest, "http://")) {
-            let end = rest
-                .iter()
-                .position(|c| c.is_whitespace() || matches!(c, ')' | '>' | '"'))
-                .unwrap_or(rest.len());
-            assert!(end >= "http://".len() && index + end <= characters.len());
+        if open.is_empty()
+            && let Some(end) = bare_url(characters, index)
+        {
+            assert!(index + end <= characters.len());
             ends.urls.insert(index, end);
             index += end;
             continue;
