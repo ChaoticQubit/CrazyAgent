@@ -7681,7 +7681,7 @@ mod windows_tests {
     #[test]
     fn a_research_runner_on_windows_does_not_start_and_says_why() {
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
+        let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
         let engine = base.join("engine");
         fs::create_dir(&engine).unwrap();
         let database = engine.join("engine.db");
