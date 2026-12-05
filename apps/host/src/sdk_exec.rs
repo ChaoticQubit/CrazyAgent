@@ -9,6 +9,7 @@ use kernel_processes::exec::{
 use kernel_processes::finding::{self, Places};
 use kernel_sandbox::lines::{MODEL_LOOPBACK_UNAVAILABLE_WINDOWS, refusal_code};
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::paths::windows_plain;
 use kernel_sandbox::profile::consts::{
     LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
     LINUX_NOT_FULL,
@@ -174,7 +175,8 @@ impl ExecCaps {
         } else {
             finding::resolve("git", &places)
                 .ok()
-                .map(|found| found.program)
+                .and_then(|found| plain_program(found.program.into_os_string(), cfg!(windows)))
+                .map(PathBuf::from)
         };
         #[cfg(unix)]
         let git = found.filter(|git| SANDBOXED_GIT.get_or_init(|| git.clone()) == git);
@@ -245,7 +247,8 @@ impl ExecCaps {
             .map_err(|_| PROGRAM_MISSING)?
             .argv()
             .into_iter();
-        let program = words.next().ok_or(PROGRAM_MISSING)?;
+        let found = words.next().ok_or(PROGRAM_MISSING)?;
+        let program = plain_program(found, cfg!(windows)).ok_or(PROGRAM_MISSING)?;
         Ok((program, words.collect()))
     }
 
@@ -500,6 +503,17 @@ fn refusal(code: &'static str) -> Refusal {
     } else {
         Refusal::Failed { code }
     }
+}
+
+/// The program spelling the boundary starts: on Windows the plain drive form of the finder's
+/// verbatim path (`\\?\C:\...` gives `C:\...`), none for a UNC, device or non-UTF-8 form;
+/// elsewhere the program as found. Inputs: the program and whether this is Windows. Output:
+/// the program, or none.
+fn plain_program(program: OsString, windows: bool) -> Option<OsString> {
+    if !windows {
+        return Some(program);
+    }
+    program.to_str().and_then(windows_plain).map(OsString::from)
 }
 
 /// The key of a run's files: the host's process id and the run's sequence number, which
