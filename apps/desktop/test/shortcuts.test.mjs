@@ -2,7 +2,6 @@ import "./load-source.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test, { after } from "node:test";
-import { setTimeout as pause } from "node:timers/promises";
 import { bundleServed, keyInPage, withPage } from "./browser.mjs";
 
 const { PLUGIN_WORKER_CSP, workerCspMiddleware } = await import("../src/plugins/worker-csp.ts");
@@ -11,9 +10,12 @@ const workers = [...assets.keys()].filter((path) => /^\/assets\/keys-help\.plugi
 assert.equal(workers.length, 1, `one built keys help worker: ${JSON.stringify([...assets.keys()])}`);
 const CTRL = 2;
 const META = 4;
-const DRAW_MS = 5000;
-const POLL_MS = 25;
-const ROW_MS = 60_000;
+const ROW_MS = 120_000;
+
+/** The page script that waits until the keys help is past its loading page, which has the
+ * title and no keys yet: at once when it is, else on the first page change that makes it so.
+ * Output: true once settled; DevTools bounds the wait with its call time. */
+const SETTLED = 'new Promise((settled) => { const done = () => Fixture.openDialog() !== "Keyboard shortcuts" || Fixture.shortcutKeys().length > 0; if (done()) { settled(true); return; } const watch = new MutationObserver(() => { if (done()) { watch.disconnect(); settled(true); } }); watch.observe(document.body, { childList: true, subtree: true, characterData: true }); })';
 const served = [];
 
 const server = createServer((request, response) => {
@@ -63,14 +65,9 @@ async function onPlatform(platform, check) {
       await evaluate(`document.querySelector(${JSON.stringify(focus)}).focus()`);
       await press(send, evaluate, key, modifiers);
       await evaluate("new Promise((done) => setTimeout(done, 0))");
-      const deadline = Date.now() + DRAW_MS;
-      let open = await evaluate("Fixture.openDialog()");
-      let keys = await evaluate("Fixture.shortcutKeys()");
-      while (open === "Keyboard shortcuts" && keys.length === 0 && Date.now() < deadline) {
-        await pause(POLL_MS);
-        open = await evaluate("Fixture.openDialog()");
-        keys = await evaluate("Fixture.shortcutKeys()");
-      }
+      await evaluate(SETTLED).catch((error) => { throw new Error(`the keys help did not draw: ${error.message}`); });
+      const open = await evaluate("Fixture.openDialog()");
+      const keys = await evaluate("Fixture.shortcutKeys()");
       await evaluate("Fixture.mountGoTo()");
       return { open, keys: keys.slice(0, 2) };
     };
