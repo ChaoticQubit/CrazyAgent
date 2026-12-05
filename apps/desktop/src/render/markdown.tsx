@@ -252,12 +252,12 @@ export function parseInline(text: string, depth = 0): Inline[] {
     let bracket = false;
     for (let at = 0; at < text.length; at += 1) {
       const char = text[at];
-      let end = at;
+      let end = at - 1;
       if (char === "\\" && text[at + 1] !== undefined && PUNCTUATION.includes(text[at + 1])) end = at + 1;
       else if (char === "`") {
         let run = 1;
         while (text[at + run] === "`") run += 1;
-        const same = runs.get(run)!;
+        const same = runs.get(run) ?? { starts: [], next: 0 };
         while (same.next < same.starts.length && same.starts[same.next] < at + run) same.next += 1;
         if (same.next < same.starts.length) close.set(at, same.starts[same.next]);
         end = (close.get(at) ?? at) + run - 1;
