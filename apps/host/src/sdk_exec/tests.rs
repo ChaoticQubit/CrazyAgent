@@ -945,7 +945,8 @@ fn a_found_program_takes_the_plain_spelling_the_boundary_starts() {
 
 /// On Windows a git launch starts the git the finder found in its plain drive spelling, so
 /// the boundary takes it instead of refusing `exec_wrap_refused`; the row names the result
-/// it got, and fails when the case's places hold no git.
+/// it got, and fails when the case's places hold no git, naming the folders and the
+/// finder's miss.
 #[cfg(windows)]
 #[test]
 fn a_windows_git_launch_is_not_refused_at_the_wrap() {
@@ -953,7 +954,9 @@ fn a_windows_git_launch_is_not_refused_at_the_wrap() {
     case.bind(A);
     assert!(
         case.caps.git.is_some(),
-        "the case's places hold no git, so this row cannot reach the wrap"
+        "the case's places hold no git, so this row cannot reach the wrap: folders {:?}, miss {:?}",
+        system_folders(),
+        kernel_processes::finding::resolve("git", &case.caps.places).err()
     );
     let mut launch = pipe("", &["--version"], &case.worktree);
     launch.kind = LaunchKind::Git;
