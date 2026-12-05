@@ -19,11 +19,15 @@ const HEAD: &str = "p/";
 /// The head record layout this plugin reads.
 const VERSION: u8 = 1;
 
+/// The most head ids one page may try: the most records the kernel keeps in one plugin's
+/// namespace, so a walk that tries more was handed ids by a provider that never ends.
+pub const HEADS_MAX: usize = 4_096;
+
 /// Lists one page of projects in id order from the plugin's own namespace records through
-/// `storage.*`. Inputs: the host the kernel bound to this plugin, the id the page starts
-/// after (none for the first page) and the page size, 1 to 32. Output: the page,
-/// `owner_page_limit` for another size, `projects_after_invalid` for an `after` that is
-/// not an id, `projects_record_invalid` or `projects_keys_invalid`, or the bus refusal.
+/// `storage.*`, reading on past heads removed before their `get` until the page is full
+/// or the heads end. Inputs: the host, the id to start after and the size, 1 to 32.
+/// Output: the page, with `more` only when it is full, `owner_page_limit`,
+/// `projects_after_invalid`, `projects_record_invalid`, `projects_keys_invalid` or the bus refusal.
 pub fn page(host: &dyn sdk::Host, after: Option<String>, limit: u16) -> Result<RowsPage, Refusal> {
     if !LIMITS.contains(&limit) {
         return Err(rejected("owner_page_limit"));
@@ -32,15 +36,30 @@ pub fn page(host: &dyn sdk::Host, after: Option<String>, limit: u16) -> Result<R
         return Err(rejected("projects_after_invalid"));
     }
     let size = usize::from(limit);
-    let ids = head_ids(host, after.as_deref(), size + 1)?;
-    let more = ids.len() > size;
     let mut rows = Vec::with_capacity(size);
-    for id in ids.into_iter().take(size) {
-        if let Some(bytes) = storage::get(host, format!("{HEAD}{id}"))? {
-            rows.push(decode(&id, &bytes)?);
+    let mut cursor = after;
+    let mut tried = 0;
+    loop {
+        let need = size - rows.len();
+        let ids = head_ids(host, cursor.as_deref(), need + 1)?;
+        let listed = ids.len();
+        for id in ids.into_iter().take(need) {
+            tried += 1;
+            if tried > HEADS_MAX {
+                return Err(keys_invalid());
+            }
+            if let Some(bytes) = storage::get(host, format!("{HEAD}{id}"))? {
+                rows.push(decode(&id, &bytes)?);
+            }
+            cursor = Some(id);
+        }
+        if rows.len() == size || listed <= need {
+            return Ok(RowsPage {
+                more: listed > need,
+                rows,
+            });
         }
     }
-    Ok(RowsPage { rows, more })
 }
 
 /// Lists the ids of head keys past `after` through `storage.keys`, page after page, until
