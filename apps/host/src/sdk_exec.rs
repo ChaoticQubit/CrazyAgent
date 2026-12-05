@@ -295,7 +295,7 @@ impl ExecCaps {
             &leaves.folder.join("tmp"),
             SandboxNetwork::Only(Vec::new()),
             &leaves.profile,
-            LinuxSupervisor::Off,
+            LinuxSupervisor::On,
             LinuxStrict::On,
         )
         .map_err(|_| SANDBOX_REFUSED)?;
