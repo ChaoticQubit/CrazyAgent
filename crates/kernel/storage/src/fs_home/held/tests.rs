@@ -199,6 +199,46 @@ fn a_junction_where_the_new_home_should_be_is_refused_when_it_is_held() {
     assert!(kept(&[&case.home, &case.next, &case.state]));
 }
 
+/// Gives a case's new home to another account by its SID through `icacls`, which needs the
+/// restore privilege, so only a hosted farm runner, an administrator, runs the rows that call
+/// it. Inputs: the case and the SID. Output: the hold's result, or its refusal code.
+#[cfg(windows)]
+fn held_once_owned_by(case: &Case, sid: &str) -> Result<(), String> {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row gives a folder to another account, so it runs only on a hosted farm runner"
+    );
+    assert!(case.next.starts_with(&case.root) && case.next != case.root);
+    let set = std::process::Command::new("icacls")
+        .arg(&case.next)
+        .args(["/setowner", sid])
+        .status()
+        .unwrap();
+    assert!(set.success());
+    hold(&case.next).map(drop).map_err(|error| error.0)
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs admin rights to give the folder to another account; hosted windows runs it"]
+fn a_new_home_another_account_owns_is_refused_when_it_is_held() {
+    let case = Case::new();
+    let held = held_once_owned_by(&case, "*S-1-5-32-545");
+    assert_eq!(held, Err("fs_owner".to_owned()));
+    assert!(kept(&[&case.home, &case.next, &case.state]));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs admin rights to give the folder to another account; hosted windows runs it"]
+fn a_new_home_the_administrators_own_is_held() {
+    let case = Case::new();
+    let held = held_once_owned_by(&case, "*S-1-5-32-544");
+    assert_eq!(held, Ok(()));
+    assert!(kept(&[&case.home, &case.next, &case.state]));
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "needs a second drive; the hosted windows runner has C: and D:"]

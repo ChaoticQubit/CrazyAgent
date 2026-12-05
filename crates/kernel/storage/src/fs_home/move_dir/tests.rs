@@ -114,7 +114,13 @@ fn a_name_windows_refuses_is_refused_before_any_open() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs admin rights to give the folder to another account; hosted windows runs it"]
 fn a_project_folder_another_account_owns_is_refused() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row gives a folder to another account, so it runs only on a hosted farm runner"
+    );
     let (_temp, home, source) = layout();
     let set = std::process::Command::new("icacls")
         .arg(&source)
