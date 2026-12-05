@@ -500,3 +500,11 @@ fn a_walk_past_every_head_bound_is_refused() {
     assert_eq!(test.get_calls.get(), 4096);
     wrote_nothing(&test);
 }
+
+#[test]
+fn the_heads_bound_is_the_namespace_record_bound() {
+    assert_eq!(
+        u64::try_from(crazyagent_plugin_projects::HEADS_MAX).unwrap(),
+        namespace::RECORDS_PER_PLUGIN_MAX
+    );
+}
