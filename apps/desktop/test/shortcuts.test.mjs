@@ -1,10 +1,46 @@
+import "./load-source.mjs";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { bundle, keyInPage, withPage } from "./browser.mjs";
+import { createServer } from "node:http";
+import test, { after } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { bundleServed, keyInPage, withPage } from "./browser.mjs";
 
-const fixture = await bundle(new URL("./fixtures/shortcuts.mjs", import.meta.url).pathname);
+const { PLUGIN_WORKER_CSP, workerCspMiddleware } = await import("../src/plugins/worker-csp.ts");
+const { code: fixture, assets } = await bundleServed(new URL("./fixtures/shortcuts.mjs", import.meta.url).pathname);
+const workers = [...assets.keys()].filter((path) => /^\/assets\/keys-help\.plugin-worker-[^/]+\.js$/u.test(path));
+assert.equal(workers.length, 1, `one built keys help worker: ${JSON.stringify([...assets.keys()])}`);
 const CTRL = 2;
 const META = 4;
+const DRAW_MS = 5000;
+const POLL_MS = 25;
+const ROW_MS = 60_000;
+const served = [];
+
+const server = createServer((request, response) => {
+  const path = new URL(request.url ?? "/", "http://127.0.0.1/").pathname;
+  const asset = request.method === "GET" ? assets.get(path) : undefined;
+  if (request.method === "GET" && path === "/") {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html>");
+    return;
+  }
+  if (asset === undefined) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+  workerCspMiddleware({ url: request.url }, response, () => {
+    served.push({ path, csp: response.getHeader("Content-Security-Policy") ?? null });
+    response.writeHead(200, { "Content-Type": "text/javascript" });
+    response.end(asset);
+  });
+});
+await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+const origin = `http://127.0.0.1:${server.address().port}/`;
+after(() => new Promise((closed) => {
+  server.closeAllConnections();
+  server.close(closed);
+}));
 
 async function press(send, evaluate, key, modifiers) {
   if ((modifiers & 4) !== 0) {
@@ -27,16 +63,34 @@ async function onPlatform(platform, check) {
       await evaluate(`document.querySelector(${JSON.stringify(focus)}).focus()`);
       await press(send, evaluate, key, modifiers);
       await evaluate("new Promise((done) => setTimeout(done, 0))");
-      const open = await evaluate("Fixture.openDialog()");
-      const keys = await evaluate("Fixture.shortcutKeys()");
+      const deadline = Date.now() + DRAW_MS;
+      let open = await evaluate("Fixture.openDialog()");
+      let keys = await evaluate("Fixture.shortcutKeys()");
+      while (open === "Keyboard shortcuts" && keys.length === 0 && Date.now() < deadline) {
+        await pause(POLL_MS);
+        open = await evaluate("Fixture.openDialog()");
+        keys = await evaluate("Fixture.shortcutKeys()");
+      }
       await evaluate("Fixture.mountGoTo()");
       return { open, keys: keys.slice(0, 2) };
     };
     return check(step);
-  });
+  }, { url: origin });
 }
 
-test("on Windows and Linux, Ctrl opens Go to and the shortcuts list, and the list says Ctrl", async () => {
+/** Takes the worker requests the server answered since the last call and asserts each was the
+ * one built keys help worker, served under the app's plugin worker policy. Input: how many
+ * Ctrl/Cmd+/ steps opened the list. */
+function workerServedUnderPolicy(opened) {
+  const seen = served.splice(0);
+  assert.ok(seen.length >= opened, `the built worker was fetched for each list: ${JSON.stringify(seen)}`);
+  for (const { path, csp } of seen) {
+    assert.equal(path, workers[0]);
+    assert.equal(csp, PLUGIN_WORKER_CSP, path);
+  }
+}
+
+test("on Windows and Linux, Ctrl opens Go to and the shortcuts list, and the list says Ctrl", { timeout: ROW_MS }, async () => {
   for (const platform of ["Win32", "Linux x86_64"]) {
     const seen = await onPlatform(platform, async (step) => ({
       ctrlK: await step("#field", "k", CTRL),
@@ -50,10 +104,11 @@ test("on Windows and Linux, Ctrl opens Go to and the shortcuts list, and the lis
       metaK: { open: null, keys: [] },
       terminal: { open: null, keys: [] },
     }, platform);
+    workerServedUnderPolicy(1);
   }
 });
 
-test("on macOS, Cmd opens Go to and the shortcuts list, Ctrl doesn't, and the list says Cmd", async () => {
+test("on macOS, Cmd opens Go to and the shortcuts list, Ctrl doesn't, and the list says Cmd", { timeout: ROW_MS }, async () => {
   const seen = await onPlatform("MacIntel", async (step) => ({
     metaK: await step("#field", "k", META),
     metaSlash: await step("#field", "/", META),
@@ -64,4 +119,5 @@ test("on macOS, Cmd opens Go to and the shortcuts list, Ctrl doesn't, and the li
     metaSlash: { open: "Keyboard shortcuts", keys: ["Cmd+K", "Cmd+/"] },
     ctrlK: { open: null, keys: [] },
   });
+  workerServedUnderPolicy(1);
 });
