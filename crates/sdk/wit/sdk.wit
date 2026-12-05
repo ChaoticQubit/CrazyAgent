@@ -140,6 +140,54 @@ interface events {
   read: func(after: u64, kinds: list<string>) -> result<event-page, refusal>;
 }
 
+interface exec-types {
+  enum launch-kind {
+    pipe,
+    git,
+  }
+
+  type run = u64;
+
+  record env-var {
+    name: string,
+    value: string,
+  }
+
+  record launch {
+    kind: launch-kind,
+    program: string,
+    args: list<string>,
+    folder: string,
+    env: list<env-var>,
+    terminal: bool,
+    rows: u16,
+    cols: u16,
+  }
+
+  record output {
+    data: list<u8>,
+    next: u64,
+    ended: bool,
+    exit-code: option<u32>,
+    dropped: u64,
+  }
+}
+
+interface exec {
+  use sdk-types.{refusal};
+  use exec-types.{launch, output, run};
+
+  start: func(launch: launch) -> result<run, refusal>;
+
+  read: func(run: run, %from: u64) -> result<output, refusal>;
+
+  write: func(run: run, data: list<u8>) -> result<_, refusal>;
+
+  resize: func(run: run, rows: u16, cols: u16) -> result<_, refusal>;
+
+  stop: func(run: run) -> result<_, refusal>;
+}
+
 interface fs-types {
   type pick = u64;
 
@@ -797,6 +845,7 @@ world plugin {
   import context-rows;
   import editor;
   import events;
+  import exec;
   import fs;
   import message-rows;
   import model;

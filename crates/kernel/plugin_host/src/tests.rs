@@ -1173,6 +1173,7 @@ fn wasm_manifest_refuses_permission_outside_code_ceiling() {
         "secrets.put",
         "net.request",
         "process.install",
+        "exec.start",
         "editor.spawn",
         "sandbox.settings_write",
         "settings.write",

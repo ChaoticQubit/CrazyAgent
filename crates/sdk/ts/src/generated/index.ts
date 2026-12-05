@@ -4,6 +4,7 @@ import * as context from "./context.ts";
 import * as context_rows from "./context_rows.ts";
 import * as editor from "./editor.ts";
 import * as events from "./events.ts";
+import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
@@ -26,6 +27,7 @@ export {
   context_rows,
   editor,
   events,
+  exec,
   fs,
   message_rows,
   model,
@@ -53,6 +55,11 @@ export const CAPABILITIES: readonly Capability[] = [
   context_rows.SAVE_SETTINGS,
   editor.SPAWN,
   events.READ,
+  exec.START,
+  exec.READ,
+  exec.WRITE,
+  exec.RESIZE,
+  exec.STOP,
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,

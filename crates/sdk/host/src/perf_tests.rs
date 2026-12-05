@@ -372,6 +372,7 @@ fn capability_calls() {
     let providers = Providers {
         context_rows: &Noop,
         editor: &Noop,
+        exec: &crate::generated::Unprovided,
         events: &Noop,
         fs: &Noop,
         net: &Noop,
