@@ -9,8 +9,9 @@ use super::{
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
 use crate::layout::SANDBOXED_GIT;
-use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::layout::{HOST_HOOKS, HostLayout, LayoutScope, host_finding_seed};
 use bus_gateway::{AllOn, Gateway, Grants};
+use kernel_common::names::ENGINE_DATABASE;
 #[cfg(target_os = "macos")]
 use kernel_exec_cap::UNCONFINED_REFUSED;
 use kernel_exec_cap::{ENV_REFUSED, OUTSIDE_GRANT};
@@ -76,10 +77,10 @@ impl Case {
         let home = base.join("home");
         let data = base.join("data");
         let project = base.join("project");
-        let worktree = project.join("worktree");
-        for folder in [&home, &data, &worktree] {
+        for folder in [&home, &data] {
             fs::create_dir_all(folder).expect("a fixture folder");
         }
+        let worktree = linked_worktree(&project);
         let legacy = legacy.map(|name| base.join(name));
         if let Some(legacy) = &legacy {
             fs::create_dir_all(legacy).expect("the legacy folder");
@@ -97,6 +98,8 @@ impl Case {
         layout
             .prepare()
             .expect("the fixture layout folders are made");
+        fs::write(layout.state_root().join(ENGINE_DATABASE), b"")
+            .expect("the fixture engine database");
         let profiles = layout.profiles().to_path_buf();
         let agents = layout.agents().to_path_buf();
         let scope = LayoutScope::enter(&layout);
@@ -231,6 +234,31 @@ fn system_folders() -> Vec<PathBuf> {
     } else {
         vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
     }
+}
+
+/// A worktree in the project's state `worktrees/` as `git worktree add` leaves it, without
+/// running git: its `.git` link names an admin folder in the project's `.git/worktrees/`,
+/// whose `gitdir` names it back, beside the project's object store. Input: the canonical
+/// project folder. Output: the worktree.
+fn linked_worktree(project: &Path) -> PathBuf {
+    let worktree = (HOST_HOOKS.access.state_folder)(project)
+        .join("worktrees")
+        .join("w");
+    let admin = project.join(".git").join("worktrees").join("w");
+    for folder in [&worktree, &admin, &project.join(".git").join("objects")] {
+        fs::create_dir_all(folder).expect("a worktree fixture folder");
+    }
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .expect("the worktree's git link");
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}\n", worktree.join(".git").display()),
+    )
+    .expect("the admin folder's link back");
+    worktree
 }
 
 /// A pipe launch of a bare tool name in a folder with no variables set. Inputs: the tool,
