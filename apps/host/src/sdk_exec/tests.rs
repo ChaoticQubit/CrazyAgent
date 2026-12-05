@@ -1,6 +1,10 @@
+#[cfg(unix)]
+use super::AGENT_GIT_NEEDS_TOOLS;
+#[cfg(target_os = "macos")]
+use super::LAUNCH_TAKEN;
 use super::{
-    AGENT_GIT_NEEDS_TOOLS, ExecCaps, LAUNCH_TAKEN, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND,
-    RunBinding, SANDBOX_REFUSED, TERMINAL_UNSERVED,
+    ExecCaps, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding, SANDBOX_REFUSED,
+    TERMINAL_UNSERVED,
 };
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
@@ -319,13 +323,15 @@ fn a_folder_outside_the_worktree_is_refused() {
     case.bind(A);
     let elsewhere = case.project.parent().unwrap().join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    let mut folders = vec![case.project.clone(), elsewhere.clone()];
     #[cfg(unix)]
-    {
+    let link = {
         let link = case.worktree.join("out");
         std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-        folders.push(link);
-    }
+        Some(link)
+    };
+    #[cfg(not(unix))]
+    let link = None;
+    let folders = [case.project.clone(), elsewhere].into_iter().chain(link);
     for folder in folders {
         let started = case.start(A, pipe("env", &[], &folder));
         assert_eq!(started.err(), Some(rejected(OUTSIDE_GRANT)), "{folder:?}");
