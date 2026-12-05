@@ -287,6 +287,17 @@ test("URL text whose host ends in dots or an ideographic full stop, or holds an 
   assert.equal(md.linkTargetHost("docs..example/x", other), null, "an empty label without a scheme or port names no host");
 });
 
+test("URL text with a scheme names its host whatever its shape, and with a port any host whose last label is not a number", () => {
+  const other = "https://other.example/";
+  for (const text of ["https://docs.a/help", "docs.a:8443/x", "https://docs.1/", "http://1.2.3/x", "http://2130706433/", "http://0x7f.1/",
+    "https://a_b.example/", "https://docs%2eexample/", "https://a~b.example/", "a_b.example:8443/x"]) {
+    assert.equal(md.linkTargetHost(text, other), "other.example", text);
+  }
+  assert.equal(md.linkTargetHost("https://docs.a/", "https://docs.a/"), null);
+  assert.equal(md.linkTargetHost("http://2130706433/", "http://127.0.0.1/"), null, "hosts compare as the URL parser reads them");
+  assert.equal(md.linkTargetHost("docs.a", other), null, "a one-letter last label without a scheme or port names no host");
+});
+
 test("link text that names a host among other words asks when any named host differs from the target", () => {
   assert.equal(md.linkTargetHost("see example.com for details", "https://other.example/"), "other.example");
   assert.equal(md.linkTargetHost("the https://github.com/login page", "https://evil.example/"), "evil.example");
@@ -375,7 +386,7 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
       const tick = () => new Promise((done) => setTimeout(done, 0));
       const link = (text) => [...document.querySelectorAll(".markdown a")].find((anchor) => anchor.textContent === text);
       const button = (label) => [...document.querySelectorAll("dialog[open] button")].find((item) => item.textContent === label);
-      Fixture.mount("[https://docs.example](https://other.example/x), [acme.dev](https://www.acme.dev/a), [the docs](https://third.example/) and [https://docs.example./x](https://fourth.example/)");
+      Fixture.mount("[https://docs.example](https://other.example/x), [acme.dev](https://www.acme.dev/a), [the docs](https://third.example/) and [https://docs.example./x](https://fourth.example/) [https://docs.a/help](https://fifth.example/)");
       const steps = {};
       link("https://docs.example").click(); await tick();
       steps.asked = Fixture.state();
@@ -390,6 +401,9 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
       link("https://docs.example./x").click(); await tick();
       steps.dotted = Fixture.state();
       button("Cancel")?.click(); await tick();
+      link("https://docs.a/help").click(); await tick();
+      steps.onechar = Fixture.state();
+      button("Cancel")?.click(); await tick();
       return steps;
     })()`);
   });
@@ -399,4 +413,6 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
   assert.deepEqual(seen.direct, { opened: ["https://other.example/x", "https://www.acme.dev/a", "https://third.example/"], question: null, body: null });
   assert.deepEqual(seen.dotted, { opened: ["https://other.example/x", "https://www.acme.dev/a", "https://third.example/"], question: "Open fourth.example?",
     body: "The link text shows https://docs.example./x, but it opens https://fourth.example/." });
+  assert.deepEqual(seen.onechar, { opened: ["https://other.example/x", "https://www.acme.dev/a", "https://third.example/"], question: "Open fifth.example?",
+    body: "The link text shows https://docs.a/help, but it opens https://fifth.example/." });
 });
