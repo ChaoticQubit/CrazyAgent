@@ -128,16 +128,31 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
     })
 }
 
-/// Holds a folder for a home move on Windows: a real folder, no link or junction. Input:
-/// the canonical path. Output: the held folder, `fs_link`, or `fs_move_failed`.
+/// Holds a folder for a home move on Windows, every fact read from one handle opened as
+/// itself: a real folder, no reparse point, and a trusted owner. Unix accepts only a folder
+/// the engine's own user owns; Windows also accepts SYSTEM, the administrators or
+/// TrustedInstaller, who can change any folder anyway. Input: the canonical path. Output:
+/// the held folder, `fs_link`, `fs_owner`, or `fs_move_failed`.
 #[cfg(windows)]
 pub fn hold(path: &Path) -> Result<Held, StorageError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| refused("fs_move_failed"))?;
-    if metadata.file_type().is_symlink() {
+    use super::move_dir::platform::{FILE_READ_ATTRIBUTES, READ_CONTROL, opened};
+    use crazyagent_win_sandbox::{dacl, private};
+    let folder = opened(path, READ_CONTROL | FILE_READ_ATTRIBUTES, "hold")
+        .map_err(|_| refused("fs_move_failed"))?;
+    let facts = private::facts(&folder).map_err(|_| refused("fs_move_failed"))?;
+    if facts.reparse {
         return Err(refused("fs_link"));
     }
-    if !metadata.is_dir() {
+    if !folder
+        .metadata()
+        .map_err(|_| refused("fs_move_failed"))?
+        .is_dir()
+    {
         return Err(refused("fs_move_failed"));
+    }
+    let user = private::user_sid().map_err(|_| refused("fs_move_failed"))?;
+    if !dacl::trusted_owner(&facts.owner, &user) {
+        return Err(refused("fs_owner"));
     }
     Ok(Held {
         path: path.to_path_buf(),
