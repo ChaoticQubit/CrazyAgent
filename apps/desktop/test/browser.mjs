@@ -23,8 +23,10 @@ export function keyInPage(key, code, modifiers) {
 }
 
 /** Bundles one test fixture and the production modules it imports into a script that defines
- * `Fixture` in the page. Input: the fixture path. Output: the script text. */
-export async function bundle(fixture) {
+ * `Fixture` in the page, and keeps every file the build emits beside it, such as a built plugin
+ * worker, by the path the page asks for it. Input: the fixture path. Output: the script text and
+ * the emitted files as a Map from "/" plus the file name to its source. */
+export async function bundleServed(fixture) {
   const result = await build({
     configFile: false, root: appRoot, logLevel: "silent",
     define: { "process.env.NODE_ENV": JSON.stringify("development") },
@@ -33,7 +35,14 @@ export async function bundle(fixture) {
   const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
   const chunks = outputs.filter((item) => item.type === "chunk");
   assert.equal(chunks.length, 1, "one fixture script");
-  return chunks[0].code;
+  const assets = new Map(outputs.filter((item) => item.type === "asset").map((item) => [`/${item.fileName}`, item.source]));
+  return { code: chunks[0].code, assets };
+}
+
+/** Bundles one test fixture and the production modules it imports into a script that defines
+ * `Fixture` in the page. Input: the fixture path. Output: the script text. */
+export async function bundle(fixture) {
+  return (await bundleServed(fixture)).code;
 }
 
 async function devtoolsEndpoint(profile, chrome) {
@@ -129,14 +138,17 @@ const chrome = await launch();
  * as `Network.loadingFailed` and `context`, the browser context id. The page has the doctype
  * the app's page has, so a check measures the layout the app shows. A promise a script returns
  * is held by a DevTools object until it settles: awaited unheld, DevTools can answer "Promise was
- * collected" while the page goes on working. Output: what the check returns. */
-export async function withPage(check) {
+ * collected" while the page goes on working. With `url`, a loopback http page, the page opens
+ * there and is loaded before the doctype is written, so root paths such as a built worker's
+ * load from that server. Output: what the check returns. */
+export async function withPage(check, { url } = {}) {
+  assert.ok(url === undefined || /^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/$/u.test(url), "a page url is a loopback http root");
   const browser = await connect(chrome.browser);
   try {
     const { browserContextId } = await browser.send("Target.createBrowserContext");
     assert.ok(browserContextId, "a browser context");
     try {
-      const { targetId } = await browser.send("Target.createTarget", { url: "about:blank", browserContextId });
+      const { targetId } = await browser.send("Target.createTarget", { url: url ?? "about:blank", browserContextId });
       const page = await connect(`${chrome.origin}/devtools/page/${targetId}`);
       try {
         const evaluate = async (expression) => {
@@ -149,6 +161,14 @@ export async function withPage(check) {
           if (!result.objectId) return result.value;
           return failed(await page.send("Runtime.callFunctionOn", { objectId: result.objectId, functionDeclaration: "function () { return this; }", returnByValue: true })).result.value;
         };
+        if (url !== undefined) {
+          const loaded = `location.href === ${JSON.stringify(url)} && document.readyState === "complete"`;
+          const deadline = Date.now() + STARTUP_MS;
+          while (!(await evaluate(loaded).catch(() => false))) {
+            assert.ok(Date.now() < deadline, `the page did not load ${url} in time`);
+            await pause(50);
+          }
+        }
         await evaluate(`document.open(); document.write(${JSON.stringify(PAGE)}); document.close();`);
         assert.equal(await evaluate("document.compatMode"), "CSS1Compat", "the page is in standards mode, as the app's page is");
         await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
