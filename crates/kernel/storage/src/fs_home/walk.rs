@@ -469,9 +469,10 @@ pub(super) fn verify_within(
 }
 
 /// Checks each entry of `source` against its counterpart in `copy`, every entry read under
-/// its open parent: the same kinds, link targets, permissions and bytes. Inputs: both
-/// spots, the bounds, the tally, the source paths a copy left out and whether `copy` must
-/// hold nothing more. Output: the checked entries, or `home_copy_unverified`.
+/// its open parent: the same kinds, link targets and bytes, and the permissions a copy
+/// takes. Inputs: both spots, the bounds, the tally, the source paths a copy left out and
+/// whether `copy` must hold nothing more. Output: the checked entries, or
+/// `home_copy_unverified`.
 fn check_within(
     source: Spot<'_>,
     copy: Spot<'_>,
@@ -495,7 +496,7 @@ fn check_within(
         if a.dataless() {
             return Err(still_in_icloud("verify"));
         }
-        if !a.same_kind(&b) || !a.same_mode(&b) || depth > bounds.depth {
+        if !a.same_kind(&b) || !a.copied_to(&b) || depth > bounds.depth {
             return Err(differs());
         }
         if left_root.is_none() {
@@ -549,7 +550,7 @@ fn check_within(
                 verified.record(&inner, &a, &b, seen);
                 continue;
             }
-            if !a.is_file() || !a.same_mode(&b) || a.len() != b.len() {
+            if !a.is_file() || !a.copied_to(&b) || a.len() != b.len() {
                 return Err(differs());
             }
             let first = left.open_file(&name, &a).map_err(|_| differs())?;
@@ -830,7 +831,7 @@ pub(super) fn fill_tree(copy: Spot<'_>, target: Spot<'_>) -> Result<(), StorageE
     }
     for (below, wanted) in folders.into_iter().rev() {
         let folder = TargetFolder::open(&landed, &below).map_err(failed)?;
-        if !folder.own().map_err(failed)?.same_mode(&wanted) {
+        if !wanted.copied_to(&folder.own().map_err(failed)?) {
             folder.set_mode(&wanted).map_err(failed)?;
         }
     }
