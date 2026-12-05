@@ -556,6 +556,77 @@ pub fn rename(file: &File, folder: &File, name: &OsStr, mode: Mode) -> io::Resul
     Ok(())
 }
 
+/// What an entry opened through [`open_at`] or [`create_at`] must be: a folder, anything
+/// but a folder, or either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A folder only.
+    Folder,
+    /// A file, or any other entry that is not a folder.
+    NotFolder,
+    /// Either.
+    Any,
+}
+
+/// What [`stat`] reads from one open handle: the volume serial number and 128-bit file id,
+/// the attributes and reparse tag, the size, and the creation, last write and change times
+/// in the 100-nanosecond units Windows counts from 1601.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub volume: u64,
+    pub id: [u8; 16],
+    pub attributes: u32,
+    pub reparse_tag: u32,
+    pub len: u64,
+    pub created: i64,
+    pub written: i64,
+    pub changed: i64,
+}
+
+/// Opens the entry `name` in the held folder `folder` as itself, never by a path and never
+/// following a reparse point or recalling a cloud file. Inputs: the folder, one plain name,
+/// the access wanted and the [`Kind`]. Output: the handle, `InvalidInput` for a name that is
+/// not one plain segment, or the Windows error.
+pub fn open_at(_folder: &File, _name: &OsStr, _access: u32, _kind: Kind) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Creates the new entry `name` in the held folder `folder`, never over an existing name and
+/// with no security descriptor of its own, so it takes the folder's inherited access list.
+/// Inputs: the folder, one plain name and the [`Kind`], a folder or a file. Output: the handle
+/// open for writing, `InvalidInput`, `AlreadyExists` when the name is taken, or the error.
+pub fn create_at(_folder: &File, _name: &OsStr, _kind: Kind) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Reads the identity, attributes, reparse tag, size and times of an open entry. Relies on
+/// the handle staying open for the call. Input: the handle. Output: the [`Stat`], or the
+/// Windows error.
+pub fn stat(_object: &File) -> io::Result<Stat> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Gives an open entry the attributes and the creation and last write times a copy keeps,
+/// through its handle. Only readonly, hidden, system, archive and not-content-indexed may be
+/// set. Inputs: the handle, the attributes and both times. Output: Ok, `InvalidInput` for any
+/// other attribute, or the Windows error.
+pub fn set_basic(_object: &File, _attributes: u32, _created: i64, _written: i64) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Lists the entries of a held folder with their attributes, read from the folder's handle,
+/// `.` and `..` left out. Input: the folder. Output: each name and its attributes, or the
+/// Windows error, `InvalidData` past the bound on entries.
+pub fn names(_folder: &File) -> io::Result<Vec<(std::ffi::OsString, u32)>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Says whether an open file holds a named data stream besides its main one, which a copy
+/// would otherwise lose. Input: the handle. Output: the answer, or the Windows error.
+pub fn has_named_stream(_file: &File) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Deletes the private file at `path` only while it is still the object a caller pinned
 /// (R7): opened with delete access without following a link, judged private, its
 /// [`identity`] compared, then [`delete`]d through that handle. Another handle without
