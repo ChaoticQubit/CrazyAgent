@@ -290,18 +290,15 @@ fn plain_absolute(path: &Path) -> bool {
             .all(|part| !matches!(part, Component::CurDir | Component::ParentDir))
 }
 
-/// A path's parts as compared text, in lower case on Windows. Input: the path. Output: the
-/// parts.
+/// A path's parts in their native form, so two different native names never compare equal;
+/// on Windows a part that is valid Unicode is folded to lower case, and any other part is
+/// kept as it is. Input: the path. Output: the parts.
 #[cfg_attr(not(test), expect(dead_code))]
-fn compared_parts(path: &Path) -> Vec<String> {
+fn compared_parts(path: &Path) -> Vec<OsString> {
     path.components()
-        .map(|part| {
-            let text = part.as_os_str().to_string_lossy().into_owned();
-            if cfg!(windows) {
-                text.to_lowercase()
-            } else {
-                text
-            }
+        .map(|part| match part.as_os_str().to_str() {
+            Some(text) if cfg!(windows) => OsString::from(text.to_lowercase()),
+            _ => part.as_os_str().to_os_string(),
         })
         .collect()
 }
