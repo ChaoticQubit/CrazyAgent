@@ -173,7 +173,7 @@ impl ExecCaps {
                 .is_ok_and(|metadata| metadata.is_file())
                 .then(|| tools.to_path_buf())
         } else {
-            finding::resolve("git", &places)
+            resolve_program("git", &places)
                 .ok()
                 .and_then(|found| plain_program(found.program.into_os_string(), cfg!(windows)))
                 .map(PathBuf::from)
@@ -243,7 +243,7 @@ impl ExecCaps {
     /// The program and first words that start a pipe launch, as the finder resolves its
     /// name. Input: the name. Output: the program and its words, or `PROGRAM_MISSING`.
     fn found(&self, name: &str) -> Result<(OsString, Vec<OsString>), &'static str> {
-        let mut words = finding::resolve(name, &self.places)
+        let mut words = resolve_program(name, &self.places)
             .map_err(|_| PROGRAM_MISSING)?
             .argv()
             .into_iter();
@@ -503,6 +503,41 @@ fn refusal(code: &'static str) -> Refusal {
     } else {
         Refusal::Failed { code }
     }
+}
+
+/// The file names the finder is asked for a program name, in order, as the engine searches:
+/// the name alone off Windows; on Windows `<name>.exe` then `<name>.cmd` (an npm cmd-shim the
+/// finder maps to its script), and a name that already has an extension alone. Inputs: the
+/// name and whether this is Windows. Output: the names.
+fn program_names(name: &str, windows: bool) -> Vec<String> {
+    if !windows || Path::new(name).extension().is_some() {
+        vec![name.to_owned()]
+    } else {
+        vec![format!("{name}.exe"), format!("{name}.cmd")]
+    }
+}
+
+/// Finds a program by each of its file names in turn ([`program_names`]): the first the
+/// finder resolves, else the first miss that is more than not found (a refused file stays
+/// the answer when a later name is simply absent), else the first miss. Inputs: the name and
+/// the places. Output: the program, or why none was found.
+fn resolve_program(name: &str, places: &Places) -> Result<finding::Resolved, finding::Missing> {
+    let mut answer: Option<finding::Missing> = None;
+    for file in program_names(name, cfg!(windows)) {
+        match finding::resolve(&file, places) {
+            Ok(found) => return Ok(found),
+            Err(missing) => {
+                let replaces = answer.as_ref().is_none_or(|kept| {
+                    kept.reason == finding::Reason::NotFound
+                        && missing.reason != finding::Reason::NotFound
+                });
+                if replaces {
+                    answer = Some(missing);
+                }
+            }
+        }
+    }
+    Err(answer.expect("program_names gives one name at least"))
 }
 
 /// The program spelling the boundary starts: on Windows the plain drive form of the finder's
