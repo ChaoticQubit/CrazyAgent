@@ -203,12 +203,12 @@ test("a seed opens a preview first and only Put in the editor or Save would chan
 
 test("only the Import from file click opens the chooser, and a closed chooser changes nothing", () => {
   const source = readFileSync(new URL("../src/screens/process.tsx", import.meta.url), "utf8");
-  const reads = [...source.matchAll(/importInstructionsFile\(\)/g)];
-  assert.equal(reads.length, 1);
+  assert.equal([...source.matchAll(/importInstructionsFile\(\)/g)].length, 1);
   const seed = source.slice(source.indexOf("const seed = async"), source.indexOf("const save = async"));
   assert.match(seed, /source === "import" \? importInstructionsFile\(\) : defaultProcess\(\)/);
   assert.match(seed, /else if \(result\.value !== null\) setPreview\(\{ source, text: result\.value \}\)/, "a closed chooser opens no preview");
-  const api = readFileSync(new URL("../src/api-process.ts", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../src/api-process-import.ts", import.meta.url), "utf8");
+  assert.match(readFileSync(new URL("../src/api-process.ts", import.meta.url), "utf8"), /^export \* from "\.\/api-process-import";$/m);
   assert.match(api, /call<string \| null>\("desktop_import_instructions_file"\)/);
   assert.doesNotMatch(source + api, /importGlobalInstructions|desktop_import_global_instructions/);
   assert.match(source, /onImport=\{\(\) => void seed\("import"\)\}/);
@@ -409,7 +409,7 @@ test("lines the project file repeats are left out or kept, Leave out first, and 
   for (const mode of ["project_only", "app_only"]) {
     assert.match(shown({ mode, repeated: "leave_out" }, 0), note("Repeated lines only matter when agents get both the app and the project instructions."), mode);
   }
-  const tui = readFileSync(new URL("../../../crates/crazyagent/src/tui/screens/process.rs", import.meta.url), "utf8");
+  const tui = readFileSync(new URL("../../../crates/crazyagent/src/tui/screens/process/options.rs", import.meta.url), "utf8");
   for (const words of ["No line of this project's file repeats the app instructions.", "Repeated lines only matter when agents get both the app and the project instructions.",
     "the app instructions, and agents get {them} twice.", "left out for agents. Only a line in the same place counts. Code blocks, tables and rules always stay."]) {
     assert.ok(tui.includes(words), `the TUI says the same: ${words}`);
@@ -964,7 +964,7 @@ test("H-import: each harness's own instructions file is offered beside Import fr
 });
 
 test("H-import: the engine reads a harness file by its id, never a path the page sends, and a failed list shows nothing", () => {
-  const api = readFileSync(new URL("../src/api-process.ts", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../src/api-process-import.ts", import.meta.url), "utf8");
   assert.match(api, /call<InstructionSource\[\]>\("desktop_instruction_sources"\)/);
   assert.match(api, /call<string>\("desktop_import_instruction_source", \{ harness \}\)/);
   const lib = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");

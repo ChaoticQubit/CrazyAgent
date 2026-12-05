@@ -116,6 +116,10 @@ const sendCodes = new Set([
 const MASTER_PATH = /(^|\/)(master[a-z_]*|codex_host|claude_host|model_gateway|native_profile)[a-z_]*(\/|\.rs$)/;
 const turnCodes = new Set(engineFiles.filter(({ path }) => MASTER_PATH.test(path)).flatMap(({ text }) =>
   literals(text, /\b(?:failure|error|EngineError)\(\s*"([a-z][a-z0-9_]*)"/g)));
+const gatewayAdapter = production(join(ENGINE, "model_access_plugin/gateway.rs"));
+const gateway = readFileSync(new URL("../../../plugins/t1/model-access/src/gateway.rs", import.meta.url), "utf8");
+const gatewayText = gateway.slice(gateway.indexOf("impl GatewayFailure {"), gateway.indexOf("\n}\n", gateway.indexOf("impl GatewayFailure {")));
+for (const code of literals(gatewayText, /=> "([a-z][a-z0-9_]*)"/g)) turnCodes.add(code);
 const reasonEnum = selection.slice(selection.indexOf("pub enum MasterReason {"), selection.indexOf("}", selection.indexOf("pub enum MasterReason {")));
 const reasons = literals(reasonEnum, /^\s+([A-Z][A-Za-z]+),$/gm).map((name) => name.replace(/[A-Z]/g, (letter, at) => `${at ? "_" : ""}${letter.toLowerCase()}`));
 
@@ -127,6 +131,7 @@ test("the engine scan finds each owner path's codes", () => {
   for (const code of [...refusals, ...sendCodes, ...turnCodes]) assert.match(code, PLAIN, "every engine code passes the bridge as itself");
   assert.ok(sendCodes.has("master_turn_outstanding") && sendCodes.has("owner_busy"));
   assert.ok(turnCodes.has("claude_host_deadline") && turnCodes.has("gateway_no_eligible_account"));
+  assert.match(gatewayAdapter, /EngineError\(failure\.text\(\)\.into\(\)\)/, "the engine passes a gateway refusal on as its own code");
 });
 
 test("a code without its own sentence shows the plain fallback and the code name, never alone", () => {
