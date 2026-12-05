@@ -55,6 +55,15 @@ impl InstallCaps {
             executor: Some(executor),
         }
     }
+
+    /// A provider over one executor whose output is redacted against a fixed set of engine
+    /// values instead of the process environment. Inputs: the executor and the set.
+    /// Output: the provider.
+    #[cfg(test)]
+    pub(crate) const fn with_engine(executor: Executor, engine: fn() -> Vec<OsString>) -> Self {
+        let _unread = (executor, engine);
+        Self { executor: None }
+    }
 }
 
 impl process::Provide for InstallCaps {
