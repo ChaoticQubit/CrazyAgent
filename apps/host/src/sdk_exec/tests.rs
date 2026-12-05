@@ -984,7 +984,7 @@ fn a_windows_git_launch_is_not_refused_at_the_wrap() {
         "{refused:?}"
     );
     if let Ok(run) = started {
-        case.output(A, run);
+        eprintln!("windows git launch output {:?}", case.output(A, run));
     }
     assert_eq!(case.leaves(), (0, 0));
 }
