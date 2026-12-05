@@ -181,7 +181,7 @@ impl Case {
 
     /// Stops a run as `plugin`. Inputs: the plugin and the run. Output: done or the
     /// refusal.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn stop(&self, plugin: &'static str, run: Run) -> Result<(), Refusal> {
         self.host(plugin, |host| exec::stop(host, run))
     }
