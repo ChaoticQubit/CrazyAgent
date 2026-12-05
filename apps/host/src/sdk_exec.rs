@@ -198,7 +198,7 @@ impl ExecCaps {
 
     /// The provider with every installed sandbox read as unconfined, for the row that shows
     /// the refusal. Output: the provider.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn unconfined(mut self) -> Self {
         self.unconfined = true;
         self
@@ -206,7 +206,7 @@ impl ExecCaps {
 
     /// The provider with no agent git, for the row that shows every launch refused.
     /// Output: the provider.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn without_git(mut self) -> Self {
         self.git = None;
         self
