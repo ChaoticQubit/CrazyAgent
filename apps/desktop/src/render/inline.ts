@@ -61,7 +61,7 @@ export function linkTargetHost(text: string, href: string): string | null {
     let end = written.length;
     while (end > 0 && ".。".includes(written[end - 1])) end -= 1;
     const host = written.slice(0, end);
-    if (!namesHost(host, whole.includes("://") || port !== undefined)) continue;
+    if (!namesHost(host, whole.includes("://"), port !== undefined)) continue;
     named += 1;
     const seen = urlHost(`https://${host}${port ?? ""}`);
     if (named > SHOWN_HOSTS_MAX || seen === null || bare(seen) !== bare(target)) return target;
@@ -69,17 +69,20 @@ export function linkTargetHost(text: string, href: string): string | null {
   return null;
 }
 
-/** Whether a host written in link text reads as a host: an IPv6 literal in brackets, an IPv4
- * address of four numbers, localhost, a name given with a scheme or port (even one with an
- * empty label), or a dotted name whose last label has two or more characters and is not a number.
- * Inputs: the host as written and whether a scheme or port came with it. Output: true or false. */
-function namesHost(host: string, explicit: boolean): boolean {
-  if (host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return true;
+/** Whether a host written in link text reads as a host: any host given with a scheme (the URL
+ * parser then reads it or asks), an IPv6 literal in brackets, an IPv4 address of four numbers, a
+ * name given with a port whose last label is not a number (or that holds an empty label), localhost,
+ * or a dotted name whose last label has two or more characters and is not a number. Inputs: the
+ * host as written and whether a scheme and a port came with it. Output: true or false. */
+function namesHost(host: string, scheme: boolean, port: boolean): boolean {
+  if (scheme || host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return true;
   const labels = host.split(/[.。]/u);
-  if (explicit && labels.length > 1 && labels.includes("")) return true;
+  if (port && labels.length > 1 && labels.includes("")) return true;
   const last = labels[labels.length - 1];
-  if (!labels.every((label) => HOST_LABEL.test(label)) || /^\d+$/u.test(last)) return false;
-  if (labels.length === 1) return explicit || last.toLowerCase() === "localhost";
+  if (/^\d+$/u.test(last)) return false;
+  if (port) return true;
+  if (!labels.every((label) => HOST_LABEL.test(label))) return false;
+  if (labels.length === 1) return last.toLowerCase() === "localhost";
   return [...last].length >= 2;
 }
 
