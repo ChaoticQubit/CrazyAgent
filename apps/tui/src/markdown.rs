@@ -226,7 +226,7 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     let characters: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(characters.len());
     let mut runs: Option<HashMap<usize, (Vec<usize>, usize)>> = None;
-    let mut links: Option<HashMap<usize, (usize, usize)>> = None;
+    let mut ends: Option<Ends> = None;
     let mut index = 0;
     let mut bold = false;
     let mut italic = false;
@@ -257,7 +257,7 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             && let Some((label, url, used)) = link(
                 &characters,
                 index,
-                links.get_or_insert_with(|| link_ends(&characters)),
+                &ends.get_or_insert_with(|| link_ends(&characters)).links,
             )
         {
             let role = emphasis(bold, italic);
@@ -269,11 +269,13 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             index += used;
             continue;
         }
-        if starts_with(rest, "https://") || starts_with(rest, "http://") {
-            let end = rest
-                .iter()
-                .position(|c| c.is_whitespace() || matches!(c, ')' | '>' | '"'))
-                .unwrap_or(rest.len());
+        if starts_with(rest, "http")
+            && let Some(end) = ends
+                .get_or_insert_with(|| link_ends(&characters))
+                .urls
+                .get(&index)
+                .copied()
+        {
             out.extend(rest[..end].iter().map(|c| (*c, Role::Link)));
             index += end;
             continue;
@@ -368,13 +370,22 @@ fn link(
     Some((label, url, end + 1 - open))
 }
 
-/// Finds each link of a line as CommonMark scans it, left to right: a code span binds first, so
-/// a bracket inside one closes nothing, and a destination is read raw once its bracket closes,
-/// so its backticks open nothing. Every search moves forward, so the scan is linear.
-/// Input: the line's characters. Output: each opening bracket's closing bracket and parenthesis.
-fn link_ends(characters: &[char]) -> HashMap<usize, (usize, usize)> {
+/// Where a line's links and bare links sit: each opening bracket's closing bracket and
+/// parenthesis, and each bare http(s) link's length, by where it starts.
+#[derive(Default)]
+struct Ends {
+    links: HashMap<usize, (usize, usize)>,
+    urls: HashMap<usize, usize>,
+}
+
+/// Finds each link and bare link of a line as GFM scans it, left to right: a code span binds
+/// first, so a bracket inside one closes nothing; a destination is read raw once its bracket
+/// closes; and a bare http(s) link outside brackets is read whole, so the backticks in either
+/// open nothing. Every search moves forward, so the scan is linear.
+/// Input: the line's characters. Output: the ends of its links and bare links.
+fn link_ends(characters: &[char]) -> Ends {
     let mut runs = backtick_runs(characters);
-    let mut ends = HashMap::new();
+    let mut ends = Ends::default();
     let mut open = Vec::new();
     let mut paren = 0;
     let mut index = 0;
@@ -388,6 +399,17 @@ fn link_ends(characters: &[char]) -> HashMap<usize, (usize, usize)> {
             index = next_run(&mut runs, run, index + run).unwrap_or(index) + run;
             continue;
         }
+        let rest = &characters[index..];
+        if open.is_empty() && (starts_with(rest, "https://") || starts_with(rest, "http://")) {
+            let end = rest
+                .iter()
+                .position(|c| c.is_whitespace() || matches!(c, ')' | '>' | '"'))
+                .unwrap_or(rest.len());
+            assert!(end >= "http://".len() && index + end <= characters.len());
+            ends.urls.insert(index, end);
+            index += end;
+            continue;
+        }
         if character == '[' {
             open.push(index);
         } else if character == ']' && !open.is_empty() && characters.get(index + 1) == Some(&'(') {
@@ -396,7 +418,8 @@ fn link_ends(characters: &[char]) -> HashMap<usize, (usize, usize)> {
                 paren += 1;
             }
             if paren < characters.len() {
-                ends.extend(open.drain(..).map(|at| (at, (index, paren))));
+                ends.links
+                    .extend(open.drain(..).map(|at| (at, (index, paren))));
                 index = paren + 1;
                 continue;
             }
@@ -704,6 +727,45 @@ mod tests {
             [
                 piece("a`]`b  ", Role::Plain),
                 piece("https://x.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_link_is_read_whole_and_the_links_after_it_still_draw() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("https://x.dev/`", Role::Link),
+                piece(" a  ", Role::Plain),
+                piece("https://y.dev/", Role::Link),
+                piece(" ", Role::Plain),
+                piece("c", Role::Code)
+            ]
+        );
+        assert_eq!(
+            line("see https://x.dev/`a`b end"),
+            [
+                piece("see ", Role::Plain),
+                piece("https://x.dev/`a`b", Role::Link),
+                piece(" end", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[see https://a.dev/](https://b.dev/)"),
+            [
+                piece("see https://a.dev/  ", Role::Plain),
+                piece("https://b.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[x https://x.dev/` [a](https://y.dev/) `c`"),
+            [
+                piece("[x https://x.dev/", Role::Plain),
+                piece("[a](https://y.dev/)", Role::Code),
+                piece("c`", Role::Plain)
             ]
         );
     }
