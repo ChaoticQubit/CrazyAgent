@@ -37,7 +37,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ADD_FILE,
     FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_INFO,
@@ -601,6 +602,10 @@ const NAME_UNITS_MAX: usize = 255;
 /// stream list.
 const STREAM_WORDS_MAX: usize = 131_072;
 
+/// The attributes of an entry still in the cloud, whose data or listing an open would fetch.
+const CLOUD_ATTRIBUTES: u32 =
+    FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE;
+
 /// The attributes [`set_basic`] may give an entry: the ones a copy keeps.
 const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
     | FILE_ATTRIBUTE_HIDDEN
@@ -632,9 +637,10 @@ fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 /// Opens or creates the entry named by `units` relative to the held folder through
-/// `NtCreateFile`, opening a reparse point as itself and never recalling a cloud file.
-/// Inputs: the folder, the checked name, the access, the disposition and the [`Kind`].
-/// Output: the handle, or the Windows error.
+/// `NtCreateFile`, opening a reparse point as itself. A file opens with no recall; a folder
+/// has no data to recall and Windows refuses that flag for it, so a folder still in the cloud
+/// is refused right after its open instead. Inputs: the folder, the checked name, the access,
+/// the disposition and the [`Kind`]. Output: the handle, or the error.
 fn nt_open(
     folder: &File,
     units: &[u16],
@@ -656,21 +662,22 @@ fn nt_open(
         SecurityDescriptor: std::ptr::null(),
         SecurityQualityOfService: std::ptr::null(),
     };
+    let (shape, recall, read) = match kind {
+        Kind::Folder => (FILE_DIRECTORY_FILE, 0, FILE_READ_ATTRIBUTES),
+        Kind::NotFolder => (FILE_NON_DIRECTORY_FILE, FILE_OPEN_NO_RECALL, 0),
+        Kind::Any => (0, FILE_OPEN_NO_RECALL, 0),
+    };
     let options = FILE_OPEN_REPARSE_POINT
         | FILE_OPEN_FOR_BACKUP_INTENT
-        | FILE_OPEN_NO_RECALL
         | FILE_SYNCHRONOUS_IO_NONALERT
-        | match kind {
-            Kind::Folder => FILE_DIRECTORY_FILE,
-            Kind::NotFolder => FILE_NON_DIRECTORY_FILE,
-            Kind::Any => 0,
-        };
+        | shape
+        | recall;
     let mut handle = std::ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            access | SYNCHRONIZE,
+            access | read | SYNCHRONIZE,
             &attributes,
             &mut status_block,
             std::ptr::null(),
@@ -686,13 +693,20 @@ fn nt_open(
         return Err(code(unsafe { RtlNtStatusToDosError(status) }));
     }
     assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
-    Ok(unsafe { File::from_raw_handle(handle) })
+    let opened = unsafe { File::from_raw_handle(handle) };
+    if kind == Kind::Folder {
+        let basic: FILE_BASIC_INFO = info(&opened, FileBasicInfo)?;
+        if basic.FileAttributes & CLOUD_ATTRIBUTES != 0 {
+            return Err(refused("a folder still in the cloud is not opened"));
+        }
+    }
+    Ok(opened)
 }
 
 /// Opens the entry `name` in the held folder `folder` as itself, never by a path and never
 /// following a reparse point or recalling a cloud file. Inputs: the folder, one plain name,
 /// the access wanted and the [`Kind`]. Output: the handle, `InvalidInput` for a name that is
-/// not one plain segment, or the Windows error.
+/// not one plain segment, `PermissionDenied` for a folder still in the cloud, or the error.
 pub fn open_at(folder: &File, name: &OsStr, access: u32, kind: Kind) -> io::Result<File> {
     let units = segment(name)?;
     nt_open(folder, &units, access, FILE_OPEN, kind)
