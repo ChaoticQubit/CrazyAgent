@@ -1,5 +1,5 @@
 use super::{
-    context, context_rows, editor, events, fs, message_rows, model, model_rows, net, process,
+    context, context_rows, editor, events, exec, fs, message_rows, model, model_rows, net, process,
     project_rows, projects, sandbox, secrets, service, settings, storage, update, workflow,
     workflow_graphs,
 };
@@ -54,6 +54,21 @@ pub trait Host {
         after: u64,
         kinds: alloc::vec::Vec<alloc::string::String>,
     ) -> Result<events::EventPage, Refusal>;
+
+    /// Calls exec.start (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_start(&self, launch: exec::Launch) -> Result<exec::Run, Refusal>;
+
+    /// Calls exec.read (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_read(&self, run: exec::Run, from: u64) -> Result<exec::Output, Refusal>;
+
+    /// Calls exec.write (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_write(&self, run: exec::Run, data: alloc::vec::Vec<u8>) -> Result<(), Refusal>;
+
+    /// Calls exec.resize (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_resize(&self, run: exec::Run, rows: u16, cols: u16) -> Result<(), Refusal>;
+
+    /// Calls exec.stop (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_stop(&self, run: exec::Run) -> Result<(), Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(

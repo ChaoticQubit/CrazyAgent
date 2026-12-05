@@ -1,6 +1,6 @@
 use sdk::Refusal;
 use sdk::generated::{
-    context_rows, editor, events, fs, message_rows, model_rows, net, process, project_rows,
+    context_rows, editor, events, exec, fs, message_rows, model_rows, net, process, project_rows,
     sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
@@ -64,6 +64,48 @@ impl events::Provide for Unprovided {
         _after: u64,
         _kinds: alloc::vec::Vec<alloc::string::String>,
     ) -> Result<sdk::generated::events::EventPage, Refusal> {
+        Err(unprovided())
+    }
+}
+
+impl exec::Provide for Unprovided {
+    fn start(
+        &self,
+        _caller: &'static str,
+        _launch: sdk::generated::exec::Launch,
+    ) -> Result<sdk::generated::exec::Run, Refusal> {
+        Err(unprovided())
+    }
+
+    fn read(
+        &self,
+        _caller: &'static str,
+        _run: sdk::generated::exec::Run,
+        _from: u64,
+    ) -> Result<sdk::generated::exec::Output, Refusal> {
+        Err(unprovided())
+    }
+
+    fn write(
+        &self,
+        _caller: &'static str,
+        _run: sdk::generated::exec::Run,
+        _data: alloc::vec::Vec<u8>,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn resize(
+        &self,
+        _caller: &'static str,
+        _run: sdk::generated::exec::Run,
+        _rows: u16,
+        _cols: u16,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn stop(&self, _caller: &'static str, _run: sdk::generated::exec::Run) -> Result<(), Refusal> {
         Err(unprovided())
     }
 }
@@ -394,6 +436,7 @@ impl Providers<'static> {
         context_rows: &Unprovided,
         editor: &Unprovided,
         events: &Unprovided,
+        exec: &Unprovided,
         fs: &Unprovided,
         message_rows: &Unprovided,
         model_rows: &Unprovided,

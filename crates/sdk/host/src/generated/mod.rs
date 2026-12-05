@@ -1,7 +1,7 @@
 use bus_gateway::Caller;
 use sdk::Refusal;
 use sdk::generated::{
-    context, context_rows, editor, events, fs, message_rows, model, model_rows, net, process,
+    context, context_rows, editor, events, exec, fs, message_rows, model, model_rows, net, process,
     project_rows, projects, sandbox, secrets, service, settings, storage, update, workflow,
     workflow_graphs,
 };
@@ -12,6 +12,7 @@ pub struct Providers<'p> {
     pub context_rows: &'p dyn context_rows::Provide,
     pub editor: &'p dyn editor::Provide,
     pub events: &'p dyn events::Provide,
+    pub exec: &'p dyn exec::Provide,
     pub fs: &'p dyn fs::Provide,
     pub message_rows: &'p dyn message_rows::Provide,
     pub model_rows: &'p dyn model_rows::Provide,
@@ -363,6 +364,86 @@ impl sdk::Host for Bound<'_, '_> {
                     .read(self.caller.plugin(), after, kinds)
             },
             events::check_read_output,
+        )
+    }
+
+    /// Calls exec.start (exec.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_start(
+        &self,
+        launch: sdk::generated::exec::Launch,
+    ) -> Result<sdk::generated::exec::Run, Refusal> {
+        self.caller.call(
+            &exec::START,
+            launch,
+            exec::check_start_input,
+            |launch| self.providers.exec.start(self.caller.plugin(), launch),
+            exec::check_start_output,
+        )
+    }
+
+    /// Calls exec.read (exec.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_read(
+        &self,
+        run: sdk::generated::exec::Run,
+        from: u64,
+    ) -> Result<sdk::generated::exec::Output, Refusal> {
+        self.caller.call(
+            &exec::READ,
+            (run, from),
+            |(run, from)| exec::check_read_input(run, from),
+            |(run, from)| self.providers.exec.read(self.caller.plugin(), run, from),
+            exec::check_read_output,
+        )
+    }
+
+    /// Calls exec.write (exec.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_write(
+        &self,
+        run: sdk::generated::exec::Run,
+        data: alloc::vec::Vec<u8>,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &exec::WRITE,
+            (run, data),
+            |(run, data)| exec::check_write_input(run, data),
+            |(run, data)| self.providers.exec.write(self.caller.plugin(), run, data),
+            exec::check_write_output,
+        )
+    }
+
+    /// Calls exec.resize (exec.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_resize(
+        &self,
+        run: sdk::generated::exec::Run,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &exec::RESIZE,
+            (run, rows, cols),
+            |(run, rows, cols)| exec::check_resize_input(run, rows, cols),
+            |(run, rows, cols)| {
+                self.providers
+                    .exec
+                    .resize(self.caller.plugin(), run, rows, cols)
+            },
+            exec::check_resize_output,
+        )
+    }
+
+    /// Calls exec.stop (exec.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn exec_stop(&self, run: sdk::generated::exec::Run) -> Result<(), Refusal> {
+        self.caller.call(
+            &exec::STOP,
+            run,
+            exec::check_stop_input,
+            |run| self.providers.exec.stop(self.caller.plugin(), run),
+            exec::check_stop_output,
         )
     }
 

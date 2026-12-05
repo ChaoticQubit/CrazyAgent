@@ -359,6 +359,7 @@ fn overhead_per_sdk_call() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
@@ -450,6 +451,7 @@ fn gateway_secrets_call_p95() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
@@ -512,6 +514,7 @@ fn gateway_update_set_channel_p95() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
@@ -589,6 +592,7 @@ fn gateway_service_status_p95() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
@@ -661,6 +665,7 @@ fn gateway_sandbox_save_settings_p95() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         net: &NoNet,
@@ -746,6 +751,7 @@ fn projects_page_overhead() {
     let providers = Providers {
         context_rows: &NoContextRows,
         editor: &NoEditor,
+        exec: &crate::generated::Unprovided,
         events: &NoEvents,
         fs: &NoFs,
         model_rows: &NoModelRows,
