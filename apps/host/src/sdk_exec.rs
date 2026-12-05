@@ -7,7 +7,12 @@ use kernel_processes::exec::{
     RUN_UNKNOWN, RUNS_FULL, RunId, Runs, SPAWN_FAILED, WRITE_TOO_LARGE,
 };
 use kernel_processes::finding::{self, Places};
+use kernel_sandbox::lines::{MODEL_LOOPBACK_UNAVAILABLE_WINDOWS, refusal_code};
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::consts::{
+    LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
+    LINUX_NOT_FULL,
+};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_sandbox::toolchains;
@@ -60,7 +65,7 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 10] = [
+const FAILED: [&str; 15] = [
     RUN_UNBOUND,
     PROGRAM_MISSING,
     RUNS_FULL,
@@ -71,6 +76,11 @@ const FAILED: [&str; 10] = [
     SPAWN_FAILED,
     WRAP_REFUSED,
     NOT_CONFINED,
+    LINUX_NOT_FULL,
+    LINUX_HIDDEN_NEEDS_NAMESPACES,
+    LINUX_HIDDEN_MOUNTED_AGAIN,
+    LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
+    MODEL_LOOPBACK_UNAVAILABLE_WINDOWS,
 ];
 
 /// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
@@ -280,8 +290,8 @@ impl ExecCaps {
     }
 
     /// Builds and installs the run's sandbox through the host's one entry point.
-    /// Inputs: the binding and the run's files. Output: the installed sandbox, or
-    /// `SANDBOX_REFUSED`.
+    /// Inputs: the binding and the run's files. Output: the installed sandbox, or the
+    /// refusal's own engine code from [`refusal_code`], else `SANDBOX_REFUSED`.
     fn installed(
         &self,
         binding: &RunBinding,
@@ -298,7 +308,7 @@ impl ExecCaps {
             LinuxSupervisor::On,
             LinuxStrict::On,
         )
-        .map_err(|_| SANDBOX_REFUSED)?;
+        .map_err(|error| refusal_code(&error).unwrap_or(SANDBOX_REFUSED))?;
         #[cfg(test)]
         let installed = if self.unconfined {
             installed.unconfined()
