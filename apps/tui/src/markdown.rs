@@ -771,9 +771,207 @@ mod tests {
     }
 
     #[test]
+    fn a_backslash_escape_draws_its_punctuation_and_opens_nothing() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("\\[a](https://x.dev/)"),
+            [
+                piece("[a](", Role::Plain),
+                piece("https://x.dev/", Role::Link),
+                piece(")", Role::Plain)
+            ]
+        );
+        assert_eq!(line("\\`a` b"), [piece("`a` b", Role::Plain)]);
+        assert_eq!(line("\\*a\\* and \\\\"), [piece("*a* and \\", Role::Plain)]);
+        assert_eq!(line("\\<ab:c>"), [piece("<ab:c>", Role::Plain)]);
+        assert_eq!(
+            line("\\\\`a`"),
+            [piece("\\", Role::Plain), piece("a", Role::Code)]
+        );
+        assert_eq!(
+            texts(&render("\\# x\n\\- x\n1\\. x\n\\> x", 40)),
+            ["# x", "- x", "1. x", "> x"]
+        );
+    }
+
+    #[test]
+    fn a_backslash_before_other_text_or_inside_a_code_span_stays_as_written() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("C:\\Users\\x \\1 \\\u{e9} a\\"),
+            [piece("C:\\Users\\x \\1 \\\u{e9} a\\", Role::Plain)]
+        );
+        assert_eq!(
+            line("`a\\`b`"),
+            [piece("a\\", Role::Code), piece("b`", Role::Plain)]
+        );
+    }
+
+    #[test]
+    fn an_angle_autolink_draws_its_uri_as_a_link_and_binds_before_brackets() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("<https://a.dev/`> [b](https://c.dev/)"),
+            [
+                piece("https://a.dev/`", Role::Link),
+                piece(" b  ", Role::Plain),
+                piece("https://c.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[a<https://x.dev/?q=](uri)>"),
+            [
+                piece("[a", Role::Plain),
+                piece("https://x.dev/?q=](uri)", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[a <https://x.dev/]> b](https://y.dev/)"),
+            [
+                piece("a <https://x.dev/]> b  ", Role::Plain),
+                piece("https://y.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("see <ab:c> end"),
+            [
+                piece("see ", Role::Plain),
+                piece("ab:c", Role::Link),
+                piece(" end", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("<https://a.dev/<b>"),
+            [
+                piece("<", Role::Plain),
+                piece("https://a.dev/", Role::Link),
+                piece("<b>", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_angle_bracket_that_opens_no_autolink_stays_as_written() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("<a b> <x:y> <ab:c d>"),
+            [piece("<a b> <x:y> <ab:c d>", Role::Plain)]
+        );
+        assert_eq!(
+            line("`<https://a.dev/>`"),
+            [piece("<https://a.dev/>", Role::Code)]
+        );
+        assert_eq!(
+            line("[a <https://x.dev/> b](https://y.dev/)"),
+            [
+                piece("a <https://x.dev/> b  ", Role::Plain),
+                piece("https://y.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_link_reads_its_scheme_in_any_case_and_starts_after_no_letter() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("see HTTPS://a.dev/x end"),
+            [
+                piece("see ", Role::Plain),
+                piece("HTTPS://a.dev/x", Role::Link),
+                piece(" end", Role::Plain)
+            ]
+        );
+        assert_eq!(line("Http://a.dev"), [piece("Http://a.dev", Role::Link)]);
+        assert_eq!(line("ftp://a.dev/f"), [piece("ftp://a.dev/f", Role::Link)]);
+        assert_eq!(
+            line("xhttps://a.dev/"),
+            [piece("xhttps://a.dev/", Role::Plain)]
+        );
+        assert_eq!(
+            line("1https://a.dev"),
+            [piece("1", Role::Plain), piece("https://a.dev", Role::Link)]
+        );
+        assert_eq!(
+            line("https:// x and https://.x"),
+            [piece("https:// x and https://.x", Role::Plain)]
+        );
+    }
+
+    #[test]
+    fn a_bare_link_drops_trailing_punctuation_and_an_unmatched_paren() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("see https://a.dev/x. next"),
+            [
+                piece("see ", Role::Plain),
+                piece("https://a.dev/x", Role::Link),
+                piece(". next", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("https://a.dev/a_(b))."),
+            [
+                piece("https://a.dev/a_(b)", Role::Link),
+                piece(").", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("*https://a.dev*"),
+            [piece("https://a.dev", Role::Link)]
+        );
+        assert_eq!(
+            line("https://a.dev/?q=a&amp; x"),
+            [
+                piece("https://a.dev/?q=a", Role::Link),
+                piece("&amp; x", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("https://a.dev/x>y<z"),
+            [
+                piece("https://a.dev/x>y", Role::Link),
+                piece("<z", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_link_in_parentheses_or_quotes_keeps_its_ends_outside() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("(https://a.dev/x)"),
+            [
+                piece("(", Role::Plain),
+                piece("https://a.dev/x", Role::Link),
+                piece(")", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("\"https://a.dev/\""),
+            [
+                piece("\"", Role::Plain),
+                piece("https://a.dev/", Role::Link),
+                piece("\"", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
     fn a_full_size_line_of_brackets_and_backticks_draws_in_linear_time() {
         let size = ui::MARKDOWN_BYTES_MAX;
-        for text in ["[".repeat(size), "[](".repeat(size / 3)] {
+        for text in [
+            "[".repeat(size),
+            "[](".repeat(size / 3),
+            "<".repeat(size),
+            "<ab:".repeat(size / 4),
+        ] {
             let drawn = inline(&text, Role::Plain);
             assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
             assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
@@ -782,5 +980,10 @@ mod tests {
         let drawn = inline(&text, Role::Plain);
         assert_eq!(drawn.len(), size / 2 + size / 4);
         assert!(drawn.iter().all(|(_, role)| *role != Role::Link));
+        let text = "https://a".to_owned() + &").".repeat((size - 9) / 2);
+        let drawn = inline(&text, Role::Plain);
+        assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
+        assert!(drawn[..9].iter().all(|(_, role)| *role == Role::Link));
+        assert!(drawn[9..].iter().all(|(_, role)| *role == Role::Plain));
     }
 }
