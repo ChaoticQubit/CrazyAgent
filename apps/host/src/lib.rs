@@ -12,7 +12,13 @@ pub mod generated_served {
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
 #[cfg(test)]
+#[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
+mod poll_support;
+#[cfg(test)]
 mod projects_ns_tests;
+/// The `exec.*` provider: confined pipe and git runs for a plugin's bound run, each launch in
+/// its own sandbox, profile file and agent folders, with its output read back by position.
+pub mod sdk_exec;
 /// The `fs.watch_home` provider over the 2.5 state: the saved projects home read at call
 /// time, paged from the host's live watch of it or from a scan.
 pub mod sdk_fs;

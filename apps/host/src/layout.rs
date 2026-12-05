@@ -20,15 +20,12 @@ mod tests;
 
 /// The most retained 2.4.4 roots a layout keeps out: the override plus at most two platform
 /// defaults, within the kernel's own bound.
-#[cfg_attr(not(test), expect(dead_code))]
 const RETAINED_MAX: usize = 4;
 
 /// The leaf of the private folder that holds each agent's installed sandbox profile.
-#[cfg_attr(not(test), expect(dead_code))]
 const PROFILES_FOLDER: &str = "sandbox-profiles";
 
 /// The leaf of the folder that holds each run's agent home and agent temp folder.
-#[cfg_attr(not(test), expect(dead_code))]
 const AGENTS_FOLDER: &str = "agents";
 
 /// The leaf of a run's agent temp folder inside its run folder.
@@ -37,7 +34,6 @@ const RUN_TMP: &str = "tmp";
 
 /// The leaf of a run's agent home inside its run folder.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const RUN_HOME: &str = "home";
 
 /// The leaf of the 2.5 state root in the vendor folder, named after the host daemon.
@@ -61,48 +57,39 @@ const BASE_VARIABLE: &str = if cfg!(windows) {
 };
 
 /// The project state folder's leaf in a project, the name 2.4.4 already uses there.
-#[cfg_attr(not(test), expect(dead_code))]
 const PROJECT_STATE: &str = kernel_common::names::CRAZYAGENT_DIRECTORY;
 
 /// The entry the host writes in each agent home at a launch.
-#[cfg_attr(not(test), expect(dead_code))]
 const LAUNCH_STATE: &str = "host-launch";
 
 /// The lock the host holds in each agent home during a launch.
-#[cfg_attr(not(test), expect(dead_code))]
 const LAUNCH_LOCK: &str = "host-launch.lock";
 
 /// The most run folders the agents folder may hold when a short temp folder is matched to
 /// its run: past it the removal refuses, as no host keeps that many runs.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const AGENT_RUNS_MAX: usize = 65_536;
 
 /// The deepest folder below an agent home entry that a removal walks into; past it the
 /// removal refuses with [`HOME_WALK_TOO_DEEP`].
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const HOME_DEPTH_MAX: usize = 64;
 
 /// The most names one removal walk lists across all its folders; past it the removal
 /// refuses with [`HOME_WALK_TOO_LONG`].
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const HOME_WALK_NAMES_MAX: usize = 1 << 20;
 
 /// The refusal of a removal walk past [`HOME_DEPTH_MAX`] folders deep.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const HOME_WALK_TOO_DEEP: &str = "host_home_walk_over_depth_max";
 
 /// The refusal of a short temp match past [`AGENT_RUNS_MAX`] run folders.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const AGENT_RUNS_TOO_MANY: &str = "host_agent_runs_over_max";
 
 /// The refusal of a removal walk that listed more than [`HOME_WALK_NAMES_MAX`] names.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const HOME_WALK_TOO_LONG: &str = "host_home_walk_over_names_max";
 
 /// The reparse point attribute of a Windows file, set on a link or a junction.
@@ -112,7 +99,6 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// Where the 2.5 host keeps its state and which 2.4.4 roots it keeps out of every agent
 /// sandbox. Built from an environment lookup, never from a disk read.
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostLayout {
     state_root: PathBuf,
@@ -176,19 +162,16 @@ impl HostLayout {
     }
 
     /// The private folder each installed profile sits directly in. Output: the folder.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn profiles(&self) -> &Path {
         &self.profiles
     }
 
     /// The folder each run's agent home and agent temp folder sit under. Output: the folder.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn agents(&self) -> &Path {
         &self.agents
     }
 
     /// The retained 2.4.4 roots, at most [`RETAINED_MAX`]. Output: the roots.
-    #[cfg_attr(not(test), expect(dead_code))]
     fn retained(&self) -> &[PathBuf] {
         assert!(self.retained.len() <= RETAINED_MAX);
         &self.retained
@@ -282,7 +265,6 @@ fn absolute_value(
 
 /// Whether a path is absolute and climbs through no `..` part. Input: the path. Output: the
 /// answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn plain_absolute(path: &Path) -> bool {
     path.is_absolute()
         && path
@@ -340,7 +322,6 @@ fn private_folder(folder: &Path) -> io::Result<bool> {
 }
 
 /// The layout the hooks read in production, set once at host start ([`record_host_layout`]).
-#[cfg_attr(not(test), expect(dead_code))]
 static RECORDED: OnceLock<HostLayout> = OnceLock::new();
 
 /// Records the layout every hook reads for the rest of the process, once, at host start
@@ -393,7 +374,6 @@ impl Drop for LayoutScope {
 
 /// The layout the hooks see: a row's override on this thread, else the recorded one.
 /// Output: the layout, or none when neither is set, which every hook treats as a refusal.
-#[cfg_attr(not(test), expect(dead_code))]
 fn hook_layout() -> Option<HostLayout> {
     #[cfg(test)]
     if let Some(layout) = OVERRIDE.with(|slot| slot.borrow().clone()) {
@@ -405,13 +385,11 @@ fn hook_layout() -> Option<HostLayout> {
 /// The absolute git an agent's own `git` runs, filled once by the agent launch before its
 /// first agent starts; [`host_sandboxed_git`] is its only reader.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) static SANDBOXED_GIT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Refuses, before any build and without a disk read, a profile not directly in the
 /// layout's profiles folder or an agent folder not strictly below its agents folder.
 /// Inputs: the layout, the profile and the agent folders. Output: done, or the refusal code.
-#[cfg_attr(not(test), expect(dead_code))]
 fn refuse_outside(
     layout: &HostLayout,
     profile: &Path,
@@ -440,7 +418,6 @@ fn refuse_outside(
 /// retained root, confines to the worktree, on Unix adds the agent's short temp folder, and
 /// installs the profile. Inputs: the layout and the launch's folders and choices. Output:
 /// the installed sandbox, or the refusal.
-#[cfg_attr(not(test), expect(dead_code))]
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox(
     layout: &HostLayout,
@@ -508,7 +485,6 @@ fn in_agent_tmp(path: &Path) -> bool {
 /// hashed from the layout's own spelling of that home, the form the launch passes. Inputs:
 /// the layout and the folder. Output: the answer, or a refusal past [`AGENT_RUNS_MAX`] runs.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn is_run_short_tmp(layout: &HostLayout, found: &Path) -> io::Result<bool> {
     use kernel_sandbox::toolchains::{TMP_PARENT, in_agent_tmp, tmp_path};
     if found.parent() != Some(Path::new(TMP_PARENT)) || !in_agent_tmp(found) {
@@ -531,7 +507,6 @@ fn is_run_short_tmp(layout: &HostLayout, found: &Path) -> io::Result<bool> {
 /// Removes an agent folder tree after its links are read: one below the layout's agents
 /// folder, or exactly the short temp folder of a run's agent home present there; any other
 /// is refused. Inputs: the layout and the folder. Output: done, or the error.
-#[cfg_attr(not(test), expect(dead_code))]
 fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
     let found = match kernel_sandbox::paths::canonical(folder) {
         Ok(found) => found,
@@ -554,7 +529,6 @@ fn remove_agent_tree_in(layout: &HostLayout, folder: &Path) -> io::Result<()> {
 
 /// Removes a run's agent folder tree, refusing when no layout is set. Input: the folder.
 /// Output: done, or the error.
-#[cfg_attr(not(test), expect(dead_code))]
 fn remove_agent_tree(folder: &Path) -> io::Result<()> {
     let layout = hook_layout().ok_or_else(|| io::Error::other("host_layout_unset"))?;
     remove_agent_tree_in(&layout, folder)
@@ -563,7 +537,6 @@ fn remove_agent_tree(folder: &Path) -> io::Result<()> {
 /// The canonical path of the folder an open handle names. Input: the handle. Output: the
 /// path, or the error.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn handle_path(folder: std::os::fd::BorrowedFd<'_>) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -589,7 +562,6 @@ fn handle_path(folder: std::os::fd::BorrowedFd<'_>) -> io::Result<PathBuf> {
 /// still list. Output: done, or the refusal: [`HOME_WALK_TOO_LONG`] or [`HOME_WALK_TOO_DEEP`]
 /// past a bound, otherwise none, for the caller to name.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn remove_below(
     parent: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::CStr,
@@ -642,7 +614,6 @@ fn remove_below(
 /// link. Inputs: the layout, the open home, the entry and the fallback code. Output: done,
 /// or the refusal code.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn remove_home_entry_in(
     layout: &HostLayout,
     home: std::os::fd::BorrowedFd<'_>,
@@ -668,7 +639,6 @@ fn remove_home_entry_in(
 /// Removes one entry of an agent's cargo home, refusing when no layout is set. Inputs: the
 /// open home, the entry and the fallback code. Output: done, or the refusal code.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn remove_home_entry(
     home: std::os::fd::BorrowedFd<'_>,
     entry: &str,
@@ -681,7 +651,6 @@ fn remove_home_entry(
 /// The Windows grants folder of a layout, which `prepare` made. Input: the layout.
 /// Output: the folder, or the refusal.
 #[cfg(target_os = "windows")]
-#[cfg_attr(not(test), expect(dead_code))]
 fn grants_folder_in(layout: &HostLayout) -> Result<PathBuf, SandboxError> {
     Ok(layout
         .state_root
@@ -691,7 +660,6 @@ fn grants_folder_in(layout: &HostLayout) -> Result<PathBuf, SandboxError> {
 /// The Windows grants folder, refused when no layout is set. Output: the folder, or the
 /// refusal.
 #[cfg(target_os = "windows")]
-#[cfg_attr(not(test), expect(dead_code))]
 fn grants_folder() -> Result<PathBuf, SandboxError> {
     let layout =
         hook_layout().ok_or_else(|| SandboxError::Unavailable("host_layout_unset".into()))?;
@@ -699,14 +667,12 @@ fn grants_folder() -> Result<PathBuf, SandboxError> {
 }
 
 /// Whether a path runs through a project state folder. Input: the path. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn in_project_state(path: &Path) -> bool {
     path.components()
         .any(|part| part.as_os_str() == PROJECT_STATE)
 }
 
 /// A project's state folder. Input: the project folder. Output: the folder.
-#[cfg_attr(not(test), expect(dead_code))]
 fn state_folder(project: &Path) -> PathBuf {
     project.join(PROJECT_STATE)
 }
@@ -714,7 +680,6 @@ fn state_folder(project: &Path) -> PathBuf {
 /// The agent home entries a launch walks and pins: the folders the profile rules require
 /// and the cargo cache links. Output: the paths, relative to the home, each folder ahead of
 /// what it holds.
-#[cfg_attr(not(test), expect(dead_code))]
 fn pinned_entries() -> Vec<String> {
     [
         "Library",
@@ -730,7 +695,6 @@ fn pinned_entries() -> Vec<String> {
 
 /// The agent home entries the host writes at a launch, which the profile keeps the agent
 /// from flagging. Output: the paths, relative to the home.
-#[cfg_attr(not(test), expect(dead_code))]
 fn kept_entries() -> Vec<String> {
     [LAUNCH_STATE, LAUNCH_LOCK]
         .into_iter()
@@ -739,7 +703,6 @@ fn kept_entries() -> Vec<String> {
 }
 
 /// The owner-home folders and files that belong to a harness. Output: the names.
-#[cfg_attr(not(test), expect(dead_code))]
 fn harness_folders() -> Vec<&'static str> {
     vec![".claude", ".claude.json", ".codex"]
 }
@@ -747,7 +710,6 @@ fn harness_folders() -> Vec<&'static str> {
 /// The Windows agent command hook, unused by the host, which launches through the
 /// installed sandbox. Output: the refusal.
 #[cfg(target_os = "windows")]
-#[cfg_attr(not(test), expect(dead_code))]
 fn windows_agent_command(
     _profile: &Path,
     _program: &Path,
@@ -761,13 +723,11 @@ fn windows_agent_command(
 
 /// The git the host's agents run. Output: the path, empty until the agent launch fills it.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 fn host_sandboxed_git() -> &'static Path {
     SANDBOXED_GIT.get().map_or(Path::new(""), PathBuf::as_path)
 }
 
 /// The host's project access hooks.
-#[cfg_attr(not(test), expect(dead_code))]
 static HOST_ACCESS: AccessHooks = AccessHooks {
     owner_git: |_| Err(()),
     harness_folders,
@@ -776,7 +736,6 @@ static HOST_ACCESS: AccessHooks = AccessHooks {
 };
 
 /// The host's agent toolchain hooks.
-#[cfg_attr(not(test), expect(dead_code))]
 static HOST_TOOLCHAIN: ToolchainHooks = ToolchainHooks {
     #[cfg(unix)]
     remove_home_entry,
@@ -790,7 +749,6 @@ static HOST_TOOLCHAIN: ToolchainHooks = ToolchainHooks {
 };
 
 /// The host's profile hooks, the only [`ProfileHooks`] the host passes.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) static HOST_HOOKS: ProfileHooks = ProfileHooks {
     access: &HOST_ACCESS,
     toolchain: &HOST_TOOLCHAIN,
