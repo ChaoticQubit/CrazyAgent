@@ -132,6 +132,29 @@ fn a_project_folder_another_account_owns_is_refused() {
     assert!(untouched(&source));
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "needs admin rights to give the folder to another account; hosted windows runs it"]
+fn a_home_another_account_owns_receives_no_project() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row gives a folder to another account, so it runs only on a hosted farm runner"
+    );
+    let (_temp, home, source) = layout();
+    let set = std::process::Command::new("icacls")
+        .arg(&home)
+        .args(["/setowner", "*S-1-5-32-545"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(set.success());
+    assert_eq!(move_into(&home, &source, "app"), Err(MoveRefusal::Owner));
+    assert!(untouched(&source));
+    assert!(!home.join("app").exists());
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs passwordless sudo to give the folder to another user; farm ubuntu runs it"]
