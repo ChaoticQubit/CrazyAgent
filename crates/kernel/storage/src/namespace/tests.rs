@@ -396,14 +396,15 @@ fn the_namespace_walk_panics_naming_a_folder_link() {
 /// Whether a source file may name a plugin's namespace without the gateway's grant check.
 /// Input: the path from the repo root. Output: true for the bus gateway's source, the
 /// storage crate's own test-only files that make a namespace (its namespace tests and its
-/// perf rows) and the one engine budget row that times a plugin write through the engine's
-/// own appender; false for every other file.
+/// perf rows), the one engine budget row that times a plugin write through the engine's
+/// own appender and the host's projects namespace test fixture; false for every other file.
 fn exempt(path: &Path) -> bool {
     path.starts_with("crates/kernel/bus_gateway/src")
         || path == Path::new("crates/kernel/storage/src/namespace/tests.rs")
         || path == Path::new("crates/kernel/storage/src/perf_tests.rs")
         || path.starts_with("crates/kernel/storage/src/perf_tests")
         || path == Path::new("crates/crazyagent/src/storage/migrations/tests/pins/budget.rs")
+        || path == Path::new("apps/host/src/projects_ns_tests.rs")
 }
 
 /// Whether a path names test-only source: a `tests` folder, a `tests.rs` or `*_tests.rs`
@@ -456,21 +457,20 @@ fn a_storage_perf_row_is_exempt_and_product_code_is_not() {
     }
 }
 
-/// The engine's `storage.*` provider, the one file outside the gateway that mints a
-/// namespace: only for the caller id the bus set.
-const ENGINE_STORAGE_PROVIDER: &str = "crates/crazyagent/src/sdk_storage.rs";
-
 /// Every `storage.*` provider outside the gateway that mints a namespace: the engine's and
 /// the host's, each only for the caller id the bus set.
-const STORAGE_PROVIDERS: [&str; 2] = [ENGINE_STORAGE_PROVIDER, "apps/host/src/sdk_storage.rs"];
+const STORAGE_PROVIDERS: [&str; 2] = [
+    "crates/crazyagent/src/sdk_storage.rs",
+    "apps/host/src/sdk_storage.rs",
+];
 
 /// The one mint a storage provider holds: `fn own(caller)` over the bus-set caller id.
 const MINT: &str = "fn own(caller: &str) -> Result<Namespace, Refusal> {\n    \
                     Namespace::for_plugin(caller).map_err(refusal)\n}";
 
 /// Checks a storage provider mints a namespace in one place only, `fn own(caller)`, and
-/// that every use of it passes the bus-set `caller`, never an input. Input: the provider's
-/// code. Output: none.
+/// that every use of it passes the bus-set `caller`, never an input. An `Appender::own(`
+/// opens the state log and is no use of the mint. Input: the provider's code. Output: none.
 fn provider_mints_only_the_callers_own(code: &str) {
     assert_eq!(code.matches("Namespace::for_plugin").count(), 1, "one mint");
     assert!(code.contains(MINT), "the one mint is fn own(caller)");
@@ -480,6 +480,7 @@ fn provider_mints_only_the_callers_own(code: &str) {
             let before = code[..*at].chars().next_back();
             !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
                 && !code[..*at].ends_with("fn ")
+                && !code[..*at].ends_with("Appender::")
         })
         .map(|(at, _)| &code[at..(at + "own(caller)".len()).min(code.len())])
         .collect();
@@ -533,13 +534,19 @@ fn namespace_is_made_only_by_the_bus_gateway() {
         }
     }
 
-    let storage = std::fs::read_to_string(repo.join(ENGINE_STORAGE_PROVIDER)).unwrap();
-    provider_mints_only_the_callers_own(&storage);
+    for provider in STORAGE_PROVIDERS {
+        let code = std::fs::read_to_string(repo.join(provider)).unwrap();
+        provider_mints_only_the_callers_own(&code);
+    }
 
     let callers: Vec<&PathBuf> = walked
         .iter()
         .filter(|path| !exempt(path.strip_prefix(&repo).unwrap()))
-        .filter(|path| !path.ends_with(ENGINE_STORAGE_PROVIDER))
+        .filter(|path| {
+            !STORAGE_PROVIDERS
+                .iter()
+                .any(|provider| path.ends_with(provider))
+        })
         .filter(|path| {
             std::fs::read_to_string(path)
                 .unwrap_or_else(|error| panic!("read {path:?}: {error}"))
