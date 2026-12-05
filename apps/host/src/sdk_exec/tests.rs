@@ -10,6 +10,7 @@ use crate::gateway::HostRefusals;
 #[cfg(unix)]
 use crate::layout::SANDBOXED_GIT;
 use crate::layout::{HOST_HOOKS, HostLayout, LayoutScope, host_finding_seed};
+use crate::poll_support::poll_until;
 use bus_gateway::{AllOn, Gateway, Grants};
 use kernel_common::names::ENGINE_DATABASE;
 #[cfg(target_os = "macos")]
@@ -189,35 +190,33 @@ impl Case {
     /// Reads a run until it has ended, asserting it ends within [`WAIT`]. Inputs: the
     /// plugin and the run. Output: every byte it wrote and its exit code.
     fn output(&self, plugin: &'static str, run: Run) -> (String, Option<u32>) {
-        let deadline = Instant::now() + WAIT;
         let mut text = Vec::new();
         let mut next = 0;
-        loop {
+        let mut exit_code = None;
+        let ended = poll_until(Instant::now() + WAIT, || {
             let out = self.read(plugin, run, next).expect("the run reads");
             assert_eq!(out.dropped, 0, "no output is dropped");
             text.extend_from_slice(&out.data);
             next = out.next;
-            if out.ended {
-                return (String::from_utf8_lossy(&text).into_owned(), out.exit_code);
-            }
-            assert!(Instant::now() < deadline, "the run ends: {text:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            exit_code = out.exit_code;
+            out.ended
+        });
+        assert!(ended, "the run ends: {text:?}");
+        (String::from_utf8_lossy(&text).into_owned(), exit_code)
     }
 
     /// Reads a run until its output holds `want`, asserting it does within [`WAIT`]. Inputs:
     /// the plugin, the run and the bytes. Output: none.
     #[cfg(target_os = "macos")]
     fn read_until(&self, plugin: &'static str, run: Run, want: &[u8]) {
-        let deadline = Instant::now() + WAIT;
-        loop {
+        let mut last = None;
+        let shown = poll_until(Instant::now() + WAIT, || {
             let out = self.read(plugin, run, 0).expect("the run reads");
-            if out.data.windows(want.len()).any(|seen| seen == want) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the run shows {want:?}: {out:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            let held = out.data.windows(want.len()).any(|seen| seen == want);
+            last = Some(out);
+            held
+        });
+        assert!(shown, "the run shows {want:?}: {last:?}");
     }
 
     /// How many profile files and run folders the provider holds. Output: the two counts.
@@ -538,15 +537,15 @@ fn each_exec_bound_is_refused_at_its_limit() {
             pipe("head", &["-c", "200000", "/dev/zero"], &case.worktree),
         )
         .expect("the long output run starts");
-    let deadline = Instant::now() + WAIT;
-    let read = loop {
+    let mut last = None;
+    let full = poll_until(Instant::now() + WAIT, || {
         let out = case.read(A, run, 0).expect("the run reads");
-        if out.data.len() == READ_MAX || out.ended {
-            break out;
-        }
-        assert!(Instant::now() < deadline, "{} bytes", out.data.len());
-        std::thread::sleep(Duration::from_millis(20));
-    };
+        let done = out.data.len() == READ_MAX || out.ended;
+        last = Some(out);
+        done
+    });
+    let read = last.expect("poll_until reads at least once");
+    assert!(full, "{} bytes", read.data.len());
     assert_eq!(read.data.len(), READ_MAX);
     assert_eq!(read.next, READ_MAX as u64);
     case.stop(A, run).expect("the long output run stops");
