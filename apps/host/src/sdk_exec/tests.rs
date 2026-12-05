@@ -74,7 +74,7 @@ impl Case {
     /// none. Output: the case, with the legacy folder made when named.
     fn with_legacy(legacy: Option<&str>) -> Self {
         let root = tempfile::tempdir().expect("a temp folder");
-        let base = fs::canonicalize(root.path()).expect("the temp folder resolves");
+        let base = kernel_sandbox::paths::canonical(root.path()).expect("the temp folder resolves");
         let home = base.join("home");
         let data = base.join("data");
         let project = base.join("project");
