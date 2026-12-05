@@ -22,6 +22,10 @@ const KEYS: [&str; 6] = [
 ];
 const STEP_KEYS: [&str; 3] = ["seen", "press", "optional"];
 const TYPED_ONLY: [&str; 4] = ["prompt", "relay_url", "token", "key_file"];
+/// The absolute home a record path is checked below while settings are read, before any
+/// run has a home of its own: the root on unix, and a drive root on Windows, where `/` names
+/// no drive and so is not absolute.
+const CHECK_HOME: &str = if cfg!(windows) { r"C:\" } else { "/" };
 
 /// One key the engine presses in a harness's terminal, from a fixed list, so a manifest
 /// never hands the pane bytes of its own.
@@ -135,7 +139,7 @@ impl TerminalSettings {
         let submit = key(terminal, "submit", "terminal.submit")?;
         let interrupt = key(terminal, "interrupt", "terminal.interrupt")?;
         let first_screen = steps(terminal)?;
-        Pattern::read(manifest, Path::new("/"), "s")?;
+        Pattern::read(manifest, Path::new(CHECK_HOME), "s")?;
         let record = terminal.get("record");
         let set = match record.and_then(|record| record.get("rules")) {
             None | Some(Yaml::Null) => {
