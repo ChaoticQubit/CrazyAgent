@@ -34,6 +34,7 @@ use sdk_host::{Bound, Providers};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The plugin that holds `exec.start`.
@@ -236,29 +237,44 @@ fn system_folders() -> Vec<PathBuf> {
     }
 }
 
-/// A worktree in the project's state `worktrees/` as `git worktree add` leaves it, without
-/// running git: its `.git` link names an admin folder in the project's `.git/worktrees/`,
-/// whose `gitdir` names it back, beside the project's object store. Input: the canonical
-/// project folder. Output: the worktree.
+/// A worktree in the project's state `worktrees/`, made by `git worktree add` on a project
+/// with one commit, so git takes it as a linked worktree. Input: the canonical project
+/// folder. Output: the worktree.
 fn linked_worktree(project: &Path) -> PathBuf {
-    let worktree = (HOST_HOOKS.access.state_folder)(project)
-        .join("worktrees")
-        .join("w");
-    let admin = project.join(".git").join("worktrees").join("w");
-    for folder in [&worktree, &admin, &project.join(".git").join("objects")] {
-        fs::create_dir_all(folder).expect("a worktree fixture folder");
-    }
-    fs::write(
-        worktree.join(".git"),
-        format!("gitdir: {}\n", admin.display()),
-    )
-    .expect("the worktree's git link");
-    fs::write(
-        admin.join("gitdir"),
-        format!("{}\n", worktree.join(".git").display()),
-    )
-    .expect("the admin folder's link back");
+    fs::create_dir_all(project).expect("the project folder");
+    fs::write(project.join("owner.txt"), "owner\n").expect("the project's first file");
+    git(project, &["init", "-q"]);
+    git(project, &["add", "owner.txt"]);
+    git(project, &["commit", "-q", "-m", "start"]);
+    let worktrees = (HOST_HOOKS.access.state_folder)(project).join("worktrees");
+    fs::create_dir_all(&worktrees).expect("the worktrees folder");
+    let worktree = worktrees.join("w");
+    let path = worktree.to_str().expect("the worktree path is UTF-8");
+    git(
+        project,
+        &["worktree", "add", "-q", "--detach", path, "HEAD"],
+    );
     worktree
+}
+
+/// Runs git in `folder` with a fixed row identity and no commit signing, and asserts it
+/// succeeds. Inputs: the folder and the git arguments. Output: none.
+fn git(folder: &Path, args: &[&str]) {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(folder)
+        .args([
+            "-c",
+            "user.name=row",
+            "-c",
+            "user.email=row@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .stdout(Stdio::null());
+    let status = kernel_processes::spawn_gate::status(&mut command).expect("git starts");
+    assert!(status.success(), "git {args:?}");
 }
 
 /// A pipe launch of a bare tool name in a folder with no variables set. Inputs: the tool,
