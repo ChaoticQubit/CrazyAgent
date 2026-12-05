@@ -232,11 +232,17 @@ impl Case {
 /// in [`system_folders`].
 const STAND_IN: &str = if cfg!(windows) { "where.exe" } else { "env" };
 
-/// The folders a test looks for system tools in. Output: the folders.
+/// The folders a test looks for system tools in: on Windows `System32` and, where Git for
+/// Windows is installed, its `cmd` folder under `ProgramFiles`, so the provider finds a git.
+/// Output: the folders.
 fn system_folders() -> Vec<PathBuf> {
     if cfg!(windows) {
         let root = std::env::var_os("SystemRoot").expect("Windows names its system folder");
-        vec![PathBuf::from(root).join("System32")]
+        let mut folders = vec![PathBuf::from(root).join("System32")];
+        let git = std::env::var_os("ProgramFiles")
+            .map(|files| PathBuf::from(files).join("Git").join("cmd"));
+        folders.extend(git.filter(|folder| folder.join("git.exe").is_file()));
+        folders
     } else {
         vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
     }
