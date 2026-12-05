@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
+use kernel_processes::finding::{self, Places};
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 #[cfg(unix)]
@@ -895,5 +896,28 @@ fn agent_sandbox_panics_when_the_hook_layout_differs() {
         &home,
         &tmp,
         &folders.root.join("project"),
+    );
+}
+
+/// The host's finding seed finds a program the system ships by its name in the system
+/// folder: `env` in `/usr/bin` on Unix, `where.exe` in `System32` on Windows.
+#[test]
+fn the_host_finding_seed_resolves_a_real_program() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    let _scope = LayoutScope::enter(&layout);
+    let (folder, name) = if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").expect("Windows names its system folder");
+        (PathBuf::from(root).join("System32"), "where.exe")
+    } else {
+        (PathBuf::from("/usr/bin"), "env")
+    };
+    let real = fs::canonicalize(folder.join(name)).expect("the system program is there");
+    let places = Places::new(vec![folder], None, host_finding_seed(&layout));
+    let found = finding::resolve(name, &places).map(|found| found.program);
+    assert_eq!(
+        found.as_ref().ok(),
+        Some(&real),
+        "the host finding seed resolves {name}: {found:?}"
     );
 }
