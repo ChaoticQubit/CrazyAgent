@@ -2,11 +2,17 @@ use super::{handover, no_account_line};
 use crate::config::ModelConnection;
 use crate::harnesses::manifest;
 use crate::harnesses::registry::Registry;
+#[cfg(unix)]
 use crate::model_gateway::relay::Relay;
-use kernel_common::relay_names::{LOCAL_PLACEHOLDER, is_relay_token};
+use kernel_common::relay_names::LOCAL_PLACEHOLDER;
+#[cfg(unix)]
+use kernel_common::relay_names::is_relay_token;
+#[cfg(unix)]
 use kernel_security::secret::SecretString;
 
+#[cfg(unix)]
 const SENTINEL: &str = "sk-sentinel-saved-key-0123456789abcdef";
+#[cfg(unix)]
 const GEMINI_URL: &str = "https://generativelanguage.googleapis.com";
 const GEMINI_ENV: &str = concat!(
     "accounts:\n",
@@ -77,6 +83,7 @@ fn account(protocol: &str, url: &str, keyed: bool) -> ModelConnection {
     .unwrap()
 }
 
+#[cfg(unix)]
 fn sign_in() -> ModelConnection {
     serde_json::from_value(serde_json::json!({
         "id": "row-account",
@@ -91,6 +98,7 @@ fn sign_in() -> ModelConnection {
     .unwrap()
 }
 
+#[cfg(unix)]
 fn sentinel_relay(upstream: &str) -> Relay {
     Relay::start(
         upstream,
@@ -102,6 +110,7 @@ fn sentinel_relay(upstream: &str) -> Relay {
 /// Task 17: a listed harness on a keyed account gets the engine relay's loopback URL and
 /// the relay's placeholder token, filled into the environment its manifest names; the saved
 /// key is in no value it is given and in nothing the hand-over prints.
+#[cfg(unix)]
 #[test]
 fn a_keyed_account_is_handed_over_as_the_relay_url_and_its_placeholder_and_never_the_key() {
     let registry = built(&["gemini"], GEMINI_ENV);
@@ -167,6 +176,7 @@ fn a_keyless_endpoint_is_handed_over_as_its_own_address_and_the_local_placeholde
 /// Task 17: no hand-over for an account the harness cannot run, for a sign-in a listed
 /// harness does not take, for a keyed account without its relay, or with a relay a keyless
 /// account does not need.
+#[cfg(unix)]
 #[test]
 fn a_hand_over_is_refused_for_an_account_the_harness_cannot_run_or_a_key_without_its_relay() {
     let registry = built(&["gemini"], GEMINI_ENV);
@@ -328,7 +338,9 @@ fn a_listed_harness_names_the_kinds_of_account_that_fit_it_when_its_pool_has_non
     );
 }
 
+#[cfg(unix)]
 const CHATGPT_ACCESS: &str = "chatgpt-sentinel-access-0123456789abcdef";
+#[cfg(unix)]
 const RESPONSES_ENV: &str = concat!(
     "accounts:\n",
     "  openai-responses:\n",
@@ -340,6 +352,7 @@ const RESPONSES_ENV: &str = concat!(
 
 /// A ChatGPT sign-in as the Add account screens store it: made with Codex, native wire
 /// format, the engine's managed profile and no model of its own.
+#[cfg(unix)]
 fn chatgpt_sign_in() -> ModelConnection {
     serde_json::from_value(serde_json::json!({
         "id": "row-chatgpt",
@@ -354,12 +367,14 @@ fn chatgpt_sign_in() -> ModelConnection {
     .unwrap()
 }
 
+#[cfg(unix)]
 fn chatgpt_relay() -> Relay {
     chatgpt_relay_of("row-chatgpt-profile")
 }
 
 /// A ChatGPT relay for these rows serving the sign-in of one native profile. Input: the
 /// profile reference. Output: the started relay.
+#[cfg(unix)]
 fn chatgpt_relay_of(profile: &str) -> Relay {
     use crate::model_gateway::relay::chatgpt::{ChatGptSource, ChatGptTokens};
     let tokens = ChatGptTokens {
@@ -383,6 +398,7 @@ fn chatgpt_relay_of(profile: &str) -> Relay {
 /// T22 r2 F2 (rv-code4): a ChatGPT relay is handed over only with the sign-in it serves.
 /// A relay started from another native profile's sign-in is a wiring fault that would
 /// spend that account's plan for this run, so the hand-over stops on an assertion.
+#[cfg(unix)]
 #[test]
 #[should_panic(expected = "a ChatGPT relay serves only the sign-in it was read from")]
 fn a_chatgpt_hand_over_stops_on_a_relay_of_another_sign_in() {
@@ -396,6 +412,7 @@ fn a_chatgpt_hand_over_stops_on_a_relay_of_another_sign_in() {
 /// the ChatGPT relay's loopback URL, its placeholder and the model chosen for the run,
 /// filled into the manifest's `openai-responses` entry; the access token and the stored
 /// `native-default` model are in no value it is given and in nothing it prints.
+#[cfg(unix)]
 #[test]
 fn a_chatgpt_sign_in_is_handed_over_as_the_chatgpt_relay_url_its_placeholder_and_the_run_model() {
     let registry = built(&["openai-responses"], RESPONSES_ENV);
@@ -441,6 +458,7 @@ fn a_chatgpt_sign_in_is_handed_over_as_the_chatgpt_relay_url_its_placeholder_and
 /// T22 R7: a ChatGPT sign-in goes over only with a ChatGPT relay, a run model and a
 /// harness that lists `openai-responses`; the Task 17 hand-over never hands it out with
 /// its stored `native-default`; and a keyed account is never handed a ChatGPT relay.
+#[cfg(unix)]
 #[test]
 fn a_chatgpt_hand_over_needs_its_own_relay_a_run_model_and_a_responses_harness() {
     let responses = built(&["openai-responses"], RESPONSES_ENV);
