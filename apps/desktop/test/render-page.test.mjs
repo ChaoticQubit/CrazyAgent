@@ -194,6 +194,33 @@ test("a split draws its two children in a flex box with the first child's share"
   assert.ok(drawn.indexOf("list") < drawn.indexOf("terminal"), drawn);
 });
 
+test("a grid draws its children in equal grid columns", () => {
+  const drawn = markup({
+    root: 0,
+    nodes: [
+      { component: { kind: "grid", columns: 3 }, children: [1, 2] },
+      { component: { kind: "text", text: "first", tone: "normal" } },
+      { component: { kind: "text", text: "second", tone: "normal" } },
+    ],
+  });
+  const grid = /^<div class="ui-stack ui-gap-3" style="display:grid;grid-template-columns:repeat\(3, minmax\(0, 1fr\)\)">/u;
+  assert.match(drawn, grid);
+  assert.ok(drawn.indexOf("first") < drawn.indexOf("second"), drawn);
+});
+
+test("a message draws its author in its tone, its time muted and its text", () => {
+  const drawn = (time) => markup({
+    root: 0,
+    nodes: [{ component: { kind: "message", author: "Ana", tone: "accent", text: "Build is green", time } }],
+  });
+  const timed = drawn("10:42");
+  assert.match(timed, /^<article class="ui-card">/u);
+  assert.match(timed, /<strong class="ui-text tone-info">Ana<\/strong>/u);
+  assert.match(timed, /<span class="ui-text ui-tone-muted">10:42<\/span>/u);
+  assert.match(timed, /<p class="ui-text">Build is green<\/p>/u);
+  assert.doesNotMatch(drawn(null), /ui-tone-muted/u);
+});
+
 test("a table draws a header and one row per row, pressable only with an action", () => {
   const drawn = markup({
     root: 0,

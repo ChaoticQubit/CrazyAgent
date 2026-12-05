@@ -151,6 +151,11 @@ function NodeView({ node, kids }: { node: Node; kids: readonly ReactElement[] })
         <div className="ui-split-side ui-split-rest">{kids[1]}</div>
       </div>;
     }
+    case "grid": {
+      const columns = `repeat(${component.columns}, minmax(0, 1fr))`;
+      const style = { display: "grid", gridTemplateColumns: columns };
+      return <div className="ui-stack ui-gap-3" style={style}>{kids}</div>;
+    }
     case "form":
       return <FormNode label={component.label} submit={component.submit}>{kids}</FormNode>;
     default: return <LeafNode component={component} />;
@@ -268,6 +273,20 @@ function KvNode({ rows }: { rows: readonly KvRow[] }) {
   </dl>;
 }
 
+/** A message in a card: its author in its tone, its time muted beside it, then its text.
+ * Input: the message component. */
+function MessageNode({ message }: { message: Extract<Component, { kind: "message" }> }) {
+  const { author, tone, text } = message;
+  const time = message.time ?? null;
+  return <article className="ui-card">
+    <header className="ui-stack ui-row ui-gap-2">
+      <strong className={textClass(tone)}>{author}</strong>
+      {time === null ? null : <span className="ui-text ui-tone-muted">{time}</span>}
+    </header>
+    <p className="ui-text">{text}</p>
+  </article>;
+}
+
 /** Runs an action with the current values of the inputs it names. Inputs: the live object
  * and the action. */
 function act(live: Live, action: Action): void {
@@ -315,6 +334,7 @@ function LeafNode({ component }: { component: Component }) {
     case "key_list": return <KeyListNode title={component.title} rows={component.rows} />;
     case "table": return <TableNode columns={component.columns} rows={component.rows} />;
     case "kv": return <KvNode rows={component.rows} />;
+    case "message": return <MessageNode message={component} />;
     case "diff": return <DiffNode path={component.path} lines={component.lines} />;
     case "markdown":
       return <MarkdownView source={component.text} plugin onOpenLink={(href) => live.host.current.open(href)} />;

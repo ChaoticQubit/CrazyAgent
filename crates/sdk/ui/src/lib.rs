@@ -34,6 +34,8 @@ pub const TABLE_COLUMNS_MAX: usize = 8;
 pub const SPLIT_RATIO_MIN: u8 = 10;
 /// The largest share, in percent, a split gives its first child.
 pub const SPLIT_RATIO_MAX: u8 = 90;
+/// The most columns one grid may set its children in.
+pub const GRID_COLUMNS_MAX: u8 = 4;
 /// The most UTF-8 bytes one Markdown document may hold.
 pub const MARKDOWN_BYTES_MAX: usize = 1_048_576;
 /// The most lines one diff may hold.
@@ -47,6 +49,7 @@ const _: () = assert!(ITEMS_MAX <= u16::MAX as usize);
 const _: () = assert!(TABLE_COLUMNS_MAX <= ITEMS_MAX);
 const _: () =
     assert!(SPLIT_RATIO_MIN > 0 && SPLIT_RATIO_MIN < SPLIT_RATIO_MAX && SPLIT_RATIO_MAX < 100);
+const _: () = assert!(GRID_COLUMNS_MAX > 1 && GRID_COLUMNS_MAX as usize <= TABLE_COLUMNS_MAX);
 const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
 const _: () = assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
@@ -258,7 +261,7 @@ pub enum Feature {
 }
 
 /// The components a page is built from. Containers are stack, list, list row, card, dialog,
-/// drawer, tabs, split and form; every other component is a leaf. `OwnerConfirmation` is
+/// drawer, tabs, split, grid and form; every other component is a leaf. `OwnerConfirmation` is
 /// reserved for the clients' own drawing and is refused in any page. A key list's `key_width`
 /// is a TUI-only hint for its key column in cells; None means the longest key plus two. A
 /// split holds exactly two children and gives the first `ratio` percent of the room. A form
@@ -267,6 +270,9 @@ pub enum Feature {
 /// Markdown leaf holds up to [`MARKDOWN_BYTES_MAX`] bytes of checked text; clients draw its
 /// blocks and never raw HTML or images. A Diff leaf holds a path and up to [`DIFF_LINES_MAX`]
 /// lines, each one row with no line feed, whose texts hold at most [`DIFF_BYTES_MAX`] bytes.
+/// A grid sets its children in rows of `columns` equal cells, 1 to
+/// [`GRID_COLUMNS_MAX`]. A message leaf is one message: its author in its tone, its plain
+/// text and an optional time label, each a checked text the library never reads as a clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -381,6 +387,15 @@ pub enum Component {
         path: String,
         lines: Vec<DiffLine>,
     },
+    Grid {
+        columns: u8,
+    },
+    Message {
+        author: String,
+        tone: Tone,
+        text: String,
+        time: Option<String>,
+    },
     OwnerConfirmation {},
 }
 
@@ -409,6 +424,7 @@ impl Component {
                 | Self::Drawer { .. }
                 | Self::Tabs { .. }
                 | Self::Split { .. }
+                | Self::Grid { .. }
                 | Self::Form { .. }
         )
     }
