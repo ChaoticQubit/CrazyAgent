@@ -10,6 +10,10 @@ use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
 
+mod page;
+
+pub use crate::page::page;
+
 /// The page sizes the list takes, the engine's owner page bound.
 const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
 
