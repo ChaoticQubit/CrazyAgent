@@ -666,8 +666,8 @@ const SECRET_FOLDERS_2_4_4: &[&str] = &[
 fn reader(case: &Case, path: &Path, folder: bool) -> Run {
     let path = path.to_str().expect("a UTF-8 fixture path");
     let launch = match (cfg!(windows), folder) {
-        (true, false) => pipe("cmd", &["/c", "type", path], &case.worktree),
-        (true, true) => pipe("cmd", &["/c", "dir", "/b", path], &case.worktree),
+        (true, false) => pipe("cmd.exe", &["/c", "type", path], &case.worktree),
+        (true, true) => pipe("cmd.exe", &["/c", "dir", "/b", path], &case.worktree),
         (false, false) => pipe("cat", &[path], &case.worktree),
         (false, true) => pipe("ls", &["-a", path], &case.worktree),
     };
