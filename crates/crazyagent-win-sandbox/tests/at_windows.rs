@@ -7,13 +7,15 @@ use crazyagent_win_sandbox::private::{
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, READ_CONTROL,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_GENERIC_READ, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, READ_CONTROL,
+    SetFileAttributesW,
 };
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
@@ -141,21 +143,47 @@ fn create_at_never_replaces_an_existing_name() {
 
 #[test]
 fn create_at_takes_the_folder_acl_not_a_source_acl() {
+    const USERS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
     let (_temp, base) = base();
+    std::fs::write(base.join("source.txt"), "source").unwrap();
+    let granted = std::process::Command::new("icacls")
+        .arg(base.join("source.txt"))
+        .args(["/grant", "*S-1-5-32-545:(R)"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(granted.success());
+    std::fs::write(base.join("sibling.txt"), "").unwrap();
     let root = held(&base);
     drop(ok(create_at(&root, "new.txt".as_ref(), Kind::NotFolder)));
-    let made = ok(open_at(
-        &root,
-        "new.txt".as_ref(),
-        READ_CONTROL | FILE_READ_ATTRIBUTES,
-        Kind::NotFolder,
-    ));
-    let facts = private::facts(&made).unwrap();
-    let user = private::user_sid().unwrap();
-    assert!(dacl::trusted_owner(&facts.owner, &user));
-    let list = facts.list.expect("a new file has an access list");
-    let own = dacl::explicit(&list).unwrap();
-    assert!(dacl::entries(&own).unwrap().is_empty());
+    let list = |name: &str| {
+        let opened = ok(open_at(
+            &root,
+            name.as_ref(),
+            READ_CONTROL | FILE_READ_ATTRIBUTES,
+            Kind::NotFolder,
+        ));
+        let facts = private::facts(&opened).unwrap();
+        assert!(dacl::trusted_owner(
+            &facts.owner,
+            &private::user_sid().unwrap()
+        ));
+        facts.list.expect("a file has an access list")
+    };
+    let (made, sibling, source) = (list("new.txt"), list("sibling.txt"), list("source.txt"));
+    assert_eq!(
+        dacl::entries(&made).unwrap(),
+        dacl::entries(&sibling).unwrap()
+    );
+    let grants_users = |acl: &[u8]| {
+        dacl::entries(acl)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.allows && entry.sid == USERS)
+    };
+    assert!(grants_users(&source));
+    assert!(!grants_users(&made));
 }
 
 #[test]
@@ -243,4 +271,28 @@ fn a_handle_from_open_at_deletes_its_own_entry() {
     drop(entry);
     assert!(!base.join("a.txt").exists());
     assert_eq!(std::fs::read_to_string(base.join("b.txt")).unwrap(), "b");
+}
+
+#[test]
+fn open_at_refuses_a_folder_still_in_the_cloud() {
+    let (_temp, base) = base();
+    std::fs::create_dir(base.join("d")).unwrap();
+    let wide: Vec<u16> = base
+        .join("d")
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let set = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) };
+    assert_ne!(set, 0);
+    let root = held(&base);
+    assert_eq!(
+        kind(open_at(
+            &root,
+            "d".as_ref(),
+            FILE_READ_ATTRIBUTES,
+            Kind::Folder
+        )),
+        Some(io::ErrorKind::PermissionDenied)
+    );
 }
