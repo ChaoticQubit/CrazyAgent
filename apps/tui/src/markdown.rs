@@ -612,4 +612,66 @@ mod tests {
                 .all(|(c, role)| *role == Role::Plain && (*c == '`' || *c == ' '))
         );
     }
+
+    #[test]
+    fn a_code_span_binds_before_emphasis_and_link_brackets() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("*a`*`b*"),
+            [
+                piece("a", Role::Italic),
+                piece("*", Role::Code),
+                piece("b", Role::Italic)
+            ]
+        );
+        assert_eq!(
+            line("**a`**`b**"),
+            [
+                piece("a", Role::Bold),
+                piece("**", Role::Code),
+                piece("b", Role::Bold)
+            ]
+        );
+        assert_eq!(
+            line("[a](https://x.dev/`) *b* `c`"),
+            [
+                piece("a  ", Role::Plain),
+                piece("https://x.dev/`", Role::Link),
+                piece(" ", Role::Plain),
+                piece("b", Role::Italic),
+                piece(" ", Role::Plain),
+                piece("c", Role::Code)
+            ]
+        );
+        assert_eq!(
+            line("[not a `link](/foo`)"),
+            [
+                piece("[not a ", Role::Plain),
+                piece("link](/foo", Role::Code),
+                piece(")", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[a`]`b](https://x.dev/)"),
+            [
+                piece("a`]`b  ", Role::Plain),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_size_line_of_brackets_and_backticks_draws_in_linear_time() {
+        let size = ui::MARKDOWN_BYTES_MAX;
+        for text in ["[".repeat(size), "[](".repeat(size / 3)] {
+            let drawn = inline(&text, Role::Plain);
+            assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
+            assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
+        }
+        let text = "[".repeat(size / 2) + &"`]` ".repeat(size / 8);
+        let drawn = inline(&text, Role::Plain);
+        assert_eq!(drawn.len(), size / 2 + size / 4);
+        assert!(drawn.iter().all(|(_, role)| *role != Role::Link));
+    }
 }
