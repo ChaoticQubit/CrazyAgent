@@ -73,6 +73,11 @@ test("a code span binds before emphasis and link brackets, and an escape closes 
   assert.deepEqual(md.parseInline("<https://x.dev/`> *b* `c`"), [{ kind: "link", href: "https://x.dev/`", children: [text("https://x.dev/`")] }, text(" "), { kind: "em", children: [text("b")] }, text(" "), code("c")]);
 });
 
+test("a backtick run cut short by an escape stays text when no run of its new length follows", () => {
+  assert.deepEqual(md.parseInline("\\``"), [{ kind: "text", text: "``" }]);
+  assert.deepEqual(md.parseInline("a \\``b` c"), [{ kind: "text", text: "a `" }, { kind: "code", text: "b" }, { kind: "text", text: " c" }]);
+});
+
 test("fenced code keeps its text exactly and ignores markdown inside", () => {
   const blocks = md.parseMarkdown("```ts\nconst a = '<b>**x**</b>';\n\n# not heading\n```\nafter");
   assert.equal(blocks[0].kind, "code");
