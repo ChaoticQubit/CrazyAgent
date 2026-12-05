@@ -594,10 +594,10 @@ fn another_plugins_run_answers_unknown() {
 }
 
 /// The 2.4.4 root is kept from a confined child, through the host's one sandbox entry
-/// point: a root inside the bound project, a granted read root, refuses the start
-/// `exec_sandbox_refused`; a worktree inside the root refuses the same; with the root
-/// outside every grant, the child reads a worktree control file and is refused the root, each
-/// 2.4.4 engine secret file and each 2.4.4 secret and key folder.
+/// point: a root inside the bound project or a worktree inside the root refuses the start
+/// `exec_sandbox_refused`; with the root outside every grant, the child reads a worktree
+/// control file and is refused the root and each 2.4.4 secret file and folder. On Linux,
+/// whose kernel refuses a worktree-confined launch, the control read is refused the same.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
@@ -619,6 +619,13 @@ fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     case.bind(A);
     let control = case.worktree.join("control.txt");
     fs::write(&control, b"control-bytes").unwrap();
+    if cfg!(target_os = "linux") {
+        let path = control.to_str().expect("a UTF-8 fixture path");
+        let started = case.start(A, pipe("cat", &[path], &case.worktree));
+        assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
+        assert_eq!(case.leaves(), (0, 0));
+        return;
+    }
     let (text, code) = case.output(A, reader(&case, &control, false));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("control-bytes"), "{text}");
@@ -766,7 +773,8 @@ const TOOLS_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 
 /// A launch's agent home holds, in its short temp folder, the agent's own `git` naming the
 /// resolved git, which the agent's search path puts first, so `git` by name runs inside the
-/// sandbox; the folder is removed with the run.
+/// sandbox; the folder is removed with the run. On Linux, whose kernel refuses a
+/// worktree-confined launch, the first start is refused `exec_sandbox_refused`.
 #[cfg(unix)]
 #[test]
 fn a_launch_puts_the_agent_git_copy_of_the_resolved_git_first() {
@@ -779,6 +787,12 @@ fn a_launch_puts_the_agent_git_copy_of_the_resolved_git_first() {
     assert!(git.is_absolute(), "{git:?}");
     #[cfg(target_os = "macos")]
     assert_eq!(git, Path::new(TOOLS_GIT));
+    if cfg!(target_os = "linux") {
+        let started = case.start(A, pipe("cat", &[], &case.worktree));
+        assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
+        assert_eq!(case.leaves(), (0, 0));
+        return;
+    }
     let run = case
         .start(A, pipe("cat", &[], &case.worktree))
         .expect("the cat run starts");
@@ -895,6 +909,63 @@ fn each_exec_code_has_one_class() {
         };
         assert_eq!(super::refusal(code), want, "{code}");
     }
+}
+
+/// The program the boundary starts: on Windows the plain drive spelling of the finder's
+/// verbatim path, none for a verbatim UNC path or a name that is not UTF-8; elsewhere the
+/// program as found.
+#[test]
+fn a_found_program_takes_the_plain_spelling_the_boundary_starts() {
+    use super::plain_program;
+    let verbatim = OsString::from(r"\\?\C:\Windows\System32\cmd.exe");
+    let plain = OsString::from(r"C:\Windows\System32\cmd.exe");
+    assert_eq!(plain_program(verbatim.clone(), true), Some(plain.clone()));
+    assert_eq!(plain_program(plain.clone(), true), Some(plain));
+    let unc = OsString::from(r"\\?\UNC\server\share\tool.exe");
+    assert_eq!(plain_program(unc, true), None);
+    assert_eq!(plain_program(verbatim.clone(), false), Some(verbatim));
+    #[cfg(unix)]
+    let unnamed = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![b'/', 0xff])
+    };
+    #[cfg(windows)]
+    let unnamed = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xd800])
+    };
+    assert_eq!(plain_program(unnamed, true), None);
+}
+
+/// On Windows a git launch starts the git the finder found in its plain drive spelling, so
+/// the boundary takes it instead of refusing `exec_wrap_refused`; the row names the result
+/// it got, and fails when the case's places hold no git.
+#[cfg(windows)]
+#[test]
+fn a_windows_git_launch_is_not_refused_at_the_wrap() {
+    let case = Case::new();
+    case.bind(A);
+    assert!(
+        case.caps.git.is_some(),
+        "the case's places hold no git, so this row cannot reach the wrap"
+    );
+    let mut launch = pipe("", &["--version"], &case.worktree);
+    launch.kind = LaunchKind::Git;
+    let started = case.start(A, launch);
+    let refused = started.as_ref().err();
+    eprintln!(
+        "windows git launch started={} refusal={refused:?}",
+        started.is_ok()
+    );
+    assert_ne!(
+        refused,
+        Some(&failed(kernel_exec_cap::WRAP_REFUSED)),
+        "{refused:?}"
+    );
+    if let Ok(run) = started {
+        case.output(A, run);
+    }
+    assert_eq!(case.leaves(), (0, 0));
 }
 
 /// A run key at the last sequence number panics instead of wrapping onto a used key.
