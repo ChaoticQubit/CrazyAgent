@@ -23,7 +23,7 @@ pub(in crate::ide::bridge) struct Case {
 /// Runs git as the owner would in a test: an isolated home, no system config, in `dir`.
 /// Inputs: the owner home, the folder and the arguments. Output: standard output.
 fn git_in(home: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -59,6 +59,7 @@ fn master_lease(
 ) -> (PathBuf, PathBuf) {
     use crate::protocol::{Outcome, ProjectSpec, SessionId, TaskId};
     crate::storage::initialize_authority_schemas(db).unwrap();
+    crate::state_log::fence::seed(db);
     let repository = repo.to_str().unwrap();
     let spec = ProjectSpec {
         name: "Project one".into(),
@@ -156,10 +157,10 @@ impl Case {
         )
     }
 
-    /// The case with its change set made by `agent` in the store of an engine root, or
-    /// of a new root in the case's own folder, with extra base files and agent edits.
-    /// Inputs: the engine root or None, the agent, the base files and the edits. Output:
-    /// the case.
+    /// The case with its change set made by `agent` in the store of an engine root, or of a
+    /// new root in the case's own folder, whose owner host runs in this process so landing
+    /// writes pass the fence, with extra base files and agent edits. Inputs: the engine root
+    /// or None, the agent, the base files and the edits. Output: the case.
     fn made(
         engine: Option<&Path>,
         agent: ChangeAgent,
@@ -210,6 +211,7 @@ impl Case {
             }
             AgentKind::Master => master_lease(&db, &engine, &project, &repo),
         };
+        crate::landing_log::seed(&db);
         let workspace = Workspace {
             project: project.clone(),
             agent,

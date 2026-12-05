@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import "./load-source.mjs";
 import { bundle, withPage } from "./browser.mjs";
 
-const md = await import("../src/screens/project/markdown.tsx");
+const md = await import("../src/render/markdown.tsx");
 const linksFixture = await bundle(new URL("./fixtures/markdown-links.mjs", import.meta.url).pathname);
 
 const render = (source) => renderToStaticMarkup(createElement(md.MarkdownView, { source, onOpenLink: () => {} }));
@@ -49,6 +49,35 @@ test("inline code, strong, emphasis and links parse without nesting surprises", 
   assert.deepEqual(md.parseInline("\\*not em\\*"), [{ kind: "text", text: "*not em*" }]);
 });
 
+test("a code span closes only on a backtick run of its own length", () => {
+  assert.deepEqual(md.parseInline("`a``b`"), [{ kind: "code", text: "a``b" }]);
+  assert.deepEqual(md.parseInline("x ``` y `z`"), [{ kind: "text", text: "x ``` y " }, { kind: "code", text: "z" }]);
+  assert.deepEqual(md.parseInline("` `` `"), [{ kind: "code", text: "``" }]);
+  assert.deepEqual(md.parseInline("`  `"), [{ kind: "code", text: "  " }]);
+  assert.deepEqual(md.parseInline("`a\nb`"), [{ kind: "code", text: "a b" }]);
+});
+
+test("a code span binds before emphasis and link brackets, and an escape closes nothing, as CommonMark has it", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const code = (value) => ({ kind: "code", text: value });
+  assert.deepEqual(md.parseInline("*a`*`b*"), [{ kind: "em", children: [text("a"), code("*"), text("b")] }]);
+  assert.deepEqual(md.parseInline("**a`**`b**"), [{ kind: "strong", children: [text("a"), code("**"), text("b")] }]);
+  assert.deepEqual(md.parseInline("*foo`*`"), [text("*foo"), code("*")]);
+  assert.deepEqual(md.parseInline("*a `*`*"), [{ kind: "em", children: [text("a "), code("*")] }]);
+  assert.deepEqual(md.parseInline("*a`b*c`"), [text("*a"), code("b*c")]);
+  assert.deepEqual(md.parseInline("[not a `link](/foo`)"), [text("[not a "), code("link](/foo"), text(")")]);
+  assert.deepEqual(md.parseInline("[a`]`b](https://x.dev/)"), [{ kind: "link", href: "https://x.dev/", children: [text("a"), code("]"), text("b")] }]);
+  assert.deepEqual(md.parseInline("*a <https://x.dev/*> b*"), [{ kind: "em", children: [text("a "), { kind: "link", href: "https://x.dev/*", children: [text("https://x.dev/*")] }, text(" b")] }]);
+  assert.deepEqual(md.parseInline("*a\\*"), [text("*a*")]);
+  assert.deepEqual(md.parseInline("[a](https://x.dev/`) *b* `c`"), [{ kind: "link", href: "https://x.dev/`", children: [text("a")] }, text(" "), { kind: "em", children: [text("b")] }, text(" "), code("c")]);
+  assert.deepEqual(md.parseInline("<https://x.dev/`> *b* `c`"), [{ kind: "link", href: "https://x.dev/`", children: [text("https://x.dev/`")] }, text(" "), { kind: "em", children: [text("b")] }, text(" "), code("c")]);
+});
+
+test("a backtick run cut short by an escape stays text when no run of its new length follows", () => {
+  assert.deepEqual(md.parseInline("\\``"), [{ kind: "text", text: "``" }]);
+  assert.deepEqual(md.parseInline("a \\``b` c"), [{ kind: "text", text: "a `" }, { kind: "code", text: "b" }, { kind: "text", text: " c" }]);
+});
+
 test("fenced code keeps its text exactly and ignores markdown inside", () => {
   const blocks = md.parseMarkdown("```ts\nconst a = '<b>**x**</b>';\n\n# not heading\n```\nafter");
   assert.equal(blocks[0].kind, "code");
@@ -57,6 +86,15 @@ test("fenced code keeps its text exactly and ignores markdown inside", () => {
   assert.equal(blocks[1].kind, "paragraph");
   const unclosed = md.parseMarkdown("```\nopen");
   assert.deepEqual(unclosed, [{ kind: "code", lang: "", text: "open" }]);
+});
+
+test("a fence closes only on its own marker at least as long, at three spaces of indent or less", () => {
+  assert.deepEqual(md.parseMarkdown("````\nouter\n```\nstill\n````\nafter"), [
+    { kind: "code", lang: "", text: "outer\n```\nstill" },
+    { kind: "paragraph", children: [{ kind: "text", text: "after" }] },
+  ]);
+  assert.deepEqual(md.parseMarkdown("```\na\n    ```\nb\n```"), [{ kind: "code", lang: "", text: "a\n    ```\nb" }]);
+  assert.deepEqual(md.parseMarkdown("    ```\nx"), [{ kind: "paragraph", children: [{ kind: "text", text: "    ```\nx" }] }]);
 });
 
 test("pipe tables parse header and rows with inline content", () => {
@@ -142,7 +180,7 @@ test("huge or deeply nested input stays bounded", () => {
 });
 
 test("the renderer never injects raw HTML", () => {
-  const source = readFileSync(new URL("../src/screens/project/markdown.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/render/markdown.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML/);
 });
 
@@ -160,7 +198,7 @@ test("a full-size line of openers that never close parses inline in linear time"
   let ticks = "";
   for (let run = 1500; ticks.length < size - run - 1 && run > 0; run -= 1) ticks += "`".repeat(run) + " ";
   const sources = [fill("*a "), fill("**a "), fill("_a "), fill("__a "), fill("***a "), "[".repeat(size - 1) + "]", "<".repeat(size - 1) + ">", ticks,
-    "[".repeat(size - 3000) + "](" + "x".repeat(2990), fill("http://a" + ")".repeat(2040) + " ")];
+    "[".repeat(size - 3000) + "](" + "x".repeat(2990), fill("http://a" + ")".repeat(2040) + " "), "[".repeat(size / 2) + "`]` ".repeat(size / 8), fill("[`")];
   for (const source of sources) {
     assert.ok(source.length <= size);
     const { result: blocks, ms } = cpuMs(() => md.parseMarkdown(source));

@@ -26,10 +26,13 @@ fn error(value: impl std::fmt::Display) -> EngineError {
     EngineError(value.to_string())
 }
 
-/// Creates the record of the harness process groups master turns launched (LB-23).
-/// Input: the engine database. Output: success, or a schema conflict. The first creation
-/// marks each open session's latest turn that may have launched as having an unknown group.
+/// Creates the record of the harness process groups master turns launched (LB-23), and the
+/// table of the harness files the owner chose, so Check again finds it made and commits
+/// nothing. Input: the engine database. Output: success, or a schema conflict. The first
+/// creation marks each open session's latest turn that may have launched as having an
+/// unknown group.
 pub(super) fn initialize(db: &Connection) -> Result<(), EngineError> {
+    crate::harnesses::finding::initialize(db)?;
     let tx = db.unchecked_transaction().map_err(error)?;
     let actual: Option<String> = tx
         .query_row(
@@ -231,7 +234,7 @@ pub(crate) fn start_identity(pid: i32) -> Result<Option<String>, EngineError> {
     if pid <= 1 {
         return Err(error("harness_group_invalid"));
     }
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/bin/ps")
             .env_clear()
             .env("LC_ALL", "C")

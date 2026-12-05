@@ -31,8 +31,6 @@ const REFRESH: Duration = Duration::from_secs(5);
 const JOB_READ: Duration = Duration::from_secs(1);
 const REPLY_WATCH: Duration = Duration::from_secs(1);
 const RECONNECT: Duration = Duration::from_secs(3);
-/// The most characters of one paste the TUI takes; the rest is dropped.
-pub(in crate::tui) const PASTE_CHARS_MAX: usize = 100_000;
 
 struct Extras;
 
@@ -185,7 +183,7 @@ pub fn context(var: impl Fn(&str) -> Option<String>, socket: String) -> Result<C
     let colors = prefs
         .as_deref()
         .map_or(Colors::default(), prefs::load_colors);
-    let appearance = if colors == Colors::FollowMacos {
+    let appearance = if colors == Colors::FollowSystem {
         theme::system_appearance()
     } else {
         Appearance::Dark
@@ -213,7 +211,7 @@ pub fn run(
     client: Client,
     stopped: &AtomicBool,
     editor_running: Arc<AtomicBool>,
-    engine: Option<(crate::paths::Layout, crate::service::Service)>,
+    engine: Option<(crate::paths::Layout, kernel_processes::service::Service)>,
 ) -> Result<(), TuiError> {
     let (socket, timeout) = client
         .into_unbound_configuration()
@@ -224,6 +222,11 @@ pub fn run(
     )?;
     ctx.editor_running = editor_running;
     ctx.starts_engine = engine.is_some();
+    ctx.engine = engine.clone();
+    ctx.restore_shown = engine
+        .as_ref()
+        .is_some_and(|(layout, _)| super::screens::settings::restore::offered_at(layout.root()))
+        || crate::log_compaction::this_build_is_dev();
     let mut terminals = Terminals::new(socket.clone(), timeout);
     let client = Client::new(socket, timeout).map_err(|error| TuiError(error.to_string()))?;
     let mut connection = Connection::connect_starting(client, engine).map_err(TuiError)?;
@@ -284,6 +287,7 @@ fn drive(
     let mut asked: Option<Instant> = None;
     let mut tick = Instant::now();
     let mut refresh = Instant::now() + REFRESH;
+    let mut changed = false;
     let mut job_read = Instant::now() + JOB_READ;
     let mut reconnect = Instant::now() + RECONNECT;
     let mut showing_message = false;
@@ -291,12 +295,15 @@ fn drive(
     let mut shift_enter = shell.ctx.shift_enter;
     while !stopped.load(Ordering::Relaxed) && !shell.quitting() {
         while let Some(event) = connection.poll_owner().map_err(TuiError)? {
-            shell.arrive(owner_arrival(event));
+            shell.arrive(owner_arrival(connection.held(event)));
             dirty = true;
         }
         if let Some(result) = connection.poll().map_err(TuiError)? {
             shell.arrive(Arrival::Wire(result.map_err(|error| error.to_string())));
             dirty = true;
+        }
+        if !connection.changed().map_err(TuiError)?.is_empty() {
+            changed = true;
         }
         for _ in 0..FRAMES_PER_PASS {
             let Some((agent, frame)) = terminals.poll() else {
@@ -339,8 +346,9 @@ fn drive(
                     asked = Some(now);
                     send(request, shell, connection, terminals)?;
                     dirty = true;
-                } else if now >= refresh {
+                } else if changed || shell.reads_due(now >= refresh) {
                     shell.tick();
+                    changed = false;
                     refresh = now + REFRESH;
                     job_read = now + JOB_READ;
                 } else if now >= job_read {
@@ -355,6 +363,9 @@ fn drive(
             dirty = true;
         }
         if shell.pace(now) {
+            dirty = true;
+        }
+        if shell.pump_plugin(now) {
             dirty = true;
         }
         if shell.busy() && now.duration_since(tick) >= TICK {
@@ -387,7 +398,7 @@ fn drive(
         let wait = wake(
             terminals.live(),
             replying(in_flight, asked, now),
-            shell.busy() || connection.busy() || waiting,
+            shell.busy() || shell.plugin_running() || connection.busy() || waiting,
         );
         if !event::poll(wait).map_err(|error| TuiError(error.to_string()))? {
             continue;
@@ -400,8 +411,7 @@ fn drive(
                 }
             }
             Event::Paste(text) => {
-                let text: String = text.chars().take(PASTE_CHARS_MAX).collect();
-                shell.key(Key::Paste(text));
+                shell.key(Key::paste(text));
                 dirty = true;
             }
             Event::Resize(width, height) => {
@@ -411,7 +421,7 @@ fn drive(
                     .map_err(|error| TuiError(error.to_string()))?;
                 dirty = true;
             }
-            Event::FocusGained if shell.ctx.colors == Colors::FollowMacos => {
+            Event::FocusGained if shell.ctx.colors == Colors::FollowSystem => {
                 let appearance = theme::system_appearance();
                 if appearance != shell.ctx.appearance {
                     let colors = shell.ctx.colors;

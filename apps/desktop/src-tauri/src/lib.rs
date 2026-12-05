@@ -1,5 +1,9 @@
+mod app_window;
 pub mod bridge;
+mod engine_swap;
 pub mod ide;
+mod restore;
+mod terminal_walls;
 pub mod theme;
 mod updates;
 
@@ -27,6 +31,7 @@ use bridge::picker::{FolderPurpose, Pick};
 use bridge::project_setup::{IdeAskItem, MemoryItem, ResearchLog};
 use bridge::questions::{QuestionCount, QuestionPage, QuestionsDismissed};
 use bridge::terminal::Terminals;
+use bridge::watch::{Changed, Watching};
 use bridge::{
     AccountProfileView, ActionReceipt, BaselineDetail, BaselinePage, BridgeError, BridgeQueue,
     ConfiguredAccountPlan, ConnectionStatus, HistoryPage, IntentReceipt, ManagedAccountPlan,
@@ -74,8 +79,8 @@ use crazyagent::projects_home::{AddMode, AddOverride, FoundProject, ProjectsHome
 use crazyagent::protocol::{ProjectId, ProjectSpec};
 use crazyagent::quit_settings::QuitSettings;
 use crazyagent::roadmap_status::{Refresh, RoadmapStatus};
-use crazyagent::sandbox_settings::{SandboxSettings, StoredSandboxSettings};
 use crazyagent::scheduling::{PoolRanking, Schedule, ScheduleChange};
+use crazyagent::service::HOOKS;
 use crazyagent::setup::SetupStatus;
 use crazyagent::team::cleanup::FinishedAgent;
 use crazyagent::team::{TeamGraph, TeamStatus, TerminalsPerWindow};
@@ -84,14 +89,18 @@ use crazyagent::usage::metrics::Metrics;
 use crazyagent::usage::money::MoneyChoice;
 use crazyagent::usage::report::UsageReport;
 use crazyagent::usage::spend::SpendChoice;
+use engine_swap::*;
+use kernel_processes::service::{READY_TIMEOUT, Repair, Service, persistable};
+use kernel_sandbox::settings::{SandboxSettings, StoredSandboxSettings};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 #[cfg(not(target_os = "macos"))]
 use tauri::ipc::InvokeResponseBody;
 use tauri::ipc::{Channel, Invoke};
 use tauri::{AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
+use terminal_walls::open_walls;
 use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 use updates::{AvailableUpdate, InstallOutcome, UpdateProgress, UpdateSettings, UpdateState};
 
@@ -171,12 +180,11 @@ fn sidecar_executable() -> Result<std::path::PathBuf, BridgeError> {
 }
 
 /// The default engine layout and the login service that runs this app's sidecar.
-fn default_engine() -> Result<(crazyagent::paths::Layout, crazyagent::service::Service), BridgeError>
-{
+fn default_engine() -> Result<(crazyagent::paths::Layout, Service), BridgeError> {
     let layout =
         crazyagent::paths::Layout::current().map_err(|_| engine_failure("not_configured"))?;
-    let service = crazyagent::service::Service::current_user(
-        crazyagent::paths::Platform::CURRENT,
+    let service = crazyagent::service::current_user(
+        kernel_common::Platform::CURRENT,
         sidecar_executable()?,
         &layout,
     )
@@ -184,19 +192,18 @@ fn default_engine() -> Result<(crazyagent::paths::Layout, crazyagent::service::S
     Ok((layout, service))
 }
 
-/// Installs the service or starts it as it is, as [`crazyagent::service::Service::repair`]
-/// says: a definition naming a gone, /Volumes or translocated program is never started as
-/// it is (RV-DS241-118), and a sidecar on a disk image or in a temporary folder is never
-/// installed (`engine_app_not_installed`); a refusal removes a definition naming a broken
-/// program first. Restart engine never replaces another program this engine may not
-/// (`engine_newer_than_app`, RV-DS241-129). Then it waits for the engine while the service
-/// still runs it ([`crazyagent::service::wait_started`]). The service runs the sidecar, or its
-/// private copy when the sidecar sits in the AppImage mount folder; a sidecar other users can
-/// change is refused. Inputs: the layout, the service and whether to replace the definition
-/// with this app's sidecar. Output: Ok once it answers.
+/// Installs the service or starts it as it is, as [`Service::repair`] says: a definition naming a
+/// gone, /Volumes or translocated program is never started as it is (RV-DS241-118), and a sidecar
+/// on a disk image or in a temporary folder is never installed (`engine_app_not_installed`); a
+/// refusal removes a definition naming a broken program first. Restart engine never replaces
+/// another program this engine may not (`engine_newer_than_app`, RV-DS241-129). Then it waits for
+/// the engine while the service still runs it ([`crazyagent::service::wait_started`]). The service
+/// runs the sidecar, or its private copy when the sidecar sits in the AppImage mount folder; a
+/// sidecar other users can change is refused. Inputs: the layout, the service and whether to
+/// replace the definition with this app's sidecar. Output: Ok once it answers.
 async fn start_engine(
     layout: &crazyagent::paths::Layout,
-    service: &crazyagent::service::Service,
+    service: &Service,
     reinstall: bool,
 ) -> Result<(), BridgeError> {
     let since = crazyagent::service::log_length(layout);
@@ -206,20 +213,20 @@ async fn start_engine(
         .installed;
     let appdir = std::env::var_os("APPDIR").map(std::path::PathBuf::from);
     let bundled = &service.executable;
-    let service = crazyagent::service::Service {
-        executable: crazyagent::service::persistable(bundled, layout, appdir.as_deref())
+    let service = Service {
+        executable: persistable(bundled, layout.root(), appdir.as_deref(), &HOOKS)
             .map_err(|_| engine_failure("engine_service_failed"))?,
         ..service.clone()
     };
-    match service.repair(bundled, installed, reinstall) {
-        crazyagent::service::Repair::Refuse => {
+    match service.repair(bundled, installed, reinstall, &HOOKS) {
+        Repair::Refuse => {
             service.refuse();
             return Err(engine_failure("engine_app_not_installed"));
         }
-        crazyagent::service::Repair::Keep => {
+        Repair::Keep => {
             return Err(engine_failure("engine_newer_than_app"));
         }
-        crazyagent::service::Repair::Install => {
+        Repair::Install => {
             if !service.executable.is_file() {
                 return Err(engine_failure("engine_sidecar_missing"));
             }
@@ -229,57 +236,16 @@ async fn start_engine(
                     .map_err(|_| engine_failure("engine_service_failed"))?;
             }
             service
-                .install()
+                .install(&HOOKS)
                 .map_err(|_| engine_failure("engine_service_failed"))?;
         }
-        crazyagent::service::Repair::Start => service
+        Repair::Start => service
             .start()
             .map_err(|_| engine_failure("engine_service_failed"))?,
     }
-    crazyagent::service::wait_started(layout, &service, crazyagent::service::READY_TIMEOUT, since)
+    crazyagent::service::wait_started(layout, &service, READY_TIMEOUT, since)
         .await
         .map_err(|_| engine_failure(crazyagent::service::start_failure(layout)))
-}
-
-/// Set once this app run has taken its one replacement of an older engine, so a swap that
-/// does not end the mismatch never turns into a restart loop (DEC-134 addendum 1).
-static ENGINE_REPLACED: AtomicBool = AtomicBool::new(false);
-
-/// Set when that replacement succeeded and no connect reply has said so yet.
-static ENGINE_UPDATE_UNTOLD: AtomicBool = AtomicBool::new(false);
-
-/// Whether an engine reporting `engine` is older than an app at `app`, so the app may replace
-/// it on its own at launch (DEC-134 addendum 1). Inputs: both versions. Output: true only
-/// when both read as versions and the app's is newer; equal, newer and unreadable give false.
-fn engine_older(engine: &str, app: &str) -> bool {
-    crazyagent::update::is_newer(app, engine).unwrap_or(false)
-}
-
-/// Whether the launch may replace the engine that answered without the owner's confirm: it
-/// is older than this app and the login service is installed and running, so the swap stops
-/// the service's engine and never installs a service beside an engine started by hand
-/// (DEC-134 addendum 1, #111 F1). Inputs: both versions and the service's status. Output:
-/// the answer.
-fn swap_on_launch(engine: &str, app: &str, service: &crazyagent::service::Status) -> bool {
-    service.installed && service.running && engine_older(engine, app)
-}
-
-/// Takes this app run's one replacement of an older engine. Input: the run's flag. Output:
-/// true the first time, false after.
-fn first_replacement(taken: &AtomicBool) -> bool {
-    !taken.swap(true, Ordering::SeqCst)
-}
-
-/// Takes a one-shot signal: true once after it was set, then false until it is set again.
-/// Input: the signal. Output: whether it was set.
-fn take_signal(signal: &AtomicBool) -> bool {
-    signal.swap(false, Ordering::SeqCst)
-}
-
-/// Whether this app replaced an older engine since the last connect reply said so. Reading
-/// it clears it, so the owner is told once. Output: the answer.
-pub(crate) fn engine_update_untold() -> bool {
-    take_signal(&ENGINE_UPDATE_UNTOLD)
 }
 
 /// Checks the default engine's version against this app's within 5 s. Input: the layout.
@@ -300,14 +266,20 @@ async fn check_default_engine(
 /// older than this app that the running login service runs is replaced once per app run
 /// through Restart engine's path, without its confirm, and once it answers on this app's
 /// version the next connect reply says so (DEC-134 addendum 1); any other version or engine,
-/// or a replacement the service refuses, is `engine_version_mismatch`. Skipped when
-/// `CRAZYAGENT_DESKTOP_SOCKET` names an engine explicitly.
+/// or a replacement the service refuses, is `engine_version_mismatch`. An engine that is not
+/// answering because a restore runs or brought the 2.4 data back is not started:
+/// `engine_restoring` or `engine_restored` (L5). Skipped when `CRAZYAGENT_DESKTOP_SOCKET`
+/// names an engine explicitly.
 async fn ensure_default_engine() -> Result<(), BridgeError> {
     if std::env::var_os(SOCKET_OVERRIDE).is_some_and(|socket| !socket.is_empty()) {
         return Ok(());
     }
     let (layout, service) = default_engine()?;
     if !crazyagent::service::answering(&layout.socket()) {
+        let running = restore::service_running(&service);
+        if let Some(code) = crazyagent::restore::blocks_start(layout.root(), running) {
+            return Err(engine_failure(code));
+        }
         start_engine(&layout, &service, false).await?;
     }
     let crazyagent::service::EngineCheck::Mismatch { version, .. } =
@@ -318,7 +290,7 @@ async fn ensure_default_engine() -> Result<(), BridgeError> {
     let running = service
         .status()
         .map_err(|_| engine_failure("engine_version_mismatch"))?;
-    if !swap_on_launch(&version, crazyagent::version::VERSION, &running)
+    if !swap_on_launch(&version, kernel_processes::version::VERSION, &running)
         || !first_replacement(&ENGINE_REPLACED)
     {
         return Err(engine_failure("engine_version_mismatch"));
@@ -384,7 +356,7 @@ async fn desktop_engine_versions(webview: Webview) -> Result<EngineVersions, Bri
     };
     Ok(EngineVersions {
         engine,
-        app: crazyagent::version::VERSION.into(),
+        app: kernel_processes::version::VERSION.into(),
         message,
     })
 }
@@ -405,6 +377,7 @@ async fn desktop_restart_engine(
     let _update = updates::hold(&update)?;
     let mut bridge = lock(&state).await?;
     let (layout, service) = default_engine()?;
+    crazyagent::restore::refuse_restart(layout.root(), &service).map_err(engine_failure)?;
     start_engine(&layout, &service, true).await?;
     ensure_default_engine().await?;
     bridge.connect().await
@@ -417,6 +390,23 @@ async fn desktop_status(
 ) -> Result<ConnectionStatus, BridgeError> {
     main_window(&webview)?;
     Ok(read(&state).await?.status())
+}
+
+/// Starts the window's engine watch, or gives the running one the channel of the page that
+/// just loaded (v2.5 S3b). Inputs: the window, the app, the watch and the page's channel.
+/// Output: ok, or `window_denied` for any window but the main one.
+#[tauri::command]
+fn desktop_watch<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+    watching: State<'_, Watching>,
+    changes: Channel<Changed>,
+) -> Result<(), BridgeError> {
+    main_window(&webview)?;
+    if watching.listen(changes) {
+        bridge::watch::follow(app);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -992,7 +982,7 @@ async fn desktop_project_agent_policy(
     webview: Webview,
     state: State<'_, NativeState>,
     id: String,
-) -> Result<crazyagent::sandbox::policy::PolicyView, BridgeError> {
+) -> Result<kernel_sandbox::policy::PolicyView, BridgeError> {
     main_window(&webview)?;
     lock(&state).await?.project_agent_policy(&id).await
 }
@@ -1003,7 +993,7 @@ async fn desktop_set_project_agent_policy(
     state: State<'_, NativeState>,
     id: String,
     version: u64,
-    policy: crazyagent::sandbox::policy::AgentPolicy,
+    policy: kernel_sandbox::policy::AgentPolicy,
     generation: u64,
 ) -> Result<IntentReceipt, BridgeError> {
     main_window(&webview)?;
@@ -2728,17 +2718,6 @@ fn close_walls<R: Runtime>(app: &AppHandle<R>, project: Option<&ProjectId>) -> V
     closed
 }
 
-/// Whether a webview may load a URL: the app's own pages only, and the dev server in a
-/// debug build. Takes the URL. Returns the answer.
-fn app_page(url: &tauri::Url) -> bool {
-    (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-        || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
-        || (cfg!(debug_assertions)
-            && url.scheme() == "http"
-            && url.host_str() == Some("127.0.0.1")
-            && url.port() == Some(1420))
-}
-
 /// The project name a terminal wall window shows in its title: the shown name without
 /// control characters and with every other hidden character as its visible escape, at most
 /// WALL_NAME_CHARS_MAX characters, or "Project" when blank. Takes the name the main window
@@ -2763,75 +2742,6 @@ fn wall_name(name: &str) -> String {
 
 const WALL_NAME_CHARS_MAX: usize = 80;
 
-/// Opens one project's terminal wall windows, one call at a time: builds each of pages 1 to
-/// `count` not yet open, retitles the open ones and brings them forward when asked, and
-/// closes the project's windows past `count`. Without `focus` a wall is growing: it changes
-/// nothing while none of the project's wall windows is open and never closes one, so a
-/// growing team only extends a wall the owner opened. Inputs: the app, the project, its
-/// shown name, the page count and whether to focus. Output: unit, `terminal_windows_full`
-/// past WINDOWS_MAX windows in all, or `terminal_window_failed`.
-fn open_walls(
-    app: &AppHandle,
-    project: &ProjectId,
-    name: &str,
-    count: usize,
-    focus: bool,
-) -> Result<(), BridgeError> {
-    static WALLS_OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _opening = WALLS_OPENING
-        .lock()
-        .map_err(|_| engine_failure("terminal_window_failed"))?;
-    let prefix = bridge::terminal::wall_prefix(project);
-    let open = app.webview_windows();
-    let pages: Vec<usize> = open
-        .keys()
-        .filter_map(|label| label.strip_prefix(&prefix)?.parse().ok())
-        .collect();
-    let mine = pages.len();
-    let count = if focus {
-        count
-    } else {
-        pages.iter().copied().fold(count, usize::max)
-    };
-    let others = open
-        .keys()
-        .filter(|label| {
-            label.as_str() != "main"
-                && !label.starts_with(&prefix)
-                && bridge::terminal::window_label_valid(label)
-        })
-        .count();
-    if count > bridge::terminal::WINDOWS_MAX || others + count > bridge::terminal::WINDOWS_MAX {
-        return Err(engine_failure("terminal_windows_full"));
-    }
-    if !focus && mine == 0 {
-        return Ok(());
-    }
-    for (label, wall) in &open {
-        let past = label
-            .strip_prefix(&prefix)
-            .is_some_and(|page| !page.parse::<usize>().is_ok_and(|page| page <= count));
-        if past {
-            let _ = wall.close();
-        }
-    }
-    for page in 1..=count {
-        let label = bridge::terminal::wall_label(project, page);
-        let title = format!("{name} \u{b7} Terminals {page} of {count}");
-        match open.get(&label) {
-            Some(wall) => {
-                let _ = wall.set_title(&title);
-                if focus {
-                    let _ = wall.set_focus();
-                }
-            }
-            None => build_wall(app, &label, project, page, name, &title)?,
-        }
-    }
-    assert!(count <= bridge::terminal::WINDOWS_MAX);
-    Ok(())
-}
-
 /// Builds one terminal wall window on the wall page of its project, at the address naming
 /// its project name, with the main window's navigation rule, a page load that clears only its
 /// own terminal views, and a close that forgets them. Inputs: the app, the window label, the
@@ -2846,21 +2756,11 @@ fn build_wall(
 ) -> Result<(), BridgeError> {
     assert!(bridge::terminal::window_label_valid(label));
     let url = bridge::terminal::wall_url(project, page, name);
-    let wall = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(1280.0, 820.0)
-        .min_inner_size(640.0, 420.0)
-        .on_navigation(app_page)
-        .on_page_load(|window, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                #[cfg(any(target_os = "macos", windows))]
-                native_term::host::window_gone(window.app_handle(), window.label());
-                window
-                    .state::<TerminalState>()
-                    .0
-                    .page_started(window.label());
-            }
-        })
+        .min_inner_size(640.0, 420.0);
+    let wall = app_window::guarded(builder)
         .build()
         .map_err(|_| engine_failure("terminal_window_failed"))?;
     theme::dress(&wall);
@@ -3993,6 +3893,11 @@ async fn desktop_set_cleanup_settings(
         .await
 }
 
+/// The App plugins settings commands: the page, the trust screen, the switches, the keys and
+/// the turn-off setting, each a direct call into the bridge.
+mod app_plugin_commands;
+use app_plugin_commands::*;
+
 #[tauri::command]
 async fn desktop_quit_settings(
     webview: Webview,
@@ -4745,6 +4650,18 @@ async fn desktop_ide_run(
 }
 
 #[tauri::command]
+async fn desktop_ide_reveal(
+    webview: Webview,
+    state: State<'_, NativeState>,
+    project_id: String,
+    path: String,
+) -> Result<(), BridgeError> {
+    main_window(&webview)?;
+    let call = lock(&state).await?.ide_reveal(project_id, path)?;
+    call.await
+}
+
+#[tauri::command]
 async fn desktop_ide_run_mode(
     webview: Webview,
     state: State<'_, NativeState>,
@@ -5472,6 +5389,32 @@ async fn desktop_import_instructions_file(
     call.await.map(Some)
 }
 
+/// Lists each harness's own instructions file the engine offers for the app-wide import.
+/// Output: the sources in catalog order.
+#[tauri::command]
+async fn desktop_instruction_sources(
+    webview: Webview,
+    state: State<'_, NativeState>,
+) -> Result<Vec<crazyagent::engine::owner::InstructionSource>, BridgeError> {
+    main_window(&webview)?;
+    let call = lock(&state).await?.instruction_sources()?;
+    call.await
+}
+
+/// Reads one harness's own instructions file for the app-wide editor's preview, by the
+/// harness's id only; the engine takes the file from the harness's manifest. Input: the
+/// harness id. Output: the text.
+#[tauri::command]
+async fn desktop_import_instruction_source(
+    webview: Webview,
+    state: State<'_, NativeState>,
+    harness: String,
+) -> Result<String, BridgeError> {
+    main_window(&webview)?;
+    let call = lock(&state).await?.read_instruction_source(harness)?;
+    call.await
+}
+
 #[tauri::command]
 async fn desktop_instruction_import(
     webview: Webview,
@@ -5836,11 +5779,11 @@ pub fn desktop_socket(
     explicit: Option<std::ffi::OsString>,
     env: &crazyagent::paths::RootEnvironment,
 ) -> Option<std::path::PathBuf> {
-    use crazyagent::paths::{Layout, Platform, data_root};
+    use crazyagent::paths::{Layout, data_root};
     if let Some(socket) = explicit.filter(|socket| !socket.is_empty()) {
         return Some(socket.into());
     }
-    let root = data_root(Platform::CURRENT, env).ok()?;
+    let root = data_root(kernel_common::Platform::CURRENT, env).ok()?;
     Some(Layout::new(root).ok()?.socket())
 }
 
@@ -5914,23 +5857,38 @@ fn admit_pages<R: Runtime>(
     }
 }
 
+/// The name a window calls a command by: the last part of its path in `native_commands!`, so
+/// `restore::desktop_restore_status` and `desktop_status` give the bare function name.
+/// Input: a command function, bare or one module deep. Output: its name as a string literal.
+#[cfg(test)]
+macro_rules! command_name {
+    ($module:ident :: $command:ident) => {
+        stringify!($command)
+    };
+    ($command:ident) => {
+        stringify!($command)
+    };
+}
+
 /// Declares the native commands once: their names for whoever must walk them and their
 /// handler behind the page check. The commands after the first `;` serve only the webview
 /// terminal, which a macOS build does not have (DEC-203), so they exist off macOS only; the
 /// ones after the second exist only in a macOS native-webdriver build, for its trials.
 /// Input: the command functions. Output: `NATIVE_COMMANDS` and `native_handler`.
 macro_rules! native_commands {
-    ($($command:ident,)+ ; $($webview:ident,)+ ; $($trial:ident,)+) => {
+    ($($head:ident $(:: $tail:ident)?,)+ ; $($webview:ident,)+ ; $($trial:ident,)+) => {
         #[cfg(all(test, not(target_os = "macos")))]
-        const NATIVE_COMMANDS: &[&str] = &[$(stringify!($command),)+ $(stringify!($webview),)+];
+        const NATIVE_COMMANDS: &[&str] =
+            &[$(command_name!($head $(:: $tail)?),)+ $(stringify!($webview),)+];
         #[cfg(all(test, target_os = "macos", not(feature = "native-webdriver")))]
-        const NATIVE_COMMANDS: &[&str] = &[$(stringify!($command),)+];
+        const NATIVE_COMMANDS: &[&str] = &[$(command_name!($head $(:: $tail)?),)+];
         #[cfg(all(test, target_os = "macos", feature = "native-webdriver"))]
-        const NATIVE_COMMANDS: &[&str] = &[$(stringify!($command),)+ $(stringify!($trial),)+];
+        const NATIVE_COMMANDS: &[&str] =
+            &[$(command_name!($head $(:: $tail)?),)+ $(stringify!($trial),)+];
 
         fn native_handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
             admit_pages::<tauri::Wry>(tauri::generate_handler![
-                $($command,)+
+                $($head $(:: $tail)?,)+
                 $(#[cfg(not(target_os = "macos"))] $webview,)+
                 $(#[cfg(all(target_os = "macos", feature = "native-webdriver"))] $trial,)+
             ])
@@ -5941,6 +5899,7 @@ macro_rules! native_commands {
 native_commands! {
     desktop_connect,
     desktop_status,
+    desktop_watch,
     desktop_harness_catalog,
     desktop_harness_versions,
     desktop_harness_update,
@@ -6092,6 +6051,11 @@ native_commands! {
     desktop_install_dependency,
     desktop_fix_tool_permissions,
     desktop_set_refused_tool,
+    restore::desktop_restore_status,
+    restore::desktop_restore_pinned,
+    restore::desktop_restore_recovery,
+    restore::desktop_restore_recover,
+    restore::desktop_restore_open_backups,
     desktop_set_pack_entry,
     desktop_remove_pack_entry,
     desktop_project_memories,
@@ -6153,10 +6117,25 @@ native_commands! {
     desktop_set_sandbox_settings,
     desktop_cleanup_settings,
     desktop_set_cleanup_settings,
+    desktop_app_plugins,
+    desktop_app_plugin_grants,
+    desktop_app_plugin_preview,
+    desktop_app_plugin_review,
+    desktop_app_plugin_add,
+    desktop_app_plugin_trust,
+    desktop_app_plugin_set_enabled,
+    desktop_app_plugin_users,
+    desktop_app_plugin_remove,
+    desktop_app_plugin_bind_account,
+    desktop_app_plugin_set_key,
+    desktop_app_plugin_unbind,
+    desktop_app_plugin_set_when_off,
     desktop_quit_settings,
     desktop_set_quit_settings,
     desktop_provider_retry,
     desktop_set_provider_retry,
+    restore::desktop_log_compaction,
+    restore::desktop_set_log_compaction,
     desktop_learning_progress,
     desktop_set_learning_mark,
     desktop_master_step_settings,
@@ -6228,6 +6207,8 @@ native_commands! {
     desktop_process_text,
     desktop_save_process_text,
     desktop_import_instructions_file,
+    desktop_instruction_sources,
+    desktop_import_instruction_source,
     desktop_instruction_import,
     desktop_confirm_instruction_import,
     desktop_uncommitted_instruction_import,
@@ -6279,6 +6260,7 @@ native_commands! {
     desktop_restart_engine,
     desktop_ide_focus,
     desktop_ide_run,
+    desktop_ide_reveal,
     desktop_ide_run_mode,
     desktop_ide_set_run_mode,
     desktop_overview_read,
@@ -6326,6 +6308,7 @@ pub fn run() {
         .manage(ide::IdeViews::default())
         .manage(Notices::default())
         .manage(theme::Mirrored::default())
+        .manage(Watching::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(native_handler())
@@ -6335,19 +6318,8 @@ pub fn run() {
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(1180.0, 800.0)
-                .min_inner_size(760.0, 560.0)
-                .on_navigation(app_page)
-                .on_page_load(|window, payload| {
-                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                        #[cfg(any(target_os = "macos", windows))]
-                        native_term::host::window_gone(window.app_handle(), window.label());
-                        window
-                            .state::<TerminalState>()
-                            .0
-                            .page_started(window.label());
-                    }
-                });
-            let main = placed(main)?.build()?;
+                .min_inner_size(760.0, 560.0);
+            let main = placed(app_window::guarded(main))?.build()?;
             let handle = app.handle().clone();
             main.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -6416,421 +6388,4 @@ fn trial(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{Value, json};
-    use tauri::ipc::{CallbackFn, InvokeBody};
-    use tauri::test::{
-        INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
-    };
-    use tauri::webview::{InvokeRequest, WebviewBuilder};
-    use tauri::{LogicalPosition, LogicalSize, Webview};
-
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_open_answers_unsupported_until_native_terminals_are_enabled() {
-        assert!(!native_enabled(), "Windows native views stay off until H5c");
-        let refused = native_open_allowed().expect_err("the open guard refuses");
-        assert_eq!(refused.code, "native_terminal_unsupported");
-    }
-
-    struct Page(Webview<MockRuntime>);
-
-    impl AsRef<Webview<MockRuntime>> for Page {
-        fn as_ref(&self) -> &Webview<MockRuntime> {
-            &self.0
-        }
-    }
-
-    fn ask(page: &Webview<MockRuntime>, command: &str, args: Value) -> Result<(), Value> {
-        get_ipc_response(
-            &Page(page.clone()),
-            InvokeRequest {
-                cmd: command.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: page.url().unwrap(),
-                body: InvokeBody::Json(args),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        )
-        .map(|_| ())
-    }
-
-    /// V243-NATIVE-SESSION-HEADER: a y counted from the page's top moves to the view the page
-    /// draws in by how much shorter the page is: 32 points under a macOS title bar, none in
-    /// native full screen, and none for a page read mid-resize that is taller than its view.
-    #[test]
-    fn a_page_y_moves_below_the_title_bar_by_how_much_shorter_the_page_is() {
-        assert_eq!(page_to_view_y(306.0, 900.0, 868.0), 338.0);
-        assert_eq!(page_to_view_y(306.0, 868.0, 868.0), 306.0, "full screen");
-        assert_eq!(
-            page_to_view_y(306.0, 860.0, 868.0),
-            306.0,
-            "a page read mid-resize"
-        );
-        assert_eq!(page_to_view_y(0.0, 900.0, 868.0), 32.0);
-    }
-
-    /// V243-NATIVE-SESSION-HEADER: a page place with no finite height is a caller's bug,
-    /// never a place: the page values were checked before they got here.
-    #[test]
-    #[should_panic(expected = "finite view and page heights")]
-    fn a_page_y_with_no_finite_viewport_is_a_bug() {
-        page_to_view_y(306.0, 900.0, f64::NAN);
-    }
-
-    /// V243-NATIVE-SESSION-HEADER: a page y that is not finite is a caller's bug too.
-    #[test]
-    #[should_panic(expected = "a finite page y")]
-    fn a_page_y_that_is_not_finite_is_a_bug() {
-        page_to_view_y(f64::INFINITY, 900.0, 868.0);
-    }
-
-    /// V243-NATIVE-SESSION-HEADER: a native view's place carries the page's viewport height
-    /// beside its rect, and a place with none, a zero, a fraction below one point, a NaN or an
-    /// unbounded one is refused with the rect's named code.
-    #[test]
-    fn a_native_place_carries_the_page_viewport_or_is_refused() {
-        let rect = |viewport: Option<f64>| NativeRect {
-            x: 40.0,
-            y: 120.0,
-            width: 640.0,
-            height: 400.0,
-            viewport,
-        };
-        let placed = rect(Some(868.0)).checked().unwrap();
-        assert_eq!(placed, ([40.0, 120.0, 640.0, 400.0], 868.0));
-        for refused in [None, Some(0.0), Some(0.5), Some(f64::NAN), Some(1.0e9)] {
-            let code = rect(refused).checked().unwrap_err().code;
-            assert_eq!(code, "native_terminal_rect_invalid", "{refused:?}");
-        }
-        let body = json!({ "x": 40.0, "y": 120.0, "width": 640.0, "height": 400.0 });
-        let read: NativeRect = serde_json::from_value(body).unwrap();
-        assert_eq!(
-            read.checked().unwrap_err().code,
-            "native_terminal_rect_invalid"
-        );
-    }
-
-    /// DEC-134 addendum 1: the app replaces an engine on its own only when the engine's
-    /// version is older than the app's. A dev build sorts below its stable; an equal, newer or
-    /// unreadable version is never replaced, so the app never downgrades an engine.
-    #[test]
-    fn only_an_engine_older_than_the_app_is_replaced_on_its_own() {
-        let app = "2.4.1-dev.202611161323";
-        assert!(engine_older("2.4.1-dev.202611150900", app));
-        assert!(engine_older("2.4.0", app));
-        assert!(engine_older(app, "2.4.1"));
-        assert!(!engine_older(app, app));
-        assert!(!engine_older("2.4.1", app));
-        assert!(!engine_older("2.4.1-dev.202611170000", app));
-        for unreadable in ["", "x", "unknown", "2.4.1\n\u{1b}[2J"] {
-            assert!(!engine_older(unreadable, app), "{unreadable:?}");
-            assert!(!engine_older(app, unreadable), "{unreadable:?}");
-        }
-    }
-
-    /// DEC-134 addendum 1: one app run replaces an older engine at most once, so a swap that
-    /// leaves the mismatch shows the restart view instead of restarting the engine again.
-    #[test]
-    fn an_app_run_replaces_an_older_engine_at_most_once() {
-        let taken = AtomicBool::new(false);
-        assert!(first_replacement(&taken));
-        assert!(!first_replacement(&taken));
-        assert!(!first_replacement(&taken));
-        assert!(taken.load(Ordering::SeqCst));
-    }
-
-    /// DEC-134 addendum 1: a replacement that succeeded is told by the next connect reply
-    /// and by no later one. A local signal stands in for the app's, which the bridge rows
-    /// that connect read in parallel.
-    #[test]
-    fn a_finished_replacement_is_told_by_one_connect_reply() {
-        let untold = AtomicBool::new(true);
-        assert!(take_signal(&untold));
-        assert!(!take_signal(&untold));
-        untold.store(true, Ordering::SeqCst);
-        assert!(take_signal(&untold));
-        assert!(!untold.load(Ordering::SeqCst));
-    }
-
-    /// #111 F1: the launch swaps an older engine only while the login service is installed
-    /// and running; an older engine with no service, or with a service that runs nothing,
-    /// keeps today's mismatch view, and an engine of this app's version is never swapped.
-    #[test]
-    fn only_an_older_engine_the_login_service_runs_is_replaced_at_launch() {
-        let app = "2.4.1-dev.202611161323";
-        let older = "2.4.1-dev.202611150900";
-        let service = |installed: bool, running: bool| crazyagent::service::Status {
-            installed,
-            running,
-            pid: running.then_some(4242),
-        };
-        assert!(swap_on_launch(older, app, &service(true, true)));
-        assert!(
-            !swap_on_launch(older, app, &service(false, false)),
-            "an older engine started by hand, with no login service, is left alone"
-        );
-        assert!(
-            !swap_on_launch(older, app, &service(true, false)),
-            "an installed service that runs nothing did not start the engine that answered"
-        );
-        assert!(
-            !swap_on_launch(older, app, &service(false, true)),
-            "a loaded job without its definition cannot be replaced through the service"
-        );
-        assert!(!swap_on_launch(app, app, &service(true, true)));
-        assert!(!swap_on_launch("2.4.2", app, &service(true, true)));
-    }
-
-    /// UI-5-F3: the close walls command refuses a wall of another project and admits the main
-    /// window and the project's own wall; close_walls closes every wall of the removed project
-    /// and no other window, and every wall once main is gone. The mock runtime keeps a closed
-    /// window listed, as it runs no event loop, so the walls a close reached are read from
-    /// close_walls's own answer.
-    #[test]
-    fn a_removal_closes_every_wall_of_its_project_and_only_those_and_another_project_s_wall_is_refused()
-     {
-        let app = mock_builder()
-            .manage(ide::IdeViews::default())
-            .invoke_handler(admit_pages(tauri::generate_handler![
-                desktop_close_project_walls,
-            ]))
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let page = |label: &str| {
-            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
-                .build()
-                .unwrap()
-        };
-        let (one, other) = (
-            ProjectId::new("project-one").unwrap(),
-            ProjectId::new("project-other").unwrap(),
-        );
-        let own = [
-            bridge::terminal::wall_label(&one, 1),
-            bridge::terminal::wall_label(&one, 2),
-        ];
-        let other_wall = bridge::terminal::wall_label(&other, 1);
-        let main = page("main");
-        let own_page = page(&own[0]);
-        let _ = page(&own[1]);
-        let other_page = page(&other_wall);
-        let close = json!({ "id": one.as_str() });
-        let refused = ask(
-            other_page.as_ref(),
-            "desktop_close_project_walls",
-            close.clone(),
-        )
-        .unwrap_err();
-        assert_eq!(refused["code"], "window_denied");
-        for admitted in [&own_page, &main] {
-            assert_eq!(
-                ask(
-                    admitted.as_ref(),
-                    "desktop_close_project_walls",
-                    close.clone()
-                ),
-                Ok(()),
-                "{}",
-                admitted.label()
-            );
-        }
-        let sorted = |mut labels: Vec<String>| {
-            labels.sort();
-            labels
-        };
-        assert_eq!(
-            sorted(close_walls(app.handle(), Some(&one))),
-            sorted(own.to_vec()),
-            "every wall of the removed project closes, and no other window"
-        );
-        assert_eq!(
-            sorted(close_walls(app.handle(), None)),
-            sorted(vec![own[0].clone(), own[1].clone(), other_wall.clone()]),
-            "once main is gone every wall closes, and main is not one"
-        );
-    }
-
-    #[test]
-    fn a_wall_title_shows_hidden_characters_as_their_escapes_and_stays_bounded() {
-        assert_eq!(
-            wall_name("Lark\u{202e}spur\u{200b} \u{e0041}Booking"),
-            "Lark\\u202espur\\u200b \\u{e0041}Booking"
-        );
-        assert_eq!(wall_name("Lark\n\tspur\u{1}"), "Larkspur");
-        assert_eq!(wall_name("\u{200b}"), "\\u200b");
-        assert_eq!(wall_name(" \u{1} "), "Project");
-        assert_eq!(wall_name(&wall_name("Lark\u{202e}spur")), "Lark\\u202espur");
-        assert_eq!(
-            wall_name("Larkspur \u{2764}\u{fe0f}"),
-            "Larkspur \u{2764}\u{fe0f}"
-        );
-        let long = wall_name(&"\u{200b}x".repeat(WALL_NAME_CHARS_MAX * 4));
-        assert_eq!(long.chars().count(), WALL_NAME_CHARS_MAX);
-    }
-
-    #[test]
-    fn the_app_page_keeps_its_commands_and_the_ide_page_gets_none_once_the_ide_is_in_the_window() {
-        let app = mock_builder()
-            .manage(NativeState(BridgeQueue::new(NativeBridge::new(None))))
-            .manage(ide::IdeViews::default())
-            .invoke_handler(admit_pages(tauri::generate_handler![
-                desktop_ide_place,
-                desktop_ide_hide,
-                desktop_ide_show,
-            ]))
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
-            .build()
-            .unwrap();
-        let ide_page = main
-            .as_ref()
-            .window()
-            .add_child(
-                WebviewBuilder::new("ide-70-1", WebviewUrl::default()),
-                LogicalPosition::new(0, 0),
-                LogicalSize::new(400, 300),
-            )
-            .unwrap();
-        let project = json!({ "projectId": "project-one" });
-        let placed = json!({
-            "projectId": "project-one",
-            "bounds": { "x": 0.0, "y": 80.0, "width": 900.0, "height": 600.0, "viewport": 720.0 },
-        });
-        let calls = [
-            ("desktop_ide_place", &placed),
-            ("desktop_ide_hide", &project),
-            ("desktop_ide_show", &placed),
-        ];
-        for (command, args) in calls {
-            assert_eq!(
-                ask(main.as_ref(), command, args.clone()),
-                Ok(()),
-                "{command} from the app page",
-            );
-            let refused = ask(&ide_page, command, args.clone()).unwrap_err();
-            assert_eq!(
-                refused["code"], "window_denied",
-                "{command} from the IDE page",
-            );
-        }
-    }
-
-    #[test]
-    fn the_main_window_mirrors_its_theme_choice_and_a_wall_or_a_stray_word_changes_nothing() {
-        let app = mock_builder()
-            .manage(theme::Mirrored::default())
-            .invoke_handler(admit_pages(tauri::generate_handler![desktop_set_theme]))
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let page = |label: &str| {
-            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
-                .build()
-                .unwrap()
-        };
-        let main = page("main");
-        let wall = page("terminals-0123456789abcdef-1");
-        let set = |page: &Webview<MockRuntime>, choice: &str| {
-            ask(page, "desktop_set_theme", json!({ "choice": choice }))
-        };
-        let dark = theme::Mirror {
-            choice: theme::ThemeChoice::Dark,
-            icon: tauri::Theme::Dark,
-        };
-        assert_eq!(set(main.as_ref(), "dark"), Ok(()));
-        assert_eq!(theme::mirrored(app.handle()), Some(dark));
-        let refused = set(wall.as_ref(), "light").unwrap_err();
-        assert_eq!(refused["code"], "window_denied");
-        assert!(set(main.as_ref(), "Light").is_err());
-        assert!(set(main.as_ref(), "blue").is_err());
-        assert_eq!(theme::mirrored(app.handle()), Some(dark));
-    }
-
-    #[test]
-    fn every_native_command_refuses_any_page_the_app_did_not_make() {
-        let reached = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let spy = {
-            let reached = Arc::clone(&reached);
-            move |invoke: Invoke<MockRuntime>| {
-                reached
-                    .lock()
-                    .unwrap()
-                    .push(invoke.message.command().to_owned());
-                invoke.resolver.resolve(());
-                true
-            }
-        };
-        let app = mock_builder()
-            .invoke_handler(admit_pages(spy))
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let page = |label: &str| {
-            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
-                .build()
-                .unwrap()
-        };
-        let main = page("main");
-        let wall = page("terminals-0123456789abcdef-1");
-        let ide_page = main
-            .as_ref()
-            .window()
-            .add_child(
-                WebviewBuilder::new("ide-70-1", WebviewUrl::default()),
-                LogicalPosition::new(0, 0),
-                LogicalSize::new(400, 300),
-            )
-            .unwrap();
-        let strangers: Vec<Webview<MockRuntime>> = ["stranger", "Main", "terminals-zz-1"]
-            .map(|label| page(label).as_ref().clone())
-            .into_iter()
-            .chain([ide_page])
-            .collect();
-        assert!(NATIVE_COMMANDS.contains(&"desktop_connect"));
-        assert!(NATIVE_COMMANDS.contains(&"desktop_ide_hide"));
-        let added_later = ["desktop_a_command_added_later"];
-        for command in NATIVE_COMMANDS.iter().chain(&added_later) {
-            for stranger in &strangers {
-                let refused = ask(stranger, command, json!({})).unwrap_err();
-                assert_eq!(
-                    refused["code"],
-                    "window_denied",
-                    "{command} from {}",
-                    stranger.label(),
-                );
-            }
-        }
-        assert_eq!(
-            *reached.lock().unwrap(),
-            Vec::<String>::new(),
-            "no command ran for a page the app did not make",
-        );
-        for command in NATIVE_COMMANDS {
-            assert_eq!(ask(main.as_ref(), command, json!({})), Ok(()), "{command}");
-            assert_eq!(ask(wall.as_ref(), command, json!({})), Ok(()), "{command}");
-        }
-        assert_eq!(reached.lock().unwrap().len(), NATIVE_COMMANDS.len() * 2);
-    }
-
-    #[test]
-    fn a_macos_build_answers_no_webview_terminal_attach_input_resize_or_detach() {
-        let webview = [
-            "desktop_terminal_attach",
-            "desktop_terminal_input",
-            "desktop_terminal_resize",
-            "desktop_terminal_detach",
-        ];
-        for command in webview {
-            assert_eq!(
-                NATIVE_COMMANDS.contains(&command),
-                cfg!(not(target_os = "macos")),
-                "{command}",
-            );
-        }
-        assert!(NATIVE_COMMANDS.contains(&"desktop_terminal_prompt"));
-        assert!(NATIVE_COMMANDS.contains(&"desktop_team_terminals_per_window"));
-    }
-}
+mod tests;

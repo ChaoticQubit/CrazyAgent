@@ -20,6 +20,7 @@ impl Engine {
         crate::storage::initialize_authority_schemas(&connection).unwrap();
         super::super::initialize(&connection).unwrap();
         crate::coord::ensure(&connection).unwrap();
+        crate::app_plugins::initialize(&connection).unwrap();
         Self {
             _dir: dir,
             connection,
@@ -448,7 +449,7 @@ impl Engine {
     /// in the questions log. Output: nothing.
     fn register(&self) {
         let folder = self._dir.path().join("project");
-        std::fs::create_dir_all(folder.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+        std::fs::create_dir_all(folder.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
         crate::ide::workspace::tests::add_project(&self.connection, self.project.as_str(), &folder);
     }
 

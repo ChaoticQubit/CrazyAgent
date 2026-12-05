@@ -30,7 +30,7 @@ const AGENT_TMP: &str = "/private/tmp/ca-";
 const AGENT_TMP: &str = "/tmp/ca-";
 /// The most links one chain may pass through, the bound Linux puts on one lookup.
 #[cfg(unix)]
-const LINK_HOPS_MAX: usize = 40;
+pub(crate) const LINK_HOPS_MAX: usize = 40;
 /// The most rows read from one table that names folders agents can write, and the most
 /// repositories one project may declare; more is refused as unreadable, so no folder is
 /// ever left out of an [`AgentSpace`].
@@ -43,7 +43,7 @@ pub(crate) const NAMED_FOLDERS_MAX: usize = AGENT_ROWS_MAX * (PROJECT_REPOSITORI
 const AGENT_FOLDERS_MAX: usize = 2 * (NAMED_FOLDERS_MAX + 1);
 /// The engine tables that name folders agents can write, how each names them and the query
 /// that reads them, bounded by its one parameter: engine start's [`AgentSpace`] and the tool
-/// resolver's places ([`crate::tools::Places`]) read this one list.
+/// resolver's places ([`kernel_processes::finding::Places`]) read this one list.
 pub(crate) const AGENT_TABLES: [(&str, Names, &str); 4] = [
     (
         "project_setups",
@@ -73,7 +73,7 @@ pub(crate) const AGENT_TABLES: [(&str, Names, &str); 4] = [
 /// the agents' temp grant gives them; none where agents get no such grant. Output: the
 /// absolute folders, at most two.
 fn owner_temp() -> Vec<PathBuf> {
-    match crate::sandbox::grants::owner_temp_folder() {
+    match kernel_sandbox::grants::owner_temp_folder() {
         Ok(real) => vec![std::env::temp_dir(), real],
         Err(_) => Vec::new(),
     }
@@ -91,9 +91,9 @@ pub(crate) enum Names {
 }
 
 /// The folders agents can write, where no harness file may come from: the engine folder
-/// outside its `setup` folder ([`crate::tools::in_engine_data`]) with every agent home, the
+/// outside its `setup` folder ([`kernel_processes::finding::in_engine_data`]) with every agent home, the
 /// agents' temp folders, the engine's own temp folder, which the agents' temp grant gives
-/// them ([`crate::sandbox::grants::owner_temp_folder`]), any `.crazyagent` folder with its
+/// them ([`kernel_sandbox::grants::owner_temp_folder`]), any `.crazyagent` folder with its
 /// agent worktrees, and each project folder, declared repository and agent worktree the
 /// engine database names, each kept as stored and as its real path. A folder holding the
 /// owner's home is left out.
@@ -144,16 +144,17 @@ impl AgentSpace {
                     .as_deref()
                     .is_some_and(|owner| owner.starts_with(folder))
         };
-        let mut engine: Vec<PathBuf> = crate::tools::engine_roots(Some(root))
-            .into_iter()
-            .chain(crate::sandbox::canonical(root).ok())
-            .filter(usable)
-            .collect();
+        let mut engine: Vec<PathBuf> =
+            kernel_processes::finding::engine_roots(&crate::tools::HOOKS, Some(root))
+                .into_iter()
+                .chain(kernel_sandbox::paths::canonical(root).ok())
+                .filter(usable)
+                .collect();
         engine.sort();
         engine.dedup();
         let mut folders = Vec::new();
         for folder in named {
-            let real = crate::sandbox::canonical(&folder).ok();
+            let real = kernel_sandbox::paths::canonical(&folder).ok();
             folders.extend(std::iter::once(folder).chain(real).filter(usable));
         }
         folders.sort();
@@ -180,17 +181,17 @@ impl AgentSpace {
     pub fn holds(&self, path: &Path) -> bool {
         let placed = path
             .parent()
-            .and_then(|folder| crate::sandbox::canonical(folder).ok())
+            .and_then(|folder| kernel_sandbox::paths::canonical(folder).ok())
             .zip(path.file_name())
             .map(|(folder, name)| folder.join(name));
-        let real = crate::sandbox::canonical(path).ok();
+        let real = kernel_sandbox::paths::canonical(path).ok();
         [Some(path.to_path_buf()), placed, real]
             .into_iter()
             .flatten()
             .any(|at| {
                 in_crazyagent_folder(&at)
                     || at.to_str().is_some_and(|text| text.starts_with(AGENT_TMP))
-                    || crate::tools::in_engine_data(&self.engine, &at)
+                    || kernel_processes::finding::in_engine_data(&self.engine, &at)
                     || self.temp.iter().any(|folder| at.starts_with(folder))
                     || self.folders.iter().any(|folder| at.starts_with(folder))
             })
@@ -451,19 +452,30 @@ pub fn check_file(
     if is_shim(home, path) {
         return Err(failure(PATH_SHIM));
     }
+    out_of_reach(path, space)?;
+    crate::engine::pinnable(&metadata)?;
+    assert!(path.is_absolute());
+    Ok(path.to_path_buf())
+}
+
+/// Refuses a harness file another hand could change, the one placement rule [`check_file`]
+/// and a listed harness's gate share (T19B-4-R2, T19B-SPACE-F1): the path, or any link or
+/// folder its resolution passes through, lies in a folder agents can write, or someone other
+/// than this user or root can change it. Inputs: the path and the agent space. Output: Ok,
+/// `harness_path_agent_space`, `harness_path_changeable`, or `harness_path_not_found` for a
+/// chain that does not resolve.
+pub(crate) fn out_of_reach(path: &Path, space: &AgentSpace) -> Result<(), EngineError> {
     let hops = link_hops(path).ok_or_else(|| failure(PATH_NOT_FOUND))?;
     if space.holds(path) || hops.iter().any(|hop| space.holds(hop)) {
         return Err(failure(PATH_AGENT_SPACE));
     }
     if std::iter::once(path)
         .chain(hops.iter().map(PathBuf::as_path))
-        .any(|part| crate::service::changeable_by_others(part).is_some())
+        .any(|part| kernel_processes::service::changeable_by_others(part).is_some())
     {
         return Err(failure(PATH_CHANGEABLE));
     }
-    crate::engine::pinnable(&metadata)?;
-    assert!(path.is_absolute());
-    Ok(path.to_path_buf())
+    Ok(())
 }
 
 /// Every link a path's resolution passes through, file and folder links alike, and every
@@ -614,7 +626,7 @@ pub(crate) fn owner_folder(prefix: &str) -> tempfile::TempDir {
     if !cfg!(target_os = "macos") {
         return outside_temp(prefix);
     }
-    let cache = crate::spawn_gate::output(
+    let cache = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/getconf")
             .arg("DARWIN_USER_CACHE_DIR")
             .stdin(std::process::Stdio::null())
@@ -633,7 +645,7 @@ pub(crate) fn owner_folder(prefix: &str) -> tempfile::TempDir {
 
 /// The folder a row's own temp folders go in, which no other user can change: on macOS the
 /// temp folder, this user's own; elsewhere, where it is the shared `/tmp` that
-/// [`crate::service::changeable_by_others`] rightly counts, this user's cache folder
+/// [`kernel_processes::service::changeable_by_others`] rightly counts, this user's cache folder
 /// ([`user_caches`]). Output: the folder, real.
 #[cfg(all(test, unix))]
 pub(crate) fn private_root() -> PathBuf {
@@ -643,7 +655,7 @@ pub(crate) fn private_root() -> PathBuf {
         user_caches()
     };
     assert!(folder.is_absolute());
-    let changeable = crate::service::changeable_by_others(&folder);
+    let changeable = kernel_processes::service::changeable_by_others(&folder);
     assert_eq!(changeable, None, "others can change {}", folder.display());
     folder
 }
@@ -682,20 +694,20 @@ pub(crate) fn outside_temp(prefix: &str) -> tempfile::TempDir {
         .unwrap();
     let place = folder.path().canonicalize().unwrap();
     assert_eq!(
-        crate::service::changeable_by_others(&place),
+        kernel_processes::service::changeable_by_others(&place),
         None,
         "others can change the cache folder: {}",
         place.display()
     );
     assert!(
-        !crate::tools::temp_roots()
+        !kernel_processes::finding::temp_roots(&crate::tools::HOOKS)
             .iter()
             .any(|temp| place.starts_with(temp)),
         "HOME lies in a temp folder: {}",
         place.display()
     );
     assert!(
-        !crate::tools::Places::from_environment(None).agent_writable(&place),
+        !crate::tools::tools_places(None).agent_writable(&place),
         "HOME lies where agents can write, such as below a project's .crazyagent folder: {}",
         place.display()
     );

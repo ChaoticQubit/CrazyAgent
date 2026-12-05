@@ -1,6 +1,5 @@
 use super::*;
 use crate::credentials::test_keychain::TestKeychain;
-use crate::credentials::{Keychain, SecretString, Store, reference};
 use crate::github::test_server::{Answer, Server};
 use crate::github::{
     Endpoints, GitHub, GitHubPublishJob, GitHubPublishPlan, GitHubPublishStep, GitHubRuleOutcome,
@@ -8,6 +7,8 @@ use crate::github::{
 };
 use crate::protocol::SessionId;
 use crate::questions::{Answer as Picked, Question, QuestionKind, Settlement};
+use kernel_security::secret::SecretString;
+use kernel_security::store::{Store, reference};
 use rusqlite::TransactionBehavior;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -24,9 +25,11 @@ const WHY: &str = "Reviews keep merging with threads still open.";
 const REFUSAL: &str = "Resource not accessible by integration";
 
 /// One engine root with two set-up projects, alpha and beta, and the engine database with
-/// the team, setup and questions tables, as the proposal rows use.
+/// the team, setup and questions tables and a running engine host, so the proposal writes
+/// log (v2.5 L9), as the proposal rows use.
 struct Case {
     _tmp: tempfile::TempDir,
+    host: crate::engine::owner::HostStamp,
     root: PathBuf,
     folder: PathBuf,
     other: PathBuf,
@@ -53,8 +56,10 @@ impl Case {
         crate::team::initialize(&db).unwrap();
         crate::ide::workspace::tests::add_project(&db, PROJECT, &folder);
         crate::ide::workspace::tests::add_project(&db, OTHER, &other);
+        let host = crate::landing_log::seed(&db);
         Self {
             _tmp: tmp,
+            host,
             root,
             folder,
             other,
@@ -444,7 +449,7 @@ fn the_apply_uses_the_owners_sign_in_on_the_recorded_repository_and_tells_the_ag
     let namespace = format!("dev.crazyagent.test-{suffix}");
     let mut keychain = TestKeychain::temporary();
     keychain.serve(&namespace);
-    let store = Arc::new(Keychain::new(&namespace).unwrap());
+    let store = Arc::new(crate::credentials::keychain(&namespace).unwrap());
     let server = Server::start(|seen, _| {
         if seen.method == "GET" && seen.path == "/user" {
             let mut answer = Answer::json(200, json!({"login": "octo-cat"}));
@@ -600,7 +605,7 @@ fn a_start_ends_an_approved_or_applying_proposal_refused_and_tells_it_without_se
         )
         .unwrap();
     let tx = Transaction::new_unchecked(&case.db, TransactionBehavior::Immediate).unwrap();
-    assert_eq!(start(&tx).unwrap(), 2);
+    assert_eq!(start(&tx).unwrap().0, 2);
     tx.commit().unwrap();
     assert_eq!(case.statuses(), ["refused", "refused"]);
     let mut calls = 0;
@@ -798,7 +803,10 @@ fn the_proposer_hears_who_gets_the_outcome() {
 fn a_proposal_whose_question_cannot_be_kept_leaves_no_row_and_no_question() {
     let case = Case::new();
     case.done(REPO);
-    assert_eq!(start_store(&case.db).unwrap(), 0);
+    assert_eq!(
+        start_store(&case.db, crate::storage::opening::Opening::for_test(1)).unwrap(),
+        0
+    );
     case.db
         .execute_batch(
             "CREATE TRIGGER keep_fails BEFORE UPDATE OF question ON github_rule_requests
@@ -843,7 +851,7 @@ fn a_start_refuses_and_tells_a_pending_proposal_whose_question_is_gone() {
         .unwrap();
     assert_eq!(case.statuses(), ["pending", "pending", "pending"]);
     let tx = Transaction::new_unchecked(&case.db, TransactionBehavior::Immediate).unwrap();
-    assert_eq!(start(&tx).unwrap(), 2);
+    assert_eq!(start(&tx).unwrap().0, 2);
     tx.commit().unwrap();
     assert_eq!(case.statuses(), ["pending", "refused", "refused"]);
     let told = case.told();
@@ -862,7 +870,7 @@ fn a_start_refuses_and_tells_a_pending_proposal_whose_question_is_gone() {
     );
     case.asked(&Asker::Agent(5), GitHubRule::NoForcePush, true);
     let tx = Transaction::new_unchecked(&case.db, TransactionBehavior::Immediate).unwrap();
-    assert_eq!(start(&tx).unwrap(), 0);
+    assert_eq!(start(&tx).unwrap().0, 0);
     tx.commit().unwrap();
     assert_eq!(case.told().len(), 2);
 }
@@ -905,3 +913,6 @@ fn two_apply_passes_at_once_send_one_rule_change_at_a_time() {
     assert_eq!(most.load(Ordering::SeqCst), 1, "one rule change at a time");
     assert_eq!(case.statuses(), ["applied", "applied"]);
 }
+
+#[path = "log_tests.rs"]
+mod log_tests;

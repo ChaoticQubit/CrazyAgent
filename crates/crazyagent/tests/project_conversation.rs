@@ -76,7 +76,7 @@ impl Service {
         }
         let config = resolve_config(&root.join("global.toml"), &root.join("project.toml")).unwrap();
         let engine = Arc::new(
-            Engine::open(&root.join("db"), config.clone())
+            Engine::open(&root.join("engine.db"), config.clone())
                 .await
                 .unwrap(),
         );
@@ -442,7 +442,7 @@ fn owner_history_boundary_rejects_invalid_page_and_cursor_shapes() {
 
 fn counts(root: &Path) -> (i64, i64, i64, i64) {
     let db = rusqlite::Connection::open_with_flags(
-        root.join("db"),
+        root.join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
@@ -461,7 +461,7 @@ fn counts(root: &Path) -> (i64, i64, i64, i64) {
 
 fn schema(root: &Path) -> std::collections::BTreeMap<String, String> {
     let db = rusqlite::Connection::open_with_flags(
-        root.join("db"),
+        root.join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
@@ -850,7 +850,7 @@ async fn ordinary_wire_and_typed_legacy_call_cannot_mutate_owner_conversation() 
     let before = counts(root.path());
     let body = serde_json::to_value(&wire).unwrap();
     assert!(serde_json::from_value::<WireRequest>(body).is_err());
-    let mut socket = crazyagent::spawn_gate::connect_unix(root.path().join("engine.sock"))
+    let mut socket = kernel_processes::spawn_gate::connect_unix(root.path().join("engine.sock"))
         .await
         .unwrap();
     socket
@@ -889,14 +889,16 @@ async fn discarded_real_socket_ack_reconciles_one_atomic_effect_and_event() {
     let before = counts(root.path());
     let key = std::fs::read(service.owner_path.join("owner-tui.cap")).unwrap();
     assert_eq!(key.len(), 32);
-    let mut auth = [0; 37];
-    auth[..4].copy_from_slice(b"CAO1");
-    auth[4] = 0;
-    auth[5..].copy_from_slice(&key);
-    let mut stream = crazyagent::spawn_gate::connect_unix(service.owner_path.join("owner.sock"))
-        .await
-        .unwrap();
-    stream.write_all(&auth).await.unwrap();
+    let auth = crazyagent::engine::secret_frame::owner_packet(
+        b"CAO1",
+        0,
+        &key.as_slice().try_into().unwrap(),
+    );
+    let mut stream =
+        kernel_processes::spawn_gate::connect_unix(service.owner_path.join("owner.sock"))
+            .await
+            .unwrap();
+    stream.write_all(&**auth).await.unwrap();
     stream
         .write_all(&encode_frame(&exact).unwrap())
         .await
@@ -956,7 +958,7 @@ async fn actual_legacy_database_migrates_additively_and_readonly_does_not_instal
         &root.path().join("project.toml"),
     )
     .unwrap();
-    let engine = Engine::open(&root.path().join("db"), config.clone())
+    let engine = Engine::open(&root.path().join("engine.db"), config.clone())
         .await
         .unwrap();
     let created = engine
@@ -979,7 +981,7 @@ async fn actual_legacy_database_migrates_additively_and_readonly_does_not_instal
     engine.close().await.unwrap();
     let before = schema(root.path());
     assert!(!before.contains_key("conversation_meta"));
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     db.pragma_update(None, "user_version", 0).unwrap();
     let legacy: Vec<u8> = db
         .query_row(
@@ -989,7 +991,8 @@ async fn actual_legacy_database_migrates_additively_and_readonly_does_not_instal
         )
         .unwrap();
     drop(db);
-    let readonly = match Engine::open_readonly(&root.path().join("db"), config.clone()).await {
+    let readonly = match Engine::open_readonly(&root.path().join("engine.db"), config.clone()).await
+    {
         Ok(_) => panic!("a read-only open must not upgrade a legacy database"),
         Err(error) => error.0,
     };
@@ -1035,7 +1038,7 @@ async fn actual_legacy_database_migrates_additively_and_readonly_does_not_instal
         "the upgrade rebuilds file_trash with the widened kind check (PP-2, 5dfa38f1)"
     );
     let db = rusqlite::Connection::open_with_flags(
-        root.path().join("db"),
+        root.path().join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
@@ -1074,16 +1077,16 @@ async fn actual_legacy_database_migrates_additively_and_readonly_does_not_instal
 async fn unknown_partial_conversation_schema_is_preserved_and_owner_start_rolls_back() {
     let root = private_root();
     let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-    let engine = Engine::open(&root.path().join("db"), config.clone())
+    let engine = Engine::open(&root.path().join("engine.db"), config.clone())
         .await
         .unwrap();
     engine.close().await.unwrap();
-    let db = rusqlite::Connection::open(root.path().join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
     db.execute_batch("CREATE TABLE conversation_meta (unknown TEXT); INSERT INTO conversation_meta VALUES ('preserve-me');").unwrap();
     drop(db);
     let before = schema(root.path());
     let engine = Arc::new(
-        Engine::open(&root.path().join("db"), config.clone())
+        Engine::open(&root.path().join("engine.db"), config.clone())
             .await
             .unwrap(),
     );
@@ -1098,7 +1101,7 @@ async fn unknown_partial_conversation_schema_is_preserved_and_owner_start_rolls_
     assert_eq!(result.err().unwrap().0, "conversation_schema_unknown");
     assert_eq!(schema(root.path()), before);
     let db = rusqlite::Connection::open_with_flags(
-        root.path().join("db"),
+        root.path().join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();

@@ -86,7 +86,7 @@ fn fact_host(fact: &NativeAuthFact) -> HostStamp {
 }
 
 pub(super) struct NativeAuthSlot {
-    pub(super) token: [u8; 32],
+    pub(super) token: OwnerToken,
     fact: NativeAuthFact,
     admission: Admission,
     dispatch: Option<Arc<NativeAuthDispatch>>,
@@ -472,7 +472,7 @@ impl NativeAuthSlot {
 
 #[cfg(unix)]
 pub(crate) struct NativeAuthCustodyLaunch {
-    token: [u8; 32],
+    token: OwnerToken,
     authority: Weak<Authority>,
     delivered: bool,
 }
@@ -485,7 +485,7 @@ impl NativeAuthCustodyLaunch {
     ) -> Result<(), EngineError> {
         use std::io::Write;
         self.delivered = true;
-        input.write_all(&self.token).map_err(io_error)?;
+        input.write_all(&**self.token).map_err(io_error)?;
         drop(input);
         Ok(())
     }
@@ -499,12 +499,11 @@ impl Drop for NativeAuthCustodyLaunch {
             && let Ok(mut slot) = authority.native_auth.lock()
             && let Some(slot) = slot.as_mut()
             && !slot.attached
-            && bool::from(slot.token.ct_eq(&self.token))
+            && bool::from(slot.token.ct_eq(&**self.token))
         {
             slot.attached = true;
             slot.live.store(false, Ordering::SeqCst);
         }
-        crate::credentials::wipe(&mut self.token);
     }
 }
 
@@ -869,15 +868,16 @@ impl OwnerRuntimeHandle {
 
     /// Hands the team runtime, usage upkeep, research and onboarding the engine's answer for
     /// a harness they were not given at engine start: the entry of the Codex or Claude Code
-    /// host pinned now, so a harness the engine refused or never pinned is never launched.
-    /// Input: none. Output: the lookup.
+    /// host pinned now, so a native harness the engine refused or never pinned is never
+    /// launched, or a listed harness's entry as a listed master turn checks it
+    /// ([`Self::listed_entry`]). Input: none. Output: the lookup.
     pub fn harness_lookup(&self) -> crate::paths::HarnessLookup {
         let owner = self.clone();
         Arc::new(move |harness: &str| {
             let host = match harness {
                 "codex" => owner.registered_codex_executable(),
                 "claude-code" => owner.registered_claude_executable(),
-                _ => return None,
+                _ => return owner.listed_entry(harness),
             };
             let entry = host.ok()?.entry()?.to_path_buf();
             assert!(entry.is_absolute());
@@ -1052,7 +1052,7 @@ impl OwnerRuntimeHandle {
             Ok(current) => current,
             Err(_) => return Err((failure("native_auth_recovery_required"), Box::new(work))),
         };
-        if current.as_ref().is_some_and(NativeAuthSlot::cached) {
+        if current.as_deref().is_some_and(NativeAuthSlot::cached) {
             current.take();
         }
         if current.is_some() {
@@ -1069,8 +1069,8 @@ impl OwnerRuntimeHandle {
             #[cfg(unix)]
             admission: admission.clone(),
         };
-        *current = Some(NativeAuthSlot {
-            token: [0; 32],
+        *current = Some(Box::new(NativeAuthSlot {
+            token: owner_token(),
             deadline: Instant::now() + operation_bound(&fact),
             fact,
             admission,
@@ -1089,7 +1089,7 @@ impl OwnerRuntimeHandle {
             committed: false,
             progress: None,
             claude_progress: None,
-        });
+        }));
         assert!(current.as_ref().is_some_and(|slot| {
             slot.dispatch.is_none() && slot.child.is_none() && slot.dispatch_task.is_some()
         }));
@@ -1435,9 +1435,9 @@ impl Authority {
             .ok_or_else(|| failure("owner_grant_stale_or_revoked"))?;
         let file = slot.held()?;
         self.root.verify_key(KEYS[index], file, slot.identity)?;
-        let mut actual = [0; 32];
-        file.read_exact_at(&mut actual, 0).map_err(io_error)?;
-        if !bool::from(slot.token.ct_eq(&actual)) || self.root.socket_identity()? != self.socket {
+        let mut actual = owner_token();
+        file.read_exact_at(&mut **actual, 0).map_err(io_error)?;
+        if !bool::from(slot.token.ct_eq(&**actual)) || self.root.socket_identity()? != self.socket {
             return Err(failure("owner_capability_content_changed"));
         }
         Ok(())
@@ -1454,7 +1454,7 @@ impl Authority {
             .native_auth
             .lock()
             .map_err(|_| failure("native_auth_recovery_required"))?;
-        if !preparing && current.as_ref().is_some_and(NativeAuthSlot::cached) {
+        if !preparing && current.as_deref().is_some_and(NativeAuthSlot::cached) {
             current.take();
         }
         if preparing {
@@ -1472,15 +1472,15 @@ impl Authority {
         } else if current.is_some() {
             return Err(failure("native_auth_host_busy"));
         }
-        let mut token = [0; 32];
-        getrandom::fill(&mut token).map_err(|_| failure("owner_entropy_unavailable"))?;
+        let mut token = owner_token();
+        getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
         if let Some(slot) = current.as_mut() {
-            slot.token = token;
+            slot.token = crate::engine::secret_frame::owner_token_copy(&token);
             slot.dispatch = Some(Arc::new(dispatch));
             slot.attached = false;
         } else {
-            *current = Some(NativeAuthSlot {
-                token,
+            *current = Some(Box::new(NativeAuthSlot {
+                token: crate::engine::secret_frame::owner_token_copy(&token),
                 fact: dispatch.fact().clone(),
                 admission: dispatch.admission().clone(),
                 deadline: Instant::now() + operation_bound(dispatch.fact()),
@@ -1497,7 +1497,7 @@ impl Authority {
                 committed: false,
                 progress: None,
                 claude_progress: None,
-            });
+            }));
         }
         assert!(
             current
@@ -1910,7 +1910,7 @@ impl Drop for Session {
 
 pub(super) async fn serve(
     mut stream: Stream,
-    packet: [u8; 37],
+    packet: crate::engine::secret_frame::OwnerPacket,
     engine: Arc<Engine>,
     authority: Weak<Authority>,
     timeout: Duration,
@@ -1971,7 +1971,7 @@ async fn check(engine: &Engine, session: &Session) -> Result<NativeAuthFact, Eng
 }
 
 async fn read_custody_frame(
-    reader: &mut crate::ipc::ReadHalf<'_>,
+    reader: &mut bus_gateway::endpoint::ReadHalf<'_>,
     timeout: Duration,
 ) -> Result<(Vec<u8>, Instant), EngineError> {
     let first = [reader.read_u8().await.map_err(io_error)?];
@@ -2184,7 +2184,7 @@ async fn custody_reply(
     engine: &Engine,
     session: &Session,
     request: &Request,
-    reader: &mut crate::ipc::ReadHalf<'_>,
+    reader: &mut bus_gateway::endpoint::ReadHalf<'_>,
 ) -> Result<Reply, EngineError> {
     session.validate()?;
     let retirement = matches!(
@@ -2344,7 +2344,7 @@ pub(crate) struct NativeAuthCustodyChannel {
 
 #[cfg(unix)]
 impl NativeAuthCustodyChannel {
-    pub(crate) async fn connect(input: &Path, token: [u8; 32]) -> Result<Self, EngineError> {
+    pub(crate) async fn connect(input: &Path, token: OwnerToken) -> Result<Self, EngineError> {
         let entered = Instant::now();
         tokio::time::timeout(READ_BOUND, Self::connect_pinned(input, token, entered))
             .await
@@ -2353,13 +2353,13 @@ impl NativeAuthCustodyChannel {
 
     async fn connect_pinned(
         input: &Path,
-        mut token: [u8; 32],
+        token: OwnerToken,
         entered: Instant,
     ) -> Result<Self, EngineError> {
         let (generation, host, binding) = runner_binding(input)?;
         let root = Root::open(&generation)?;
         let socket = root.socket_identity()?;
-        let mut stream = crate::ipc::owner_connect(root.path.join(SOCKET))
+        let mut stream = bus_gateway::endpoint::owner_connect(root.path.join(SOCKET))
             .await
             .map_err(io_error)?;
         verify_server(&stream)?;
@@ -2367,12 +2367,9 @@ impl NativeAuthCustodyChannel {
         if root.socket_identity()? != socket {
             return Err(failure("owner_socket_replaced"));
         }
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAN1");
-        packet[5..].copy_from_slice(&token);
-        crate::credentials::wipe(&mut token);
-        stream.write_all(&packet).await.map_err(io_error)?;
-        crate::credentials::wipe(&mut packet);
+        let packet = crate::engine::secret_frame::owner_packet(b"CAN1", 0, &token);
+        drop(token);
+        stream.write_all(&**packet).await.map_err(io_error)?;
         let frame = encode_frame(&Attach {
             protocol_version: PROTOCOL_VERSION,
             kind: AttachKind::Attach,
@@ -2952,9 +2949,7 @@ fallback_allowed = false
             action: NativeAuthAction,
         ) -> Self {
             let host = service.owner_runtime().unwrap();
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAO1");
-            packet[5..].copy_from_slice(&client.token);
+            let packet = crate::engine::secret_frame::owner_packet(b"CAO1", 0, &client.token);
             let admission = host.authority.authenticate(&packet).unwrap();
             let command = match action {
                 NativeAuthAction::SignIn { method } => Command::Start(NativeAuthStart {
@@ -3003,7 +2998,8 @@ fallback_allowed = false
                 .unwrap()
                 .as_ref()
                 .unwrap()
-                .token;
+                .token
+                .clone();
             let channel = NativeAuthCustodyChannel::connect(root.path(), token)
                 .await
                 .unwrap();
@@ -3079,7 +3075,7 @@ fallback_allowed = false
 
         async fn retire(&mut self) -> NativeAuthFact {
             let mut session = CustodySession::new(self.guard.take().unwrap());
-            let mut child = crate::spawn_gate::spawn(
+            let mut child = kernel_processes::spawn_gate::spawn(
                 ProcessCommand::new("/bin/cat")
                     .env_clear()
                     .stdin(Stdio::piped())
@@ -3436,7 +3432,7 @@ fallback_allowed = false
 "#;
 
     fn master_git(home: &std::path::Path, repository: &std::path::Path, arguments: &[&str]) {
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             ProcessCommand::new("/usr/bin/git")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -3550,9 +3546,7 @@ fallback_allowed = false
                 operation: OwnerOperation::Apply { mutation },
             };
             request.validate().unwrap();
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAO1");
-            packet[5..].copy_from_slice(&self.client.token);
+            let packet = crate::engine::secret_frame::owner_packet(b"CAO1", 0, &self.client.token);
             let admission = host.authority.authenticate(&packet).unwrap();
             let operation = host
                 .engine

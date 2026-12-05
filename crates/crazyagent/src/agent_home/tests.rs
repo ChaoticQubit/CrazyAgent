@@ -1,6 +1,11 @@
 use super::*;
 
+/// Makes a temporary folder and loads the engine's plugin off set from an empty plugin store,
+/// as every engine open does, so a launch's call to the context plugin reads it as on.
+/// Output: the folder's guard and canonical path.
 fn folder() -> (tempfile::TempDir, PathBuf) {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     (directory, root)
@@ -218,74 +223,6 @@ fn an_instructions_file_with_a_second_hard_link_is_never_read() {
         read_app(&project.data).unwrap_err().0,
         "process_text_unsafe"
     );
-}
-
-#[test]
-fn render_puts_app_text_first_and_project_text_last_under_headings() {
-    assert_eq!(render("", " \n", Repeated::LeaveOut), "");
-    assert_eq!(
-        render("Use TDD.\n", "Run make check.\n", Repeated::LeaveOut),
-        "# Instructions from CrazyAgent\n\n## App instructions\n\nUse TDD.\n\n## Project instructions\n\nRun make check.\n"
-    );
-    assert_eq!(
-        render("", "Only project.\n", Repeated::LeaveOut),
-        "# Instructions from CrazyAgent\n\n## Project instructions\n\nOnly project.\n"
-    );
-}
-
-#[test]
-fn render_leaves_out_project_lines_the_app_text_already_has() {
-    let app = "## Rules\n\n- Use TDD.\n- No em dash.\n";
-    let project = "## Rules\n\n- Use TDD.\n- Run make check.\n";
-    assert_eq!(
-        render(app, project, Repeated::LeaveOut),
-        "# Instructions from CrazyAgent\n\n## App instructions\n\n## Rules\n\n- Use TDD.\n- No em dash.\n\n## Project instructions\n\n## Rules\n\n- Run make check.\n"
-    );
-    assert_eq!(repeated_lines(app, project), 1);
-}
-
-#[test]
-fn render_keeps_headings_fences_and_rules_even_when_repeated() {
-    let app = "## Build\n\n```\nmake\n```\n\n---\n";
-    let project = "## Build\n\n```\nmake test\n```\n\n---\n";
-    let joined = render(app, project, Repeated::LeaveOut);
-    assert!(
-        joined.ends_with("## Project instructions\n\n## Build\n\n```\nmake test\n```\n\n---\n")
-    );
-    assert_eq!(repeated_lines(app, project), 0);
-}
-
-#[test]
-fn render_keeps_every_line_when_the_setting_says_keep() {
-    let joined = render("- Use TDD.\n", "- Use TDD.\n", Repeated::Keep);
-    assert_eq!(joined.matches("- Use TDD.").count(), 2);
-}
-
-#[test]
-fn a_project_text_made_only_of_repeats_adds_no_project_heading() {
-    let joined = render("- Use TDD.\n", "- Use TDD.\n\n", Repeated::LeaveOut);
-    assert!(!joined.contains("## Project instructions"));
-    let headed = render(
-        "## Rules\n\n- Use TDD.\n",
-        "## Rules\n\n- Use TDD.\n\n---\n",
-        Repeated::LeaveOut,
-    );
-    assert!(!headed.contains("## Project instructions"), "{headed}");
-    assert_eq!(headed.matches("- Use TDD.").count(), 1);
-}
-
-#[test]
-fn render_keeps_every_line_of_a_code_block_and_every_table_row() {
-    let app = "## Tools\n\n- Use TDD.\n- Run it.\n\n```\nmake\n\n\nmake test\n```\n\n| Tool | Use |\n|---|---|\n| make | build |\n";
-    let project = "## Tools\n\n- Run it.\n- Use TDD.\n- Own rule.\n\n\n\n~~~sh\nmake\n\n\nmake test\n~~~\n\n| Tool | Use |\n|---|---|\n| make | build |\n";
-    let joined = render(app, project, Repeated::LeaveOut);
-    assert!(
-        joined.ends_with(
-            "## Project instructions\n\n## Tools\n\n- Own rule.\n\n\n\n~~~sh\nmake\n\n\nmake test\n~~~\n\n| Tool | Use |\n|---|---|\n| make | build |\n"
-        ),
-        "{joined}"
-    );
-    assert_eq!(repeated_lines(app, project), 2);
 }
 
 #[test]
@@ -626,6 +563,8 @@ fn both_texts_are_written_in_order_into_each_harness_file() {
     assert_eq!(Harness::from_id("claude-code"), Some(Harness::Claude));
     assert_eq!(Harness::from_id("codex"), Some(Harness::Codex));
     assert_eq!(Harness::from_id("opencode"), None);
+    assert_eq!(Harness::from_id("claude"), None);
+    assert_eq!(Harness::from_id("rcli"), None);
 }
 
 #[cfg(unix)]
@@ -815,8 +754,10 @@ fn the_received_view_refuses_links_and_entries_the_launch_did_not_write() {
     assert_eq!(refused(&claude), "agent_instructions_unsafe");
     fs::remove_dir(&file).unwrap();
 
-    let made = crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(&file))
-        .unwrap();
+    let made = kernel_processes::spawn_gate::status(
+        std::process::Command::new("/usr/bin/mkfifo").arg(&file),
+    )
+    .unwrap();
     assert!(made.success());
     let (sender, outcome) = std::sync::mpsc::channel();
     let home = claude.clone();
@@ -919,8 +860,10 @@ fn a_fifo_swapped_in_for_the_instruction_file_never_blocks_the_read() {
     let fifo = root.join("fifo.md");
     let swapped = state.join("swapped.md");
     fs::write(&plain, "Use TDD.\n").unwrap();
-    let made = crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(&fifo))
-        .unwrap();
+    let made = kernel_processes::spawn_gate::status(
+        std::process::Command::new("/usr/bin/mkfifo").arg(&fifo),
+    )
+    .unwrap();
     assert!(made.success());
     fs::hard_link(&plain, &path).unwrap();
 
@@ -2060,7 +2003,8 @@ fn an_acl_an_agent_set_in_its_home_never_blocks_its_next_launch() {
     fs::write(&claude, "{}\n").unwrap();
     let chmod = |arguments: &[&str]| {
         let done =
-            crate::spawn_gate::collected(Command::new("/bin/chmod").args(arguments)).unwrap();
+            kernel_processes::spawn_gate::collected(Command::new("/bin/chmod").args(arguments))
+                .unwrap();
         assert!(done.status.success(), "{arguments:?}: {done:?}");
     };
     let path = |path: &Path| path.to_str().unwrap().to_owned();
@@ -2072,13 +2016,16 @@ fn an_acl_an_agent_set_in_its_home_never_blocks_its_next_launch() {
     let prepared = prepare(&home, Harness::Claude, &project, &given, Caches::default());
 
     let listed =
-        crate::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(&claude)).unwrap();
+        kernel_processes::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(&claude))
+            .unwrap();
     let kept_acl = String::from_utf8_lossy(&listed.stdout).into_owned();
     let left: Vec<&Path> = [note.as_path(), stuck.as_path()]
         .into_iter()
         .filter(|path| fs::symlink_metadata(path).is_ok())
         .collect();
-    let _ = crate::spawn_gate::collected(Command::new("/bin/chmod").args(["-R", "-N"]).arg(&home));
+    let _ = kernel_processes::spawn_gate::collected(
+        Command::new("/bin/chmod").args(["-R", "-N"]).arg(&home),
+    );
     assert_eq!(prepared, Ok(()));
     assert!(left.is_empty(), "an ACL kept {left:?} from the launch");
     assert_eq!(fs::read_to_string(&claude).unwrap(), "{}\n");
@@ -2092,7 +2039,7 @@ fn an_acl_an_agent_set_in_its_home_never_blocks_its_next_launch() {
 /// the entry and the path.
 #[cfg(target_os = "macos")]
 fn acl(entry: &str, path: &Path) {
-    let done = crate::spawn_gate::collected(
+    let done = kernel_processes::spawn_gate::collected(
         std::process::Command::new("/bin/chmod")
             .args(["+a", entry])
             .arg(path),
@@ -2105,9 +2052,10 @@ fn acl(entry: &str, path: &Path) {
 /// path. Output: the answer.
 #[cfg(target_os = "macos")]
 fn denies(path: &Path) -> bool {
-    let listed =
-        crate::spawn_gate::collected(std::process::Command::new("/bin/ls").arg("-led").arg(path))
-            .unwrap();
+    let listed = kernel_processes::spawn_gate::collected(
+        std::process::Command::new("/bin/ls").arg("-led").arg(path),
+    )
+    .unwrap();
     listed.status.success() && String::from_utf8_lossy(&listed.stdout).contains("deny")
 }
 
@@ -2120,7 +2068,7 @@ struct Released(PathBuf);
 impl Drop for Released {
     fn drop(&mut self) {
         let _ = nix::unistd::chflags(self.0.as_path(), nix::sys::stat::FileFlag::empty());
-        let _ = crate::spawn_gate::collected(
+        let _ = kernel_processes::spawn_gate::collected(
             std::process::Command::new("/bin/chmod")
                 .arg("-N")
                 .arg(&self.0),
@@ -2506,7 +2454,7 @@ fn a_kept_rcli_home_loses_its_cargo_code_and_crates_and_links_the_owners_caches(
     fs::create_dir_all(shared.join("registry").join("index")).unwrap();
     fs::create_dir_all(shared.join("git").join("db")).unwrap();
     fs::write(shared.join("registry/index/crate"), "the owner's\n").unwrap();
-    let homes = crate::sandbox::toolchains::ToolHomes::at(&owner);
+    let homes = kernel_sandbox::toolchains::ToolHomes::at(&owner);
 
     let removed = remove_home_code(&home, &root, &homes).map_err(|error| error.0);
 
@@ -2545,7 +2493,7 @@ fn a_kept_rcli_home_loses_its_own_crates_when_the_owner_has_no_caches() {
         fs::create_dir_all(&planted).unwrap();
         fs::write(planted.join("build.rs"), "fn main() { planted() }\n").unwrap();
     }
-    let homes = crate::sandbox::toolchains::ToolHomes::at(&root.join("owner"));
+    let homes = kernel_sandbox::toolchains::ToolHomes::at(&root.join("owner"));
 
     let removed = remove_home_code(&home, &root, &homes).map_err(|error| error.0);
 
@@ -2566,7 +2514,7 @@ fn a_kept_rcli_home_whose_cargo_home_is_a_link_gets_a_real_one_and_the_target_st
     fs::create_dir(&elsewhere).unwrap();
     fs::write(elsewhere.join("config.toml"), "[alias]\nb = \"planted\"\n").unwrap();
     std::os::unix::fs::symlink(&elsewhere, home.join(".cargo")).unwrap();
-    let homes = crate::sandbox::toolchains::ToolHomes::at(&root.join("owner"));
+    let homes = kernel_sandbox::toolchains::ToolHomes::at(&root.join("owner"));
 
     let removed = remove_home_code(&home, &root, &homes).map_err(|error| error.0);
 
@@ -2601,7 +2549,7 @@ fn an_owner_home_outside_the_engine_root_keeps_its_cargo_config_and_crates() {
         )
         .unwrap();
     }
-    let homes = crate::sandbox::toolchains::ToolHomes::at(&tools);
+    let homes = kernel_sandbox::toolchains::ToolHomes::at(&tools);
 
     let removed: Vec<_> = [&owner, &engine]
         .into_iter()
@@ -2783,7 +2731,7 @@ fn git_python_and_cargo_in_an_agent_run_nothing_its_home_config_names() {
         format!("[core]\n\tfsmonitor = {}\n", fsmonitor.display()),
     )
     .unwrap();
-    let site = crate::spawn_gate::collected(
+    let site = kernel_processes::spawn_gate::collected(
         Command::new("/usr/bin/python3")
             .args(["-c", "import site; print(site.getusersitepackages())"])
             .env_clear()
@@ -2807,7 +2755,7 @@ fn git_python_and_cargo_in_an_agent_run_nothing_its_home_config_names() {
     fs::create_dir(&repo).unwrap();
     fs::write(repo.join("a.txt"), "a\n").unwrap();
     for arguments in [&["init", "-q"][..], &["add", "a.txt"][..]] {
-        let setup = crate::spawn_gate::collected(
+        let setup = kernel_processes::spawn_gate::collected(
             Command::new("/usr/bin/git")
                 .args(arguments)
                 .current_dir(&repo)
@@ -2863,8 +2811,8 @@ fn git_python_and_cargo_in_an_agent_run_nothing_its_home_config_names() {
     if let Some(toolchain) = &toolchain {
         base.push(("RUSTUP_TOOLCHAIN", toolchain.as_os_str()));
     }
-    let env =
-        crate::sandbox::agent_env(&base, std::iter::empty::<(&OsStr, Option<&OsStr>)>()).unwrap();
+    use kernel_sandbox::profile::env::agent_process_env;
+    let env = agent_process_env(&base, std::iter::empty::<(&OsStr, Option<&OsStr>)>()).unwrap();
     let mut ran = Vec::new();
     for (program, arguments, folder) in [
         (
@@ -2894,7 +2842,7 @@ fn git_python_and_cargo_in_an_agent_run_nothing_its_home_config_names() {
             &package,
         ),
     ] {
-        let output = crate::spawn_gate::collected(
+        let output = kernel_processes::spawn_gate::collected(
             Command::new(&program)
                 .args(arguments)
                 .current_dir(folder)
@@ -2933,7 +2881,7 @@ fn git_python_and_cargo_in_an_agent_run_nothing_its_home_config_names() {
             "npmrc".to_owned(),
         ),
     ] {
-        let output = crate::spawn_gate::collected(
+        let output = kernel_processes::spawn_gate::collected(
             Command::new(&program)
                 .args(arguments)
                 .current_dir(folder)
@@ -3107,3 +3055,9 @@ fn an_instruction_file_that_is_a_link_is_refused_and_never_read_through() {
         "agent_instructions_unsafe"
     );
 }
+
+#[path = "tests/project_text.rs"]
+mod project_text;
+
+#[path = "tests/render.rs"]
+mod render;

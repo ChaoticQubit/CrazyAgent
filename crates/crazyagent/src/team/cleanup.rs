@@ -33,13 +33,16 @@ pub struct FinishedAgent {
     pub kept: Option<String>,
 }
 
-/// What one removal did: the agents whose worktree is gone, in the
-/// order asked, and the plain code of the agent it kept when it stopped before the end.
+/// What one removal did: the agents whose worktree is gone, in the order asked, the plain
+/// code of the agent it kept when it stopped before the end, and for a folder too deep to
+/// remove the absolute folder the owner must delete first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Removal {
     pub agents: Vec<i64>,
     pub kept: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl Removal {
@@ -47,6 +50,7 @@ impl Removal {
         Self {
             agents: Vec::new(),
             kept: Some(code.into()),
+            folder: None,
         }
     }
 }
@@ -258,10 +262,6 @@ fn missing(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(problem) if problem.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn agent_folder(team: &Path, id: i64) -> PathBuf {
-    team.join("agents").join(format!("agent-{id}"))
-}
-
 fn profile(team: &Path, id: i64) -> PathBuf {
     team.join("profiles").join(format!("agent-{id}.sb"))
 }
@@ -375,12 +375,12 @@ fn placed(db: &Connection, project: &ProjectId, place: &Place) -> Result<bool, E
     let Ok(folder) = stored
         .project_folder()
         .canonicalize()
-        .map(crate::projects_home::one_spelling)
+        .map(kernel_sandbox::paths::one_spelling)
     else {
         return Ok(false);
     };
     assert!(folder.is_absolute());
-    let state = folder.join(crate::projects_home::CRAZYAGENT_DIRECTORY);
+    let state = folder.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
     let parent = place.worktree.parent();
     let inside = place.worktree.file_name().is_some()
         && [state.join("worktrees"), folder.join("worktrees")]
@@ -569,17 +569,10 @@ pub fn finished(
                 (0, true, Some(code.to_owned()))
             }
         };
-        let label = if agent.role == AgentRole::Sub
-            && super::events::name_reaches_running(db, project, agent.id)?
-        {
-            AgentRole::Sub.agent_label(agent.id)
-        } else {
-            agent.label
-        };
         found.push(FinishedAgent {
             id: agent.id,
             role: agent.role,
-            label,
+            label: sweep::listed_label(db, project, &agent)?,
             harness: agent.harness,
             stopped_ms: agent.stopped_ms,
             bytes,
@@ -590,133 +583,6 @@ pub fn finished(
     assert!(removable <= RECLAIMABLE_MAX && kept <= RECLAIMABLE_MAX);
     assert_eq!(found.len(), removable + kept);
     Ok(found)
-}
-
-/// What one pass of the engine's own cleanup did: the agents whose worktree it removed, in
-/// id order, the id the next pass starts after, 0 once this pass read the last finished agent
-/// so agents a check keeps never hold the others back, one line for each agent the engine
-/// could not check or remove, and one for each agent its check let through but its removal
-/// then kept, with the plain code that kept it, at most `CANDIDATES_MAX` lines in all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Swept {
-    pub removed: Vec<i64>,
-    pub after: i64,
-    pub failures: Vec<String>,
-    pub kept: Vec<String>,
-}
-
-/// Removes, on the engine's own schedule, the worktrees of finished agents in every project
-/// the owner's setting lets go: past its wait since the agent finished, an agent with no
-/// finish time counting as past it, each one checked and removed as Clean up does, one at a
-/// time, so one a check keeps never stops the others. Nothing goes when only the owner's
-/// Clean up removes. A pass reads at most `CANDIDATES_MAX` agents with an id above `after`
-/// and removes at most `RECLAIMABLE_MAX`. Inputs: the store, the engine root, the setting,
-/// where the last pass stopped and the time now. Output: what this pass did.
-pub fn sweep(
-    db: &Connection,
-    runtime: &Path,
-    settings: &CleanupSettings,
-    after: i64,
-    now_ms: i64,
-) -> Result<Swept, EngineError> {
-    assert!(after >= 0);
-    let Some(wait_ms) = settings.wait_ms() else {
-        return Ok(Swept {
-            removed: Vec::new(),
-            after: 0,
-            failures: Vec::new(),
-            kept: Vec::new(),
-        });
-    };
-    let now = landing_time(now_ms)?;
-    let candidates: Vec<(i64, String)> = {
-        let _running = running();
-        initialize(db)?;
-        let mut statement = db
-            .prepare(
-                "SELECT id,project FROM team_agents AS agent WHERE id>?1
-                 AND status IN ('stopped','failed')
-                 AND (stopped_ms IS NULL OR stopped_ms<=?2)
-                 AND (id IN (SELECT agent FROM team_worktrees WHERE project=agent.project)
-                      OR id IN (SELECT agent FROM team_retiring WHERE project=agent.project))
-                 ORDER BY id LIMIT ?3",
-            )
-            .map_err(unavailable)?;
-        statement
-            .query_map(
-                params![after, now_ms.saturating_sub(wait_ms), CANDIDATES_MAX as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(unavailable)?
-            .collect::<Result<_, _>>()
-            .map_err(unavailable)?
-    };
-    let mut swept = Swept {
-        removed: Vec::new(),
-        after: 0,
-        failures: Vec::new(),
-        kept: Vec::new(),
-    };
-    for (id, project) in &candidates {
-        if swept.removed.len() == RECLAIMABLE_MAX {
-            break;
-        }
-        assert!(*id > swept.after);
-        swept.after = *id;
-        if let Err(problem) = sweep_one(db, runtime, project, *id, now, now_ms, &mut swept) {
-            swept.failures.push(format!(
-                "agent={id} cause={}",
-                crate::protocol::plain_code(&problem.0)
-            ));
-        }
-    }
-    if candidates.len() < CANDIDATES_MAX
-        && candidates.last().map(|last| last.0) == Some(swept.after)
-    {
-        swept.after = 0;
-    }
-    assert!(swept.removed.len() <= RECLAIMABLE_MAX);
-    assert!(candidates.len() <= CANDIDATES_MAX);
-    assert!(swept.removed.len() + swept.kept.len() + swept.failures.len() <= candidates.len());
-    Ok(swept)
-}
-
-/// Checks one agent as Clean up would and removes its worktree when nothing keeps it. Inputs:
-/// the store, its project, the agent, the time now in both forms and the pass it adds to:
-/// the agent once removed, or the code its removal kept it with. Output: Ok whether it went
-/// or stayed, or the problem that stopped the check.
-fn sweep_one(
-    db: &Connection,
-    runtime: &Path,
-    project: &str,
-    id: i64,
-    now: u64,
-    now_ms: i64,
-    swept: &mut Swept,
-) -> Result<(), EngineError> {
-    let project = ProjectId::new(project).map_err(unavailable)?;
-    let free = {
-        let _running = running();
-        check(db, &project, id, now)?.is_ok()
-    };
-    if !free {
-        return Ok(());
-    }
-    let removal = remove(db, runtime, &project, &[id], now_ms)?;
-    match removal.kept {
-        None => {
-            assert_eq!(removal.agents, [id]);
-            swept.removed.push(id);
-        }
-        Some(code) => {
-            assert!(removal.agents.is_empty());
-            swept.kept.push(format!(
-                "agent={id} kept={}",
-                crate::protocol::plain_code(&code)
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Removes the worktrees of the owner's chosen finished agents in the order asked: every
@@ -751,7 +617,16 @@ pub fn remove(
         Err(code) => return Ok(Removal::refused(code)),
     };
     let mut removed = Vec::new();
-    let kept = match retire_claimed(db, runtime, project, &claimed, now, &mut removed) {
+    let mut folder = None;
+    let kept = match retire_claimed(
+        db,
+        runtime,
+        project,
+        &claimed,
+        now,
+        &mut removed,
+        &mut folder,
+    ) {
         Ok(None) => None,
         Ok(Some(code)) => Some(code.to_owned()),
         Err(problem) => Some(problem.0),
@@ -766,9 +641,11 @@ pub fn remove(
     }
     assert!(removed.len() <= claimed.len());
     assert_eq!(kept.is_none(), removed.len() == claimed.len());
+    assert_eq!(folder.is_some(), kept.as_deref() == Some(FOLDER_TOO_DEEP));
     Ok(Removal {
         agents: removed,
         kept,
+        folder,
     })
 }
 
@@ -779,7 +656,7 @@ pub fn remove(
 /// waiting record, so a later removal deletes the leftover without asking git again
 /// (RVD-C-N1). Inputs: the store, the project, the claims, the time now and the list each
 /// removed agent joins. Output: None once all are removed, or the plain code of the first
-/// one kept.
+/// one kept, with `folder` set to the absolute tool cache folder too deep to remove.
 fn retire_claimed(
     db: &Connection,
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] runtime: &Path,
@@ -787,6 +664,7 @@ fn retire_claimed(
     claimed: &[Target],
     now: u64,
     removed: &mut Vec<i64>,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] folder: &mut Option<String>,
 ) -> Result<Option<&'static str>, EngineError> {
     for target in claimed {
         if !placed(db, project, &target.place)? {
@@ -840,14 +718,18 @@ fn retire_claimed(
         }
         #[cfg(target_os = "macos")]
         if let Some(project_root) = place.repository.to_str()
-            && crate::sandbox::tool_cache::remove_agent(
+            && let Err(problem) = kernel_sandbox::tool_cache::remove_agent(
+                &crate::sandbox::TOOL_CACHE_HOOKS,
                 runtime,
                 project_root,
                 &target.id.to_string(),
             )
-            .is_err()
         {
-            return Ok(Some("cleanup_folder_failed"));
+            let Some(deep) = crate::sandbox::too_deep_folder(&problem) else {
+                return Ok(Some("cleanup_folder_failed"));
+            };
+            *folder = Some(deep);
+            return Ok(Some(FOLDER_TOO_DEEP));
         }
         db.execute(
             "DELETE FROM team_retiring WHERE agent=?1 AND project=?2",
@@ -1028,8 +910,8 @@ pub(crate) const HOME_WALK_NAMES: usize = HOME_NAMES_CHUNK * HOME_WALK_CHUNKS_MA
 /// ([`open_home_folder`], [`unlink_home_entry`]), so a reset never stops on one (code r1
 /// F2, r2 F3), and no folder's size stops it (code r1 F1 ds137-reset-walk). Inputs: the
 /// parent handle and the name, one plain name. Output: Ok once nothing has the name,
-/// `cleanup_folder_failed`, also past [`HOME_DEPTH_MAX`] folders deep or for a folder that
-/// keeps gaining entries while it is emptied ([`empty_home_folder`]), or
+/// [`FOLDER_TOO_DEEP`] past [`HOME_DEPTH_MAX`] folders deep, `cleanup_folder_failed`, also
+/// for a folder that keeps gaining entries while it is emptied ([`empty_home_folder`]), or
 /// `cleanup_walk_too_long` once the walk's listings return more than
 /// [`HOME_WALK_CHUNKS_MAX`] listings' worth of names (RESET-WALK-F1).
 #[cfg(unix)]
@@ -1069,7 +951,7 @@ fn remove_home_below(
     use rustix::fs::{AtFlags, FileType};
     assert!(plain_name(name));
     if depth > HOME_DEPTH_MAX {
-        return Err(folder_failed());
+        return Err(EngineError(FOLDER_TOO_DEEP.into()));
     }
     let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(rustix::io::Errno::NOENT) => return Ok(()),
@@ -1292,6 +1174,11 @@ fn folder_failed() -> EngineError {
     EngineError("cleanup_folder_failed".into())
 }
 
+/// The code a removal of an agent home entry reports for a folder more than
+/// [`HOME_DEPTH_MAX`] folders below it, which only Clean up of a tool cache passes on with
+/// that folder; the callers that reset an agent's home give their own code ([`home_code`]).
+pub(crate) const FOLDER_TOO_DEEP: &str = "cleanup_folder_too_deep";
+
 /// The code a removal of an agent home entry reports once its walk's listings returned more
 /// names than its budget holds (RESET-WALK-F1), which the callers that reset an agent's home
 /// pass on to the owner ([`home_code`], RESET-WALK-CODE).
@@ -1440,83 +1327,6 @@ impl AclClears {
     ) -> bool {
         false
     }
-}
-
-/// Clears the extended ACL of each entry without following a link in its last part, through
-/// `/bin/chmod -f -h -N` on its path, as [`release_acls`] does. A deny entry an agent set
-/// binds the owner too, so it would keep an entry from going or being written (RV-DS241-137
-/// sec r1 F2). Only a folder or an entry with one link is cleared, so
-/// a file with a second link, which may be the owner's file an agent linked in, never
-/// changes (V231-ACL, sec r2 F1). Input: the entries. An entry that is gone or skipped, a
-/// pinned one or a spawn that fails leaves things as they were, and the step that needs the
-/// entry then reports it.
-#[cfg(target_os = "macos")]
-pub(crate) fn clear_acls<'a>(entries: impl IntoIterator<Item = &'a Path>) {
-    use std::os::unix::fs::MetadataExt;
-    let cleared = |entry: &&Path| {
-        std::fs::symlink_metadata(entry).is_ok_and(|found| found.is_dir() || found.nlink() == 1)
-    };
-    let cleared: Vec<&Path> = entries.into_iter().filter(cleared).collect();
-    chmod_acls(&["-f", "-h", "-N", "--"], &cleared);
-}
-
-/// Leaves ACLs alone where no deny entry an agent may set keeps an entry from going. Input:
-/// unused.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn clear_acls<'a>(_entries: impl IntoIterator<Item = &'a Path>) {}
-
-/// Clears the extended ACL of each entry itself for a step that stopped on it, as a launch
-/// context's release clears what a tree holds: a folder and a one-link file by their paths,
-/// so a folder whose ACL denies listing or searching and a file whose ACL denies reading
-/// lose it too, where [`clear_acls`] opens them and fails, and a one-link link on the link
-/// itself. A file with a second link, which may be the owner's file an agent linked in,
-/// never changes (V231-ACL, RV-DS241-137 code r2 F3). A name a process swaps for a link
-/// between the check and the clear is followed, as in that release. Input: the entries.
-/// What stays is reported by the step that needs the entry.
-#[cfg(target_os = "macos")]
-pub(crate) fn release_acls<'a>(entries: impl IntoIterator<Item = &'a Path>) {
-    use std::os::unix::fs::MetadataExt;
-    let mut by_path = Vec::new();
-    let mut links = Vec::new();
-    for entry in entries {
-        let Ok(found) = std::fs::symlink_metadata(entry) else {
-            continue;
-        };
-        if found.is_symlink() {
-            if found.nlink() == 1 {
-                links.push(entry);
-            }
-        } else if found.is_dir() || found.nlink() == 1 {
-            by_path.push(entry);
-        }
-    }
-    chmod_acls(&["-f", "-N", "--"], &by_path);
-    chmod_acls(&["-f", "-h", "-N", "--"], &links);
-}
-
-/// Leaves ACLs alone where no deny entry an agent may set keeps an entry from going. Input:
-/// unused.
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn release_acls<'a>(_entries: impl IntoIterator<Item = &'a Path>) {}
-
-/// Runs `/bin/chmod` with `flags`, which end in `--`, on the entries, its output dropped,
-/// and nothing when there are none. Inputs: the flags and the entries. A spawn that fails
-/// changes nothing.
-#[cfg(target_os = "macos")]
-fn chmod_acls(flags: &[&str], entries: &[&Path]) {
-    use std::process::Stdio;
-    assert_eq!(flags.last(), Some(&"--"));
-    if entries.is_empty() {
-        return;
-    }
-    let _ = crate::spawn_gate::status(
-        std::process::Command::new("/bin/chmod")
-            .args(flags)
-            .args(entries)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    );
 }
 
 /// Lets the owner delete inside every real folder under `folder`, visiting at most
@@ -1975,5 +1785,15 @@ fn allocated(metadata: &std::fs::Metadata) -> u64 {
     metadata.len()
 }
 
+mod acls;
+mod sweep;
+pub(crate) use acls::clear_acls;
+#[cfg(unix)]
+pub(crate) use acls::release_acls;
+pub use sweep::{Swept, sweep};
+
 #[cfg(all(test, unix))]
 mod tests;
+
+mod agent_folder;
+use agent_folder::agent_folder;

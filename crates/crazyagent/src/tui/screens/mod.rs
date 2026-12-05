@@ -24,7 +24,7 @@ pub(in crate::tui) mod project;
 pub(in crate::tui) mod project_access;
 pub(in crate::tui) mod project_activity;
 pub(in crate::tui) mod project_github;
-pub(in crate::tui) mod project_markdown;
+pub(in crate::tui) use crazyagent_tui::markdown as project_markdown;
 pub(in crate::tui) mod project_master;
 pub(in crate::tui) mod project_page;
 pub(in crate::tui) mod project_plugins;
@@ -34,6 +34,7 @@ pub(in crate::tui) mod project_time;
 pub(in crate::tui) mod project_view;
 pub(in crate::tui) mod questions;
 pub(in crate::tui) mod recovery_banner;
+pub mod restore_recovery;
 pub(in crate::tui) mod sessions;
 pub mod settings;
 pub mod settings_accounts;
@@ -49,6 +50,8 @@ pub(in crate::tui) mod team_settings;
 pub(in crate::tui) mod usage;
 pub mod welcome;
 
+#[cfg(test)]
+mod computer_words_tests;
 #[cfg(all(test, unix))]
 mod github_rules_tests;
 #[cfg(all(test, unix))]
@@ -84,7 +87,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 
 /// A Settings section, in tab order.
-/// Input: none. Output: one section; `SettingsSection::ALL` gives the order.
+/// Input: none. Output: one section; `SettingsSection::ALL` gives the order, and Restore 2.4
+/// follows it only for an engine with a 2.4 backup or a restore record (L5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsSection {
     Accounts,
@@ -94,6 +98,7 @@ pub enum SettingsSection {
     Process,
     Memory,
     Profile,
+    Restore,
 }
 
 impl SettingsSection {
@@ -119,18 +124,21 @@ impl SettingsSection {
             Self::Process => "Process",
             Self::Memory => "Memory",
             Self::Profile => "Profile",
+            Self::Restore => "Restore 2.4",
         }
     }
 
-    /// The neighbouring section, wrapping at both ends.
-    /// Input: direction. Output: the next or previous section.
-    pub fn step(self, forward: bool) -> Self {
-        let index = Self::ALL
+    /// The neighbouring section among the shown ones, wrapping at both ends.
+    /// Inputs: direction and the shown sections, this one among them. Output: the next or
+    /// previous section.
+    pub fn step(self, forward: bool, shown: &[Self]) -> Self {
+        let index = shown
             .iter()
             .position(|section| *section == self)
-            .expect("every section is listed");
-        let count = Self::ALL.len();
-        Self::ALL[if forward {
+            .expect("the section is shown");
+        let count = shown.len();
+        assert!(count <= Self::ALL.len() + 1);
+        shown[if forward {
             (index + 1) % count
         } else {
             (index + count - 1) % count
@@ -182,14 +190,9 @@ impl ProjectTab {
 /// wizard is open or its draft was kept after leaving it.
 pub const DRAFT_LOSS: &str = "Your new project draft will be lost.";
 
-/// What a screen sentence calls the computer CrazyAgent runs on: the Mac on macOS.
-#[cfg(target_os = "macos")]
-const THIS_COMPUTER: &str = "this Mac";
-
-/// What a screen sentence calls the computer CrazyAgent runs on: the computer off macOS,
-/// as the Linux and Windows builds show the same sentences.
-#[cfg(not(target_os = "macos"))]
-const THIS_COMPUTER: &str = "this computer";
+/// What a screen sentence calls the computer CrazyAgent runs on: "this Mac" on macOS, "this
+/// computer" on Linux and Windows, from the same words every joined sentence uses.
+const THIS_COMPUTER: &str = on_this_computer!("", "");
 
 /// A place the owner can go to; the registry builds its screen.
 /// Input: from Go to, Home and Settings. Output: `open` returns its screen.
@@ -256,6 +259,7 @@ pub enum Place {
         project: Option<ProjectId>,
     },
     GitHubDefaults,
+    AppPlugins,
     ProjectGitHub {
         id: ProjectId,
         name: String,
@@ -380,6 +384,13 @@ pub trait Screen {
         false
     }
 
+    /// True while the screen follows engine work that can move with no engine.db commit, such
+    /// as a sign-in, an install or a creation, so the shell reads again every few seconds and
+    /// not only on a watch delivery. Input: the context. Output: whether it follows.
+    fn follows(&self, ctx: &Ctx) -> bool {
+        self.busy(ctx)
+    }
+
     /// True while leaving would lose typed work, so Quit asks first.
     fn draft(&self) -> bool {
         false
@@ -428,7 +439,8 @@ pub trait Screen {
             | Place::CloneRepo
             | Place::Usage
             | Place::Demo
-            | Place::GitHubDefaults => None,
+            | Place::GitHubDefaults
+            | Place::AppPlugins => None,
         }
     }
 }
@@ -494,9 +506,50 @@ pub fn open(place: &Place, ctx: &mut Ctx) -> Box<dyn Screen> {
             ctx,
         )),
         Place::GitHubDefaults => Box::new(settings_github::GitHubDefaults::new()),
+        Place::AppPlugins => Box::new(settings::app_plugins::AppPluginsPage::new()),
         Place::ProjectGitHub { id, name } => {
             Box::new(project_github::ProjectGitHub::new(id.clone(), name.clone()))
         }
     };
     screen
+}
+
+/// The text render a frame test compares against, for screens whose words name the computer:
+/// on macOS the frame's `<name>.macos.txt` twin when there is one, else `<name>.txt`. Input:
+/// the frame name. Output: the file's path.
+#[cfg(test)]
+pub(in crate::tui) fn frame_path(name: &str) -> String {
+    let base = format!("{}/src/tui/frames/{name}", env!("CARGO_MANIFEST_DIR"));
+    let twin = format!("{base}.macos.txt");
+    if cfg!(target_os = "macos") && std::path::Path::new(&twin).is_file() {
+        twin
+    } else {
+        format!("{base}.txt")
+    }
+}
+
+/// Reads one desktop string literal as the desktop shows it: the text between one matching
+/// pair of double quotes or backticks, with `${thisComputer()}` filled in with this
+/// computer's word. Input: the literal with its quotes. Output: the shown text, or None when
+/// it is not one quoted literal.
+#[cfg(test)]
+pub(in crate::tui) fn desktop_literal(text: &str) -> Option<String> {
+    let quoted = |mark| text.strip_prefix(mark)?.strip_suffix(mark);
+    match (quoted('"'), quoted('`')) {
+        (Some(plain), _) => Some(plain.to_owned()),
+        (None, Some(template)) => Some(template.replace("${thisComputer()}", THIS_COMPUTER)),
+        (None, None) => None,
+    }
+}
+
+/// Reads the text a desktop source file shows for one key of an object literal, from its
+/// `key: literal,` line ([`desktop_literal`]). Inputs: the file's text and the key.
+/// Output: the shown text, or None when no line holds the key with one quoted literal.
+#[cfg(test)]
+pub(in crate::tui) fn desktop_entry(source: &str, key: &str) -> Option<String> {
+    let entry = format!("{key}: ");
+    let text = source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(entry.as_str()))?;
+    desktop_literal(text.strip_suffix(',')?)
 }

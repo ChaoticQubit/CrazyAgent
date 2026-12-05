@@ -1,6 +1,6 @@
 use crate::engine::owner::{OwnerOperation, OwnerRequest};
-use crate::ipc::Stream;
 use crate::protocol::RequestId;
+use bus_gateway::endpoint::Stream;
 use std::cell::RefCell;
 use std::future::Future;
 use tokio::io::AsyncWriteExt;

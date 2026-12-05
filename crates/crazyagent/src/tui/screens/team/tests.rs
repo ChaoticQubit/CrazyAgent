@@ -2,7 +2,7 @@ use crate::engine::owner::AgentInstructions;
 use crate::protocol::{CredentialRef, ProjectId};
 use crate::team::graph::{LiveAction, Relation, RelationEdge};
 use crate::team::{AgentStatus, EdgeState, GraphEdge, GraphNode, NodeKind, TaskSource, TeamGraph};
-use crate::terminal::{AgentId, INPUT_BYTES_MAX, TerminalFrame};
+use crate::terminal::TerminalFrame;
 use crate::tui::client::OwnerEvent;
 use crate::tui::client::process::{ProcessEvent, ProcessQuery, ProcessReply};
 use crate::tui::ctx::{Ctx, Link, Load};
@@ -13,6 +13,7 @@ use crate::tui::seam::{AccountRow, Arrival, NOT_READY, Request};
 use crate::tui::shell::Shell;
 use crate::tui::terminal_pane::LEADER;
 use crate::tui::theme::{Appearance, Colors, Depth};
+use kernel_processes::terminal::{AgentId, INPUT_BYTES_MAX};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -1022,7 +1023,7 @@ fn an_attach_refused_as_its_teammates_server_ended_says_it_stopped() {
     shell.arrive(Arrival::Terminal {
         agent: terminal("team-1"),
         frame: TerminalFrame::Rejected {
-            code: crate::terminal::TEAMMATES_SERVER_ENDED.into(),
+            code: kernel_processes::terminal::TEAMMATES_SERVER_ENDED.into(),
         },
     });
     let rows = render(&mut shell);
@@ -3520,6 +3521,7 @@ fn c_lists_the_finished_agents_with_their_size_and_y_removes_every_one() {
         Ok(CleanupReply::Removed(crate::team::cleanup::Removal {
             agents: vec![4, 2],
             kept: None,
+            folder: None,
         })),
     ));
     let message = shell.ctx.message().unwrap();
@@ -3600,44 +3602,6 @@ fn twenty_agents_at_80x24_keep_the_question_and_y_removes_every_one_read() {
 }
 
 #[test]
-fn a_removal_that_stopped_part_way_says_how_many_went_and_why_one_stayed() {
-    use crate::tui::client::cleanup::{CleanupQuery, CleanupReply};
-    let mut shell = team();
-    shell.key(Key::Char('c'));
-    let read = CleanupQuery::Finished { project: project() };
-    cleanup_sent(&mut shell);
-    let agents = vec![
-        finished(4, "Ada (@login-page)", 3 * 1024 * 1024),
-        finished(3, "Lin (@docs)", 1024 * 1024),
-        finished(2, "Grace (@signup)", 1024 * 1024),
-    ];
-    shell.arrive(cleanup_reply(read, Ok(CleanupReply::Finished(agents))));
-    shell.key(Key::Char('y'));
-    let sent = cleanup_sent(&mut shell);
-    assert_eq!(
-        sent,
-        vec![CleanupQuery::Remove {
-            project: project(),
-            agents: vec![4, 3, 2],
-        }]
-    );
-    shell.arrive(cleanup_reply(
-        sent[0].clone(),
-        Ok(CleanupReply::Removed(crate::team::cleanup::Removal {
-            agents: vec![4, 3],
-            kept: Some("cleanup_worktree_dirty".into()),
-        })),
-    ));
-    let message = shell.ctx.message().unwrap();
-    assert_eq!(message.lead, "Removed 2 worktrees, kept 1:");
-    assert_eq!(
-        message.rest,
-        "An agent's working copy has changes that are not saved anywhere else."
-    );
-    assert!(!render(&mut shell).join("\n").contains("Grace (@signup)"));
-}
-
-#[test]
 fn n_keeps_the_agents_and_an_empty_list_a_refusal_or_another_project_change_nothing() {
     use crate::tui::client::cleanup::{CleanupQuery, CleanupReply};
     let read = CleanupQuery::Finished { project: project() };
@@ -3711,7 +3675,7 @@ fn n_keeps_the_agents_and_an_empty_list_a_refusal_or_another_project_change_noth
             && *code != "cleanup_request_invalid"
         {
             assert_ne!(
-                super::cleanup::words(code),
+                super::cleanup::kept_words(code, Some("/folder")),
                 "The engine could not do this.",
                 "{code}"
             );
@@ -4549,6 +4513,30 @@ fn a_master_stopped_for_another_reason_says_why_and_s_tries_again() {
     assert_eq!(starts_asked(&mut shell), 0, "one start for one stop");
 }
 
+/// Task 21: a live master the engine stopped because no account in the pool fits its harness
+/// shows the engine's line naming the accounts that fit, word for word as the desktop shows
+/// it, across as many rows of the Master box as it needs; the TUI builds no line of its own.
+#[test]
+fn a_master_stopped_for_no_fitting_account_shows_the_engines_accounts_that_fit_line() {
+    let line = "The live master was turned off: it could not start: No account in this \
+                project's pool can run Row Harness. Accounts that fit it: a Gemini API key";
+    let mut shell = open_running_master();
+    shell.arrive(stopped_master_graph());
+    requests(&mut shell);
+    shell.arrive(switch(Some(false), Some(line)));
+    requests(&mut shell);
+    let boxed: Vec<String> = render(&mut shell)
+        .iter()
+        .filter_map(|row| {
+            let (start, end) = (row.find('\u{2502}')?, row.rfind('\u{2502}')?);
+            (end > start).then(|| row[start + '\u{2502}'.len_utf8()..end].trim().to_owned())
+        })
+        .filter(|text| !text.is_empty())
+        .collect();
+    let seen = boxed.join(" ");
+    assert!(seen.contains(line), "{seen}");
+}
+
 /// A master terminal the view attached that sends no first frame within a minute is overdue
 /// too: the view says so instead of the terminal box and drops every key but s, Esc and
 /// Ctrl-], so nothing typed reaches the silent terminal or the view; s tries again (owner 11-12).
@@ -4784,6 +4772,39 @@ fn a_hookless_agent_row_says_only_its_receipts_are_unavailable_for_its_account_k
     assert!(
         !tree[hooked + 1].contains("Receipts"),
         "a hooked agent keeps its account row only: {tree:#?}"
+    );
+}
+
+/// rv-code4 T19b F6: a hookless agent of a listed harness says its receipts are unavailable
+/// for its harness, not for its account kind.
+#[test]
+fn a_hookless_listed_agent_row_says_its_receipts_are_unavailable_for_its_harness() {
+    let mut shell = fresh(120, 30);
+    let mut graph = graph();
+    graph.nodes[2].hookless = true;
+    graph.nodes[2].harness = "standin-acp".into();
+    shell.arrive(Arrival::TeamGraph {
+        project: project(),
+        result: Ok(graph),
+    });
+    let rows = render(&mut shell);
+    let tree: Vec<String> = rows.iter().map(|row| chars(row, 2, 46)).collect();
+    let under = tree
+        .iter()
+        .position(|row| row.contains("claude-2"))
+        .expect("the hookless agent is drawn");
+    let words: String = tree[under + 1..]
+        .iter()
+        .take_while(|row| !row.contains("codex-1"))
+        .map(|row| {
+            row.trim_matches(|c: char| c == '│' || c == ' ' || c == '└' || c == '├' || c == '─')
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        words.trim(),
+        "Receipts unavailable for this harness",
+        "{tree:#?}"
     );
 }
 
@@ -5486,7 +5507,7 @@ fn master_shell(screen: super::Team, width: u16, height: u16) -> Shell {
 }
 
 /// The start of the owner line where the live master's terminal can't open: tmux missing on
-/// Unix, no terminal program on Windows ([`crate::tools::TMUX_MISSING`]).
+/// Unix, no terminal program on Windows ([`kernel_processes::finding::TMUX_MISSING`]).
 #[cfg(unix)]
 const TERMINAL_MISSING_START: &str = "tmux is missing, so the live master's";
 #[cfg(not(unix))]
@@ -5729,54 +5750,8 @@ fn keys_typed_into_the_master_terminal_across_the_minute_never_act_on_the_view()
     assert_eq!(starts_asked(&mut shell), 1);
 }
 
-/// DEC-161 bug 2: a master harness saved while a failed start left the live master off
-/// starts it on the new harness at the next team read, with no other open of the view, and
-/// the old harness's line goes; a read naming the same harness by its alias starts nothing.
-#[test]
-fn a_saved_master_harness_switch_starts_a_stopped_live_master_on_the_new_harness_at_once() {
-    let codex = "The live master was turned off: it could not start: No account in this project's pool can run codex";
-    let mut shell = master_view(100, 24);
-    requests(&mut shell);
-    shell.arrive(harnessed(Some(false), "codex", None));
-    let sent = requests(&mut shell);
-    assert!(
-        sent.iter().any(|sent| live_master_change(sent, true)),
-        "the open starts it: {sent:?}"
-    );
-    shell.arrive(turned(true, Ok(())));
-    requests(&mut shell);
-    let mut refused = harnessed_status(Some(false), "codex", None);
-    refused.live_problem = Some(codex.into());
-    shell.arrive(team_read(refused));
-    assert!(
-        requests(&mut shell)
-            .iter()
-            .all(|sent| !live_master_change(sent, true)),
-        "a refused start is not sent again on its own"
-    );
-    let mut switched = harnessed_status(Some(false), "claude-code", None);
-    switched.live_problem = Some(codex.into());
-    shell.arrive(team_read(switched));
-    let sent = requests(&mut shell);
-    assert!(
-        sent.iter().any(|sent| live_master_change(sent, true)),
-        "the saved switch starts it on the new harness at once: {sent:?}"
-    );
-    let rows = render(&mut shell);
-    assert!(
-        rows.iter().all(|row| !row.contains("can run codex")),
-        "the old harness's line is gone: {rows:?}"
-    );
-    shell.arrive(turned(true, Ok(())));
-    requests(&mut shell);
-    let mut alias = harnessed_status(Some(false), "claude", None);
-    alias.live_problem =
-        Some("The live master was turned off: it could not start: claude is not installed".into());
-    shell.arrive(team_read(alias));
-    assert!(
-        requests(&mut shell)
-            .iter()
-            .all(|sent| !live_master_change(sent, true)),
-        "the alias names the same harness, so nothing starts again"
-    );
-}
+mod cleanup_deep;
+/// The saved master harness switch row (DEC-161 bug 2): a master harness saved while the
+/// live master was off starts it on the new harness at the next team read. Inputs: the team
+/// screen and its shell. Output: none; the row asserts.
+mod master_harness_switch;

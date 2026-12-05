@@ -2,13 +2,19 @@
 
 mod keychain_support;
 
-use crazyagent::credentials::{Keychain, SecretString, Store, reference};
-use crazyagent::model_gateway::relay::{LOCAL_PLACEHOLDER, TOKEN_PREFIX};
-use crazyagent::sandbox::toolchains::{self, ToolHomes};
-use crazyagent::sandbox::{
-    AGENT_GIT_ENV, AGENT_HOME_ENV, AGENT_TLS_ENV, ProjectSandbox, SECRET_ROOT_REFUSED,
-    SandboxError, SandboxNetwork, agent_command, agent_env_refused, agent_variable_allowed,
-};
+use kernel_security::store::{Store, reference};
+
+use kernel_common::env_names::agent_env_refused;
+use kernel_common::relay_names::{LOCAL_PLACEHOLDER, TOKEN_PREFIX};
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::paths::SECRET_ROOT_REFUSED;
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::consts::{AGENT_GIT_ENV, AGENT_HOME_ENV, AGENT_TLS_ENV};
+use kernel_sandbox::profile::env::{agent_command, agent_variable_allowed};
+use kernel_sandbox::toolchains::ToolHomes;
+use kernel_security::secret::SecretString;
+use kernel_security::store::macos::Keychain;
 use keychain_support::TemporaryKeychain;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -50,6 +56,7 @@ fn case() -> Case {
 
 fn sandbox(case: &Case) -> ProjectSandbox {
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &case.project,
         &case.home,
         &case.tmp,
@@ -66,7 +73,7 @@ fn run(sandbox: &ProjectSandbox, profile: &Path, program: &str, args: &[&str]) -
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crazyagent::spawn_gate::output(&mut command).unwrap()
+    kernel_processes::spawn_gate::output(&mut command).unwrap()
 }
 
 fn shell(sandbox: &ProjectSandbox, profile: &Path, script: &str) -> Output {
@@ -105,12 +112,13 @@ fn holds(bytes: &[u8], needle: &str) -> bool {
 struct ThrowawayItem {
     store: Keychain,
     service: String,
+    account: String,
     _keychain: TemporaryKeychain,
 }
 
 impl Drop for ThrowawayItem {
     fn drop(&mut self) {
-        let item = reference(&self.service, "token").unwrap();
+        let item = reference(&self.service, &self.account).unwrap();
         let _ = self.store.delete(&item);
     }
 }
@@ -150,6 +158,7 @@ fn agent_profile_denies_the_keychain_daemons_and_the_keychain_files() {
 }
 
 #[test]
+#[ignore = "farm only: opens the real secret store"]
 fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     let namespace = format!("dev.crazyagent.test-{}", random_hex(6));
     let keychain = TemporaryKeychain::create();
@@ -157,6 +166,7 @@ fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     let item = ThrowawayItem {
         store: Keychain::at(&namespace, &keychain_path).unwrap(),
         service: format!("{namespace}.github"),
+        account: "token".to_owned(),
         _keychain: keychain,
     };
     let secret_text = format!("gho_test{}", random_hex(18));
@@ -207,6 +217,63 @@ fn sandboxed_agent_cannot_read_an_engine_keychain_item_through_security() {
     assert_eq!(item.store.get(&stored).unwrap().expose(), secret_text);
 }
 
+/// The store account name the engine gives the reference `account-key-wall`: `k` and the
+/// first 40 hex digits of its SHA-256, as a lib row pins for the engine's own naming.
+const WALL_ACCOUNT_NAME: &str = "k44c89fb060a7291be79a7d5dd1103576de74c406";
+
+#[test]
+#[ignore = "farm only: opens the real secret store"]
+fn sandboxed_agent_cannot_read_an_engine_account_key_item_through_security() {
+    let namespace = format!("dev.crazyagent.test-{}", random_hex(6));
+    let keychain = TemporaryKeychain::create();
+    let keychain_path = keychain.path().to_path_buf();
+    let item = ThrowawayItem {
+        store: Keychain::at(&namespace, &keychain_path).unwrap(),
+        service: format!("{namespace}.account-key"),
+        account: WALL_ACCOUNT_NAME.to_owned(),
+        _keychain: keychain,
+    };
+    let secret_text = format!("sk-test{}", random_hex(18));
+    let stored = item
+        .store
+        .put(
+            &item.service,
+            &item.account,
+            &SecretString::new(secret_text.as_bytes().to_vec()).unwrap(),
+        )
+        .unwrap();
+    assert!(item.store.get(&stored).unwrap().expose() == secret_text);
+    let case = case();
+    let sandbox = sandbox(&case);
+    let profile = case.profiles.join("keychain.sb");
+    let keychain_text = keychain_path.to_str().unwrap();
+    for args in [
+        vec![
+            "find-generic-password",
+            "-s",
+            item.service.as_str(),
+            "-a",
+            item.account.as_str(),
+            "-w",
+            keychain_text,
+        ],
+        vec![
+            "find-generic-password",
+            "-s",
+            item.service.as_str(),
+            "-a",
+            item.account.as_str(),
+            "-w",
+        ],
+    ] {
+        let output = run(&sandbox, &profile, "/usr/bin/security", &args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(!holds(&output.stdout, &secret_text), "{args:?}");
+        assert!(!holds(&output.stderr, &secret_text), "{args:?}");
+    }
+    assert!(item.store.get(&stored).unwrap().expose() == secret_text);
+}
+
 #[test]
 fn guarded_engine_runtime_secrets_stay_unreadable_and_no_read_root_may_hold_them() {
     let case = case();
@@ -230,15 +297,17 @@ fn guarded_engine_runtime_secrets_stay_unreadable_and_no_read_root_may_hold_them
         sandbox(&case)
             .allow_read(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         sandbox(&case)
-            .guard_engine(&case.runtime)
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
             .unwrap()
             .allow_read(&case.runtime),
     );
-    let sandbox = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let sandbox = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     let profile = case.profiles.join("runtime.sb");
     for secret in [
         case.runtime.join("github.json"),
@@ -281,13 +350,18 @@ fn guard_refuses_agent_roots_inside_engine_secrets() {
     let inside = case.runtime.join("account-keys").join("home");
     fs::create_dir_all(&inside).unwrap();
     let sandbox = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &case.project,
         &inside,
         &case.tmp,
         SandboxNetwork::Only(Vec::new()),
     )
     .unwrap();
-    assert!(sandbox.guard_engine(&case.runtime).is_err());
+    assert!(
+        sandbox
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+            .is_err()
+    );
 }
 
 /// CONFIGURED-HOMES-GUARD: an agent guarded on the engine root, as jobs, team agents,
@@ -304,7 +378,9 @@ fn a_guarded_agent_cannot_read_a_configured_sdk_home() {
         .join("config.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, &secret_text).unwrap();
-    let sandbox = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let sandbox = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     assert!(
         sandbox
             .profile()
@@ -508,10 +584,16 @@ fn a_tools_on_agent_cannot_read_another_agents_key_file() {
     )
     .unwrap();
     let profile = case.profiles.join("other-agent.sb");
-    let other = ProjectSandbox::new(&case.project, &other_home, &other_tmp, SandboxNetwork::Open)
-        .unwrap()
-        .guard_engine(&case.runtime)
-        .unwrap();
+    let other = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        &case.project,
+        &other_home,
+        &other_tmp,
+        SandboxNetwork::Open,
+    )
+    .unwrap()
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+    .unwrap();
     let own = run(&other, &profile, "/bin/cat", &[second.to_str().unwrap()]);
     assert!(
         own.status.success(),
@@ -532,7 +614,7 @@ fn a_tools_on_agent_cannot_read_another_agents_key_file() {
         .arg(&first)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let unsandboxed = crazyagent::spawn_gate::output(&mut owner).unwrap();
+    let unsandboxed = kernel_processes::spawn_gate::output(&mut owner).unwrap();
     assert_eq!(String::from_utf8(unsandboxed.stdout).unwrap(), first_token);
 }
 
@@ -547,7 +629,7 @@ fn sandboxed_agent_env_holds_only_the_builder_variables() {
         .env("ANTHROPIC_API_KEY", "crazyagent-local")
         .env("TERM", "dumb")
         .current_dir(&case.project);
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         sandbox
             .wrap(&profile, &harness)
             .unwrap()
@@ -569,7 +651,7 @@ fn sandboxed_agent_env_holds_only_the_builder_variables() {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     let homes = ToolHomes::owner().unwrap();
-    let path = toolchains::agent_path(
+    let path = kernel_sandbox::toolchains::agent_path(
         &homes,
         "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
     );
@@ -589,13 +671,13 @@ fn sandboxed_agent_env_holds_only_the_builder_variables() {
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .collect();
     expected.extend(
-        toolchains::agent_env(&case.home, &homes)
+        kernel_sandbox::toolchains::agent_env(&case.home, &homes)
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value.into_string().unwrap())),
     );
     expected.insert(
         "TMPPREFIX".to_owned(),
-        crazyagent::sandbox::shell_tmp_prefix(&case.tmp)
+        kernel_sandbox::profile::env::shell_tmp_prefix(&case.tmp)
             .to_str()
             .unwrap()
             .to_owned(),
@@ -621,7 +703,7 @@ fn sandboxed_agent_git_has_no_credential_helper_and_gets_no_password() {
     assert_eq!(String::from_utf8_lossy(&helpers.stdout).trim(), "");
     sandbox.install(&profile).unwrap();
     let mut fill = sandbox.command(&profile, Path::new("/usr/bin/git"));
-    let mut child = crazyagent::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         fill.args(["credential", "fill"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -656,15 +738,21 @@ fn tools_on_agent_reaches_ip_endpoints_but_no_engine_unix_socket() {
     ];
     let _listeners: Vec<_> = sockets
         .iter()
-        .map(|path| crazyagent::spawn_gate::bind_unix_std(path).unwrap())
+        .map(|path| kernel_processes::spawn_gate::bind_unix_std(path).unwrap())
         .collect();
-    let endpoint = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
-    let served = crazyagent::spawn_gate::free_low_tcp_port().unwrap();
-    let open = ProjectSandbox::new(&case.project, &case.home, &case.tmp, SandboxNetwork::Open)
-        .unwrap()
-        .guard_engine(&case.runtime)
-        .unwrap();
+    let served = kernel_processes::spawn_gate::free_low_tcp_port().unwrap();
+    let open = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        &case.project,
+        &case.home,
+        &case.tmp,
+        SandboxNetwork::Open,
+    )
+    .unwrap()
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+    .unwrap();
     let guarded = open.secret_paths();
     for place in [&terminal, &sockets[1], &generation, &runner] {
         assert!(
@@ -677,9 +765,11 @@ fn tools_on_agent_reaches_ip_endpoints_but_no_engine_unix_socket() {
         sandbox(&case)
             .allow_read(&runner)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
-    let closed = sandbox(&case).guard_engine(&case.runtime).unwrap();
+    let closed = sandbox(&case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap();
     for (sandbox, name) in [(&open, "open.sb"), (&closed, "closed.sb")] {
         let profile = case.profiles.join(name);
         for socket in &sockets {
@@ -733,7 +823,7 @@ fn agent_opens_only_its_own_terminal_and_ptys_it_creates() {
     let profile = case.profiles.join("tty.sb");
     sandbox.install(&profile).unwrap();
     let named = case.profiles.join("other-tty");
-    let mut holder = crazyagent::spawn_gate::spawn(
+    let mut holder = kernel_processes::spawn_gate::spawn(
         Command::new("/usr/bin/script")
             .args(["-q", "/dev/null", "/bin/sh", "-c"])
             .arg("/usr/bin/tty > \"$0\"; exec /bin/sleep 30")
@@ -772,7 +862,7 @@ fn agent_opens_only_its_own_terminal_and_ptys_it_creates() {
          /usr/bin/head -c 4 /dev/urandom >/dev/null 2>&1 && echo random=ok || echo random=denied\n\
          ( echo x > /dev/stdout ) >/dev/null 2>&1 && echo stdout=ok || echo stdout=denied\n"
     );
-    let control = crazyagent::spawn_gate::status(
+    let control = kernel_processes::spawn_gate::status(
         Command::new("/bin/sh")
             .args(["-c", "exec 3</dev/auditsessions"])
             .stdin(Stdio::null())
@@ -801,7 +891,7 @@ fn agent_opens_only_its_own_terminal_and_ptys_it_creates() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = crazyagent::spawn_gate::output(&mut command).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
     let _ = holder.kill();
     let _ = holder.wait();
     let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
@@ -853,7 +943,7 @@ fn a_headless_agent_cannot_open_the_engine_terminal() {
         engine_with_a_terminal();
         return;
     }
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/script")
             .args(["-q", "/dev/null"])
             .arg(std::env::current_exe().unwrap())
@@ -887,7 +977,7 @@ struct TmuxServer {
 
 impl TmuxServer {
     fn tmux(&self, arguments: &[&str]) -> Output {
-        crazyagent::spawn_gate::output(
+        kernel_processes::spawn_gate::output(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -955,10 +1045,16 @@ fn a_tools_on_agent_cannot_drive_the_engine_tmux_server() {
         appears(&control),
         "the unsandboxed control must run a command through the server"
     );
-    let open = ProjectSandbox::new(&case.project, &case.home, &case.tmp, SandboxNetwork::Open)
-        .unwrap()
-        .guard_engine(&case.runtime)
-        .unwrap();
+    let open = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        &case.project,
+        &case.home,
+        &case.tmp,
+        SandboxNetwork::Open,
+    )
+    .unwrap()
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+    .unwrap();
     let escaped = outside.join("escaped");
     let output = shell(
         &open,
@@ -994,7 +1090,7 @@ fn git_dir_in(folder: &Path, home: &Path, agent: bool) -> Output {
         ("HOME", home.as_os_str()),
     ];
     let mut command = if agent {
-        crazyagent::sandbox::unconfined_command(
+        kernel_sandbox::profile::env::unconfined_command(
             Path::new(CLT_GIT),
             &base,
             std::iter::empty::<(&OsStr, Option<&OsStr>)>(),
@@ -1011,7 +1107,7 @@ fn git_dir_in(folder: &Path, home: &Path, agent: bool) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crazyagent::spawn_gate::output(&mut command).unwrap()
+    kernel_processes::spawn_gate::output(&mut command).unwrap()
 }
 
 #[test]
@@ -1051,7 +1147,7 @@ fn an_agent_git_never_opens_a_folder_laid_out_as_a_bare_repository() {
 
     let project = root.join("project");
     fs::create_dir_all(project.join("src")).unwrap();
-    let made = crazyagent::spawn_gate::output(
+    let made = kernel_processes::spawn_gate::output(
         Command::new(CLT_GIT)
             .env_clear()
             .env("HOME", &home)
@@ -1093,7 +1189,7 @@ fn every_agent_process_reads_no_global_git_config_and_no_python_user_site() {
             Some(OsStr::new("/private/tmp/ca-agent-home/.npmrc")),
         ),
     ];
-    let env = crazyagent::sandbox::agent_env(&base, reopened).unwrap();
+    let env = kernel_sandbox::profile::env::agent_process_env(&base, reopened).unwrap();
     for (name, value) in pinned {
         let values: Vec<&OsStr> = env
             .iter()
@@ -1106,10 +1202,10 @@ fn every_agent_process_reads_no_global_git_config_and_no_python_user_site() {
         OsStr::new("GIT_CONFIG_GLOBAL"),
         Some(OsStr::new("/private/tmp/ca-agent-home/.gitconfig")),
     )];
-    assert!(crazyagent::sandbox::agent_env(&base, elsewhere).is_err());
+    assert!(kernel_sandbox::profile::env::agent_process_env(&base, elsewhere).is_err());
     let program = Path::new("/usr/bin/true");
     let none = || std::iter::empty::<(&OsStr, Option<&OsStr>)>();
-    let full = crazyagent::sandbox::unconfined_command(program, &base, none()).unwrap();
+    let full = kernel_sandbox::profile::env::unconfined_command(program, &base, none()).unwrap();
     let confined =
         agent_command(Path::new("/private/tmp/agent.sb"), program, &base, none()).unwrap();
     for (level, command) in [("full", &full), ("confined", &confined)] {

@@ -207,7 +207,7 @@ fn read_only_folder_lists_are_bounded_before_the_engine_checks_them() {
         version: 0,
         paths,
     };
-    let limit = crate::sandbox::extra_paths::EXTRA_PATHS_MAX;
+    let limit = kernel_sandbox::extra_paths::EXTRA_PATHS_MAX;
     assert!(action(vec!["/tmp/a".into(); limit]).validate().is_ok());
     assert!(action(vec![]).validate().is_ok());
     for paths in [
@@ -224,9 +224,12 @@ fn read_only_folder_lists_are_bounded_before_the_engine_checks_them() {
 /// here: every level on macOS, Sandboxed alone on Linux.
 #[test]
 fn catalog_names_every_access_level_with_why_it_cannot_run_here() {
-    use crate::sandbox::policy::{AgentAccess, LevelView};
+    use kernel_sandbox::policy::{AgentAccess, LevelView};
     let catalog = catalog(&config(), None, &[], &BTreeSet::new(), None).unwrap();
-    assert_eq!(catalog.agent_access, LevelView::all(None));
+    assert_eq!(
+        catalog.agent_access,
+        LevelView::all(kernel_sandbox::host::linux_host_kept(), None)
+    );
     let runs: Vec<(AgentAccess, bool)> = catalog
         .agent_access
         .iter()
@@ -486,9 +489,11 @@ fn documents_copy_only_allowed_regular_files_within_bounds() {
     std::fs::create_dir(source.join("folder.md")).unwrap();
     let fifo = source.join("pipe.txt");
     assert!(
-        crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(&fifo))
-            .unwrap()
-            .success()
+        kernel_processes::spawn_gate::status(
+            std::process::Command::new("/usr/bin/mkfifo").arg(&fifo)
+        )
+        .unwrap()
+        .success()
     );
     std::fs::write(source.join("script.sh"), "#!/bin/sh\n").unwrap();
     std::fs::write(source.join("big.txt"), vec![b'a'; 64]).unwrap();
@@ -714,18 +719,6 @@ fn claims_follow_pool_assignment_and_finish_records_the_report() {
         )
         .unwrap();
     assert_eq!(stored, "needs_pool");
-}
-
-#[test]
-fn markdown_sections_are_selected_by_heading() {
-    let report = "# Market\nintro\n## Size\nbig\n### Detail\nfine\n## Trends\nup\n";
-    assert_eq!(section(report, None).unwrap(), report.trim());
-    assert_eq!(
-        section(report, Some("Size")).unwrap(),
-        "## Size\nbig\n### Detail\nfine"
-    );
-    assert_eq!(section(report, Some("Trends")).unwrap(), "## Trends\nup");
-    assert!(section(report, Some("Absent")).is_none());
 }
 
 #[test]
@@ -1666,6 +1659,56 @@ fn a_pool_with_only_an_anthropic_api_key_leads_with_claude_code_not_codex() {
     );
 }
 
+/// DEC-180 Phase 1: a written team plan whose master or agent row is one of the 15 catalog
+/// harnesses that cannot run yet is refused with today's code, and a saved plan that
+/// already names that harness in the same place still saves.
+#[test]
+fn a_written_plan_on_each_unwired_harness_is_refused_unless_the_saved_plan_names_it() {
+    const UNWIRED: [&str; 15] = [
+        "opencode",
+        "gemini-cli",
+        "fx",
+        "openclaw",
+        "pi",
+        "goose",
+        "aider",
+        "qwen-code",
+        "crush",
+        "droid",
+        "copilot",
+        "cline",
+        "continue",
+        "openhands",
+        "kimi",
+    ];
+    let plan = |master: &str, row: Option<&str>| TeamPlan {
+        master: master.into(),
+        master_tools: true,
+        sub_harnesses: row
+            .into_iter()
+            .map(|harness| HarnessSlot {
+                harness: harness.into(),
+                agents: 1,
+                tools: true,
+            })
+            .collect(),
+        min_agents: 1,
+        max_agents: 2,
+    };
+    let refused = Err("team_harness_unavailable");
+    assert_eq!(plan("codex", Some("claude")).check_writable(None), Ok(()));
+    assert_eq!(plan("rcli", Some("codex")).check_writable(None), Ok(()));
+    assert_eq!(plan("codex", Some("rcli")).check_writable(None), refused);
+    let saved = plan("codex", Some("claude-code"));
+    for harness in UNWIRED {
+        for written in [plan(harness, None), plan("codex", Some(harness))] {
+            assert_eq!(written.check_writable(None), refused, "{harness}");
+            assert_eq!(written.check_writable(Some(&saved)), refused, "{harness}");
+            assert_eq!(written.check_writable(Some(&written)), Ok(()), "{harness}");
+        }
+    }
+}
+
 /// A New Project plan for a home inside `runtime`, building `name` from the documents given,
 /// as `plan_new` makes one. Inputs: the engine folder, the home, the folder name and the
 /// documents. Output: the plan.
@@ -1708,7 +1751,7 @@ fn a_new_project_build_counts_each_document_it_copies() {
     assert_eq!(staged.staging(), staging.as_path());
     assert!(
         staging
-            .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
             .join(CONTEXT_DIRECTORY)
             .join("documents")
             .join("scope.md")
@@ -1737,3 +1780,5 @@ fn a_new_project_build_stopped_before_it_starts_leaves_no_staging_folder() {
     );
     assert!(!home.join("notes").exists());
 }
+
+mod markdown_sections;

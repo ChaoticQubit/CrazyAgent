@@ -1,5 +1,5 @@
 use super::*;
-use crate::sandbox::warden::fixture::{detached_survivors, processes_naming};
+use kernel_sandbox::profile::warden::fixture::{detached_survivors, processes_naming};
 use std::os::unix::fs::PermissionsExt;
 
 const READ_ONLY_ENGINE_BASE: &str = "CRAZYAGENT_TEST_READ_ONLY_ENGINE_BASE";
@@ -88,7 +88,7 @@ fn read_only_run(base: &Path, stop: &dyn Fn() -> bool) -> Result<ReadOnlyEnding,
         &ReadOnlyRun {
             name: "onboarding-warden",
             agent: "onboarding",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Onboarding),
+            kind: Some(kernel_sandbox::hidden_paths::RunKind::Onboarding),
             project: None,
             folder: &folder,
             prompt: "Describe this repository.",
@@ -116,7 +116,7 @@ fn running_naming(needle: &str, count: usize) -> Vec<(i32, String)> {
 
 #[test]
 fn a_stopped_read_only_run_leaves_nothing_its_harness_detached_into_its_own_session() {
-    let mut bystander = crate::spawn_gate::spawn(
+    let mut bystander = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("3311")
             .stdin(Stdio::null())
@@ -175,7 +175,7 @@ fn a_read_only_run_whose_engine_dies_leaves_nothing_its_harness_detached() {
     let module = module_path!().split_once("::").unwrap().1;
     let test =
         format!("{module}::a_read_only_run_whose_engine_dies_leaves_nothing_its_harness_detached");
-    let mut engine = crate::spawn_gate::spawn(
+    let mut engine = kernel_processes::spawn_gate::spawn(
         Command::new(std::env::current_exe().unwrap())
             .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
             .env(READ_ONLY_ENGINE_BASE, base.path())
@@ -203,7 +203,7 @@ fn a_read_only_run_whose_warden_was_killed_fails_with_its_cleanup_uncertain_and_
     let ending = std::thread::scope(|scope| {
         let run = scope.spawn(|| read_only_run(base.path(), &|| stopping.load(Ordering::Relaxed)));
         running_naming(&marker, 2);
-        let killed = crate::sandbox::warden::fixture::kill_wardens_of(&needle);
+        let killed = kernel_sandbox::profile::warden::fixture::kill_wardens_of(&needle);
         assert_eq!(killed.len(), 1, "one warden per run");
         stopping.store(true, Ordering::Relaxed);
         run.join().unwrap()

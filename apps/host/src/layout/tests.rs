@@ -1,0 +1,899 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::net::SandboxNetwork;
+#[cfg(unix)]
+use kernel_sandbox::profile::ProfileHooks;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+
+use super::HOST_FINDING_HOOKS;
+use super::HOST_HOOKS;
+use super::HostLayout;
+use super::LayoutScope;
+use super::agent_sandbox;
+#[cfg(windows)]
+use super::grants_folder_in;
+use super::host_finding_seed;
+use super::in_agent_tmp;
+use super::in_agent_tmp_in;
+use super::record_in;
+use super::remove_agent_tree;
+use super::remove_agent_tree_in;
+#[cfg(unix)]
+use super::remove_below;
+#[cfg(unix)]
+use super::remove_home_entry;
+#[cfg(unix)]
+use super::remove_home_entry_in;
+#[cfg(unix)]
+use kernel_sandbox::toolchains::tmp_path;
+
+/// The variable that names the folder the state root is built under on this platform.
+const BASE: &str = if cfg!(windows) {
+    "LOCALAPPDATA"
+} else {
+    "HOME"
+};
+
+/// A private scratch folder in its canonical form, removed when dropped.
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+}
+
+/// Makes a scratch folder for one row. Output: the fixture.
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let root = kernel_sandbox::paths::canonical(temp.path()).unwrap();
+    Fixture { _temp: temp, root }
+}
+
+/// An environment lookup over the given variables only. Input: the pairs. Output: the lookup.
+fn env(pairs: &[(&'static str, OsString)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let map: HashMap<String, OsString> = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    move |name| map.get(name).cloned()
+}
+
+/// A path as an environment value. Input: the path. Output: the value.
+fn os(path: &Path) -> OsString {
+    path.as_os_str().to_owned()
+}
+
+/// The layout whose base variable alone names a folder. Input: the folder. Output: the
+/// layout.
+fn layout_at(base: &Path) -> HostLayout {
+    HostLayout::from_env(env(&[(BASE, os(base))])).unwrap()
+}
+
+/// The vendor folder the 2.5 state root and the 2.4.4 root share on macOS.
+#[cfg(target_os = "macos")]
+fn vendor(base: &Path) -> PathBuf {
+    base.join("Library")
+        .join("Application Support")
+        .join("CrazyAgent")
+}
+
+/// The vendor folder the 2.5 state root and the 2.4.4 root share on Windows.
+#[cfg(windows)]
+fn vendor(base: &Path) -> PathBuf {
+    base.join("CrazyAgent")
+}
+
+/// The vendor folder the 2.5 state root and the 2.4.4 root share on Linux without XDG.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn vendor(base: &Path) -> PathBuf {
+    base.join(".local").join("share").join("crazyagent")
+}
+
+/// Whether a path is a root or lies below it, part by part, ignoring case on Windows.
+/// Inputs: the path and the root. Output: the answer.
+fn within(path: &Path, root: &Path) -> bool {
+    let parts = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|part| {
+                let text = part.as_os_str().to_string_lossy().into_owned();
+                if cfg!(windows) {
+                    text.to_lowercase()
+                } else {
+                    text
+                }
+            })
+            .collect()
+    };
+    let (path, root) = (parts(path), parts(root));
+    path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
+/// Each path the host hooks name for a project, an agent home and temp folder and the
+/// state root, each checked to hold no `..` part. Inputs: the layout, the project, the
+/// home and the temp folder. Output: the paths.
+fn named(layout: &HostLayout, project: &Path, home: &Path, tmp: &Path) -> Vec<PathBuf> {
+    let hooks = &HOST_HOOKS;
+    let state = layout.state_root();
+    let mut paths = vec![
+        project.join(hooks.teammates_folder),
+        project.join(hooks.crazyagent_directory),
+        (hooks.access.state_folder)(project).join(hooks.project_file),
+        home.join(hooks.claude_instruction_file),
+        home.join(hooks.codex_instruction_file),
+        home.join(hooks.launch_state),
+        home.join(hooks.launch_lock),
+        home.join(hooks.toolchain.launch_state),
+        home.join(".codex").join(hooks.codex_system_skills),
+        tmp.join(hooks.relay_lead_part),
+        tmp.join(hooks.relay_plugin_folder),
+        tmp.join(hooks.relay_roster_file),
+        tmp.join(hooks.mailbox_folder),
+        state.join(hooks.configured_sdk_homes_folder),
+        state.join(hooks.native_profiles_folder),
+        (hooks.toolchain.mates_home)(home),
+    ];
+    paths.extend(
+        hooks
+            .zsh_startup
+            .iter()
+            .chain(hooks.sh_startup)
+            .map(|name| home.join(name)),
+    );
+    paths.extend((hooks.pinned_entries)().iter().map(|name| home.join(name)));
+    paths.extend((hooks.kept_entries)().iter().map(|name| home.join(name)));
+    paths.extend(
+        hooks
+            .key_folders
+            .iter()
+            .chain(hooks.engine_secret_folders)
+            .chain(hooks.plain_record_folders)
+            .map(|name| state.join(name)),
+    );
+    #[cfg(unix)]
+    {
+        paths.extend(
+            hooks
+                .claude_bash_preludes
+                .iter()
+                .map(|name| home.join(".claude").join(name)),
+        );
+        paths.push((hooks.binding_path)(&tmp.join("socket")));
+    }
+    for path in &paths {
+        assert!(
+            path.components()
+                .all(|part| !matches!(part, Component::ParentDir | Component::CurDir)),
+            "{path:?}"
+        );
+    }
+    paths
+}
+
+/// The agent's profile, home and temp folder a valid launch of a layout names.
+/// Input: the layout. Output: the three paths.
+fn launch(layout: &HostLayout) -> (PathBuf, PathBuf, PathBuf) {
+    let run = layout.agents().join("run");
+    (
+        layout.profiles().join("agent.sb"),
+        run.join("home"),
+        run.join("tmp"),
+    )
+}
+
+/// Calls the entry point with a project under the fixture and the given launch paths.
+/// Inputs: the layout, the profile, the home, the temp folder and the project. Output: its
+/// answer.
+fn call(
+    layout: &HostLayout,
+    profile: &Path,
+    home: &Path,
+    tmp: &Path,
+    project: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let worktree = project.join(".crazyagent").join("worktrees").join("w");
+    agent_sandbox(
+        layout,
+        project,
+        &worktree,
+        home,
+        tmp,
+        SandboxNetwork::Open,
+        profile,
+        LinuxSupervisor::Off,
+        LinuxStrict::Off,
+    )
+}
+
+/// Asserts an answer is the bare refusal code given. Inputs: the answer and the code.
+fn refused(result: Result<InstalledSandbox, SandboxError>, code: &str) {
+    let error = result.err();
+    assert!(
+        matches!(&error, Some(SandboxError::Invalid(reason)) if reason == code),
+        "{error:?}"
+    );
+}
+
+/// Makes a link to a folder, a symlink on Unix and a directory symlink on Windows.
+/// Inputs: the target and the link path.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, at).unwrap();
+}
+
+/// No folder the host makes or names sits in a retained 2.4.4 root, and finding's data
+/// folder is the state root.
+#[test]
+fn the_host_destinations_sit_in_no_retained_root() {
+    let folders = fixture();
+    let base = folders.root.join("base");
+    let mut cases = vec![
+        vec![(BASE, os(&base))],
+        vec![
+            (BASE, os(&base)),
+            ("CRAZYAGENT_HOME", os(&folders.root.join("old"))),
+        ],
+    ];
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        cases.push(vec![
+            (BASE, os(&base)),
+            ("XDG_DATA_HOME", os(&folders.root.join("xdg"))),
+        ]);
+    }
+    for vars in cases {
+        let layout = HostLayout::from_env(env(&vars)).unwrap();
+        let (_, home, tmp) = launch(&layout);
+        let mut paths = vec![
+            layout.state_root().to_path_buf(),
+            layout.profiles().to_path_buf(),
+            layout.agents().to_path_buf(),
+        ];
+        paths.extend(named(&layout, &folders.root.join("project"), &home, &tmp));
+        #[cfg(windows)]
+        paths.push(grants_folder_in(&layout).unwrap());
+        #[cfg(unix)]
+        paths.push(tmp_path(&home));
+        assert!(!layout.retained().is_empty());
+        for path in &paths {
+            for root in layout.retained() {
+                assert!(!within(path, root), "{path:?} sits in {root:?}");
+            }
+        }
+        assert_eq!(
+            host_finding_seed(&layout).layout_root.as_deref(),
+            Some(layout.state_root())
+        );
+        assert_eq!(
+            HOST_FINDING_HOOKS.projects_marker,
+            HOST_HOOKS.crazyagent_directory
+        );
+    }
+}
+
+/// Asserts the layout a set of variables gives: its state root and its retained roots in
+/// any order. Inputs: the variables, the state root and the retained roots.
+fn resolves(vars: &[(&'static str, OsString)], state: &Path, mut retained: Vec<PathBuf>) {
+    let layout = HostLayout::from_env(env(vars)).unwrap();
+    assert_eq!(layout.state_root(), state, "{vars:?}");
+    let mut got = layout.retained().to_vec();
+    got.sort();
+    retained.sort();
+    assert_eq!(got, retained, "{vars:?}");
+}
+
+/// The retained set is the 2.4.4 roots: an absolute override and the platform defaults,
+/// with an empty or relative override left out, and the state root never follows it.
+#[test]
+fn the_retained_set_equals_the_2_4_4_roots() {
+    let folders = fixture();
+    let base = folders.root.join("base");
+    let old = folders.root.join("old");
+    let state = vendor(&base).join("host");
+    let default = vendor(&base).join("engine");
+    resolves(&[(BASE, os(&base))], &state, vec![default.clone()]);
+    resolves(
+        &[(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&old))],
+        &state,
+        vec![old.clone(), default.clone()],
+    );
+    resolves(
+        &[(BASE, os(&base)), ("CRAZYAGENT_HOME", OsString::new())],
+        &state,
+        vec![default.clone()],
+    );
+    resolves(
+        &[(BASE, os(&base)), ("CRAZYAGENT_HOME", "rel/engine".into())],
+        &state,
+        vec![default.clone()],
+    );
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let xdg = folders.root.join("xdg");
+        let xdg_vendor = xdg.join("crazyagent");
+        resolves(
+            &[(BASE, os(&base)), ("XDG_DATA_HOME", os(&xdg))],
+            &xdg_vendor.join("host"),
+            vec![xdg_vendor.join("engine"), default.clone()],
+        );
+        resolves(
+            &[(BASE, os(&base)), ("XDG_DATA_HOME", OsString::new())],
+            &state,
+            vec![default.clone()],
+        );
+        resolves(
+            &[(BASE, os(&base)), ("XDG_DATA_HOME", "rel/data".into())],
+            &state,
+            vec![default],
+        );
+    }
+}
+
+/// A 2.4.4 override naming the vendor folder holds the state root, so the layout refuses.
+#[test]
+fn a_retained_root_around_the_state_root_is_refused() {
+    let folders = fixture();
+    let base = folders.root.join("base");
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&vendor(&base)))];
+    assert_eq!(
+        HostLayout::from_env(env(&vars)),
+        Err("layout_state_in_retained")
+    );
+}
+
+/// Each host folder is made a real folder of this user that no group or other may use,
+/// and a second run accepts them.
+#[cfg(unix)]
+#[test]
+fn prepare_makes_each_folder_private() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let uid = fs::metadata(&folders.root).unwrap().uid();
+    for folder in [layout.state_root(), layout.profiles(), layout.agents()] {
+        let metadata = fs::symlink_metadata(folder).unwrap();
+        assert!(metadata.file_type().is_dir(), "{folder:?}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700, "{folder:?}");
+        assert_eq!(metadata.uid(), uid, "{folder:?}");
+    }
+    assert_eq!(layout.prepare(), Ok(()));
+}
+
+/// A profiles folder that is a link to another private folder is refused.
+#[test]
+fn prepare_refuses_a_linked_profiles_folder() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let elsewhere = folders.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::remove_dir(layout.profiles()).unwrap();
+    link(&elsewhere, layout.profiles());
+    assert_eq!(layout.prepare(), Err("layout_folder_unsafe"));
+}
+
+/// An agents folder that its group may read is refused.
+#[cfg(unix)]
+#[test]
+fn prepare_refuses_a_shared_agents_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    fs::set_permissions(layout.agents(), fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(layout.prepare(), Err("layout_folder_unsafe"));
+}
+
+/// A base variable that is missing, empty, relative or holds a `..` part is refused, and so
+/// is an absolute 2.4.4 override or Linux data folder that holds a `..` part.
+#[test]
+fn a_missing_empty_or_relative_base_is_refused() {
+    let folders = fixture();
+    assert_eq!(HostLayout::from_env(|_| None), Err("layout_base_missing"));
+    let climbing = folders.root.join("base").join("..").join("other");
+    for value in [OsString::new(), "rel/home".into(), os(&climbing)] {
+        assert_eq!(
+            HostLayout::from_env(env(&[(BASE, value.clone())])),
+            Err("layout_base_missing"),
+            "{value:?}"
+        );
+    }
+    let base = os(&folders.root.join("base"));
+    let old = os(&folders.root.join("old").join("..").join("z"));
+    assert_eq!(
+        HostLayout::from_env(env(&[(BASE, base.clone()), ("CRAZYAGENT_HOME", old)])),
+        Err("layout_base_missing")
+    );
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let data = os(&folders.root.join("x").join("..").join("y"));
+        assert_eq!(
+            HostLayout::from_env(env(&[(BASE, base), ("XDG_DATA_HOME", data)])),
+            Err("layout_base_missing")
+        );
+    }
+}
+
+/// An override equal to the state root, or inside it, is refused, in any letter case on
+/// Windows.
+#[test]
+fn a_retained_root_equal_to_or_inside_the_state_root_is_refused() {
+    let folders = fixture();
+    let base = folders.root.join("base");
+    let state = vendor(&base).join("host");
+    let mut overrides = vec![os(&state), os(&state.join("x"))];
+    if cfg!(windows) {
+        overrides.push(state.to_string_lossy().to_uppercase().into());
+    }
+    for value in overrides {
+        let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", value.clone())];
+        assert_eq!(
+            HostLayout::from_env(env(&vars)),
+            Err("layout_state_in_retained"),
+            "{value:?}"
+        );
+    }
+}
+
+/// A profile anywhere but directly in the profiles folder is refused before any build,
+/// with no layout set for the hooks and no folder on disk.
+#[test]
+fn agent_sandbox_refuses_a_profile_outside_the_profiles_folder() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    let (_, home, tmp) = launch(&layout);
+    let project = folders.root.join("project");
+    let root = folders.root.ancestors().last().unwrap().to_path_buf();
+    let profiles = layout.profiles();
+    for profile in [
+        layout.state_root().join("other").join("agent.sb"),
+        profiles.join("deeper").join("agent.sb"),
+        profiles.to_path_buf(),
+        PathBuf::from("agent.sb"),
+        profiles
+            .join("..")
+            .join("sandbox-profiles")
+            .join("agent.sb"),
+        root,
+    ] {
+        refused(
+            call(&layout, &profile, &home, &tmp, &project),
+            "layout_profile_outside",
+        );
+    }
+}
+
+/// An agent home or temp folder outside the agents folder, equal to it, relative or
+/// climbing out of it is refused before any build.
+#[test]
+fn agent_sandbox_refuses_agent_folders_outside_agents() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    let (profile, home, tmp) = launch(&layout);
+    let project = folders.root.join("project");
+    let agents = layout.agents();
+    for bad in [
+        folders.root.join("outside"),
+        agents.to_path_buf(),
+        PathBuf::from("run/home"),
+        agents.join("..").join("escaped"),
+    ] {
+        refused(
+            call(&layout, &profile, &bad, &tmp, &project),
+            "layout_agent_outside",
+        );
+        refused(
+            call(&layout, &profile, &home, &bad, &project),
+            "layout_agent_outside",
+        );
+    }
+}
+
+/// A plain file where a host folder or the state root's parent should be is refused.
+#[test]
+fn prepare_refuses_a_plain_file_in_place_of_a_folder() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    fs::remove_dir(layout.agents()).unwrap();
+    fs::write(layout.agents(), "").unwrap();
+    assert_eq!(layout.prepare(), Err("layout_folder_unsafe"));
+    let other = fixture();
+    let blocked = layout_at(&other.root.join("base"));
+    let parent = blocked.state_root().parent().unwrap();
+    fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    fs::write(parent, "").unwrap();
+    assert_eq!(blocked.prepare(), Err("layout_folder_unsafe"));
+}
+
+/// A folder in the system temp folder that a row made, removed when dropped.
+#[cfg(unix)]
+struct Made(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Made {
+    /// Removes the folder if it is still there.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes a private folder with one file in it. Input: the folder. Output: its guard.
+#[cfg(unix)]
+fn made(folder: PathBuf) -> Made {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    fs::write(folder.join("keep"), "").unwrap();
+    Made(folder)
+}
+
+/// The callbacks act only inside the layout's agents folder or a run's short temp folder,
+/// refuse a path or link out of it and leave it in place, and fail closed when no layout is
+/// set.
+#[test]
+fn the_host_callbacks_refuse_paths_outside_their_folder() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let run = layout.agents().join("run");
+    let tmp = run.join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "").unwrap();
+    assert!(in_agent_tmp_in(&layout, &tmp.join("x")));
+    assert!(!in_agent_tmp_in(&layout, &run.join("home").join("x")));
+    assert!(!in_agent_tmp_in(&layout, &outside.join("keep")));
+    assert!(
+        in_agent_tmp(&outside.join("keep")),
+        "no layout set fails closed"
+    );
+    assert!(remove_agent_tree_in(&layout, &outside).is_err());
+    let linked = run.join("linked");
+    link(&outside, &linked);
+    assert!(remove_agent_tree_in(&layout, &linked).is_err());
+    assert!(
+        remove_agent_tree(&run).is_err(),
+        "no layout set fails closed"
+    );
+    assert!(outside.join("keep").is_file() && run.is_dir());
+    #[cfg(unix)]
+    {
+        let home = run.join("home");
+        fs::create_dir(&home).unwrap();
+        let short = made(tmp_path(&home));
+        assert!(in_agent_tmp_in(&layout, &short.0.join("keep")));
+        let foreign = made(tmp_path(&outside.join("home")));
+        assert!(remove_agent_tree_in(&layout, &foreign.0).is_err());
+        assert!(foreign.0.join("keep").is_file());
+        assert!(remove_agent_tree_in(&layout, &short.0).is_ok());
+        assert!(!short.0.exists());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let opened = fs::File::open(&outside).unwrap();
+        assert!(remove_home_entry_in(&layout, opened.as_fd(), "keep", "test_refused").is_err());
+        assert!(remove_home_entry(opened.as_fd(), "keep", "test_refused").is_err());
+        assert!(outside.join("keep").is_file());
+    }
+    #[cfg(windows)]
+    assert_eq!(
+        grants_folder_in(&layout).unwrap(),
+        layout.state_root().join("boundary-grants")
+    );
+    let _scope = LayoutScope::enter(&layout);
+    assert!(!in_agent_tmp(&outside.join("keep")));
+}
+
+/// Removing a run's folder removes a link planted in it as a link: what the link names
+/// stays.
+#[test]
+fn the_tree_removal_never_follows_a_planted_link() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "").unwrap();
+    let run = layout.agents().join("run");
+    let home = run.join("home");
+    fs::create_dir_all(&home).unwrap();
+    link(&outside, &home.join("out"));
+    assert!(remove_agent_tree_in(&layout, &run).is_ok());
+    assert!(fs::symlink_metadata(&run).is_err());
+    assert!(outside.join("keep").is_file());
+}
+
+/// Removing an entry of an agent home never follows a link: a link planted in the entry, or
+/// the entry itself as a link, goes as that link, and what it names stays.
+#[cfg(unix)]
+#[test]
+fn the_home_entry_removal_never_follows_a_planted_link() {
+    use std::os::fd::AsFd;
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "").unwrap();
+    let home = layout.agents().join("run").join("home");
+    fs::create_dir_all(home.join("entry")).unwrap();
+    link(&outside, &home.join("entry").join("out"));
+    link(&outside, &home.join("linked"));
+    let opened = fs::File::open(&home).unwrap();
+    assert_eq!(
+        remove_home_entry_in(&layout, opened.as_fd(), "entry", "test_refused"),
+        Ok(())
+    );
+    assert_eq!(
+        remove_home_entry_in(&layout, opened.as_fd(), "linked", "test_refused"),
+        Ok(())
+    );
+    assert!(fs::symlink_metadata(home.join("entry")).is_err());
+    assert!(fs::symlink_metadata(home.join("linked")).is_err());
+    assert!(outside.join("keep").is_file() && home.is_dir());
+}
+
+/// The removal walk takes one plain entry name relative to its folder, never a path.
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "one plain entry name")]
+fn the_removal_walk_asserts_one_plain_name() {
+    use std::os::fd::AsFd;
+    let folders = fixture();
+    let opened = fs::File::open(&folders.root).unwrap();
+    let mut left = 8;
+    let _ = remove_below(opened.as_fd(), c"a/b", 0, &mut left);
+}
+
+/// A folder name holding the given bytes, which need not be UTF-8. Inputs: the parent and
+/// the bytes. Output: the path.
+#[cfg(unix)]
+fn byte_named(parent: &Path, bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    parent.join(OsString::from_vec(bytes.to_vec()))
+}
+
+/// Retained roots whose names differ only in bytes that are not UTF-8 stay two roots, and
+/// the same native root named twice stays one.
+#[cfg(unix)]
+#[test]
+fn retained_roots_differing_in_non_utf8_bytes_stay_apart() {
+    let folders = fixture();
+    let base = byte_named(&folders.root, b"h\xff");
+    let own = vendor(&base).join("engine");
+    let other = vendor(&byte_named(&folders.root, b"h\xfe")).join("engine");
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert!(
+        layout.retained().contains(&other),
+        "the override under h<FE> is retained"
+    );
+    assert!(
+        layout.retained().contains(&own),
+        "the default root under h<FF> is retained"
+    );
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&own))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert_eq!(
+        layout
+            .retained()
+            .iter()
+            .filter(|root| **root == own)
+            .count(),
+        1,
+        "the same native root named twice is kept once"
+    );
+}
+
+/// A state root is not judged inside a retained root whose name differs from its own only
+/// in bytes that are not UTF-8.
+#[cfg(unix)]
+#[test]
+fn a_state_root_is_not_inside_a_root_differing_in_non_utf8_bytes() {
+    let folders = fixture();
+    let base = byte_named(&folders.root, b"h\xff");
+    let other = vendor(&byte_named(&folders.root, b"h\xfe"));
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    assert!(
+        HostLayout::from_env(env(&vars)).is_ok(),
+        "a state root under h<FF> is not inside vendor(h<FE>)"
+    );
+}
+
+/// Retained roots whose Windows names differ only in unpaired surrogates stay two roots,
+/// and a state root is not judged inside a root that differs from it only in such units.
+#[cfg(windows)]
+#[test]
+fn retained_roots_differing_in_unpaired_surrogates_stay_apart() {
+    use std::os::windows::ffi::OsStringExt;
+    let folders = fixture();
+    let named = |unit: u16| {
+        folders
+            .root
+            .join(OsString::from_wide(&[u16::from(b'h'), unit]))
+    };
+    let base = named(0xD800);
+    let own = vendor(&base).join("engine");
+    let other = vendor(&named(0xDC00)).join("engine");
+    let vars = [(BASE, os(&base)), ("CRAZYAGENT_HOME", os(&other))];
+    let layout = HostLayout::from_env(env(&vars)).unwrap();
+    assert!(
+        layout.retained().contains(&own),
+        "the default root under h<D800> is retained"
+    );
+    let vars = [
+        (BASE, os(&base)),
+        ("CRAZYAGENT_HOME", os(&vendor(&named(0xDC00)))),
+    ];
+    assert!(
+        HostLayout::from_env(env(&vars)).is_ok(),
+        "a state root under h<D800> is not inside vendor(h<DC00>)"
+    );
+}
+
+/// The agent home path the profile rule rows spell.
+#[cfg(unix)]
+const RULE_HOME: &str = "/agents/run/home";
+
+/// Profile hooks with the given pinned entries in place of the host's. Input: the pinned
+/// entries. Output: the hooks.
+#[cfg(unix)]
+fn pinned_hooks(pinned: fn() -> Vec<String>) -> &'static ProfileHooks {
+    Box::leak(Box::new(ProfileHooks {
+        pinned_entries: pinned,
+        ..HOST_HOOKS
+    }))
+}
+
+/// The host's pinned entries without one name. Input: the name. Output: the rest.
+#[cfg(unix)]
+fn pinned_without(name: &str) -> Vec<String> {
+    let mut pinned = (HOST_HOOKS.pinned_entries)();
+    pinned.retain(|entry| entry != name);
+    pinned
+}
+
+/// Whether a profile rule writer panics for some hooks. Inputs: the writer and the hooks.
+/// Output: the answer.
+#[cfg(unix)]
+fn writer_panics(writer: fn(&ProfileHooks, &Path) -> String, hooks: &'static ProfileHooks) -> bool {
+    std::panic::catch_unwind(|| writer(hooks, Path::new(RULE_HOME))).is_err()
+}
+
+/// The host's pinned entries are the folders and links the profile rules require: both rule
+/// writers accept them, and each writer refuses them with a required name left out.
+#[cfg(unix)]
+#[test]
+fn the_pinned_entries_meet_the_profile_asserts() {
+    use kernel_sandbox::profile::seatbelt::{agent_config_denies, launch_denies};
+    assert_eq!(
+        (HOST_HOOKS.pinned_entries)(),
+        [
+            "Library",
+            ".cargo",
+            ".cargo/registry",
+            ".cargo/git",
+            ".config"
+        ]
+    );
+    let home = Path::new(RULE_HOME);
+    assert!(!launch_denies(&HOST_HOOKS, home).is_empty());
+    assert!(!agent_config_denies(&HOST_HOOKS, home).is_empty());
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without("Library"))
+    ));
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without(".cargo/registry"))
+    ));
+    assert!(writer_panics(
+        launch_denies,
+        pinned_hooks(|| pinned_without(".config"))
+    ));
+    assert!(writer_panics(
+        agent_config_denies,
+        pinned_hooks(|| pinned_without(".cargo"))
+    ));
+}
+
+/// Each entry the host keeps in an agent home gets its own flag and ACL deny, and an empty
+/// list would leave that deny with no filter, so it would cover every path.
+#[cfg(unix)]
+#[test]
+fn the_kept_entries_each_get_a_flags_deny() {
+    use kernel_sandbox::profile::seatbelt::agent_config_denies;
+    const FLAGS: &str = "(deny file-write-flags file-write-acl";
+    assert_eq!(
+        (HOST_HOOKS.kept_entries)(),
+        [HOST_HOOKS.launch_state, HOST_HOOKS.launch_lock]
+    );
+    let home = Path::new(RULE_HOME);
+    let text = agent_config_denies(&HOST_HOOKS, home);
+    let flags = text.split(FLAGS).nth(1).unwrap();
+    assert_eq!(flags.matches("(regex #\"^/").count(), 2);
+    let bare: &'static ProfileHooks = Box::leak(Box::new(ProfileHooks {
+        kept_entries: Vec::new,
+        ..HOST_HOOKS
+    }));
+    assert!(agent_config_denies(bare, home).contains(&format!("{FLAGS})\n")));
+}
+
+/// A state root whose agents folder holds more run folders than one runtime folder may
+/// list still guards: it is a plain record folder; without that it would be refused.
+#[cfg(unix)]
+#[test]
+fn a_launch_still_builds_with_1025_run_folders() {
+    use kernel_sandbox::engine_root::EngineRoot;
+    use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    for run in 0..1025 {
+        fs::create_dir(layout.agents().join(format!("run-{run}"))).unwrap();
+    }
+    let run = layout.agents().join("run-0");
+    let (home, tmp) = (run.join("home"), run.join("tmp"));
+    let project = folders.root.join("project");
+    for folder in [&home, &tmp, &project] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let database = layout.state_root().join("engine.db");
+    fs::write(&database, "").unwrap();
+    let engine = EngineRoot::of_database(&database).unwrap();
+    let built = ProjectSandbox::new(&HOST_HOOKS, &project, &home, &tmp, SandboxNetwork::Open)
+        .and_then(|sandbox| sandbox.guard_engine(&engine));
+    assert!(built.is_ok(), "{:?}", built.err());
+    let unlisted: &'static ProfileHooks = Box::leak(Box::new(ProfileHooks {
+        plain_record_folders: &[],
+        ..HOST_HOOKS
+    }));
+    let full = ProjectSandbox::new(unlisted, &project, &home, &tmp, SandboxNetwork::Open)
+        .and_then(|sandbox| sandbox.guard_engine(&engine))
+        .err();
+    let line = kernel_sandbox::lines::engine_folder_full_line("agents");
+    assert!(
+        matches!(&full, Some(SandboxError::Invalid(reason)) if *reason == line),
+        "{full:?}"
+    );
+}
+
+/// Recording a second, different layout in the same cell is a bug and panics.
+#[test]
+#[should_panic(expected = "one host layout per process")]
+fn recording_a_second_host_layout_panics() {
+    let folders = fixture();
+    let first = layout_at(&folders.root.join("a"));
+    let second = layout_at(&folders.root.join("b"));
+    let cell = OnceLock::new();
+    assert_eq!(*record_in(&cell, first.clone()), first);
+    record_in(&cell, second);
+}
+
+/// The entry point panics when the hooks read another layout than the one it is given.
+#[test]
+#[should_panic(expected = "the hooks read the layout given")]
+fn agent_sandbox_panics_when_the_hook_layout_differs() {
+    let folders = fixture();
+    let first = layout_at(&folders.root.join("a"));
+    let second = layout_at(&folders.root.join("b"));
+    let _scope = LayoutScope::enter(&first);
+    let (profile, home, tmp) = launch(&second);
+    let _ = call(
+        &second,
+        &profile,
+        &home,
+        &tmp,
+        &folders.root.join("project"),
+    );
+}

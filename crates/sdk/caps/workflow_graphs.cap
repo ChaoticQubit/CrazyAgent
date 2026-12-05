@@ -1,0 +1,5 @@
+type LoadedGraph { bytes: bytes, hash: bytes }
+capability workflow_graphs.load(name: text) -> option<LoadedGraph>
+  tier: kernel
+  needs: workflow_graphs.read
+  access: read

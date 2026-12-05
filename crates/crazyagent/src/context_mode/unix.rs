@@ -1,8 +1,9 @@
 use super::refused;
 use crate::file_lock::HeldLock;
-use crate::sandbox::{ProjectSandbox, SandboxNetwork, SandboxRemote};
-use crate::sandbox_settings::SandboxSettings;
-use crate::setup::InstallError;
+use kernel_processes::run::InstallError;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::settings::SandboxSettings;
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
@@ -10,7 +11,19 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-pub(super) use crate::setup::process::{private_folder, run_command, staging_folder};
+pub(super) use kernel_processes::run::{private_folder, run_command};
+
+/// Makes a fresh private staging folder inside a parent with a random suffix, mirroring
+/// the Windows `staging_folder` in `context_mode/windows.rs`. Inputs: the parent folder and
+/// a name prefix. Output: the new folder path, or `setup_store_unavailable`.
+pub(super) fn staging_folder(
+    parent: &Path,
+    prefix: &str,
+) -> Result<std::path::PathBuf, InstallError> {
+    let id =
+        crate::engine::owner::random_id().map_err(|_| InstallError("setup_store_unavailable"))?;
+    kernel_processes::run::staging_folder(parent, prefix, &id)
+}
 
 /// The name of the `node` program beside npx.
 pub(super) const NODE: &str = "node";
@@ -143,8 +156,10 @@ pub(super) fn npm_wrap(
         let sandbox = sandbox.limit_sockets(settings.linux_sockets);
         let calls = settings.linux_supervisor;
         let strict = settings.linux_strict;
-        let sandbox = crate::sandbox::InstalledSandbox::install(sandbox, profile, calls, strict)
-            .map_err(refused)?;
+        let sandbox = kernel_sandbox::profile::installed::InstalledSandbox::install(
+            sandbox, profile, calls, strict,
+        )
+        .map_err(refused)?;
         let mut npm = Command::new(bin.join("npm"));
         npm.current_dir(cwd);
         sandbox.wrap(&npm).map_err(refused)?

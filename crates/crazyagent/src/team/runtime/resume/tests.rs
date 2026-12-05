@@ -375,8 +375,10 @@ mod failed {
     use crate::protocol::{CredentialRef, ProjectId};
     use crate::recovery::{self, Interrupted, RunState};
     use crate::team::runtime::{TeamLimits, TeamRuntime};
-    use crate::terminal::tmux::{SOCKET, Tmux, installed};
-    use crate::terminal::{AgentId, FOLDER, Host};
+    use crate::terminal::FOLDER;
+    use crate::terminal::tmux::installed;
+    use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+    use kernel_processes::terminal::{AgentId, Host};
     use rusqlite::{Connection, OptionalExtension, params};
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
@@ -574,7 +576,12 @@ done
         }
 
         fn host(&self) -> Arc<dyn Host> {
-            Arc::new(Tmux::open(Some(self.tmux.clone()), &self.base.join(FOLDER)))
+            Arc::new(Tmux::open(
+                Some(self.tmux.clone()),
+                &self.base.join(FOLDER),
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            ))
         }
 
         fn runtime(&self, host: &Arc<dyn Host>) -> TeamRuntime {
@@ -756,7 +763,7 @@ done
 
     impl Drop for Team {
         fn drop(&mut self) {
-            let _ = crate::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new(&self.tmux)
                     .arg("-S")
                     .arg(self.base.join(FOLDER).join(SOCKET))
@@ -1195,12 +1202,12 @@ done
     #[test]
     fn a_kept_pane_whose_takeover_cleanup_is_unconfirmed_holds_its_task() {
         let fixture = Team::new();
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &fixture.connection,
             PROJECT,
-            &crate::sandbox::policy::AgentPolicy {
-                access: crate::sandbox::policy::AgentAccess::Full,
-                ..crate::sandbox::policy::AgentPolicy::default()
+            &kernel_sandbox::policy::AgentPolicy {
+                access: kernel_sandbox::policy::AgentAccess::Full,
+                ..kernel_sandbox::policy::AgentPolicy::default()
             },
         )
         .unwrap();
@@ -1247,8 +1254,10 @@ mod live {
         AGENT, ManagedAgent, PROJECT, SignedIn, claude, codex,
     };
     use crate::team::runtime::{Grant, Order, Plan, Report, TurnEnd, TurnRules, per_turn};
-    use crate::terminal::tmux::{Tmux, installed};
-    use crate::terminal::{AgentId, FOLDER, Host};
+    use crate::terminal::FOLDER;
+    use crate::terminal::tmux::installed;
+    use kernel_processes::terminal::tmux::Tmux;
+    use kernel_processes::terminal::{AgentId, Host};
     use rusqlite::{Connection, params};
     use std::path::Path;
     use std::sync::Arc;
@@ -1330,7 +1339,7 @@ mod live {
                 Some(Box::new(Grant {
                     profile: signed_in.acquire(launch),
                     context,
-                    access: crate::sandbox::policy::AgentAccess::Sandboxed,
+                    access: kernel_sandbox::policy::AgentAccess::Sandboxed,
                 })),
                 TurnRules {
                     limit: Some(TURN_TIME),
@@ -1368,7 +1377,12 @@ mod live {
     ) {
         let agent = ManagedAgent::new(harness, executable);
         let tmux = installed(&agent.base).expect("tmux must be installed on this machine");
-        let host: Arc<dyn Host> = Arc::new(Tmux::open(Some(tmux), &agent.base.join(FOLDER)));
+        let host: Arc<dyn Host> = Arc::new(Tmux::open(
+            Some(tmux),
+            &agent.base.join(FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ));
         let counter = agent.working_dir.join("ran.txt");
         let prompt = "Run this exact shell command once with your shell tool and wait for it to finish: printf 'ran\\n' >> ran.txt && sleep 300\nThen reply with the word DONE.".to_owned();
 

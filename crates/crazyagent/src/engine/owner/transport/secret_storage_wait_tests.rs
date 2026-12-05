@@ -1,11 +1,10 @@
+use super::usage_tests::hold_storage;
 use super::*;
 use crate::accounts::{AccountDraft, Provider, SignInMethod};
 use crate::engine::bootstrap::EngineService;
 use crate::engine::owner::{AccountSecret, OwnerClient, OwnerClientKind};
 use crate::plugins::{Scope, ServerSpec};
 use std::os::unix::fs::PermissionsExt;
-
-const SWEPT_FILES: usize = 40_000;
 
 struct Busy {
     root: tempfile::TempDir,
@@ -63,9 +62,7 @@ impl Busy {
     }
 
     fn admission(&self) -> crate::engine::owner::Admission {
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAO1");
-        packet[5..].copy_from_slice(&self.client.token);
+        let packet = crate::engine::secret_frame::owner_packet(b"CAO1", 0, &self.client.token);
         self.service
             .owner_runtime()
             .unwrap()
@@ -74,34 +71,31 @@ impl Busy {
             .unwrap()
     }
 
-    /// Queues a real storage sweep of `SWEPT_FILES` files ahead of every later storage
-    /// job, in a removed skill folder of the private plugin store made as the engine makes
-    /// it. Output: the swept folder and the sweep.
-    fn occupy_storage(&self) -> (PathBuf, Sweep) {
-        let swept =
-            crate::storage::plugins::store_folder(&self.engine_root(), &["skills", "global"])
-                .unwrap()
-                .join(".removed-busy-storage");
-        std::fs::create_dir(&swept).unwrap();
-        for index in 0..SWEPT_FILES {
-            std::fs::write(swept.join(index.to_string()), b"x").unwrap();
-        }
-        let storage = self
-            .service
-            .owner_runtime()
-            .unwrap()
-            .engine
-            .storage
-            .sender
-            .clone();
-        let (send, answer) = oneshot::channel();
-        storage
-            .try_send(crate::storage::Job::Setup(
+    /// The engine's storage queue, which [`hold_storage`] holds. Output: a sender on it.
+    fn storage(&self) -> tokio::sync::mpsc::Sender<crate::storage::Job> {
+        let handle = self.service.owner_runtime().unwrap();
+        handle.engine.storage.sender.clone()
+    }
+
+    /// Lets held storage go on, then waits until it has run everything queued behind the
+    /// hold: storage answers its jobs one at a time in order, so one more job answers only
+    /// after the request that outlasted the owner wait has committed, and the reads that
+    /// follow do not race it. Input: the hold's sender.
+    async fn settled(&self, release: oneshot::Sender<()>) {
+        release.send(()).unwrap();
+        let (send, barrier) = oneshot::channel();
+        self.storage()
+            .send(crate::storage::Job::Setup(
                 crate::storage::setup::Command::Sweep,
                 send,
             ))
+            .await
             .unwrap();
-        (swept, Sweep { answer, storage })
+        tokio::time::timeout(Duration::from_secs(60), barrier)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     async fn stop(mut self) {
@@ -114,47 +108,24 @@ impl Busy {
     }
 }
 
-/// The real sweep that holds storage, and the storage queue it sits in. Fields: the
-/// sweep's answer, and the storage sender [`settled`] queues its barrier on.
-struct Sweep {
-    answer: oneshot::Receiver<Result<(), EngineError>>,
-    storage: tokio::sync::mpsc::Sender<crate::storage::Job>,
-}
-
-/// Waits until storage has run everything queued behind the real sweep: the sweep's own
-/// answer, then the answer to one more sweep queued after it. Storage answers its jobs one
-/// at a time in order, so the request that outlasted the owner wait has run by then and
-/// the reads that follow do not race its commit. Inputs: the swept folder and the sweep.
-async fn settled(swept: &Path, sweep: Sweep) {
-    tokio::time::timeout(Duration::from_secs(60), sweep.answer)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!swept.exists());
-    let (send, barrier) = oneshot::channel();
-    sweep
-        .storage
-        .send(crate::storage::Job::Setup(
-            crate::storage::setup::Command::Sweep,
-            send,
-        ))
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(60), barrier)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
+/// Counts the places of an engine root that hold a secret: files under it and items of its
+/// account key store, so no holder means the secret is nowhere. Inputs: the root and the
+/// secret. Output: the count.
 fn holders(root: &Path, secret: &[u8]) -> usize {
+    let namespace = crate::github::namespace(&std::fs::canonicalize(root).unwrap());
+    file_holders(root, secret)
+        + crate::storage::account_keys::memory_store::holding(&namespace, secret)
+}
+
+/// Counts the files under a folder that hold a secret. Inputs: the folder and the secret.
+/// Output: the count.
+fn file_holders(root: &Path, secret: &[u8]) -> usize {
     let mut found = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         let metadata = std::fs::symlink_metadata(&path).unwrap();
         if metadata.is_dir() {
-            found += holders(&path, secret);
+            found += file_holders(&path, secret);
         } else if metadata.is_file()
             && std::fs::read(&path)
                 .is_ok_and(|bytes| bytes.windows(secret.len()).any(|window| window == secret))
@@ -169,20 +140,22 @@ fn outlasted_the_owner_wait(result: Result<impl std::fmt::Debug, EngineError>, c
     assert_eq!(
         result.err().map(|error| error.0).as_deref(),
         Some(code),
-        "the request must outlast the owner wait behind the real sweep"
+        "the request must outlast the owner wait behind the held storage"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_added_while_storage_is_busy_is_withdrawn_and_leaves_no_key() {
     let busy = Busy::start().await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
     );
     let secret = format!("sk-busy-{}", std::process::id());
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let added = busy
         .client
         .add_account(
@@ -197,7 +170,7 @@ async fn an_account_added_while_storage_is_busy_is_withdrawn_and_leaves_no_key()
         )
         .await;
     outlasted_the_owner_wait(added, "storage_busy_not_submitted");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     let accounts = busy.client.list_accounts(None, 10).await.unwrap().accounts;
     assert!(
@@ -240,7 +213,7 @@ async fn a_server_secret_replaced_while_storage_is_busy_is_withdrawn_and_keeps_o
         .unwrap();
     assert_eq!(holders(&busy.engine_root(), first.as_bytes()), 1);
 
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let replaced = busy
         .client
         .set_mcp_secret(
@@ -250,7 +223,7 @@ async fn a_server_secret_replaced_while_storage_is_busy_is_withdrawn_and_keeps_o
         )
         .await;
     outlasted_the_owner_wait(replaced, "storage_busy_not_submitted");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     let after = busy.client.plugin_server(server.id.clone()).await.unwrap();
     assert_eq!(
@@ -283,7 +256,7 @@ async fn a_server_added_with_secrets_while_storage_is_busy_is_withdrawn_with_eve
     let first = format!("first-added-secret-{}", std::process::id());
     let second = format!("second-added-secret-{}", std::process::id());
 
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let added = controller
         .add_mcp_server(
             Scope::Global,
@@ -305,7 +278,7 @@ async fn a_server_added_with_secrets_while_storage_is_busy_is_withdrawn_with_eve
         )
         .await;
     outlasted_the_owner_wait(added, "storage_busy_not_submitted");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     let servers = controller.plugin_servers(None).await.unwrap();
     assert!(
@@ -390,7 +363,9 @@ async fn server_with_secrets(busy: &Busy, name: &str, secrets: &[(&str, &str)]) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_removed_while_storage_is_busy_leaves_no_key_on_disk() {
     let busy = Busy::start().await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
@@ -412,10 +387,10 @@ async fn an_account_removed_while_storage_is_busy_leaves_no_key_on_disk() {
         .unwrap();
     assert_eq!(holders(&busy.engine_root(), secret.as_bytes()), 1);
 
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let removed = busy.client.remove_account(added.id.clone()).await;
     outlasted_the_owner_wait(removed, "access_change_pending");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     assert!(
         busy.client
@@ -449,10 +424,10 @@ async fn a_server_removed_while_storage_is_busy_leaves_none_of_its_secrets_on_di
     .await;
 
     let version = busy.client.plugin_server(id.clone()).await.unwrap().version;
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let removed = busy.client.remove_mcp_server(id.clone(), version).await;
     outlasted_the_owner_wait(removed, "access_change_pending");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     assert!(
         busy.client.plugin_server(id).await.is_err(),
@@ -473,13 +448,13 @@ async fn a_server_secret_removed_while_storage_is_busy_leaves_no_file_on_disk() 
     let value = format!("detached-busy-secret-{}", std::process::id());
     let id = server_with_secrets(&busy, "busy-detached", &[("API_TOKEN", value.as_str())]).await;
 
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let removed = busy
         .client
         .remove_mcp_secret(id.clone(), "API_TOKEN".into())
         .await;
     outlasted_the_owner_wait(removed, "access_change_pending");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     assert!(
         busy.client
@@ -567,10 +542,10 @@ async fn a_checked_server_removed_while_storage_is_busy_leaves_no_check_folder()
     std::fs::write(&profile, "(version 1)\n").unwrap();
 
     let version = busy.client.plugin_server(id.clone()).await.unwrap().version;
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let removed = busy.client.remove_mcp_server(id.clone(), version).await;
     outlasted_the_owner_wait(removed, "access_change_pending");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     assert!(
         busy.client.plugin_server(id).await.is_err(),
@@ -595,7 +570,9 @@ async fn a_checked_server_removed_while_storage_is_busy_leaves_no_check_folder()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_replaced_after_its_account_was_removed_leaves_no_key_on_disk() {
     let busy = Busy::start().await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
@@ -640,7 +617,7 @@ async fn a_key_replaced_after_its_account_was_removed_leaves_no_key_on_disk() {
     assert!(none_hold(&busy.engine_root(), first.as_bytes()).await);
     let second = format!("sk-after-replace-{}", std::process::id());
     super::accounts::replace_key(
-        &handle.authority.root,
+        handle.authority.root.engine_root().unwrap(),
         &credential_ref,
         AccountSecret::new(second.as_bytes().to_vec()).unwrap(),
     )
@@ -651,12 +628,12 @@ async fn a_key_replaced_after_its_account_was_removed_leaves_no_key_on_disk() {
         "a replace that read the account before the Remove recreates its key file"
     );
 
-    let (swept, sweep) = busy.occupy_storage();
+    let release = hold_storage(&busy.storage());
     let replaced =
         super::accounts::key_replaced(&handle.engine, &admission, added.id.clone(), credential_ref)
             .await;
     outlasted_the_owner_wait(replaced.map(|_| ()), "access_change_pending");
-    settled(&swept, sweep).await;
+    busy.settled(release).await;
 
     assert!(
         none_hold(&busy.engine_root(), second.as_bytes()).await,
@@ -672,7 +649,9 @@ async fn removing_an_account_leaves_no_key_in_its_generated_home() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::DirBuilderExt;
     let busy = Busy::start().await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
@@ -784,7 +763,7 @@ fn planted_key(root: &Path, name: &str, secret: &str) -> PathBuf {
 /// names, and removing the last of them deletes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_one_of_two_connections_on_one_key_keeps_the_key_until_the_last_goes() {
-    let (_refusing, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+    let (_refusing, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let busy = Busy::with_settings(&shared_key_settings(port)).await;
     let secret = format!("sk-shared-{}", std::process::id());
     let key = planted_key(&busy.engine_root(), SHARED_KEY, &secret);
@@ -813,7 +792,7 @@ async fn removing_one_of_two_connections_on_one_key_keeps_the_key_until_the_last
 /// disk while another connection on the same key still uses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_replaced_after_its_connection_was_removed_stays_for_the_other_on_that_key() {
-    let (_refusing, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+    let (_refusing, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let busy = Busy::with_settings(&shared_key_settings(port)).await;
     let before = format!("sk-shared-before-{}", std::process::id());
     planted_key(&busy.engine_root(), SHARED_KEY, &before);
@@ -825,7 +804,7 @@ async fn a_key_replaced_after_its_connection_was_removed_stays_for_the_other_on_
     busy.client.remove_account(first.clone()).await.unwrap();
     let after = format!("sk-shared-after-{}", std::process::id());
     super::accounts::replace_key(
-        &handle.authority.root,
+        handle.authority.root.engine_root().unwrap(),
         &shared,
         AccountSecret::new(after.as_bytes().to_vec()).unwrap(),
     )
@@ -916,7 +895,7 @@ async fn remove_connection(busy: &Busy, id: &str) {
 async fn a_key_whose_last_connection_leaves_the_settings_goes_with_its_generated_home() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::DirBuilderExt;
-    let (_refusing, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+    let (_refusing, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let busy = Busy::with_settings(&shared_key_settings(port)).await;
     let secret = format!("sk-shared-edit-{}", std::process::id());
     let key = planted_key(&busy.engine_root(), SHARED_KEY, &secret);
@@ -984,7 +963,9 @@ async fn a_saved_account_moved_to_another_key_and_removed_leaves_its_first_key_n
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::DirBuilderExt;
     let busy = Busy::with_settings("timeout_ms = 10000\n").await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()

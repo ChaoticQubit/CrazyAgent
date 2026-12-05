@@ -7,13 +7,15 @@ use crate::activity::ActivityKind;
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
 use crate::storage::versioned;
-use crate::terminal::{AgentId, Host, HostError, type_prompt};
+use kernel_processes::terminal::type_prompt;
+use kernel_processes::terminal::{AgentId, Host, HostError};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
+mod wake_default;
 
 pub const EVENT_TEXT_BYTES_MAX: usize = 1000;
 pub const EVENTS_PER_PROJECT_MAX: i64 = 2000;
@@ -25,7 +27,7 @@ pub const EVENTS_PER_WAKE_MAX: usize = 20;
 pub const WAKE_BYTES_MAX: usize = super::MESSAGE_BYTES_MAX;
 pub const HOURLY_CAP_MAX: u32 = 500;
 pub const HOURLY_CAP_DEFAULT: u32 = 30;
-pub const SEND_BYTES_MAX: usize = crate::terminal::PROMPT_BYTES_MAX;
+pub const SEND_BYTES_MAX: usize = kernel_processes::terminal::PROMPT_BYTES_MAX;
 pub const ESCALATION_BYTES_MAX: usize = 2000;
 pub const NOTIFICATIONS_PER_PROJECT_MAX: i64 = 200;
 pub const STATUS_EVENTS_MAX: i64 = 50;
@@ -205,19 +207,6 @@ pub struct WakeRule {
     pub change_set_ready: bool,
     pub progress: bool,
     pub hourly_cap: u32,
-}
-
-impl Default for WakeRule {
-    fn default() -> Self {
-        Self {
-            question: true,
-            finished: true,
-            failed: true,
-            change_set_ready: true,
-            progress: false,
-            hourly_cap: HOURLY_CAP_DEFAULT,
-        }
-    }
 }
 
 impl WakeRule {

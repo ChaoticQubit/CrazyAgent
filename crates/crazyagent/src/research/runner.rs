@@ -1,34 +1,38 @@
 use super::accounts::PROFILE_BUSY;
-use super::jobs::{JobError, ResearchJob, ResearchJobs, ResearchStatus, valid_kind};
+use super::jobs::{ATTEMPTS_MAX, JobError, ResearchJob, ResearchJobs, ResearchStatus, valid_kind};
 use crate::agents::{Agents, Hold, Holder};
 use crate::config::ModelConnection;
-use crate::engine::bootstrap::{NativeProfileUse, NativeProfileUsePurpose};
+use crate::engine::bootstrap::{AgentCredential, NativeProfileUse, NativeProfileUsePurpose};
 use crate::engine::owner::{HostStamp, NativeProfileBinding};
 use crate::engine::{EngineError, NativeProfileCustody};
 use crate::harnesses::launch::{
     AccountBinding, CLAUDE_TOOLS_OFF, LaunchBoundary, LaunchError, LaunchEvent, LaunchLimits,
-    LaunchRequest, rate_limited,
+    LaunchRequest, RunLogs, Session, rate_limited,
 };
 #[cfg(unix)]
 use crate::harnesses::launch::{await_group_exit, kill_group};
 use crate::harnesses::leftovers::{self, Unstopped};
-use crate::harnesses::terminal_session::{TerminalSession, end_left_pane};
+use crate::harnesses::manifest::DriverKind;
+use crate::harnesses::terminal_session::{AgentSession, TerminalSession, end_left_pane};
 use crate::launch_context::AgentContext;
 use crate::project_setup::ResearchKind;
 use crate::project_setup::links::LinkedText;
 use crate::protocol::{CredentialRef, ProjectId, RequestId};
 use crate::provider_reach::ProviderReach;
-use crate::sandbox::model_proxy::{ModelHost, ModelProxy};
-use crate::sandbox::policy::{AgentAccess, Narrowing, narrowing};
-use crate::sandbox::toolchains::{self, ToolHomes, Toolchain, Toolchains};
-use crate::sandbox::warden::Warden;
-use crate::sandbox::{
-    InstalledSandbox, LinuxStrict, LinuxSupervisor, ProjectSandbox, SandboxError, SandboxNetwork,
-    SandboxRemote,
-};
 #[cfg(unix)]
 use crate::setup::AGENT_GIT_NEEDS_TOOLS;
-use crate::terminal::{AgentId, Host};
+use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::engine_root::EngineRoot;
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::model_proxy::{ModelHost, ModelProxy};
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::policy::{AgentAccess, Narrowing, narrowing};
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::profile::warden::{self, Warden};
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::toolchains;
+use kernel_sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
+use kernel_sandbox::{hidden_paths::HiddenRun, profile::ProjectSandbox};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -42,6 +46,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod dates;
+pub(crate) use dates::utc_date;
 
 /// The `/usr/bin/git` xcrun shim, the git every resolver here falls back to.
 pub(crate) const GIT: &str = "/usr/bin/git";
@@ -201,7 +207,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const SETUP_TIMED_OUT: &str = "setup_timed_out";
 #[cfg(unix)]
 const LIFELINE: &str = "IFS= read -r word; [ \"$word\" = done ] || kill -s KILL -- \"-$1\"";
-const RUNS_PER_ATTEMPT_MAX: u32 = 100;
+pub(crate) const RUNS_PER_ATTEMPT_MAX: u32 = 100;
 const LOG_LINE_BYTES_MAX: usize = 16 * 1024;
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 const CODEX_LOG: &str = "error,codex_core::responses_retry=warn";
@@ -270,22 +276,85 @@ impl Default for ResearchLimits {
     }
 }
 
-/// The coding agents research can run on, named by a job's harness id.
+/// What Settings says beside a listed harness that names research (T19b 19b-4, leader
+/// 01:01): it runs research jobs, and which harness kinds run the read-only kinds it cannot.
+pub const LISTED_RESEARCH_WORDS: &str = "Research jobs only. Edit with AI, project mapping, roadmap status checks and the Overview run on Codex or Claude Code.";
+
+/// The words Settings shows beside one catalog harness about the research it runs: the
+/// listed-research words for a listed harness whose manifest names research. Inputs: the
+/// harness id and whether it names research. Output: the words, none for any other.
+pub fn listed_research_words(id: &str, research: bool) -> Option<&'static str> {
+    let listed = matches!(ResearchHarness::of(id), Some(ResearchHarness::Listed(_)));
+    (research && listed).then_some(LISTED_RESEARCH_WORDS)
+}
+
+/// The line a research job on a listed harness ends with at Full access (T19b 19b-4,
+/// QUESTION-0100 Q6): its account goes over through the sandbox, which Full access has none
+/// of, so the job ends at once and spends no second attempt.
+const LISTED_FULL_ACCESS: &str = "This harness gets its account inside the sandbox, so its research can't run at Full access. Pick another access level for this project, or run research on Codex or Claude Code.";
+
+/// The line a research job on a listed harness ends with when it runs with tools off and the
+/// harness's manifest says its tools cannot be switched off (T19b 19b-4, QUESTION-0100 Q6).
+const LISTED_TOOLS_OFF: &str = "This harness can't switch its tools off, so this research job can't run on it. Turn tools on for the job, or run it on Codex or Claude Code.";
+
+/// The plain line a research job on a listed harness ends with before it starts, for a run
+/// its harness can never take (T19b 19b-4, QUESTION-0100 Q6): Full access, which has no
+/// sandbox for its account to go over through, tools on in a project whose hooks refuse a
+/// listed launch (QUESTION-0151), or tools off on a harness whose tools cannot be switched
+/// off. Inputs: the manifest, the access level, the tools switch and whether the
+/// project's hooks refuse a listed launch. Output: the line, none for a run it can take.
+fn listed_refusal(
+    manifest: &crate::harnesses::manifest::Manifest,
+    access: AgentAccess,
+    tools: bool,
+    hooks: bool,
+) -> Option<&'static str> {
+    if access == AgentAccess::Full {
+        return Some(LISTED_FULL_ACCESS);
+    }
+    if hooks {
+        return Some(LISTED_HOOKS);
+    }
+    (!tools && manifest.tools_limited.is_some()).then_some(LISTED_TOOLS_OFF)
+}
+
+/// The line a tools-on research job on a listed harness ends with in a project that turned
+/// hooks on, which a listed harness cannot run (T19b 19b-4, QUESTION-0100 Q6).
+const LISTED_HOOKS: &str = "This project turned hooks on, and this harness can't run them, so this research job can't run on it with tools on. Turn tools off for the job, or run it on Codex or Claude Code.";
+
+/// The line a read-only run on a listed harness ends with (T19b 19b-4, QUESTION-0100 Q5):
+/// project mapping, roadmap status checks and the Overview run on Codex or Claude Code only.
+#[cfg(unix)]
+const LISTED_READ_ONLY: &str = "This harness runs research jobs only. Project mapping, roadmap status checks and the Overview run on Codex or Claude Code.";
+
+/// The coding agents research can run on, named by a job's harness id: Codex, Claude Code,
+/// or a listed ACP harness by its manifest id (T19b 19b-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResearchHarness {
     Codex,
     ClaudeCode,
+    Listed(&'static str),
 }
 
 impl ResearchHarness {
-    /// Maps a team plan or connection harness id to a research harness.
+    /// Maps a team plan or connection harness id to a research harness: one the registry
+    /// names for research, run by the piped driver the registry names for it, an ACP one as
+    /// a listed harness. A driver kind research has no runner for is listed here by name.
     /// Takes the id, such as `codex`, `claude` or `claude-code`.
     /// Returns `None` for a harness research cannot run on.
     pub fn of(id: &str) -> Option<Self> {
-        match id {
-            "codex" => Some(Self::Codex),
-            "claude" | "claude-code" => Some(Self::ClaudeCode),
-            _ => None,
+        let harness = crate::harnesses::registry::registry().get(id)?;
+        if !harness.research() {
+            return None;
+        }
+        match harness.piped()? {
+            DriverKind::CodexAppServer => Some(Self::Codex),
+            DriverKind::ClaudeStreamJson => Some(Self::ClaudeCode),
+            DriverKind::Acp => Some(Self::Listed(harness.id())),
+            DriverKind::Rcli
+            | DriverKind::JsonlTurn
+            | DriverKind::JsonlRpc
+            | DriverKind::TextTurn => None,
         }
     }
 
@@ -294,14 +363,18 @@ impl ResearchHarness {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::Listed(id) => id,
         }
     }
 
-    /// The plain product name written into reports.
+    /// The plain product name written into reports: a listed harness's manifest name.
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::ClaudeCode => "Claude Code",
+            Self::Listed(id) => crate::harnesses::registry::registry()
+                .get(id)
+                .map_or(id, |harness| harness.manifest().name.as_str()),
         }
     }
 }
@@ -336,6 +409,16 @@ pub enum ResearchAccount {
         connection: ModelConnection,
         model: Option<String>,
     },
+    /// An endpoint for a listed harness, of a wire format its manifest hands over (T19b
+    /// 19b-4): the harness id, the stored connection its hand-over is filled from, and the
+    /// address, model and key reference as [`ResearchAccount::Endpoint`] holds them.
+    Listed {
+        harness: &'static str,
+        connection: ModelConnection,
+        base_url: String,
+        model: String,
+        key: Option<CredentialRef>,
+    },
 }
 
 impl ResearchAccount {
@@ -346,6 +429,7 @@ impl ResearchAccount {
             Self::AnthropicEndpoint { .. } | Self::ManagedClaude { .. } => {
                 ResearchHarness::ClaudeCode
             }
+            Self::Listed { harness, .. } => ResearchHarness::Listed(harness),
         }
     }
 }
@@ -433,6 +517,7 @@ impl From<io::Error> for RunError {
 /// planning reply to `context/roadmap.md` and `context/release-process.md`.
 pub struct ResearchRunner {
     database: PathBuf,
+    engine: EngineRoot,
     state: PathBuf,
     codex: Option<PathBuf>,
     claude: Option<PathBuf>,
@@ -472,7 +557,7 @@ fn harness_words(program: &Path) -> Result<Vec<String>, RunError> {
 /// ([`ProjectSandbox::allow_interpreters`]), the same grants a team agent gets. Inputs: the
 /// sandbox and the harness's real file. Output: the sandbox, or the resolver's owner line.
 fn allow_harness(sandbox: ProjectSandbox, program: &Path) -> Result<ProjectSandbox, RunError> {
-    let places = crate::tools::Places::from_environment(None);
+    let places = crate::tools::tools_places(None);
     let launched = crate::harnesses::interactive::launch_tool(program, &places)
         .map_err(|problem| RunError::Invalid(problem.0))?;
     let sandbox = sandbox
@@ -485,7 +570,7 @@ fn allow_harness(sandbox: ProjectSandbox, program: &Path) -> Result<ProjectSandb
 /// started, since that engine's jobs went back to the queue. Takes the host. Returns the
 /// host's plain code when it cannot list or end them.
 fn end_left_panes(host: &dyn Host) -> Result<(), RunError> {
-    let host_error = |problem: crate::terminal::HostError| RunError::Invalid(problem.0);
+    let host_error = |problem: kernel_processes::terminal::HostError| RunError::Invalid(problem.0);
     for agent in host.alive().map_err(host_error)? {
         if !agent.as_str().starts_with(PANE_PREFIX) {
             continue;
@@ -518,7 +603,12 @@ enum Ending {
     Interrupted,
     RateLimited,
     Narrowed(Narrowing),
+    Hidden,
 }
+
+/// The plain line a confined research job stopped because a folder was saved hidden after
+/// its start shows while it waits to run again, the next run hiding that folder.
+const HIDDEN_REQUEUED: &str = "A folder was hidden from agents, so this research was stopped and queued again; its next run cannot see it";
 
 /// What a running research job's sandbox profile was built with, checked against the saved
 /// policy while it runs: its project and canonical folder, the access level and the granted
@@ -541,6 +631,24 @@ impl Granted {
             Some(self.access),
             None,
             &self.toolchains,
+        )
+    }
+
+    /// The stop a running job polls for a folder saved hidden after its start that its
+    /// sandbox did not hide. A job with full access hid nothing and passes no guard, so a
+    /// saved folder never stops it. Takes the job store, the job's hidden folders guard and
+    /// the stop it wraps. Returns the stop.
+    fn hide_stops<'a>(
+        &'a self,
+        jobs: &'a ResearchJobs,
+        listed: &'a HiddenRun,
+        stop: &'a dyn Fn() -> bool,
+    ) -> impl Fn() -> bool + 'a {
+        crate::sandbox::access_store::hidden::hide_stops(
+            jobs.connection(),
+            self.project.as_str(),
+            (self.access != AgentAccess::Full).then_some(listed),
+            stop,
         )
     }
 }
@@ -608,7 +716,7 @@ impl ResearchRunner {
     ) -> Result<Self, RunError> {
         if !state.is_absolute()
             || !state.is_dir()
-            || crate::projects_home::one_spelling(state.canonicalize()?) != state
+            || kernel_sandbox::paths::one_spelling(state.canonicalize()?) != state
         {
             return Err(RunError::Invalid(
                 "state directory must be canonical".into(),
@@ -623,10 +731,16 @@ impl ResearchRunner {
         {
             return Err(RunError::Invalid("research limits out of range".into()));
         }
+        ResearchJobs::open(database)?;
+        let engine = EngineRoot::of_database(database)?;
+        if !state.starts_with(engine.path()) {
+            return Err(RunError::Invalid(
+                "state directory must be inside the engine folder".into(),
+            ));
+        }
         for directory in ["profiles", "agents"] {
             private_directory(&state.join(directory))?;
         }
-        ResearchJobs::open(database)?;
         let custody = database
             .canonicalize()
             .and_then(|canonical| fs::symlink_metadata(&canonical).map(|meta| (canonical, meta)))
@@ -638,6 +752,7 @@ impl ResearchRunner {
             .as_nanos();
         Ok(Self {
             database: database.to_path_buf(),
+            engine,
             state: state.to_path_buf(),
             codex: codex.map(Path::to_path_buf),
             claude: None,
@@ -771,12 +886,12 @@ impl ResearchRunner {
     /// harness that is not installed.
     fn harness(&self, harness: ResearchHarness) -> Option<PathBuf> {
         let given = match harness {
-            ResearchHarness::Codex => &self.codex,
-            ResearchHarness::ClaudeCode => &self.claude,
+            ResearchHarness::Codex => self.codex.clone(),
+            ResearchHarness::ClaudeCode => self.claude.clone(),
+            ResearchHarness::Listed(_) => None,
         };
-        let entry = given
-            .clone()
-            .or_else(|| self.lookup.as_ref().and_then(|lookup| lookup(harness.id())))?;
+        let entry =
+            given.or_else(|| self.lookup.as_ref().and_then(|lookup| lookup(harness.id())))?;
         assert!(entry.is_absolute());
         Some(entry)
     }
@@ -800,6 +915,12 @@ impl ResearchRunner {
     /// agent state.
     pub(crate) fn state(&self) -> &Path {
         &self.state
+    }
+
+    /// The engine root this runner's database names, the root its sandboxes are guarded
+    /// against. Output: the root.
+    pub(crate) fn engine(&self) -> &EngineRoot {
+        &self.engine
     }
 
     /// Stops claiming, stops every running agent's process group and returns
@@ -945,9 +1066,10 @@ impl ResearchRunner {
                     jobs.cancelled(&job)?;
                     return Ok(run(ResearchStatus::Cancelled, None, Some(group)));
                 }
-                if let Ending::Interrupted | Ending::Narrowed(_) = ending {
+                if let Ending::Interrupted | Ending::Narrowed(_) | Ending::Hidden = ending {
                     let reason = match ending {
                         Ending::Narrowed(cause) => Some(requeued_reason(cause)),
+                        Ending::Hidden => Some(HIDDEN_REQUEUED),
                         _ => None,
                     };
                     let _ = jobs.release(&job, reason);
@@ -1015,18 +1137,23 @@ impl ResearchRunner {
                 })?;
                 Some(self.held_lease(&host, &fact.binding, &place.name, &place.project, job)?)
             }
-            ResearchAccount::Endpoint { .. } | ResearchAccount::AnthropicEndpoint { .. } => None,
+            ResearchAccount::Endpoint { .. }
+            | ResearchAccount::AnthropicEndpoint { .. }
+            | ResearchAccount::Listed { .. } => None,
         };
         let (account, relay) = relayed(self.engine_folder()?, account)?;
-        self.launch_leased(jobs, job, &account, place, lease, relay.as_ref())
+        let agent = place.agent.clone();
+        let launched = self.launch_leased(jobs, job, &account, place, lease, relay.as_ref());
+        if let Err(error) = &launched {
+            keep_launch_cause(&self.state, &agent, error);
+        }
+        launched
     }
 
     /// The engine folder, which holds `engine.db` and the saved account keys.
-    /// Output: the folder, or a refusal for a database path with no parent.
+    /// Output: the folder.
     fn engine_folder(&self) -> Result<&Path, RunError> {
-        self.database
-            .parent()
-            .ok_or_else(|| RunError::Invalid("engine folder".into()))
+        Ok(self.engine.path())
     }
 
     /// Checks that a claimed job can launch and names its run: the canonical project
@@ -1042,8 +1169,8 @@ impl ResearchRunner {
             return Err(RunError::Invalid("unsafe research kind".into()));
         }
         still_held(jobs, job)?;
-        let root = crate::projects_home::one_spelling(project.root.canonicalize()?);
-        if root != crate::projects_home::one_spelling(project.root.to_path_buf())
+        let root = kernel_sandbox::paths::one_spelling(project.root.canonicalize()?);
+        if root != kernel_sandbox::paths::one_spelling(project.root.to_path_buf())
             || !root.is_dir()
             || root.starts_with(&self.state)
         {
@@ -1082,9 +1209,9 @@ impl ResearchRunner {
             account: match account {
                 ResearchAccount::ManagedCodex { connection, .. }
                 | ResearchAccount::ManagedClaude { connection, .. } => Some(connection.id.clone()),
-                ResearchAccount::Endpoint { .. } | ResearchAccount::AnthropicEndpoint { .. } => {
-                    None
-                }
+                ResearchAccount::Endpoint { .. }
+                | ResearchAccount::AnthropicEndpoint { .. }
+                | ResearchAccount::Listed { .. } => None,
             },
             agent: agent.to_owned(),
             harness: account.harness().id().to_owned(),
@@ -1103,7 +1230,8 @@ impl ResearchRunner {
     }
 
     /// Runs a claimed job's agent once its account is taken: the managed credential copy
-    /// in the agent's home, the project context, the sandboxed worktree and the harness.
+    /// in the agent's home, the project context, the sandboxed worktree and the harness; a
+    /// listed harness runs headless in its private home there (T19b 19b-4).
     /// Inputs: the job store, the job, its account, where it runs, the held lease, none for
     /// an endpoint account, and the key relay a keyed endpoint account runs behind, which
     /// outlives this call. Output: how the agent ended, its process group and output.
@@ -1139,6 +1267,7 @@ impl ResearchRunner {
             RunError::Invalid(match harness {
                 ResearchHarness::Codex => "codex executable missing".into(),
                 ResearchHarness::ClaudeCode => "claude executable missing".into(),
+                ResearchHarness::Listed(id) => format!("{id} executable missing"),
             })
         })?;
         let credential = match &lease {
@@ -1157,6 +1286,15 @@ impl ResearchRunner {
             .map_err(|_| RunError::Invalid("project agent access unreadable".into()))?;
         if let Some(reason) = policy.access.unavailable() {
             return Err(RunError::Invalid(reason.into()));
+        }
+        if let ResearchHarness::Listed(id) = harness {
+            let listed = crate::harnesses::registry::registry()
+                .get(id)
+                .ok_or_else(|| RunError::Invalid("listed harness missing".into()))?;
+            let hooks = context.listed_hooks_refused(job.tools);
+            if let Some(line) = listed_refusal(listed.manifest(), policy.access, job.tools, hooks) {
+                return Err(RunError::Invalid(line.into()));
+            }
         }
         let kept = job_kept_ports(self.settings.as_ref(), job.tools)?;
         let (network, proxy) = job_reach(
@@ -1177,28 +1315,40 @@ impl ResearchRunner {
             Some(proxy) => context.with_model_proxy(proxy.port()),
             None => context,
         };
-        let installed = context
-            .install(harness.id(), &home, job.tools)
-            .map_err(|problem| {
-                if problem.0 == CONTEXT_BUSY {
-                    RunError::Busy
-                } else {
-                    RunError::Context(problem)
-                }
-            })?;
+        let installed = match harness {
+            ResearchHarness::Listed(_) => None,
+            ResearchHarness::Codex | ResearchHarness::ClaudeCode => Some(
+                context
+                    .install(harness.id(), &home, job.tools)
+                    .map_err(|problem| {
+                        if problem.0 == CONTEXT_BUSY {
+                            RunError::Busy
+                        } else {
+                            RunError::Context(problem)
+                        }
+                    })?,
+            ),
+        };
         private_directory(&agent)?;
         let tmp = agent.join("tmp");
         private_directory(&tmp)?;
         let unconfined = policy.access == AgentAccess::Full;
         let homes = ToolHomes::owner()?;
-        let scratch = toolchains::ScopedTmp::make(&home)?;
+        let scratch = toolchains::ScopedTmp::make(&crate::sandbox::TOOLCHAIN_HOOKS, &home)?;
         #[cfg(target_os = "macos")]
-        toolchains::write_getconf(&home, false)?;
-        toolchains::prepare_cargo_home(&home, &homes)?;
-        let mut sandbox = ProjectSandbox::new(&root, &home, &tmp, network)?.keep_ports(&kept)?;
-        if let Some(runtime) = self.state.parent() {
-            sandbox = sandbox.guard_engine(runtime)?;
+        {
+            private_directory(&home.join(crate::launch_context::STATE))?;
+            toolchains::write_getconf(&crate::sandbox::TOOLCHAIN_HOOKS, &home, false)?;
         }
+        kernel_sandbox::toolchains::prepare_cargo_home(
+            &crate::sandbox::TOOLCHAIN_HOOKS,
+            &home,
+            &homes,
+        )?;
+        let mut sandbox =
+            ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)?
+                .keep_ports(&kept)?;
+        sandbox = sandbox.guard_engine(&self.engine)?;
         let extra = jobs
             .read_paths(&project)
             .map_err(|_| RunError::Invalid("project read-only folders unreadable".into()))?;
@@ -1225,8 +1375,8 @@ impl ResearchRunner {
             ensure_repository(&root, &tmp)?;
             add_worktree(&sandbox, &profile, &worktree)?;
             let mut sandbox = sandbox.confine_to_worktree(&worktree)?;
-            let listed = crate::sandbox::hidden_paths::starting(
-                crate::sandbox::hidden_paths::RunKind::Research,
+            let listed = kernel_sandbox::hidden_paths::starting(
+                kernel_sandbox::hidden_paths::RunKind::Research,
                 project.as_str(),
             )
             .ok_or_else(|| RunError::Invalid("project hidden folders unreadable".into()))?;
@@ -1234,7 +1384,11 @@ impl ResearchRunner {
                 .hidden_paths(&project)
                 .map_err(|_| RunError::Invalid("project hidden folders unreadable".into()))?;
             listed.hid(if unconfined { &[] } else { &hidden });
-            if let Err(code) = crate::sandbox::hidden_paths::none_tracked(&root, &hidden) {
+            if let Err(code) = kernel_sandbox::hidden_paths::none_tracked(
+                &crate::sandbox::ACCESS_HOOKS,
+                &root,
+                &hidden,
+            ) {
                 return Err(RunError::Invalid(code.into()));
             }
             for folder in &hidden {
@@ -1257,13 +1411,9 @@ impl ResearchRunner {
         let linked = self.linked_research(job, &root)?;
         let prompt = research_prompt(&root, &job.kind, &linked)?;
         write_private(&agent, &agent.join("prompt.md"), prompt.as_bytes())?;
-        if let Some(host) = self.terminal() {
-            let output = match harness {
-                ResearchHarness::Codex => tmp.join("report.md"),
-                ResearchHarness::ClaudeCode => agent.join("output.md"),
-            };
-            let (binding, model) = pane_account(account, &home, relay)?;
-            let request = LaunchRequest {
+        let request = |own: &Path| -> Result<LaunchRequest, RunError> {
+            let (binding, model) = pane_account(account, own, relay)?;
+            Ok(LaunchRequest {
                 harness: harness.id().to_owned(),
                 executable: program.clone(),
                 working_dir: worktree.clone(),
@@ -1281,52 +1431,46 @@ impl ResearchRunner {
                     provider_retry: crate::provider_retry::for_launch_at(&self.database),
                     ..LaunchLimits::default()
                 },
+            })
+        };
+        let Some(installed) = installed else {
+            let logs = RunLogs {
+                events: create_private(&agent, &agent.join(EVENTS_LOG))?,
+                errors: create_private(&agent, &agent.join("stderr.log"))?,
+                bytes_max: self.limits.output_bytes_max,
+            };
+            let session = listed_session(account, &home, relay, context, request, logs)?;
+            let output = agent.join("output.md");
+            let session = AgentSession::Piped(Box::new(session));
+            return self.follow(
+                jobs, job, &granted, session, &prompt, harness, output, credential, lease, listed,
+            );
+        };
+        if let Some(host) = self.terminal() {
+            let output = match harness {
+                ResearchHarness::Codex => tmp.join("report.md"),
+                ResearchHarness::ClaudeCode | ResearchHarness::Listed(_) => agent.join("output.md"),
             };
             let pane = AgentId::new(&format!("{PANE_PREFIX}{name}"))
                 .map_err(|problem| RunError::Invalid(problem.0))?;
-            let mut session =
-                TerminalSession::start_installed(host.clone(), pane, request, installed, &context)
-                    .map_err(|problem| {
-                        if problem.1.is_some() {
-                            RunError::Context(problem)
-                        } else {
-                            RunError::Invalid(format!("agent terminal: {}", problem.0))
-                        }
-                    })?;
-            let group = session.process_group();
-            #[cfg(unix)]
-            let mut lifeline = Lifeline::watch(group)?;
-            let ending =
-                self.supervise_pane(jobs, job, &granted, &mut session, &prompt, harness, &output);
-            let stopped = session.stop();
-            #[cfg(unix)]
-            lifeline.release();
-            match stopped {
-                Ok(_) => {}
-                Err(Unstopped::Uncertain) => {
-                    if let Some(credential) = credential {
-                        credential.retain();
-                    }
-                    std::mem::forget(lease);
-                    std::mem::forget(listed);
-                    return Err(RunError::Uncertain(leftovers::UNCERTAIN));
+            let session = TerminalSession::start_installed(
+                host.clone(),
+                pane,
+                request(&home)?,
+                installed,
+                &context,
+            )
+            .map_err(|problem| {
+                if problem.1.is_some() {
+                    RunError::Context(problem)
+                } else {
+                    RunError::Invalid(format!("agent terminal: {}", problem.0))
                 }
-                Err(Unstopped::Left(left)) => {
-                    let code = left.code();
-                    drop(credential);
-                    let account = lease.as_ref().map(|(profile, _)| profile.account().clone());
-                    let by = leftovers::HoldBy {
-                        project: Some(job.project.clone()),
-                        who: format!("research job {}", job.id),
-                    };
-                    let mode = jobs.leftover_mode(&job.project);
-                    left.hold_listed(account, lease, listed, by, mode);
-                    return Err(RunError::Uncertain(code));
-                }
-            }
-            drop(credential);
-            drop(lease);
-            return Ok((ending?, group, output));
+            })?;
+            let session = AgentSession::Terminal(Box::new(session));
+            return self.follow(
+                jobs, job, &granted, session, &prompt, harness, output, credential, lease, listed,
+            );
         }
         if let Some(relay) = relay {
             write_relay_token(&home, relay)?;
@@ -1355,10 +1499,15 @@ impl ResearchRunner {
                 launch.args(installed.arguments());
                 agent.join("output.md")
             }
+            ResearchHarness::Listed(_) => {
+                return Err(RunError::Invalid(
+                    "account does not fit this harness".into(),
+                ));
+            }
         };
         launch.current_dir(&worktree);
         if let Some(port) = installed.model_proxy() {
-            launch.envs(crate::sandbox::model_proxy::variables(port));
+            launch.envs(kernel_sandbox::model_proxy::variables(port));
         }
         let mut command = if unconfined {
             sandbox.wrap_unconfined(&launch)?
@@ -1423,7 +1572,15 @@ impl ResearchRunner {
         if let Some(mut stdin) = running.child.stdin.take() {
             let _ = stdin.write_all(prompt.as_bytes());
         }
-        let ending = self.supervise(jobs, job, &granted, &mut running, &counted, &limited)?;
+        let ending = self.supervise(
+            jobs,
+            job,
+            &granted,
+            &listed,
+            &mut running,
+            &counted,
+            &limited,
+        )?;
         let stopped = running.stop();
         let _ = jobs.heartbeat(job, counted.load(Ordering::Relaxed));
         drop(running);
@@ -1529,19 +1686,24 @@ impl ResearchRunner {
 
     /// Follows a direct agent process until it exits, its stderr shows it waiting out a
     /// rate or usage limit, the job is cancelled, the saved policy no longer covers what it
-    /// was granted, the runner stops or a limit passes; the caller then stops it. Takes the
-    /// job store, the job, its grants, the process, its output count and the limit flag its
-    /// stderr drain sets. Returns how the run ended.
+    /// was granted, a folder it did not hide is saved hidden, the runner stops or a limit
+    /// passes; the caller then stops it. Takes the job store, the job, its grants, its
+    /// hidden folders guard, the process, its output count and the limit flag its stderr
+    /// drain sets. Returns how the run ended.
+    #[allow(clippy::too_many_arguments)]
     fn supervise(
         &self,
         jobs: &ResearchJobs,
         job: &ResearchJob,
         granted: &Granted,
+        listed: &HiddenRun,
         agent: &mut AgentProcess,
         counted: &AtomicU64,
         limited: &AtomicBool,
     ) -> Result<Ending, RunError> {
         noted_launch(jobs, job);
+        let never = || false;
+        let hides = granted.hide_stops(jobs, listed, &never);
         let started = Instant::now();
         let mut beat = Instant::now();
         let ending = loop {
@@ -1567,23 +1729,79 @@ impl ResearchRunner {
                 if let Some(cause) = granted.narrowed(jobs) {
                     break Ending::Narrowed(cause);
                 }
+                if hides() {
+                    break Ending::Hidden;
+                }
             }
             std::thread::sleep(POLL);
         };
+        if matches!(ending, Ending::Exited(true)) && granted.hide_stops(jobs, listed, &never)() {
+            return Ok(Ending::Hidden);
+        }
         Ok(ending)
     }
 
-    /// Types the research prompt into the agent's pane and follows its session record until
+    /// Follows a research agent's started session through its turn by
+    /// [`Self::supervise_pane`] and stops it, keeping the account's credential and lease past a
+    /// stop that is not confirmed, as a pane run always has (T19b 19b-4: a listed harness's
+    /// headless session too), and settling its place on the hidden folders list by [`settled`]
+    /// (SA-VID14). Inputs: the job store, the job, its grants, the session, the prompt, the
+    /// harness, where the report goes, the credential, the lease and the listing. Output: how
+    /// the agent ended, its process group and the report path, or the stop's refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn follow(
+        &self,
+        jobs: &ResearchJobs,
+        job: &ResearchJob,
+        granted: &Granted,
+        mut session: AgentSession,
+        prompt: &str,
+        harness: ResearchHarness,
+        output: PathBuf,
+        credential: Option<AgentCredential>,
+        lease: Option<(NativeProfileUse, Option<Hold>)>,
+        listed: HiddenRun,
+    ) -> Result<(Ending, u32, PathBuf), RunError> {
+        let group = session.process_group();
+        #[cfg(unix)]
+        let mut lifeline = Lifeline::watch(group)?;
+        let ending = self.supervise_pane(
+            jobs,
+            job,
+            granted,
+            &listed,
+            &mut session,
+            prompt,
+            harness,
+            &output,
+        );
+        let stopped = session.stop();
+        #[cfg(unix)]
+        lifeline.release();
+        let by = leftovers::HoldBy {
+            project: Some(job.project.clone()),
+            who: format!("research job {}", job.id),
+        };
+        settled(stopped.map(|_| ()), credential, lease, listed, by, || {
+            jobs.leftover_mode(&job.project)
+        })?;
+        Ok((ending?, group, output))
+    }
+
+    /// Types the research prompt into the agent's pane, or sends it to a listed harness's
+    /// headless session, and follows its session record until
     /// the turn ends or reports a rate or usage limit, the job is cancelled, the saved policy
-    /// no longer covers what it was granted, the runner stops or a limit passes. The agent's
-    /// [`Reply`] becomes the report at `output`. Returns how the run ended.
+    /// no longer covers what it was granted, a folder it did not hide is saved hidden, the
+    /// runner stops or a limit passes. The agent's [`Reply`] becomes the report at `output`.
+    /// Returns how the run ended.
     #[allow(clippy::too_many_arguments)]
     fn supervise_pane(
         &self,
         jobs: &ResearchJobs,
         job: &ResearchJob,
         granted: &Granted,
-        session: &mut TerminalSession,
+        listed: &HiddenRun,
+        session: &mut AgentSession,
         prompt: &str,
         harness: ResearchHarness,
         output: &Path,
@@ -1597,6 +1815,8 @@ impl ResearchRunner {
             return Ok(Ending::Exited(false));
         }
         noted_launch(jobs, job);
+        let never = || false;
+        let hides = granted.hide_stops(jobs, listed, &never);
         let mut beat = Instant::now();
         let ending = loop {
             if self.is_stopping() {
@@ -1611,6 +1831,9 @@ impl ResearchRunner {
                 }
                 if let Some(cause) = granted.narrowed(jobs) {
                     break Ending::Narrowed(cause);
+                }
+                if hides() {
+                    break Ending::Hidden;
                 }
             }
             match session.next_event(POLL) {
@@ -1632,6 +1855,10 @@ impl ResearchRunner {
                     };
                 }
             }
+        };
+        let ending = match ending {
+            Ending::Exited(true) if granted.hide_stops(jobs, listed, &never)() => Ending::Hidden,
+            ending => ending,
         };
         let _ = jobs.heartbeat(job, counted);
         if matches!(ending, Ending::Exited(true))
@@ -1665,18 +1892,15 @@ impl ResearchRunner {
         }))
     }
 
-    /// Names this launch of a job so it never reuses the agent state or the
-    /// worktree of an earlier launch, such as one an engine stop interrupted
-    /// without spending its attempt. Takes the project folder and the job.
-    /// Returns the agent state name and the worktree path, or an error after
-    /// `RUNS_PER_ATTEMPT_MAX` launches of the same attempt.
+    /// Names a launch of a job that reuses no earlier launch's agent state or worktree.
+    /// Takes the project folder and the job. Returns the agent state name and worktree path,
+    /// or an error for an attempt outside `1..=ATTEMPTS_MAX` or past `RUNS_PER_ATTEMPT_MAX`.
     fn free_run(&self, root: &Path, job: &ResearchJob) -> Result<(String, PathBuf), RunError> {
-        for launch in 0..RUNS_PER_ATTEMPT_MAX {
-            let suffix = if launch == 0 {
-                String::new()
-            } else {
-                format!("-{launch}")
-            };
+        if !(1..=ATTEMPTS_MAX).contains(&job.attempts) {
+            return Err(RunError::Invalid("research attempt out of range".into()));
+        }
+        let launches = (1..RUNS_PER_ATTEMPT_MAX).map(|launch| format!("-{launch}"));
+        for suffix in std::iter::once(String::new()).chain(launches) {
             let name = format!("job-{}-{}{suffix}", job.id, job.attempts);
             let worktree = crate::projects_home::state_folder(root)
                 .join("worktrees")
@@ -1783,7 +2007,7 @@ pub(crate) struct ReadOnlyRun<'a> {
     #[cfg(unix)]
     pub agent: &'a str,
     #[cfg(unix)]
-    pub kind: Option<crate::sandbox::hidden_paths::RunKind>,
+    pub kind: Option<kernel_sandbox::hidden_paths::RunKind>,
     #[cfg(unix)]
     pub project: Option<&'a ProjectId>,
     #[cfg(unix)]
@@ -1817,8 +2041,9 @@ impl ResearchRunner {
     /// its model endpoint and none of the engine root's secrets, which no
     /// granted folder may hold. A managed account is held under the engine custody
     /// lease for the whole run. Takes the run and `stop`, polled while the
-    /// agent runs. Returns how it ended; the agent's process group is stopped
-    /// on every path, including a panic or an early error.
+    /// agent runs; a run of a project also ends Stopped once a folder it did not
+    /// hide at its start is saved hidden. Returns how it ended; the agent's
+    /// process group is stopped on every path, including a panic or an early error.
     #[cfg(unix)]
     pub(crate) fn run_read_only(
         &self,
@@ -1844,7 +2069,9 @@ impl ResearchRunner {
                 })?;
                 Some(self.lease(&host, &fact.binding, run.name, 1)?)
             }
-            ResearchAccount::Endpoint { .. } | ResearchAccount::AnthropicEndpoint { .. } => None,
+            ResearchAccount::Endpoint { .. }
+            | ResearchAccount::AnthropicEndpoint { .. }
+            | ResearchAccount::Listed { .. } => None,
         };
         self.run_read_only_leased(run, lease, stop)
     }
@@ -1862,6 +2089,9 @@ impl ResearchRunner {
         if !valid_run_name(run.name) || run.wall_time.is_zero() {
             return Err(RunError::Invalid("read-only run name or limit".into()));
         }
+        if let ResearchAccount::Listed { .. } = run.account {
+            return Ok(ReadOnlyEnding::Failed(LISTED_READ_ONLY.into()));
+        }
         let managed = matches!(
             run.account,
             ResearchAccount::ManagedCodex { .. } | ResearchAccount::ManagedClaude { .. }
@@ -1873,8 +2103,8 @@ impl ResearchRunner {
         }
         let (behind, relay) = relayed(self.engine_folder()?, run.account)?;
         let account = &behind;
-        let folder = crate::projects_home::one_spelling(run.folder.canonicalize()?);
-        if folder != crate::projects_home::one_spelling(run.folder.to_path_buf())
+        let folder = kernel_sandbox::paths::one_spelling(run.folder.canonicalize()?);
+        if folder != kernel_sandbox::paths::one_spelling(run.folder.to_path_buf())
             || !folder.is_dir()
             || folder.starts_with(&self.state)
         {
@@ -1904,6 +2134,7 @@ impl ResearchRunner {
             RunError::Invalid(match harness {
                 ResearchHarness::Codex => "codex executable missing".into(),
                 ResearchHarness::ClaudeCode => "claude executable missing".into(),
+                ResearchHarness::Listed(id) => format!("{id} executable missing"),
             })
         })?;
         let credential = match &lease {
@@ -1917,17 +2148,17 @@ impl ResearchRunner {
                 None
             }
         };
-        let work = agent.join("work");
-        private_directory(&work)?;
+        let work = crate::sandbox::engine_scratch(self.engine_folder()?, &agent, "work")?;
         let tmp = agent.join("tmp");
         private_directory(&tmp)?;
-        let mut sandbox = ProjectSandbox::new(
+        let mut sandbox = ProjectSandbox::in_engine_scratch(
+            &crate::sandbox::PROFILE_HOOKS,
             &work,
             &home,
             &tmp,
             SandboxNetwork::Only(vec![model_remote(account)?]),
         )?
-        .guard_engine(self.engine_folder()?)?
+        .guard_engine(&self.engine)?
         .allow_read(&folder)?;
         let program =
             crate::paths::launch_executable(executable, std::env::var_os("PATH").as_deref())?;
@@ -1937,21 +2168,29 @@ impl ResearchRunner {
         sandbox = allow_harness(sandbox, &program)?;
         let listed = match (run.kind, run.project) {
             (Some(kind), Some(project)) => Some(
-                crate::sandbox::hidden_paths::starting(kind, project.as_str())
+                kernel_sandbox::hidden_paths::starting(kind, project.as_str())
                     .ok_or_else(|| RunError::Invalid("project hidden folders unreadable".into()))?,
             ),
             _ => None,
         };
-        let hidden = match run.project {
-            Some(project) => ResearchJobs::open(&self.database)?
+        let jobs = match run.project {
+            Some(_) => Some(ResearchJobs::open(&self.database)?),
+            None => None,
+        };
+        let hidden = match (run.project, &jobs) {
+            (Some(project), Some(jobs)) => jobs
                 .hidden_paths(project)
                 .map_err(|_| RunError::Invalid("project hidden folders unreadable".into()))?,
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         if let Some(listed) = &listed {
             listed.hid(&hidden);
         }
-        if let Err(code) = crate::sandbox::hidden_paths::none_tracked(&folder, &hidden) {
+        if let Err(code) = kernel_sandbox::hidden_paths::none_tracked(
+            &crate::sandbox::ACCESS_HOOKS,
+            &folder,
+            &hidden,
+        ) {
             return Err(RunError::Invalid(code.into()));
         }
         for sub in hidden.iter().filter(|path| path.starts_with(&folder)) {
@@ -1964,10 +2203,10 @@ impl ResearchRunner {
                     .map_err(|_| RunError::Invalid("project agent policy unreadable".into()))?
                     .shared_folders
             }
-            None => crate::sandbox::shared_folders::SharedFolders::default(),
+            None => kernel_sandbox::shared_folders::SharedFolders::default(),
         };
-        let read_only = crate::sandbox::shared_folders::SharedFolders {
-            access: crate::sandbox::shared_folders::SharedAccess::ReadOnly,
+        let read_only = kernel_sandbox::shared_folders::SharedFolders {
+            access: kernel_sandbox::shared_folders::SharedAccess::ReadOnly,
             ..shared
         };
         sandbox = crate::sandbox::shared_folders::apply(sandbox, &folder, &read_only)
@@ -1997,6 +2236,9 @@ impl ResearchRunner {
                     retry,
                 )?;
                 (agent.join(EVENTS_LOG), EVENTS_LOG)
+            }
+            ResearchHarness::Listed(_) => {
+                return Ok(ReadOnlyEnding::Failed(LISTED_READ_ONLY.into()));
             }
         };
         command
@@ -2040,6 +2282,14 @@ impl ResearchRunner {
         if let Some(mut stdin) = running.child.stdin.take() {
             let _ = stdin.write_all(run.prompt.as_bytes());
         }
+        let hides = jobs.as_ref().zip(run.project).map(|(jobs, project)| {
+            crate::sandbox::access_store::hidden::hide_stops(
+                jobs.connection(),
+                project.as_str(),
+                listed.as_ref(),
+                stop,
+            )
+        });
         let started = Instant::now();
         let mut exited_failing = false;
         let ending = loop {
@@ -2050,11 +2300,29 @@ impl ResearchRunner {
             if started.elapsed() >= run.wall_time {
                 break Some(ReadOnlyEnding::TimedOut);
             }
-            if stop() || self.is_stopping() {
+            if hides.as_ref().map_or_else(stop, |hides| hides()) || self.is_stopping() {
                 break Some(ReadOnlyEnding::Stopped);
             }
             std::thread::sleep(POLL);
         };
+        let ending = match ending {
+            None if jobs
+                .as_ref()
+                .zip(run.project)
+                .is_some_and(|(jobs, project)| {
+                    crate::sandbox::access_store::hidden::hide_stops(
+                        jobs.connection(),
+                        project.as_str(),
+                        listed.as_ref(),
+                        &|| false,
+                    )()
+                }) =>
+            {
+                Some(ReadOnlyEnding::Stopped)
+            }
+            ending => ending,
+        };
+        drop(hides);
         let stopped = running.stop();
         drop(running);
         for handle in drains {
@@ -2070,6 +2338,9 @@ impl ResearchRunner {
         }
         drop(credential);
         drop(lease);
+        if let Some(ending) = ending {
+            return Ok(ending);
+        }
         if exited_failing {
             return Ok(ReadOnlyEnding::Failed(agent_failure(
                 &agent.join(stdout_log),
@@ -2077,14 +2348,12 @@ impl ResearchRunner {
                 self.limits.output_bytes_max,
             )));
         }
-        if let Some(ending) = ending {
-            return Ok(ending);
-        }
         let answer = read_bounded(&agent, &output, self.limits.report_bytes_max)
             .ok()
             .and_then(|text| match harness {
                 ResearchHarness::Codex => Some(text),
                 ResearchHarness::ClaudeCode => claude_answer(&text),
+                ResearchHarness::Listed(_) => None,
             })
             .map(|text| text.trim().to_owned())
             .unwrap_or_default();
@@ -2111,6 +2380,45 @@ impl ResearchRunner {
         let line = confined_unavailable(std::env::consts::OS)
             .expect("V1 runs no read-only agent on Windows");
         Ok(ReadOnlyEnding::Failed(line.into()))
+    }
+}
+
+/// Settles what a research agent's stop leaves behind: a clean stop lets go of the
+/// credential, the lease and the hidden folders listing; a stop that is not confirmed keeps
+/// the credential, the lease and the listing until the engine starts again; leftover
+/// processes are held under the owner's leftover setting, listed while they run (SA-VID14).
+/// Inputs: the stop's result, the credential, the lease, the listing, who left it and the
+/// setting. Output: none, or the uncertain stop's code.
+fn settled(
+    stopped: Result<(), Unstopped>,
+    credential: Option<AgentCredential>,
+    lease: Option<(NativeProfileUse, Option<Hold>)>,
+    listed: HiddenRun,
+    by: leftovers::HoldBy,
+    mode: impl FnOnce() -> leftovers::LeftoverMode,
+) -> Result<(), RunError> {
+    match stopped {
+        Ok(()) => {
+            drop(credential);
+            drop(lease);
+            drop(listed);
+            Ok(())
+        }
+        Err(Unstopped::Uncertain) => {
+            if let Some(credential) = credential {
+                credential.retain();
+            }
+            std::mem::forget(lease);
+            std::mem::forget(listed);
+            Err(RunError::Uncertain(leftovers::UNCERTAIN))
+        }
+        Err(Unstopped::Left(left)) => {
+            let code = left.code();
+            drop(credential);
+            let account = lease.as_ref().map(|(profile, _)| profile.account().clone());
+            left.hold_listed(account, lease, listed, by, mode());
+            Err(RunError::Uncertain(code))
+        }
     }
 }
 
@@ -2176,7 +2484,7 @@ fn job_kept_ports(
 /// refusal of a model this OS cannot reach, an endpoint no proxy names or a proxy that failed.
 pub(crate) fn job_reach(
     os: &str,
-    policy: &crate::sandbox::policy::AgentPolicy,
+    policy: &kernel_sandbox::policy::AgentPolicy,
     tools: bool,
     account: &ResearchAccount,
     job: i64,
@@ -2196,7 +2504,8 @@ pub(crate) fn job_reach(
         ResearchAccount::ManagedCodex { .. } => fixed(CODEX_MODEL_HOSTS),
         ResearchAccount::ManagedClaude { .. } => fixed(CLAUDE_MODEL_HOSTS),
         ResearchAccount::Endpoint { base_url, .. }
-        | ResearchAccount::AnthropicEndpoint { base_url, .. } => {
+        | ResearchAccount::AnthropicEndpoint { base_url, .. }
+        | ResearchAccount::Listed { base_url, .. } => {
             endpoint_model_host(base_url).into_iter().collect()
         }
     };
@@ -2221,10 +2530,10 @@ fn launch_failure(error: &RunError, attempts_max: u32) -> (String, u32) {
                 .unwrap_or_else(|| "Could not give the agent this project's context".to_owned()),
             attempts_max,
         ),
-        RunError::Uncertain(_) => (crate::sandbox::warden::CLEANUP_UNCERTAIN.to_owned(), 1),
-        RunError::Sandbox(refusal) if crate::sandbox::model_loopback_windows(refusal) => (
-            crate::config::plain_problem(crate::sandbox::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS)
-                .unwrap_or(crate::sandbox::MODEL_LOOPBACK_WINDOWS_LINE)
+        RunError::Uncertain(_) => (warden::CLEANUP_UNCERTAIN.to_owned(), 1),
+        RunError::Sandbox(refusal) if kernel_sandbox::lines::model_loopback_windows(refusal) => (
+            crate::config::plain_problem(kernel_sandbox::lines::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS)
+                .unwrap_or(kernel_sandbox::lines::MODEL_LOOPBACK_WINDOWS_LINE)
                 .to_owned(),
             1,
         ),
@@ -2254,6 +2563,11 @@ fn relayed(
             base_url,
             key: Some(key),
             ..
+        }
+        | ResearchAccount::Listed {
+            base_url,
+            key: Some(key),
+            ..
         } => (base_url, key),
         _ => return Ok((account.clone(), None)),
     };
@@ -2261,7 +2575,8 @@ fn relayed(
         .map_err(|problem| RunError::Account(problem.0))?;
     let mut behind = account.clone();
     if let ResearchAccount::Endpoint { base_url, .. }
-    | ResearchAccount::AnthropicEndpoint { base_url, .. } = &mut behind
+    | ResearchAccount::AnthropicEndpoint { base_url, .. }
+    | ResearchAccount::Listed { base_url, .. } = &mut behind
     {
         *base_url = relay.base_url();
     }
@@ -2307,7 +2622,8 @@ pub(crate) fn model_remote(account: &ResearchAccount) -> Result<SandboxRemote, R
             Ok(SandboxRemote::AnyHost(443))
         }
         ResearchAccount::Endpoint { base_url, .. }
-        | ResearchAccount::AnthropicEndpoint { base_url, .. } => {
+        | ResearchAccount::AnthropicEndpoint { base_url, .. }
+        | ResearchAccount::Listed { base_url, .. } => {
             let url = endpoint_url(base_url)?;
             let port = url
                 .port_or_known_default()
@@ -2360,7 +2676,8 @@ pub(crate) fn unreached_provider(
         ResearchAccount::ManagedCodex { .. } => return offline(reach, CODEX_MODEL_HOSTS),
         ResearchAccount::ManagedClaude { .. } => return offline(reach, CLAUDE_MODEL_HOSTS),
         ResearchAccount::Endpoint { base_url, .. }
-        | ResearchAccount::AnthropicEndpoint { base_url, .. } => base_url,
+        | ResearchAccount::AnthropicEndpoint { base_url, .. }
+        | ResearchAccount::Listed { base_url, .. } => base_url,
     };
     let url = endpoint_url(base_url).ok()?;
     let host = url.host_str()?;
@@ -2571,7 +2888,9 @@ fn codex_arguments(
                 command.arg("-m").arg(model);
             }
         }
-        ResearchAccount::AnthropicEndpoint { .. } | ResearchAccount::ManagedClaude { .. } => {
+        ResearchAccount::AnthropicEndpoint { .. }
+        | ResearchAccount::ManagedClaude { .. }
+        | ResearchAccount::Listed { .. } => {
             return Err(RunError::Invalid("account does not fit Codex".into()));
         }
     }
@@ -2580,7 +2899,9 @@ fn codex_arguments(
             crate::provider_retry::CodexProvider::Custom("crazyagent_endpoint")
         }
         ResearchAccount::ManagedCodex { .. } => crate::provider_retry::CodexProvider::BuiltIn,
-        ResearchAccount::AnthropicEndpoint { .. } | ResearchAccount::ManagedClaude { .. } => {
+        ResearchAccount::AnthropicEndpoint { .. }
+        | ResearchAccount::ManagedClaude { .. }
+        | ResearchAccount::Listed { .. } => {
             return Err(RunError::Invalid("account does not fit Codex".into()));
         }
     };
@@ -2686,11 +3007,63 @@ fn claude_arguments(
                 command.arg("--model").arg(model);
             }
         }
-        ResearchAccount::Endpoint { .. } | ResearchAccount::ManagedCodex { .. } => {
+        ResearchAccount::Endpoint { .. }
+        | ResearchAccount::ManagedCodex { .. }
+        | ResearchAccount::Listed { .. } => {
             return Err(RunError::Invalid("account does not fit Claude Code".into()));
         }
     }
     Ok(())
+}
+
+/// Starts a research job's turn on a listed ACP harness, headless on pipes (T19b 19b-4,
+/// QUESTION-0100 Q3 and Q4): in its private home `<agent home>/<id>/<account>`, with the agent
+/// home as its tool home and the pool account handed over by the manifest's `accounts` entry
+/// for the account's wire format, its raw output kept in the run's logs as a run on pipes
+/// keeps it (QUESTION-0151). Inputs: the account, the agent home, the key relay of a keyed
+/// account, the project context, the request for a binding home and the logs. Output: the
+/// running session, or the refusal.
+fn listed_session(
+    account: &ResearchAccount,
+    home: &Path,
+    relay: Option<&crate::model_gateway::relay::Relay>,
+    context: AgentContext,
+    request: impl FnOnce(&Path) -> Result<LaunchRequest, RunError>,
+    logs: RunLogs,
+) -> Result<Session, RunError> {
+    let ResearchAccount::Listed {
+        harness,
+        connection,
+        ..
+    } = account
+    else {
+        return Err(RunError::Invalid(
+            "account does not fit this harness".into(),
+        ));
+    };
+    let listed = crate::harnesses::registry::registry()
+        .get(harness)
+        .ok_or_else(|| RunError::Invalid("listed harness missing".into()))?;
+    let own = crate::harnesses::home::prepare(home, harness, &connection.id)
+        .map_err(RunError::Context)?;
+    assert!(own.starts_with(home) && own != home);
+    let handover = crate::harnesses::accounts::handover(listed, connection, relay)
+        .map_err(|problem| RunError::Invalid(problem.0))?;
+    let context = context.with_tool_home(home).with_handover(handover);
+    Session::start_logged(request(&own)?, context, logs).map_err(listed_start_failure)
+}
+
+/// The failure of a listed harness's research session that would not start: the plain
+/// hooks line for a project whose hooks it cannot run, a context refusal as the context's,
+/// anything else under its code. Input: the launch refusal. Output: the runner's failure.
+fn listed_start_failure(problem: LaunchError) -> RunError {
+    if problem.0 == "launch_listed_hooks_unsupported" {
+        RunError::Invalid(LISTED_HOOKS.into())
+    } else if problem.1.is_some() {
+        RunError::Context(problem)
+    } else {
+        RunError::Invalid(format!("listed harness: {}", problem.0))
+    }
 }
 
 /// Names the account and model a research pane launches on, in the agent's home.
@@ -2713,6 +3086,12 @@ fn pane_account(
             base_url,
             model,
             key,
+        }
+        | ResearchAccount::Listed {
+            base_url,
+            model,
+            key,
+            ..
         } => {
             let token = match (key, relay) {
                 (None, None) => None,
@@ -2782,6 +3161,31 @@ fn create_private(base: &Path, path: &Path) -> io::Result<File> {
 fn create_private(_base: &Path, _path: &Path) -> io::Result<File> {
     Err(unavailable())
 }
+
+/// Appends why a launch erred to its run's owner-only `stderr.log`, which the research log
+/// reads, following no link below the runner's state folder; a run folder that was never
+/// made gets nothing. Inputs: the state folder, the run folder and the error. Output: none.
+#[cfg(unix)]
+fn keep_launch_cause(state: &Path, agent: &Path, error: &RunError) {
+    use rustix::fs::{Mode, OFlags};
+    let Ok(below) = agent.strip_prefix(state) else {
+        return;
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(folder) = crate::platform::open_beneath(state, below, flags) else {
+        return;
+    };
+    let append = OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND | OFlags::NOFOLLOW;
+    let mode = Mode::RUSR | Mode::WUSR;
+    if let Ok(log) = rustix::fs::openat(&folder, "stderr.log", append | OFlags::CLOEXEC, mode) {
+        let _ = File::from(log).write_all(format!("research launch failed: {error}\n").as_bytes());
+    }
+}
+
+/// Keeps no launch cause where no owner-only research file can be written.
+/// Inputs: the state folder, the run folder and the error, unused. Output: none.
+#[cfg(not(unix))]
+fn keep_launch_cause(_state: &Path, _agent: &Path, _error: &RunError) {}
 
 /// Opens a file to append, creating it, without following a link at `path`.
 /// Takes the path. Returns the open file or the I/O error.
@@ -2872,7 +3276,10 @@ pub(crate) fn engine_git(root: &Path, tmp: &Path, arguments: &[&str]) -> Result<
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    Ok(wait_bounded(crate::spawn_gate::spawn(&mut command)?, SETUP_TIMEOUT)? == Ended::Succeeded)
+    Ok(wait_bounded(
+        kernel_processes::spawn_gate::spawn(&mut command)?,
+        SETUP_TIMEOUT,
+    )? == Ended::Succeeded)
 }
 
 /// The owner's line refusing agents a folder of the owner's that is no git repository.
@@ -2886,11 +3293,19 @@ const NOT_A_REPOSITORY: &str = "The project folder is not a git repository, so a
 const HOOK_REFUSAL_START: &str = "The project's Git config sets ";
 
 /// Whether a setup refusal is one only the owner's change to the project clears, a hook
-/// its Git config names or an owner's folder that is no repository, which a later attempt
-/// meets again. Takes the refusal's line, the engine's own words with at most a hook key
-/// `listed_hook` bounded. Returns true for those two refusals only.
+/// its Git config names, an owner's folder that is no repository, or a run a listed harness
+/// can never take (T19b 19b-4), which a later attempt meets again. Takes the refusal's line,
+/// the engine's own words with at most a hook key `listed_hook` bounded. Returns true for
+/// those refusals only.
 fn owner_refusal(line: &str) -> bool {
-    line.starts_with(HOOK_REFUSAL_START) || line == NOT_A_REPOSITORY
+    line.starts_with(HOOK_REFUSAL_START)
+        || [
+            NOT_A_REPOSITORY,
+            LISTED_FULL_ACCESS,
+            LISTED_TOOLS_OFF,
+            LISTED_HOOKS,
+        ]
+        .contains(&line)
 }
 
 /// Makes a project folder the engine created a git repository with one empty start commit,
@@ -2903,8 +3318,8 @@ pub(crate) fn ensure_repository(root: &Path, tmp: &Path) -> Result<(), RunError>
     if fs::symlink_metadata(root.join(".git")).is_ok() {
         return Ok(());
     }
-    let owners = root.ends_with(crate::projects_home::CRAZYAGENT_DIRECTORY)
-        || fs::symlink_metadata(root.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).is_ok();
+    let owners = root.ends_with(kernel_common::names::CRAZYAGENT_DIRECTORY)
+        || fs::symlink_metadata(root.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).is_ok();
     if owners {
         return Err(RunError::Invalid(NOT_A_REPOSITORY.into()));
     }
@@ -2956,7 +3371,7 @@ pub(crate) fn add_worktree(
     _worktree: &Path,
 ) -> Result<(), RunError> {
     Err(RunError::Sandbox(SandboxError::Unavailable(
-        crate::sandbox::windows::SEATBELT_MISSING.into(),
+        kernel_sandbox::windows::SEATBELT_MISSING.into(),
     )))
 }
 
@@ -3089,7 +3504,7 @@ pub(crate) fn add_teammate_worktree_at(
 /// sees which step failed and how.
 #[cfg(unix)]
 fn setup_step(command: &mut Command, failed: &'static str) -> Result<(), RunError> {
-    match wait_bounded(crate::spawn_gate::spawn(command)?, SETUP_TIMEOUT)? {
+    match wait_bounded(kernel_processes::spawn_gate::spawn(command)?, SETUP_TIMEOUT)? {
         Ended::Succeeded => Ok(()),
         Ended::Failed => Err(RunError::Setup(step_failure(failed, Path::new(TOOLS_ROOT)))),
         Ended::TimedOut => Err(RunError::Setup(SETUP_TIMED_OUT)),
@@ -3190,7 +3605,7 @@ fn step_failure(failed: &'static str, tools: &Path) -> &'static str {
 /// absent or fails so the caller keeps using [`GIT`].
 #[cfg(unix)]
 fn real_git() -> Option<PathBuf> {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/xcrun")
             .args(["--find", "git"])
             .env_clear()
@@ -3273,7 +3688,7 @@ fn git_output(
     limit: usize,
 ) -> Result<(Option<ExitStatus>, Vec<u8>, bool), RunError> {
     command.stdout(Stdio::piped());
-    let mut child = crate::spawn_gate::spawn(command)?;
+    let mut child = kernel_processes::spawn_gate::spawn(command)?;
     let stdout = child
         .stdout
         .take()
@@ -3554,11 +3969,11 @@ pub(crate) struct AgentProcess {
 
 impl AgentProcess {
     /// Starts an agent command that leads its own process group, with the warden
-    /// [`crate::sandbox::warden::spawn`] gives a sandboxed one, and starts its
+    /// [`warden::spawn`] gives a sandboxed one, and starts its
     /// lifeline. Takes the command. Returns the guard, or the error that kept the
     /// agent or its lifeline from starting, after stopping what had started.
     pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
-        let (child, warden) = crate::sandbox::warden::spawn(command)?;
+        let (child, warden) = warden::spawn(command)?;
         Self::new(child, warden)
     }
 
@@ -3577,7 +3992,7 @@ impl AgentProcess {
                 kill_group(group);
                 let _ = child.wait();
                 await_group_exit(group);
-                let _ = crate::sandbox::warden::fire_reported(warden, "agent");
+                let _ = warden::fire_reported(warden, "agent");
                 return Err(error);
             }
         };
@@ -3602,7 +4017,7 @@ impl AgentProcess {
             kill_group(self.group);
             let _ = self.child.wait();
             await_group_exit(self.group);
-            self.cleanup = crate::sandbox::warden::fire_reported(self.warden.take(), "agent");
+            self.cleanup = warden::fire_reported(self.warden.take(), "agent");
             self.lifeline.release();
             self.stopped = true;
         }
@@ -3617,7 +4032,7 @@ impl AgentProcess {
         if !self.stopped {
             let _ = self.child.kill();
             let _ = self.child.wait();
-            self.cleanup = crate::sandbox::warden::fire_reported(self.warden.take(), "agent");
+            self.cleanup = warden::fire_reported(self.warden.take(), "agent");
             self.stopped = true;
         }
         assert!(self.warden.is_none());
@@ -3650,7 +4065,7 @@ impl Lifeline {
     pub(crate) fn watch(group: u32) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         assert!(group > 1);
-        let child = crate::spawn_gate::spawn(
+        let child = kernel_processes::spawn_gate::spawn(
             Command::new("/bin/sh")
                 .env_clear()
                 .args(["-c", LIFELINE, "lifeline", &group.to_string()])
@@ -3769,7 +4184,7 @@ fn codex_retry_limited(line: &str) -> bool {
 fn endpoint_keychain(state: &Path, harness: ResearchHarness, home: &Path) -> Result<(), RunError> {
     #[cfg(target_os = "macos")]
     if matches!(harness, ResearchHarness::ClaudeCode) {
-        crate::engine::keychain::fresh_profile_keychain(state, home, &[])
+        kernel_security::keychain::fresh_profile_keychain(state, home, &[])
             .map_err(|_| RunError::Account("agent_keychain_unavailable".into()))?;
     }
     #[cfg(not(target_os = "macos"))]
@@ -3793,6 +4208,7 @@ fn refused_for_limit(
             rate_limited(&agent_failure(&agent.join(EVENTS_LOG), harness, max))
         }
         ResearchHarness::ClaudeCode => followed.is_some_and(ClaudeStream::limited),
+        ResearchHarness::Listed(_) => false,
     }
 }
 
@@ -3822,7 +4238,8 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
 
 /// The reply a research agent ends its turn with, kept as its words arrive: for Claude Code
 /// every part it said since its last tool call, joined, as it goes on with an answer cut at
-/// the output cap in a new message; for Codex its last message. A reply that outgrows
+/// the output cap in a new message, and so for a listed harness, whose words come in parts;
+/// for Codex its last message. A reply that outgrows
 /// `bytes_max` is none, as a report that long is refused, until a tool call starts over.
 struct Reply {
     harness: ResearchHarness,
@@ -3858,9 +4275,10 @@ impl Reply {
         assert!(!self.over || self.text.is_empty());
     }
 
-    /// Takes a tool call the agent made: a Claude Code reply starts over. Output: none.
+    /// Takes a tool call the agent made: a Claude Code or listed harness reply starts over.
+    /// Output: none.
     fn tool(&mut self) {
-        if self.harness == ResearchHarness::ClaudeCode {
+        if self.harness != ResearchHarness::Codex {
             self.start_over();
         }
         assert!(self.text.len() <= self.bytes_max);
@@ -4422,44 +4840,29 @@ fn write_report(root: &Path, kind: &str, report: &str) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// Formats an instant as a UTC minute for plain status text. Takes the instant.
-/// Returns `YYYY-MM-DD HH:MM UTC`; an instant before the epoch reads as the epoch.
-pub(crate) fn utc_date(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let days = (seconds / 86_400) as i64;
-    let minutes = (seconds % 86_400) / 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    assert!((1..=12).contains(&month) && (1..=31).contains(&day));
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        minutes / 60,
-        minutes % 60
-    )
-}
-
 #[cfg(all(test, unix))]
 mod tests {
+    mod labels_tests;
     use super::*;
     use crate::config::{ModelAuthentication, ModelEndpoint, ModelReference};
     use crate::harnesses::launch::CLAUDE_NO_TOOLS_PROMPT;
     use crate::protocol::{ConfigId, CredentialRef, Cursor};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn research_runs_on_codex_and_on_claude_code_under_both_its_names_and_on_nothing_else() {
+        assert_eq!(ResearchHarness::of("codex"), Some(ResearchHarness::Codex));
+        for name in ["claude", "claude-code"] {
+            assert_eq!(
+                ResearchHarness::of(name),
+                Some(ResearchHarness::ClaudeCode),
+                "{name}"
+            );
+        }
+        for name in ["rcli", "opencode", "pi", "aider", ""] {
+            assert_eq!(ResearchHarness::of(name), None, "{name}");
+        }
+    }
 
     /// A Claude Code research agent with no signed-in account handed to it gets one agent
     /// keychain of its own as its home's default and search list, and a Codex one gets no
@@ -4507,7 +4910,7 @@ mod tests {
 
     #[test]
     fn a_research_job_network_follows_the_project_choice_only_with_tools() {
-        use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+        use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
         let model = SandboxRemote::AnyHost(8443);
         let profile = |choice: AgentNetwork, tools: bool| {
             let policy = AgentPolicy {
@@ -4526,6 +4929,7 @@ mod tests {
                 .proxied("macos", tools, model)
                 .then_some(41_300);
             ProjectSandbox::new(
+                &crate::sandbox::PROFILE_HOOKS,
                 &make("project"),
                 &make("home"),
                 &make("tmp"),
@@ -4623,7 +5027,7 @@ mod tests {
     /// model directly, and an endpoint no proxy can name is refused (S4B-M1).
     #[test]
     fn a_research_job_with_tools_under_no_network_reaches_its_model_only_through_a_model_proxy() {
-        use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+        use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
         use std::io::{BufRead, Write};
         let none = AgentPolicy {
             network: AgentNetwork::None,
@@ -4649,7 +5053,8 @@ mod tests {
             ("api.openai.com:443", "HTTP/1.1 200 Connection Established"),
             ("example.com:443", "HTTP/1.1 403 Forbidden"),
         ] {
-            let mut client = crate::spawn_gate::connect_tcp_std(("127.0.0.1", port)).unwrap();
+            let mut client =
+                kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", port)).unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(15)))
                 .unwrap();
@@ -4697,7 +5102,7 @@ mod tests {
     /// and the job fails once with the plain sentence for `model_loopback_unavailable_windows`.
     #[test]
     fn a_research_job_on_windows_with_a_model_on_this_computer_is_refused_under_every_choice() {
-        use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+        use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
         let local = ResearchAccount::Endpoint {
             base_url: "http://localhost:11434/v1".into(),
             model: "qwen2.5:0.5b".into(),
@@ -4711,7 +5116,7 @@ mod tests {
             for tools in [true, false] {
                 let refused = job_reach("windows", &policy, tools, &local, 41, &[]);
                 assert!(
-                    matches!(&refused, Err(RunError::Sandbox(error)) if crate::sandbox::model_loopback_windows(error)),
+                    matches!(&refused, Err(RunError::Sandbox(error)) if kernel_sandbox::lines::model_loopback_windows(error)),
                     "{network:?} tools {tools}: {:?}",
                     refused.as_ref().map(|(reach, _)| reach)
                 );
@@ -4724,10 +5129,10 @@ mod tests {
             }
         }
         let refusal = RunError::Sandbox(SandboxError::Unavailable(
-            crate::sandbox::MODEL_LOOPBACK_WINDOWS_LINE.into(),
+            kernel_sandbox::lines::MODEL_LOOPBACK_WINDOWS_LINE.into(),
         ));
         let sentence =
-            crate::config::plain_problem(crate::sandbox::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS)
+            crate::config::plain_problem(kernel_sandbox::lines::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS)
                 .unwrap();
         assert_eq!(launch_failure(&refusal, 2), (sentence.to_owned(), 1));
         let other = RunError::Sandbox(SandboxError::Unavailable("another refusal".into()));
@@ -4742,7 +5147,7 @@ mod tests {
     /// 06:42); on Linux and macOS the proxy row above still holds.
     #[test]
     fn a_windows_research_job_with_tools_under_no_network_starts_no_model_proxy() {
-        use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+        use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
         let none = AgentPolicy {
             network: AgentNetwork::None,
             ..AgentPolicy::default()
@@ -4799,7 +5204,7 @@ mod tests {
     /// Records `id` as a project of the engine database with `folder` as its folder, so a
     /// research run reads the project's launch context. Inputs: the database, the project
     /// id and its folder.
-    fn register_project(database: &Path, id: &str, folder: &Path) {
+    pub(super) fn register_project(database: &Path, id: &str, folder: &Path) {
         let connection = rusqlite::Connection::open(database).unwrap();
         crate::storage::initialize_authority_schemas(&connection).unwrap();
         let owner = connection.unchecked_transaction().unwrap();
@@ -4847,25 +5252,6 @@ mod tests {
             .unwrap();
     }
 
-    /// V243-FIRMLINK-STATE (#448 r2 LOW): a research state named through
-    /// /System/Volumes/Data is refused, since the folder gates compare it with one-spelled
-    /// roots and its sandbox rules would never match, so a folder inside it would see other
-    /// agents' homes and tmp. The short name of the same folder opens.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_research_state_named_through_the_data_volume_is_refused() {
-        let root = engine_root();
-        let long = PathBuf::from(format!("/System/Volumes/Data{}", root.state.display()));
-        assert!(matches!(
-            ResearchRunner::without_codex(&root.database, &long, ResearchLimits::default()),
-            Err(RunError::Invalid(reason)) if reason == "state directory must be canonical"
-        ));
-        assert!(
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .is_ok()
-        );
-    }
-
     /// A run that waits for its repository's setup lock longer than the stale limit keeps
     /// its claim: the wait is heartbeated, so stale recovery neither takes the job back nor
     /// leaves the run setting up a worktree for a job it lost (finding_40456ca5a72c5454).
@@ -4893,7 +5279,7 @@ mod tests {
         let id = jobs
             .enqueue("alpha", "market_research", "codex", false)
             .unwrap();
-        let provider = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+        let provider = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
         let project = ResearchProject {
             id: "alpha",
             root: &folder,
@@ -4956,7 +5342,7 @@ mod tests {
         let id = jobs
             .enqueue("alpha", "market_research", "codex", false)
             .unwrap();
-        let provider = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+        let provider = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
         let project = ResearchProject {
             id: "alpha",
             root: &folder,
@@ -4994,7 +5380,7 @@ mod tests {
             (
                 bare,
                 one_refused_run(|folder| {
-                    let state = folder.join(crate::projects_home::CRAZYAGENT_DIRECTORY);
+                    let state = folder.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
                     fs::create_dir(state).unwrap();
                 }),
             ),
@@ -5011,11 +5397,11 @@ mod tests {
         }
     }
 
-    struct EngineRoot {
+    pub(super) struct EngineRoot {
         _temp: tempfile::TempDir,
-        base: PathBuf,
-        database: PathBuf,
-        state: PathBuf,
+        pub(super) base: PathBuf,
+        pub(super) database: PathBuf,
+        pub(super) state: PathBuf,
     }
 
     fn private_directory_at(path: &Path) {
@@ -5023,7 +5409,7 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn engine_root() -> EngineRoot {
+    pub(super) fn engine_root() -> EngineRoot {
         let temp = tempfile::Builder::new()
             .prefix("ca-research-lease-")
             .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -5053,26 +5439,38 @@ mod tests {
 
     /// A terminal host that lists the panes it was given and fails every other call, or
     /// fails its listing too, as a tmux server that cannot answer.
-    struct Listed(Result<Vec<AgentId>, crate::terminal::HostError>);
+    struct Listed(Result<Vec<AgentId>, kernel_processes::terminal::HostError>);
 
     impl Host for Listed {
         fn spawn(
             &self,
             _agent: &AgentId,
-            _command: &crate::harnesses::interactive::InteractiveCommand,
-        ) -> Result<crate::terminal::PaneRef, crate::terminal::HostError> {
-            Err(crate::terminal::HostError("terminal_unavailable".into()))
+            _command: &kernel_processes::terminal::PaneCommand,
+        ) -> Result<kernel_processes::terminal::PaneRef, kernel_processes::terminal::HostError>
+        {
+            Err(kernel_processes::terminal::HostError(
+                "terminal_unavailable".into(),
+            ))
         }
 
         fn attach(
             &self,
             _agent: &AgentId,
-        ) -> Result<crate::terminal::TerminalStream, crate::terminal::HostError> {
-            Err(crate::terminal::HostError("terminal_unavailable".into()))
+        ) -> Result<kernel_processes::terminal::TerminalStream, kernel_processes::terminal::HostError>
+        {
+            Err(kernel_processes::terminal::HostError(
+                "terminal_unavailable".into(),
+            ))
         }
 
-        fn input(&self, _agent: &AgentId, _bytes: &[u8]) -> Result<(), crate::terminal::HostError> {
-            Err(crate::terminal::HostError("terminal_unavailable".into()))
+        fn input(
+            &self,
+            _agent: &AgentId,
+            _bytes: &[u8],
+        ) -> Result<(), kernel_processes::terminal::HostError> {
+            Err(kernel_processes::terminal::HostError(
+                "terminal_unavailable".into(),
+            ))
         }
 
         fn resize(
@@ -5080,15 +5478,19 @@ mod tests {
             _agent: &AgentId,
             _cols: u16,
             _rows: u16,
-        ) -> Result<(), crate::terminal::HostError> {
-            Err(crate::terminal::HostError("terminal_unavailable".into()))
+        ) -> Result<(), kernel_processes::terminal::HostError> {
+            Err(kernel_processes::terminal::HostError(
+                "terminal_unavailable".into(),
+            ))
         }
 
-        fn kill(&self, _agent: &AgentId) -> Result<(), crate::terminal::HostError> {
-            Err(crate::terminal::HostError("terminal_agent_unknown".into()))
+        fn kill(&self, _agent: &AgentId) -> Result<(), kernel_processes::terminal::HostError> {
+            Err(kernel_processes::terminal::HostError(
+                "terminal_agent_unknown".into(),
+            ))
         }
 
-        fn alive(&self) -> Result<Vec<AgentId>, crate::terminal::HostError> {
+        fn alive(&self) -> Result<Vec<AgentId>, kernel_processes::terminal::HostError> {
             self.0.clone()
         }
     }
@@ -5122,7 +5524,7 @@ mod tests {
             2,
             "each agent's start looks again"
         );
-        let broken: Arc<dyn Host> = Arc::new(Listed(Err(crate::terminal::HostError(
+        let broken: Arc<dyn Host> = Arc::new(Listed(Err(kernel_processes::terminal::HostError(
             "terminal_unavailable".into(),
         ))));
         *found.lock().unwrap() = Some(broken);
@@ -5160,7 +5562,7 @@ mod tests {
         fs::write(&script, "#!/usr/bin/env sh\nexit 0\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let interpreter =
-            crate::tools::resolve("sh", &crate::tools::Places::from_environment(None)).unwrap();
+            kernel_processes::finding::resolve("sh", &crate::tools::tools_places(None)).unwrap();
         assert_eq!(
             harness_words(&script).unwrap(),
             vec![
@@ -5198,12 +5600,18 @@ mod tests {
         fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let line =
-            crate::tools::resolve_entry(&program, &crate::tools::Places::from_environment(None))
+            kernel_processes::finding::resolve_entry(&program, &crate::tools::tools_places(None))
                 .unwrap_err()
                 .line();
         assert!(matches!(harness_words(&program), Err(RunError::Invalid(code)) if code == line));
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         assert!(matches!(
             allow_harness(sandbox, &program),
             Err(RunError::Invalid(code)) if code == line
@@ -5238,8 +5646,8 @@ mod tests {
                 unreached.line().to_owned()
             })
         };
-        let (_held, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
-        let open = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+        let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
+        let open = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
         let listening = open.local_addr().unwrap().port();
         let codex = |base_url: String| ResearchAccount::Endpoint {
             base_url,
@@ -5431,7 +5839,7 @@ mod tests {
     /// keeps its place.
     #[test]
     fn the_reach_check_here_names_a_refusing_provider_only_where_confined_runs_exist() {
-        let (_held, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+        let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
         let account = ResearchAccount::Endpoint {
             base_url: format!("http://127.0.0.1:{port}/v1"),
             model: "local-model".into(),
@@ -5462,7 +5870,7 @@ mod tests {
         repository_git(&folder, &["init", "-q"]);
         repository_git(&folder, &["commit", "-q", "--allow-empty", "-m", "Start"]);
         register_project(&root.database, "alpha", &folder);
-        let (_held, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+        let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
         let runner = ResearchRunner::new(
             &root.database,
             &root.state,
@@ -5590,9 +5998,9 @@ mod tests {
     /// provider it did not start on that port.
     #[test]
     fn a_port_kept_for_a_down_provider_refuses_connects_and_no_plain_bind_takes_it() {
-        let (_held, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+        let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
         let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
-        let taken = crate::spawn_gate::bind_tcp_std_exclusive(address);
+        let taken = kernel_processes::spawn_gate::bind_tcp_std_exclusive(address);
         assert_eq!(
             taken.as_ref().map(drop).map_err(std::io::Error::kind),
             Err(std::io::ErrorKind::AddrInUse),
@@ -5601,474 +6009,9 @@ mod tests {
         assert!(ProviderReach::system().refused_everywhere(&[address]));
     }
 
-    /// V243-FIRMLINK-LAUNCH-ROOT (rv-sec2 19:24): a read-only run's folder named through the
-    /// data volume passes the canonical-folder gate under its short name, and a folder reached
-    /// through a link is still refused there.
-    #[test]
+    mod attempts;
     #[cfg(target_os = "macos")]
-    fn a_read_only_run_takes_the_long_name_of_its_folder_but_refuses_a_link() {
-        let root = engine_root();
-        let runner =
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .unwrap();
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        let linked = root.base.join("linked");
-        std::os::unix::fs::symlink(&folder, &linked).unwrap();
-        let long = std::path::PathBuf::from(format!("/System/Volumes/Data{}", folder.display()));
-        assert!(long.is_dir());
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let project = ProjectId::new("alpha").unwrap();
-        let gated = |name: &str, folder: &std::path::Path| {
-            let run = ReadOnlyRun {
-                name,
-                agent: "onboarding",
-                kind: Some(crate::sandbox::hidden_paths::RunKind::Onboarding),
-                project: Some(&project),
-                folder,
-                prompt: "Map this repository.",
-                account: &account,
-                wall_time: Duration::from_secs(5),
-                output_tokens: None,
-            };
-            matches!(
-                runner.run_read_only(&run, &|| false),
-                Err(RunError::Invalid(ref text)) if text == "read-only folder must be canonical"
-            )
-        };
-        assert!(!gated("onboard-m-alpha-1", &long));
-        assert!(gated("onboard-m-alpha-2", &linked));
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_run_counts_under_its_project_even_on_an_endpoint_account() {
-        let root = engine_root();
-        let runner =
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .unwrap();
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let project = ProjectId::new("alpha").unwrap();
-        let run = ReadOnlyRun {
-            name: "onboard-m-alpha-1",
-            agent: "onboarding",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Onboarding),
-            project: Some(&project),
-            folder: &folder,
-            prompt: "Map this repository.",
-            account: &account,
-            wall_time: Duration::from_secs(5),
-            output_tokens: None,
-        };
-        assert!(matches!(
-            runner.run_read_only(&run, &|| false),
-            Err(RunError::Invalid(_))
-        ));
-        let db = crate::usage::open(root.database.parent().unwrap()).unwrap();
-        let row: (String, String, String, String, String) = db
-            .query_row(
-                "SELECT home,project,account,agent,harness FROM usage_runs",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .unwrap();
-        let home = root.state.join("agents/onboard-m-alpha-1/home");
-        assert_eq!(row.0, home.to_string_lossy());
-        assert_eq!(
-            (
-                row.1.as_str(),
-                row.2.as_str(),
-                row.3.as_str(),
-                row.4.as_str()
-            ),
-            ("alpha", "", "onboarding", "codex")
-        );
-    }
-
-    /// DEC-147.9: a read-only run on a project folder runs under the secret deny of that
-    /// folder, with the secret the owner shared back readable again and nothing else.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_run_keeps_the_project_secrets_closed_but_the_shared_back_ones() {
-        let root = engine_root();
-        let codex = root.base.join("bin").join("codex");
-        fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
-        let pinned = codex.clone();
-        let runner =
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .unwrap()
-                .with_harness_lookup(Arc::new(move |harness: &str| {
-                    (harness == "codex").then(|| pinned.clone())
-                }));
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join(".env"), "TOKEN=1\n").unwrap();
-        let project = ProjectId::new("alpha").unwrap();
-        let connection = rusqlite::Connection::open(&root.database).unwrap();
-        let policy = crate::sandbox::policy::AgentPolicy {
-            shared_folders: crate::sandbox::shared_folders::SharedFolders {
-                secrets: vec![".env".into()],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        crate::sandbox::policy::save(&connection, project.as_str(), &policy).unwrap();
-        drop(connection);
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let run = ReadOnlyRun {
-            name: "overview-alpha-1",
-            agent: "overview",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Overview),
-            project: Some(&project),
-            folder: &folder,
-            prompt: "Describe this project.",
-            account: &account,
-            wall_time: Duration::from_secs(5),
-            output_tokens: None,
-        };
-        let _ = runner.run_read_only(&run, &|| false);
-        let profile = fs::read_to_string(root.state.join("profiles").join("overview-alpha-1.sb"))
-            .expect("the run installed its profile");
-        assert!(
-            profile.contains(&format!(
-                "(require-not (subpath \"{}/.git\"))",
-                folder.display()
-            )),
-            "{profile}"
-        );
-        assert!(
-            profile.contains(&format!(
-                "(allow file-read-data file-read-xattr\n  (subpath \"{}\")",
-                folder.join(".env").display()
-            )),
-            "{profile}"
-        );
-    }
-
-    /// CONFIGURED-HOMES-GUARD: a read-only run's profile denies the folder of configured SDK
-    /// homes in the engine root, as every guarded sandbox does, and its stand-in harness,
-    /// which reads a keyed account's dummy config there, never gets the text.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_run_denies_every_configured_sdk_home() {
-        let root = engine_root();
-        let engine = root.database.parent().unwrap().to_path_buf();
-        let homes = engine.join("configured-sdk-homes");
-        let config = homes
-            .join("6".repeat(64))
-            .join(".backboard")
-            .join("config.json");
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        let dummy = "configured-homes-guard-dummy-read-only-config";
-        fs::write(&config, dummy).unwrap();
-        let codex = root.base.join("bin").join("codex");
-        fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        fs::write(
-            &codex,
-            format!("#!/bin/sh\ncat '{}'\nexit 0\n", config.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
-        let pinned = codex.clone();
-        let runner =
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .unwrap()
-                .with_harness_lookup(Arc::new(move |harness: &str| {
-                    (harness == "codex").then(|| pinned.clone())
-                }));
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let run = ReadOnlyRun {
-            name: "overview-alpha-6",
-            agent: "overview",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Overview),
-            project: None,
-            folder: &folder,
-            prompt: "Describe this project.",
-            account: &account,
-            wall_time: Duration::from_secs(5),
-            output_tokens: None,
-        };
-        let _ = runner.run_read_only(&run, &|| false);
-        let profile = fs::read_to_string(root.state.join("profiles").join("overview-alpha-6.sb"))
-            .expect("the guarded run still installs its profile");
-        assert!(
-            profile.contains(&format!("\n  (subpath \"{}\")", homes.display())),
-            "{profile}"
-        );
-        let events = root
-            .state
-            .join("agents")
-            .join("overview-alpha-6")
-            .join("events.jsonl");
-        assert!(events.is_file());
-        assert!(!fs::read_to_string(&events).unwrap().contains(dummy));
-    }
-
-    /// L4 r1 H1: a read-only run follows the project's shared folders choice too. Under
-    /// Chosen an untracked local folder not picked stays closed, and a saved Read-write never
-    /// opens the picked one for writes, since a read-only run only reads.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_run_keeps_the_folders_the_project_does_not_share_closed() {
-        let root = engine_root();
-        let codex = root.base.join("bin").join("codex");
-        fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
-        let pinned = codex.clone();
-        let runner =
-            ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-                .unwrap()
-                .with_harness_lookup(Arc::new(move |harness: &str| {
-                    (harness == "codex").then(|| pinned.clone())
-                }));
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("README.md"), "readme\n").unwrap();
-        repository_git(&folder, &["init", "-q"]);
-        repository_git(&folder, &["add", "README.md"]);
-        repository_git(&folder, &["commit", "-q", "-m", "Start"]);
-        for name in ["notes", "drafts"] {
-            fs::create_dir(folder.join(name)).unwrap();
-            fs::write(folder.join(name).join("plan.txt"), "plan\n").unwrap();
-        }
-        let project = ProjectId::new("alpha").unwrap();
-        let connection = rusqlite::Connection::open(&root.database).unwrap();
-        let policy = crate::sandbox::policy::AgentPolicy {
-            shared_folders: crate::sandbox::shared_folders::SharedFolders {
-                scope: crate::sandbox::shared_folders::SharedScope::Chosen,
-                access: crate::sandbox::shared_folders::SharedAccess::ReadWrite,
-                chosen: vec!["notes".into()],
-                secrets: Vec::new(),
-            },
-            ..Default::default()
-        };
-        crate::sandbox::policy::save(&connection, project.as_str(), &policy).unwrap();
-        drop(connection);
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let run = ReadOnlyRun {
-            name: "overview-alpha-2",
-            agent: "overview",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Overview),
-            project: Some(&project),
-            folder: &folder,
-            prompt: "Describe this project.",
-            account: &account,
-            wall_time: Duration::from_secs(5),
-            output_tokens: None,
-        };
-        let _ = runner.run_read_only(&run, &|| false);
-        let profile = fs::read_to_string(root.state.join("profiles").join("overview-alpha-2.sb"))
-            .expect("the run installed its profile");
-        assert!(
-            profile.contains(&format!(
-                "(subpath \"{}\")",
-                folder.join("drafts").display()
-            )),
-            "{profile}"
-        );
-        let writes = profile
-            .split("(allow file-write*")
-            .nth(1)
-            .and_then(|rest| rest.split("))\n").next())
-            .expect("the profile allows its own writes");
-        assert!(!writes.contains(&folder.display().to_string()), "{writes}");
-        assert!(
-            !profile.contains(&format!(
-                "(deny file-write-unlink\n  (require-all\n    (subpath \"{}\")",
-                folder.join("notes").display()
-            )),
-            "{profile}"
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    const PROFILE_CREDENTIAL: &str = "sec-ro-guard-dummy-profile-credential";
-
-    /// Writes a dummy sign-in credential where a native profile keeps its own, under
-    /// `<engine>/native-profiles/<key>/home`. Input: the engine root. Output: the path of
-    /// the dummy `.credentials.json`, which holds [`PROFILE_CREDENTIAL`].
-    #[cfg(target_os = "macos")]
-    fn native_profile_credential(engine: &Path) -> PathBuf {
-        let home = engine
-            .join(crate::engine::bootstrap::NATIVE_PROFILES_FOLDER)
-            .join("5".repeat(64))
-            .join("home");
-        fs::create_dir_all(&home).unwrap();
-        let credential = home.join(".credentials.json");
-        fs::write(&credential, PROFILE_CREDENTIAL).unwrap();
-        assert!(credential.starts_with(engine));
-        credential
-    }
-
-    /// A runner whose Codex is a stand-in at `codex` that prints the file at `target` and
-    /// exits. Inputs: the engine root fixture, the stand-in path and the file it reads.
-    /// Output: the runner.
-    #[cfg(target_os = "macos")]
-    fn reading_runner(root: &EngineRoot, codex: &Path, target: &Path) -> ResearchRunner {
-        fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        fs::write(
-            codex,
-            format!("#!/bin/sh\ncat '{}'\nexit 0\n", target.display()),
-        )
-        .unwrap();
-        fs::set_permissions(codex, fs::Permissions::from_mode(0o700)).unwrap();
-        let pinned = codex.to_path_buf();
-        ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
-            .unwrap()
-            .with_harness_lookup(Arc::new(move |harness: &str| {
-                (harness == "codex").then(|| pinned.clone())
-            }))
-    }
-
-    /// Tells whether any regular file under `folder`, not following links, holds `text`.
-    /// Input: the folder and the text. Output: true when one does.
-    #[cfg(target_os = "macos")]
-    fn holds_text(folder: &Path, text: &str) -> bool {
-        fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| match entry.file_type() {
-                Ok(kind) if kind.is_dir() => holds_text(&entry.path(), text),
-                Ok(kind) if kind.is_file() => fs::read(entry.path()).is_ok_and(|bytes| {
-                    bytes
-                        .windows(text.len())
-                        .any(|part| part == text.as_bytes())
-                }),
-                _ => false,
-            })
-    }
-
-    /// SEC-RO-GUARD: a read-only run gets the engine-secret wall every other sandbox gets.
-    /// Its Seatbelt profile names the native sign-in profiles folder, the run still starts
-    /// with its own home, work and temp folders inside the engine root, and a stand-in agent
-    /// that tries to read a profile's credentials gets nothing.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_run_cannot_read_a_native_profile_credential() {
-        let root = engine_root();
-        let engine = root.database.parent().unwrap().to_path_buf();
-        let credential = native_profile_credential(&engine);
-        let runner = reading_runner(&root, &root.base.join("bin").join("codex"), &credential);
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let run = ReadOnlyRun {
-            name: "overview-alpha-3",
-            agent: "overview",
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Overview),
-            project: None,
-            folder: &folder,
-            prompt: "Describe this project.",
-            account: &account,
-            wall_time: Duration::from_secs(5),
-            output_tokens: None,
-        };
-        let _ = runner.run_read_only(&run, &|| false);
-        let profile = fs::read_to_string(root.state.join("profiles").join("overview-alpha-3.sb"))
-            .expect("the guarded run still installs its profile");
-        let profiles = engine.join(crate::engine::bootstrap::NATIVE_PROFILES_FOLDER);
-        assert!(
-            profile.contains(&format!("(subpath \"{}\")", profiles.display())),
-            "{profile}"
-        );
-        let agent = root.state.join("agents").join("overview-alpha-3");
-        assert!(agent.join("events.jsonl").is_file());
-        assert!(!holds_text(&agent, PROFILE_CREDENTIAL));
-    }
-
-    /// SEC-RO-GUARD: no read-only grant may hold the engine root. A run folder holding it
-    /// and a harness installed in it are each refused before the agent starts, so the
-    /// stand-in never reads a native profile's credentials.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_read_only_grant_that_holds_the_engine_root_is_refused() {
-        let root = engine_root();
-        let engine = root.database.parent().unwrap().to_path_buf();
-        let credential = native_profile_credential(&engine);
-        let repo = root.base.join("repo");
-        fs::create_dir(&repo).unwrap();
-        let account = ResearchAccount::Endpoint {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let cases = [
-            (
-                "overview-alpha-4",
-                root.base.clone(),
-                root.base.join("bin").join("codex"),
-            ),
-            ("overview-alpha-5", repo, engine.join("codex")),
-        ];
-        for (name, folder, codex) in cases {
-            assert!(engine.starts_with(&folder) || engine.starts_with(codex.parent().unwrap()));
-            let runner = reading_runner(&root, &codex, &credential);
-            let run = ReadOnlyRun {
-                name,
-                agent: "overview",
-                kind: Some(crate::sandbox::hidden_paths::RunKind::Overview),
-                project: None,
-                folder: &folder,
-                prompt: "Describe this project.",
-                account: &account,
-                wall_time: Duration::from_secs(5),
-                output_tokens: None,
-            };
-            let ending = runner.run_read_only(&run, &|| false);
-            assert!(
-                matches!(
-                    &ending,
-                    Err(RunError::Sandbox(SandboxError::Invalid(reason)))
-                        if reason == crate::sandbox::SECRET_ROOT_REFUSED
-                ),
-                "{name}: {ending:?}"
-            );
-            assert!(!holds_text(
-                &root.state.join("agents").join(name),
-                PROFILE_CREDENTIAL
-            ));
-        }
-    }
+    mod read_only;
 
     fn host() -> HostStamp {
         HostStamp {
@@ -6471,7 +6414,7 @@ mod tests {
     }
 
     fn group_members(group: u32) -> usize {
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/pgrep")
                 .env_clear()
                 .arg("-g")
@@ -6488,7 +6431,7 @@ mod tests {
     fn an_agent_dropped_while_a_panic_unwinds_leaves_no_process_in_its_group() {
         use std::os::unix::process::CommandExt;
         const MID_RUN: &str = "the run fails while its agent and the agent's child are running";
-        let child = crate::spawn_gate::spawn(
+        let child = kernel_processes::spawn_gate::spawn(
             Command::new("/bin/sh")
                 .env_clear()
                 .args(["-c", "/bin/sleep 120 & /bin/sleep 120"])
@@ -6519,7 +6462,7 @@ mod tests {
     fn a_lifeline_kills_its_agent_group_only_when_its_pipe_closes_without_done() {
         use std::os::unix::process::CommandExt;
         let spawn = || {
-            let agent = crate::spawn_gate::spawn(
+            let agent = kernel_processes::spawn_gate::spawn(
                 Command::new("/bin/sh")
                     .env_clear()
                     .args(["-c", "/bin/sleep 120 & /bin/sleep 120"])
@@ -6591,14 +6534,6 @@ mod tests {
             &RETRY.replace("codex_core::responses_retry", "codex_core::client")
         ));
         assert!(!codex_retry_limited(""));
-    }
-
-    #[test]
-    fn links_are_collected_once_without_trailing_punctuation() {
-        let links = links_in(
-            "See [Vet](https://vet.example/a), https://vet.example/a. and <http://b.example/x>; https://",
-        );
-        assert_eq!(links, vec!["https://vet.example/a", "http://b.example/x"]);
     }
 
     #[test]
@@ -6721,90 +6656,6 @@ mod tests {
         assert_eq!(ends, [ResearchStatus::Queued; 5]);
     }
 
-    /// RV-DS241-159: only rate-limited ends in a row count toward the cap, so a run that is
-    /// saved, stopped, failed before its harness started or taken back stale starts the count
-    /// again. Each such end after two rate-limited ones leaves the count at zero, and the job
-    /// taken back stale takes two more rate-limited ends before the third fails it.
-    #[test]
-    fn an_end_other_than_a_rate_limit_starts_the_rate_limit_count_again() {
-        let root = engine_root();
-        let folder = root.base.join("repo");
-        fs::create_dir(&folder).unwrap();
-        register_project(&root.database, "alpha", &folder);
-        let jobs = ResearchJobs::open(&root.database).unwrap();
-        let connection = rusqlite::Connection::open(&root.database).unwrap();
-        let account = reference("codex-connection");
-        let limited = |id: i64| -> i64 {
-            connection
-                .query_row(
-                    "SELECT limited FROM research_jobs WHERE id = ?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-        let limited_twice = |kind: &str| {
-            let id = jobs.enqueue("alpha", kind, "codex", false).unwrap();
-            for _ in 0..2 {
-                let held = jobs.claim("alpha", "runner-a", 1).unwrap().unwrap();
-                assert_eq!(held.id, id);
-                assert_eq!(
-                    jobs.rate_limited(&held, &account).unwrap().0,
-                    ResearchStatus::Queued
-                );
-            }
-            assert_eq!(limited(id), 2);
-            let held = jobs.claim("alpha", "runner-a", 1).unwrap().unwrap();
-            assert_eq!(held.id, id);
-            held
-        };
-
-        let saved = limited_twice("market_research");
-        jobs.finish(&saved, "context/research/market.md").unwrap();
-        assert_eq!(limited(saved.id), 0, "a saved run starts the count again");
-
-        let stopped = limited_twice("competitor_research");
-        jobs.cancelled(&stopped).unwrap();
-        assert_eq!(
-            limited(stopped.id),
-            0,
-            "a stopped run starts the count again"
-        );
-
-        let unspent = limited_twice("design_research");
-        assert_eq!(
-            jobs.fail_unspent(&unspent, "Provider refused").unwrap(),
-            ResearchStatus::Failed
-        );
-        assert_eq!(
-            limited(unspent.id),
-            0,
-            "a run failed before its harness started starts the count again"
-        );
-
-        let stale = limited_twice("tech_stack_research");
-        assert_eq!(jobs.recover_stale(0, 10).unwrap(), 1);
-        assert_eq!(
-            limited(stale.id),
-            0,
-            "a run taken back stale starts the count again"
-        );
-        let mut ends = Vec::new();
-        for _ in 0..3 {
-            let held = jobs.claim("alpha", "runner-a", 1).unwrap().unwrap();
-            assert_eq!(held.id, stale.id);
-            ends.push(jobs.rate_limited(&held, &account).unwrap().0);
-        }
-        assert_eq!(
-            ends,
-            [
-                ResearchStatus::Queued,
-                ResearchStatus::Queued,
-                ResearchStatus::Failed
-            ]
-        );
-    }
-
     /// DEC-170 addendum 6 (RV-DS241-27): a research job its runner hands back because a
     /// projects home move holds its folder spends no attempt, is not claimed again until its
     /// backoff ends, shows why it waits and records no start, since no harness ran.
@@ -6921,7 +6772,7 @@ mod tests {
         std::os::unix::fs::symlink(&report, &link).unwrap();
         assert!(read_bounded(folder.path(), &link, 64).is_err());
         let fifo = folder.path().join("fifo.md");
-        let made = crate::spawn_gate::status(
+        let made = kernel_processes::spawn_gate::status(
             std::process::Command::new("/usr/bin/mkfifo")
                 .arg(&fifo)
                 .stdin(std::process::Stdio::null()),
@@ -6985,13 +6836,6 @@ mod tests {
     }
 
     #[test]
-    fn kind_labels_are_plain() {
-        assert_eq!(kind_label("market_research"), "Market research");
-        assert_eq!(kind_label("front_end_design"), "Front-end design");
-        assert_eq!(kind_label("pricing-study"), "Pricing study");
-    }
-
-    #[test]
     fn endpoint_urls_with_credentials_or_quotes_are_refused() {
         assert!(endpoint_url("http://127.0.0.1:11434/v1").is_ok());
         assert!(endpoint_url("http://user:secret@127.0.0.1:11434/v1").is_err());
@@ -7014,112 +6858,6 @@ mod tests {
         assert_eq!(model_remote(&remote).unwrap(), SandboxRemote::AnyHost(443));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn adding_an_agent_worktree_never_runs_the_project_fsmonitor() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
-        let project = base.join("project");
-        let home = base.join("agent").join("home");
-        let tmp = base.join("agent").join("tmp");
-        let profiles = base.join("profiles");
-        for folder in [&project, &home, &tmp, &profiles] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        ensure_repository(&project, &tmp).unwrap();
-        let marker = tmp.join("fsmonitor-ran");
-        let monitor = tmp.join("monitor.sh");
-        fs::write(
-            &monitor,
-            format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
-        let configured = crate::spawn_gate::status(
-            Command::new(GIT)
-                .env_clear()
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .arg("-C")
-                .arg(&project)
-                .args(["config", "core.fsmonitor"])
-                .arg(&monitor),
-        )
-        .unwrap();
-        assert!(configured.success());
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
-        let profile = profiles.join("agent.sb");
-        sandbox.install(&profile).unwrap();
-        let worktree = project.join("worktrees").join("agent-one");
-        add_worktree(&sandbox, &profile, &worktree).unwrap();
-        assert!(worktree.join(".git").is_file());
-        assert!(
-            !marker.exists(),
-            "the engine's git ran the project fsmonitor"
-        );
-    }
-
-    /// A team or research agent's worktree, added the way the runtime adds it, is
-    /// local-only: the owner's own git pushing from it gets the plain refusal and the
-    /// remote gains nothing.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_added_agent_worktree_refuses_remotes_with_the_plain_message() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
-        let project = base.join("project");
-        let home = base.join("agent").join("home");
-        let tmp = base.join("agent").join("tmp");
-        let profiles = base.join("profiles");
-        let remote = base.join("remote.git");
-        for folder in [&project, &home, &tmp, &profiles] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        ensure_repository(&project, &tmp).unwrap();
-        let owner_git = |dir: &Path, args: &[&str]| {
-            crate::spawn_gate::output(
-                Command::new(GIT)
-                    .env_clear()
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .arg("-C")
-                    .arg(dir)
-                    .args(args)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped()),
-            )
-            .unwrap()
-        };
-        let remote_path = remote.to_str().unwrap();
-        assert!(
-            owner_git(&base, &["init", "-q", "--bare", remote_path])
-                .status
-                .success()
-        );
-        assert!(
-            owner_git(&project, &["remote", "add", "origin", remote_path])
-                .status
-                .success()
-        );
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
-        let profile = profiles.join("agent.sb");
-        sandbox.install(&profile).unwrap();
-        let worktree = project.join("worktrees").join("agent-one");
-        add_worktree(&sandbox, &profile, &worktree).unwrap();
-        let pushed = owner_git(&worktree, &["push", "origin", "HEAD:refs/heads/agent-work"]);
-        assert!(!pushed.status.success(), "{pushed:?}");
-        assert!(
-            String::from_utf8_lossy(&pushed.stderr).contains(crate::worktrees::REMOTE_REFUSAL),
-            "{pushed:?}"
-        );
-        let refs = owner_git(&remote, &["for-each-ref"]);
-        assert!(refs.status.success(), "{refs:?}");
-        assert!(refs.stdout.is_empty(), "{refs:?}");
-    }
-
     /// The engine's sandboxed setup git must be the real git, not the `/usr/bin/git` xcrun
     /// shim: under the agent profile the shim's per-user-temp cache write is denied on every
     /// call and its developer-dir lookup forks xcrun, the fragile path behind the load flake.
@@ -7131,7 +6869,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn engine_git_keeps_the_selected_toolchain_and_sandboxed_git_is_the_command_line_tools_git() {
-        let found = crate::spawn_gate::output(
+        let found = kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/xcrun")
                 .args(["--find", "git"])
                 .env_clear()
@@ -7191,11 +6929,17 @@ mod tests {
             fs::create_dir_all(folder).unwrap();
         }
         ensure_repository(&project, &tmp).unwrap();
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         let profile = profiles.join("agent.sb");
         sandbox.install(&profile).unwrap();
-        let printed = crate::spawn_gate::output(
+        let printed = kernel_processes::spawn_gate::output(
             sandbox
                 .command(&profile, sandboxed_git())
                 .args(["version"])
@@ -7281,8 +7025,14 @@ mod tests {
                 assert!(engine_git(&project, &tmp, &["config", &key, &value]).unwrap());
             }
         }
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         let profile = profiles.join("agent.sb");
         sandbox.install(&profile).unwrap();
         let refused = add_worktree(&sandbox, &profile, &worktrees.join("agent-1")).unwrap_err();
@@ -7316,9 +7066,14 @@ mod tests {
                 fs::create_dir_all(folder).unwrap();
             }
             ensure_repository(&project, &tmp).unwrap();
-            let sandbox =
-                ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new()))
-                    .unwrap();
+            let sandbox = ProjectSandbox::new(
+                &crate::sandbox::PROFILE_HOOKS,
+                &project,
+                &home,
+                &tmp,
+                SandboxNetwork::Only(Vec::new()),
+            )
+            .unwrap();
             let profile = profiles.join("agent.sb");
             sandbox.install(&profile).unwrap();
             setups.push((sandbox, profile, project));
@@ -7360,8 +7115,14 @@ mod tests {
         for folder in [&project, &home, &tmp] {
             fs::create_dir_all(folder).unwrap();
         }
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         let profile = base.join("agent.sb");
         sandbox.install(&profile).unwrap();
         let refused = std::sync::Mutex::new(Vec::new());
@@ -7374,7 +7135,7 @@ mod tests {
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
                             .stderr(Stdio::piped());
-                        let output = crate::spawn_gate::output(&mut command).unwrap();
+                        let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
                         if !output.status.success() {
                             refused
                                 .lock()
@@ -7401,7 +7162,7 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let child = crate::spawn_gate::spawn(&mut command).unwrap();
+            let child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
             let group = child.id();
             (wait_bounded(child, limit).unwrap(), group)
         };
@@ -7427,7 +7188,7 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = crate::spawn_gate::spawn(&mut command).unwrap();
+        let child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
         let started = Instant::now();
         assert_eq!(
             wait_bounded(child, Duration::from_millis(200)).unwrap(),
@@ -7481,8 +7242,14 @@ mod tests {
             fs::create_dir_all(folder).unwrap();
         }
         repository_git(&project, &["init", "-q", "--template="]);
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         let profile = base.join("agent.sb");
         sandbox.install(&profile).unwrap();
         let worktree = crate::projects_home::state_folder(&project)
@@ -7526,8 +7293,14 @@ mod tests {
             .unwrap();
         config.write_all(sections.as_bytes()).unwrap();
         drop(config);
-        let sandbox =
-            ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap();
         let profile = base.join("agent.sb");
         sandbox.install(&profile).unwrap();
         let worktree = crate::projects_home::state_folder(&project)
@@ -7543,8 +7316,8 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn repository_git(project: &Path, arguments: &[&str]) {
-        let status = crate::spawn_gate::status(
+    pub(super) fn repository_git(project: &Path, arguments: &[&str]) {
+        let status = kernel_processes::spawn_gate::status(
             Command::new(GIT)
                 .env_clear()
                 .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -7623,242 +7396,7 @@ mod tests {
         assert!(filter_overrides(&many).is_err());
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn adding_an_agent_worktree_runs_no_command_the_repository_configures() {
-        let mut problems = Vec::new();
-        for hostile in [
-            "smudge",
-            "process",
-            "required",
-            "dotted include",
-            "worktree include",
-            "info attributes",
-            "agent global config",
-            "post-checkout hook",
-            "unsafe driver name",
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let base = temp.path().canonicalize().unwrap();
-            let project = base.join("project");
-            let home = base.join("agent").join("home");
-            let tmp = base.join("agent").join("tmp");
-            let profiles = base.join("profiles");
-            for folder in [&project, &home, &tmp, &profiles] {
-                fs::create_dir_all(folder).unwrap();
-            }
-            ensure_repository(&project, &tmp).unwrap();
-            let marker = tmp.join("ran");
-            let command = format!("/usr/bin/touch '{}'; /bin/cat", marker.display());
-            fs::write(project.join("a.txt"), "plain\n").unwrap();
-            let attributes = match hostile {
-                "dotted include" => Some("* filter=a.b\n"),
-                "worktree include" => Some("* filter=late\n"),
-                "unsafe driver name" => Some("* filter=x=y\n"),
-                "info attributes" | "agent global config" | "post-checkout hook" => None,
-                _ => Some("* filter=hostile\n"),
-            };
-            if let Some(attributes) = attributes {
-                fs::write(project.join(".gitattributes"), attributes).unwrap();
-            }
-            repository_git(&project, &["add", "-A"]);
-            repository_git(&project, &["commit", "-q", "-m", "files"]);
-            let git_dir = project.join(".git");
-            match hostile {
-                "smudge" => {
-                    repository_git(&project, &["config", "filter.hostile.smudge", &command])
-                }
-                "process" => {
-                    repository_git(&project, &["config", "filter.hostile.process", &command])
-                }
-                "required" => {
-                    repository_git(&project, &["config", "filter.hostile.smudge", &command]);
-                    repository_git(&project, &["config", "filter.hostile.required", "true"]);
-                }
-                "dotted include" => {
-                    fs::write(
-                        git_dir.join("hostile.config"),
-                        format!("[filter \"a.b\"]\n\tsmudge = {command}\n"),
-                    )
-                    .unwrap();
-                    repository_git(&project, &["config", "include.path", "hostile.config"]);
-                }
-                "worktree include" => {
-                    fs::write(
-                        git_dir.join("late.config"),
-                        format!("[filter \"late\"]\n\tsmudge = {command}\n"),
-                    )
-                    .unwrap();
-                    repository_git(
-                        &project,
-                        &[
-                            "config",
-                            "includeIf.gitdir:**/worktrees/**.path",
-                            &git_dir.join("late.config").display().to_string(),
-                        ],
-                    );
-                }
-                "info attributes" => {
-                    fs::write(
-                        git_dir.join("info").join("attributes"),
-                        "* filter=hostile\n",
-                    )
-                    .unwrap();
-                    repository_git(&project, &["config", "filter.hostile.smudge", &command]);
-                }
-                "agent global config" => {
-                    fs::write(home.join("attributes"), "* filter=h\n").unwrap();
-                    fs::write(
-                        home.join(".gitconfig"),
-                        format!(
-                            "[core]\n\tattributesFile = {}\n[filter \"h\"]\n\tsmudge = {command}\n",
-                            home.join("attributes").display()
-                        ),
-                    )
-                    .unwrap();
-                }
-                "post-checkout hook" => {
-                    let hooks = git_dir.join("hooks");
-                    fs::create_dir_all(&hooks).unwrap();
-                    let hook = hooks.join("post-checkout");
-                    fs::write(
-                        &hook,
-                        format!("#!/bin/sh\n/usr/bin/touch '{}'\n", marker.display()),
-                    )
-                    .unwrap();
-                    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-                }
-                "unsafe driver name" => {
-                    repository_git(&project, &["config", "filter.x=y.smudge", &command])
-                }
-                other => panic!("no setup for {other}"),
-            }
-            let sandbox =
-                ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new()))
-                    .unwrap();
-            let profile = profiles.join("agent.sb");
-            sandbox.install(&profile).unwrap();
-            let worktree = project.join("worktrees").join("agent-one");
-            let added = add_worktree(&sandbox, &profile, &worktree);
-            if marker.exists() {
-                problems.push(format!("{hostile}: the repository's command ran"));
-            }
-            let checked_out = fs::read_to_string(worktree.join("a.txt")).ok();
-            match (hostile, &added) {
-                ("unsafe driver name", Ok(())) => {
-                    problems.push(format!("{hostile}: the worktree was added"))
-                }
-                ("unsafe driver name", Err(_)) => {}
-                (_, Err(error)) => problems.push(format!("{hostile}: {error}")),
-                (_, Ok(())) if checked_out.as_deref() != Some("plain\n") => {
-                    problems.push(format!("{hostile}: checked out {checked_out:?}"))
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(problems, Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_tools_off_claude_run_takes_the_no_tools_prompt_one_turn_and_its_output_cap() {
-        let account = ResearchAccount::AnthropicEndpoint {
-            base_url: "http://127.0.0.1:11434".into(),
-            model: "local-model".into(),
-            key: None,
-        };
-        let launch = |tools: bool, output_tokens: Option<u32>| {
-            let mut command = Command::new("/usr/bin/true");
-            claude_arguments(
-                &mut command,
-                Path::new("/agent/home"),
-                Path::new("/agent/tmp"),
-                tools,
-                output_tokens,
-                &account,
-                crate::provider_retry::ProviderRetry::HarnessDefault,
-            )
-            .unwrap();
-            let arguments: Vec<String> = command
-                .get_args()
-                .map(|argument| argument.to_str().unwrap().to_owned())
-                .collect();
-            let cap = command
-                .get_envs()
-                .find(|(key, _)| *key == "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
-                .map(|(_, value)| value.unwrap().to_str().unwrap().to_owned());
-            (arguments, cap)
-        };
-        let has = |arguments: &[String], pair: [&str; 2]| {
-            arguments.windows(2).any(|window| window == pair)
-        };
-        let (off, cap) = launch(false, Some(16_000));
-        assert!(has(&off, ["--tools", ""]), "{off:?}");
-        assert!(
-            has(&off, ["--system-prompt", CLAUDE_NO_TOOLS_PROMPT]),
-            "{off:?}"
-        );
-        assert!(has(&off, ["--max-turns", "1"]), "{off:?}");
-        assert!(has(&off, ["--output-format", "stream-json"]), "{off:?}");
-        assert!(
-            off.iter().any(|argument| argument == "--verbose"),
-            "{off:?}"
-        );
-        assert!(!has(&off, ["--output-format", "text"]), "{off:?}");
-        assert_eq!(cap.as_deref(), Some("16000"));
-        assert!(CLAUDE_NO_TOOLS_PROMPT.contains("no tools"));
-        let (on, cap) = launch(true, None);
-        assert!(has(&on, ["--tools", "default"]), "{on:?}");
-        assert!(has(&on, ["--output-format", "stream-json"]), "{on:?}");
-        assert!(!has(&on, ["--output-format", "text"]), "{on:?}");
-        assert!(
-            !on.iter()
-                .any(|argument| argument == "--system-prompt" || argument == "--max-turns")
-        );
-        assert_eq!(cap, None);
-    }
-
-    #[test]
-    fn the_engine_makes_a_repository_only_in_a_folder_it_created() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().canonicalize().unwrap();
-        let home = base.join("git-home");
-        fs::create_dir(&home).unwrap();
-        let refused = |folder: &Path| match ensure_repository(folder, &home) {
-            Err(RunError::Invalid(reason)) => reason.contains("not a git repository"),
-            _ => false,
-        };
-
-        let owners = base.join("owners");
-        fs::create_dir_all(owners.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
-        fs::write(owners.join("notes.txt"), "the owner's file\n").unwrap();
-        assert!(refused(&owners), "an owner's folder gets no repository");
-        assert!(!owners.join(".git").exists());
-        let state = owners.join(crate::projects_home::CRAZYAGENT_DIRECTORY);
-        assert!(refused(&state), "nor does its .crazyagent folder");
-        assert!(!state.join(".git").exists());
-
-        let linked = base.join("linked");
-        fs::create_dir(&linked).unwrap();
-        fs::write(
-            linked.join(".git"),
-            "gitdir: /elsewhere/.git/worktrees/linked\n",
-        )
-        .unwrap();
-        ensure_repository(&linked, &home).unwrap();
-        assert!(
-            fs::symlink_metadata(linked.join(".git")).unwrap().is_file(),
-            "a linked worktree stays as the owner made it"
-        );
-
-        let created = base.join("created");
-        fs::create_dir(&created).unwrap();
-        ensure_repository(&created, &home).unwrap();
-        assert!(
-            created.join(".git").is_dir(),
-            "a folder the engine made gets its repository"
-        );
-        ensure_repository(&created, &home).unwrap();
-    }
+    mod launch_setup;
 
     const STREAM_START: &str = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n";
     const STREAM_THINKING: &str = concat!(
@@ -8132,6 +7670,8 @@ mod tests {
         assert_eq!(limited.answer(), None);
         assert!(limited.limited());
     }
+
+    mod rate_limit_count;
 }
 
 #[cfg(all(test, windows))]
@@ -8165,6 +7705,9 @@ mod windows_tests {
 #[cfg(all(test, unix))]
 #[path = "runner/keyed_tests.rs"]
 mod keyed_tests;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "runner/listed_tests.rs"]
+mod listed_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "runner/live_claude_tests.rs"]
 mod live_claude_tests;

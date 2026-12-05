@@ -1,18 +1,23 @@
 #![cfg(target_os = "linux")]
-use crazyagent::sandbox::linux::{
-    BWRAP_PATHS, HelperRequest, LOADER_REFUSED, LinuxBackend, LinuxSandbox, NEST_ARGS,
-    NETWORK_SHARED, SETUP_NOT_CHILD, SETUP_NOT_NEST, SETUP_UNPIPED, SLIRP_PATHS, loader_variable,
+use kernel_sandbox::linux::helper::egress::{
+    NETWORK_SHARED, SETUP_NOT_CHILD, SETUP_NOT_NEST, SETUP_UNPIPED, SLIRP_PATHS,
 };
+use kernel_sandbox::linux::helper::{
+    BWRAP_PATHS, HelperRequest, LOADER_REFUSED, NEST_ARGS, loader_variable,
+};
+use kernel_sandbox::linux::launch::{LinuxBackend, LinuxSandbox, host::read_host};
 
-use crazyagent::sandbox::{
-    InstalledSandbox, LinuxSockets, LinuxStrict, LinuxSupervisor, ProjectSandbox, Sandbox,
-    SandboxError, SandboxNetwork, SandboxRemote,
-};
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::profile::{ProjectSandbox, command::Sandbox};
+
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor};
 
 use crazyagent::harnesses::launch::{
     AccountBinding, GitIdentity, LaunchBoundary, LaunchLimits, LaunchRequest,
 };
-use crazyagent::spawn_gate::Keeper;
+use kernel_processes::spawn_gate::Keeper;
 
 use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, Scope};
 
@@ -103,7 +108,14 @@ fn case() -> Case {
 }
 
 fn policy(case: &Case, network: SandboxNetwork) -> ProjectSandbox {
-    ProjectSandbox::new(&case.project, &case.home, &case.tmp, network).unwrap()
+    ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        &case.project,
+        &case.home,
+        &case.tmp,
+        network,
+    )
+    .unwrap()
 }
 
 /// The plain Landlock backend for a policy: detection with no bubblewrap to look for, so a
@@ -123,7 +135,7 @@ fn run(sandbox: &dyn Sandbox, case: &Case, script: &str) -> Output {
         .arg("-c")
         .arg(script)
         .current_dir(case.project.join("worktrees"));
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         sandbox
             .wrap(&harness)
             .unwrap()
@@ -218,7 +230,7 @@ fn process_state(pid: u32) -> Option<char> {
 fn a_helper_told_to_die_with_its_parent_is_killed_when_that_parent_exits() {
     let case = case();
     let started = case.tmp.join("started");
-    let parent = crazyagent::spawn_gate::status(
+    let parent = kernel_processes::spawn_gate::status(
         without_loader(Command::new("/bin/sh"))
             .arg("-c")
             .arg(
@@ -249,7 +261,7 @@ fn a_helper_told_to_die_with_its_parent_is_killed_when_that_parent_exits() {
     );
 
     let refused = case.tmp.join("refused");
-    let status = crazyagent::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         helper_command()
             .args([
                 "--die-with",
@@ -268,7 +280,7 @@ fn a_helper_told_to_die_with_its_parent_is_killed_when_that_parent_exits() {
     .unwrap();
     assert_eq!(status.code(), Some(3), "a parent id that is not the parent");
     assert!(!refused.exists(), "nothing started for a wrong parent id");
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         helper_command()
             .args(["--die-with", "1", "--read", "/", "--", "/bin/true"])
             .stdin(Stdio::null())
@@ -295,7 +307,7 @@ mkdir "$admin/logs" && printf log > "$admin/logs/HEAD" && echo folder
 ln -s /etc "$admin/link" 2>>"$err" && echo symlinked
 ln "$admin/index" "$away/index" 2>>"$err" && echo linked
 exit 0"#;
-    let output = crazyagent::spawn_gate::collected(
+    let output = kernel_processes::spawn_gate::collected(
         helper_command()
             .args(["--read", "/", "--write"])
             .arg(&case.tmp)
@@ -321,18 +333,6 @@ exit 0"#;
     assert_eq!(fs::read_to_string(admin.join("index")).unwrap(), "new");
     assert!(fs::symlink_metadata(admin.join("link")).is_err());
     assert!(fs::symlink_metadata(away.join("index")).is_err());
-}
-
-#[test]
-fn landlock_holds_the_project_boundary_on_this_kernel() {
-    let case = case();
-    let sandbox = pinned(policy(&case, SandboxNetwork::Open));
-    assert!(
-        matches!(sandbox.backend(), LinuxBackend::Landlock { .. }),
-        "Linux test machines need Landlock file rules (Linux 6.2 or newer): {:?}",
-        sandbox.backend()
-    );
-    assert_boundary(&case, &run(&sandbox, &case, &boundary_script(&case)));
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn neither_backend_lets_an_agent_truncate_a_file_it_may_only_read() {
             .arg(&brief)
             .arg(&fixture)
             .current_dir(case.project.join("worktrees"));
-        let output = crazyagent::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             sandbox
                 .wrap(&harness)
                 .unwrap()
@@ -427,7 +427,7 @@ const SESSION: &str = "read -r stat < /proc/$$/stat; set -- ${stat##*\") \"}; ec
 /// numbers it printed, as Linux shows them to the agent: its process id, its process group,
 /// its session and its controlling terminal.
 fn session_fields(command: &mut Command) -> Vec<String> {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -498,7 +498,7 @@ fn agent_stdout(sandbox: Option<&dyn Sandbox>, harness: Command) -> String {
         Some(sandbox) => sandbox.wrap(&harness).unwrap(),
         None => harness,
     };
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -516,7 +516,7 @@ fn agent_stdout(sandbox: Option<&dyn Sandbox>, harness: Command) -> String {
 #[test]
 fn no_agent_signals_an_outside_process_where_the_kernel_can_scope_signals() {
     let case = case();
-    let mut outside = crazyagent::spawn_gate::spawn(
+    let mut outside = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("60")
             .stdin(Stdio::null())
@@ -593,7 +593,7 @@ fn no_agent_opens_a_terminal_the_owner_holds_outside_its_boundary() {
         Path::new("/usr/bin/python3").is_file(),
         "Linux test machines need /usr/bin/python3"
     );
-    let mut holder = crazyagent::spawn_gate::spawn(
+    let mut holder = kernel_processes::spawn_gate::spawn(
         Command::new("/usr/bin/python3")
             .args(["-I", "-c", HOLD_TERMINAL])
             .stdin(Stdio::piped())
@@ -748,7 +748,7 @@ fn an_agent_adds_top_level_entries_to_its_own_worktree_but_not_to_the_project_fo
     for sandbox in [&landlock as &dyn Sandbox, &bubblewrap] {
         let mut harness = Command::new("/bin/sh");
         harness.arg("-c").arg(&script).current_dir(&worktree);
-        let output = crazyagent::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             sandbox
                 .wrap(&harness)
                 .unwrap()
@@ -777,8 +777,8 @@ fn an_agent_adds_top_level_entries_to_its_own_worktree_but_not_to_the_project_fo
 #[test]
 fn landlock_limits_a_tools_off_agent_to_its_model_endpoint_port() {
     let case = case();
-    let allowed = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
-    let denied = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let allowed = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let denied = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let allowed_port = allowed.local_addr().unwrap().port();
     let denied_port = denied.local_addr().unwrap().port();
     let network = SandboxNetwork::Only(vec![SandboxRemote::Loopback(allowed_port)]);
@@ -796,7 +796,7 @@ fn landlock_limits_a_tools_off_agent_to_its_model_endpoint_port() {
              (exec 3<>/dev/tcp/127.0.0.1/{denied_port}) 2>/dev/null && echo denied; true"
         ))
         .current_dir(&case.project);
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         sandbox
             .wrap(&harness)
             .unwrap()
@@ -925,29 +925,6 @@ fn the_helper_reads_back_the_policy_the_engine_wrote_without_protected_paths_or_
 }
 
 #[test]
-fn an_installed_sandbox_on_linux_launches_through_the_linux_boundary() {
-    let case = case();
-    let profiles = case.outside.join("profiles");
-    fs::create_dir_all(&profiles).unwrap();
-    let installed = InstalledSandbox::install(
-        policy(&case, SandboxNetwork::Open),
-        &profiles.join("agent.sb"),
-        LinuxSupervisor::On,
-        LinuxStrict::Off,
-    )
-    .unwrap();
-    let launcher = installed.launcher().to_path_buf();
-    assert!(
-        launcher.ends_with("crazyagent-landlock")
-            || BWRAP_PATHS.iter().any(|path| launcher == Path::new(path)),
-        "{}",
-        launcher.display()
-    );
-    let output = run(&installed, &case, &boundary_script(&case));
-    assert_boundary(&case, &output);
-}
-
-#[test]
 fn the_strict_setting_refuses_a_launch_without_the_call_supervisor_and_off_starts_it() {
     let case = case();
     let profiles = case.outside.join("profiles");
@@ -963,7 +940,7 @@ fn the_strict_setting_refuses_a_launch_without_the_call_supervisor_and_off_start
     let refused = install(LinuxStrict::On).err();
     assert!(
         matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason == crazyagent::sandbox::LINUX_NOT_FULL_LINE),
+            if reason == kernel_sandbox::lines::LINUX_NOT_FULL_LINE),
         "strict On must refuse an unsupervised launch: {refused:?}"
     );
     let started = install(LinuxStrict::Off).unwrap();
@@ -1038,7 +1015,7 @@ fn reach(
         Some(sandbox) => sandbox.wrap(&harness).unwrap(),
         None => harness,
     };
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1064,10 +1041,11 @@ fn a_linux_agent_reaches_ip_endpoints_but_no_unix_socket_in_the_engine_runtime()
     let terminal = runtime.join("terminal");
     fs::create_dir_all(&terminal).unwrap();
     let socket = terminal.join("tmux.sock");
-    let _listener = crazyagent::spawn_gate::bind_unix_std(&socket).unwrap();
-    let endpoint = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let _listener = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
+    let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
-    let guarded = |network: SandboxNetwork| policy(&case, network).guard_engine(&runtime).unwrap();
+    let engine = kernel_sandbox::engine_root::fixture_root(&runtime).unwrap();
+    let guarded = |network: SandboxNetwork| policy(&case, network).guard_engine(&engine).unwrap();
     assert_eq!(
         reach(None, &case, &socket, port, &runtime),
         "pair=ok\nunix=ok\ntcp=ok\nruntime=present\n",
@@ -1116,8 +1094,8 @@ fn a_bubblewrap_agent_reaches_no_unix_socket_in_a_folder_bound_for_it() {
     let runtime = case.outside.parent().unwrap().join("runtime");
     fs::create_dir_all(&runtime).unwrap();
     let socket = case.project.join("owner.sock");
-    let _listener = crazyagent::spawn_gate::bind_unix_std(&socket).unwrap();
-    let endpoint = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let _listener = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
+    let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
     assert_eq!(
         reach(None, &case, &socket, port, &runtime),
@@ -1164,7 +1142,7 @@ for name, family, kind, protocol in (('unix', socket.AF_UNIX, socket.SOCK_STREAM
 /// the arguments it is given. Input: the command. Output: one line per socket kind, `ok`,
 /// `refused` for the socket filter's `EACCES`, or `other` for any other failure.
 fn families(mut command: Command) -> String {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1288,7 +1266,7 @@ fn port_probe(sandbox: &dyn Sandbox, case: &Case, script: &str, ports: &[u16]) -
         .args(["-I", "-c", script])
         .args(ports.iter().map(u16::to_string))
         .current_dir(case.project.join("worktrees"));
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         sandbox
             .wrap(&harness)
             .unwrap()
@@ -1347,7 +1325,7 @@ fn an_open_network_agent_listens_on_no_owner_model_or_proxy_port() {
     ) {
         Err(SandboxError::Unavailable(reason)) => assert_eq!(
             reason,
-            crazyagent::sandbox::LINUX_OPEN_NETWORK_NEEDS_LANDLOCK
+            kernel_sandbox::profile::consts::LINUX_OPEN_NETWORK_NEEDS_LANDLOCK
         ),
         other => panic!("bubblewrap must refuse an open network: {other:?}"),
     }
@@ -1430,7 +1408,7 @@ fn a_limited_network_with_a_kept_port_linux_could_pick_is_refused_at_launch() {
             other => panic!("a kept port Linux could pick must refuse the launch: {other:?}"),
         }
     }
-    let direct = crazyagent::spawn_gate::output(
+    let direct = kernel_processes::spawn_gate::output(
         helper_command()
             .args([
                 "--limit-network",
@@ -1578,7 +1556,7 @@ fn an_open_network_with_a_kept_port_linux_could_pick_is_refused_at_launch() {
         }
         other => panic!("a kept port Linux could pick must refuse the launch: {other:?}"),
     }
-    let direct = crazyagent::spawn_gate::output(
+    let direct = kernel_processes::spawn_gate::output(
         helper_command()
             .args(["--keep-free", &low.to_string(), "--", "/bin/true"])
             .stdin(Stdio::null())
@@ -1603,7 +1581,7 @@ struct Checkouts {
 }
 
 fn git(cwd: &Path, arguments: &[&str]) {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("git")
             .args([
                 "-c",
@@ -1663,6 +1641,7 @@ fn checkouts() -> Checkouts {
 
 fn confined(checkouts: &Checkouts) -> ProjectSandbox {
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &checkouts.project,
         &checkouts.home,
         &checkouts.tmp,
@@ -1832,7 +1811,7 @@ fn a_tcp_only_agent_sends_no_datagram_and_may_ask_names_on_tcp_port_53() {
         Path::new("/usr/bin/python3").is_file(),
         "Linux test machines need /usr/bin/python3"
     );
-    let endpoint = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
     let open = datagrams(None, &case, port);
     assert!(
@@ -1897,7 +1876,7 @@ fn a_tcp_only_agent_sends_no_datagram_and_may_ask_names_on_tcp_port_53() {
 #[test]
 fn a_tcp_ports_agent_keeps_its_port_limit_but_opens_datagrams_and_asks_names_its_own_way() {
     let case = case();
-    let endpoint = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let endpoint = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = endpoint.local_addr().unwrap().port();
     let named = SandboxNetwork::Only(vec![
         SandboxRemote::Loopback(port),
@@ -2051,7 +2030,7 @@ fn no_agent_reads_the_environment_of_a_process_outside_its_boundary() {
         Path::new("/usr/bin/python3").is_file(),
         "Linux test machines need /usr/bin/python3"
     );
-    let mut outside = crazyagent::spawn_gate::spawn(
+    let mut outside = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("60")
             .env("CRAZYAGENT_TEST_MARKER", "outside")
@@ -2108,7 +2087,7 @@ fn nesting_bwrap() -> Option<PathBuf> {
         .map(Path::new)
         .find(|path| path.is_file())
         .expect("Linux test machines need bubblewrap installed");
-    let made = crazyagent::spawn_gate::status(
+    let made = kernel_processes::spawn_gate::status(
         Command::new(bwrap)
             .args(NEST_ARGS)
             .args(["--unshare-net", "--", "/bin/true"])
@@ -2145,7 +2124,7 @@ fn started(sandbox: &dyn Sandbox, case: &Case, script: &str) -> (Child, BufReade
     harness
         .args(["-c", script])
         .current_dir(case.project.join("worktrees"));
-    let mut child = crazyagent::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         sandbox
             .wrap(&harness)
             .unwrap()
@@ -2164,7 +2143,7 @@ fn started(sandbox: &dyn Sandbox, case: &Case, script: &str) -> (Child, BufReade
 /// Sends a signal with `/bin/kill`. Inputs: the signal's name and the target as kill takes
 /// it, a process id, or a process group as its id after a minus sign. Output: none.
 fn send(signal: &str, target: &str) {
-    let status = crazyagent::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         Command::new("/bin/kill")
             .arg(format!("-{signal}"))
             .args(["--", target])
@@ -2259,7 +2238,7 @@ fn a_nested_agent_neither_signals_nor_lists_a_process_outside_its_own() {
     let Some(sandbox) = nested(policy(&case, SandboxNetwork::Open)) else {
         return;
     };
-    let mut outside = crazyagent::spawn_gate::spawn(
+    let mut outside = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("60")
             .stdin(Stdio::null())
@@ -2378,7 +2357,7 @@ fn a_nested_pane_agent_keeps_its_pane_as_its_terminal() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = crazyagent::spawn_gate::output(&mut pane).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut pane).unwrap();
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(
         shown.contains("opened"),
@@ -2500,7 +2479,7 @@ fn the_host_report_agrees_with_the_kernel_and_the_nesting_control() {
         .set_compatibility(CompatLevel::HardRequirement)
         .scope(Scope::Signal)
         .is_ok();
-    let asked = crazyagent::spawn_gate::status(
+    let asked = kernel_processes::spawn_gate::status(
         helper_command()
             .arg("--scoped")
             .stdin(Stdio::null())
@@ -2511,7 +2490,7 @@ fn the_host_report_agrees_with_the_kernel_and_the_nesting_control() {
     assert_eq!(asked.code(), Some(if scoped { 0 } else { 1 }));
     let temp = tempfile::tempdir().unwrap();
     let data = Some(temp.path());
-    let host = crazyagent::sandbox::linux::read_host(Path::new(HELPER), data);
+    let host = read_host(Path::new(HELPER), data);
     assert_eq!(host.scoped, scoped);
     assert_eq!(host.nested, nesting_bwrap().is_some());
     assert!(
@@ -2522,7 +2501,7 @@ fn the_host_report_agrees_with_the_kernel_and_the_nesting_control() {
         !host.root,
         "the gate runs as its own user, where the supervisor starts"
     );
-    let absent = crazyagent::sandbox::linux::read_host(Path::new("/nonexistent/helper"), data);
+    let absent = read_host(Path::new("/nonexistent/helper"), data);
     assert!(!absent.scoped && !absent.nested, "{absent:?}");
     assert!(!absent.supervised, "{absent:?}");
 }
@@ -2533,8 +2512,8 @@ fn the_host_report_agrees_with_the_kernel_and_the_nesting_control() {
 /// process, so neither read has a data folder (V243-LANDLOCK-TEST-HELPER-PATH).
 #[test]
 fn the_engine_reads_this_machine_through_the_helper_its_launches_take() {
-    let host = crazyagent::sandbox::linux_host().unwrap();
-    let direct = crazyagent::sandbox::linux::read_host(Path::new(HELPER), None);
+    let host = kernel_sandbox::host::linux_host().unwrap();
+    let direct = read_host(Path::new(HELPER), None);
     assert_eq!(host, direct);
     assert_eq!(host.nested, nesting_bwrap().is_some(), "{host:?}");
 }
@@ -2549,7 +2528,7 @@ fn a_host_whose_landlock_does_not_hold_reports_the_process_namespace_bubblewrap_
     let bwrap = BWRAP_PATHS.iter().any(|path| Path::new(path).is_file());
     assert!(bwrap, "Linux test machines need bubblewrap installed");
     let data = tempfile::tempdir().unwrap();
-    let host = crazyagent::sandbox::linux::read_host(refusing, Some(data.path()));
+    let host = read_host(refusing, Some(data.path()));
     assert!(!host.scoped, "{host:?}");
     assert!(host.nested, "{host:?}");
     assert!(
@@ -2567,10 +2546,10 @@ fn the_host_report_names_apparmor_only_where_it_restricts_and_nothing_nests() {
     let setting = fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
     let restricted = setting.is_ok_and(|text| text.trim_end_matches('\n') == "1");
     let temp = tempfile::tempdir().unwrap();
-    let host = crazyagent::sandbox::linux::read_host(Path::new(HELPER), Some(temp.path()));
+    let host = read_host(Path::new(HELPER), Some(temp.path()));
     let blamed = restricted && !host.nested && !host.root;
     assert_eq!(host.armored, blamed, "{host:?}");
-    let absent = crazyagent::sandbox::linux::read_host(Path::new("/nonexistent/helper"), None);
+    let absent = read_host(Path::new("/nonexistent/helper"), None);
     assert!(!absent.nested, "{absent:?}");
     assert_eq!(absent.armored, restricted && !absent.root, "{absent:?}");
 }
@@ -2592,7 +2571,7 @@ fn the_helper_refuses_the_variables_that_load_code_in_every_mode() {
     let modes = [nest, vec!["--probe".into()], vec!["--scoped".into()]];
     for mode in &modes {
         for name in ["LD_LIBRARY_PATH", "GLIBC_TUNABLES", "GCONV_PATH"] {
-            let output = crazyagent::spawn_gate::collected(
+            let output = kernel_processes::spawn_gate::collected(
                 Command::new(HELPER)
                     .args(mode)
                     .env_clear()
@@ -2623,7 +2602,7 @@ fn planted_or_concurrent_probe_folders_never_turn_the_call_supervisor_off() {
     assert!(Path::new("/tmp/crazyagent-probe-2").is_dir());
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().canonicalize().unwrap();
-    let read = || crazyagent::sandbox::linux::read_host(Path::new(HELPER), Some(data.as_path()));
+    let read = || read_host(Path::new(HELPER), Some(data.as_path()));
     let alone = read();
     let both = std::thread::scope(|scope| {
         let one = scope.spawn(read);
@@ -2662,7 +2641,7 @@ fn planted_or_concurrent_probe_folders_never_turn_the_call_supervisor_off() {
 /// Output: the address; it panics on a machine with no route, where the rows that ask for
 /// another host prove nothing.
 fn outward_address() -> std::net::IpAddr {
-    let socket = crazyagent::spawn_gate::bind_udp_std("0.0.0.0:0").unwrap();
+    let socket = kernel_processes::spawn_gate::bind_udp_std("0.0.0.0:0").unwrap();
     socket
         .connect("192.0.2.1:9")
         .expect("Linux test machines need a default route");
@@ -2677,11 +2656,11 @@ fn outward_address() -> std::net::IpAddr {
 #[test]
 fn a_loopback_only_nested_agent_reaches_its_port_on_this_computer_and_on_no_other_host() {
     let case = case();
-    let served = crazyagent::spawn_gate::bind_tcp_std("0.0.0.0:0").unwrap();
+    let served = kernel_processes::spawn_gate::bind_tcp_std("0.0.0.0:0").unwrap();
     let port = served.local_addr().unwrap().port();
     let other = outward_address();
     std::thread::spawn(move || {
-        for mut asked in crazyagent::spawn_gate::incoming_tcp_std(&served)
+        for mut asked in kernel_processes::spawn_gate::incoming_tcp_std(&served)
             .flatten()
             .take(16)
         {
@@ -2741,7 +2720,7 @@ fn listed_with_inherited(sandbox: &dyn Sandbox, case: &Case) -> String {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let inherited = fs::File::open("/dev/null").unwrap();
-    let output = crazyagent::spawn_gate::spawn_handing(&mut wrapped, inherited.into())
+    let output = kernel_processes::spawn_gate::spawn_handing(&mut wrapped, inherited.into())
         .unwrap()
         .wait_with_output()
         .unwrap();
@@ -2766,7 +2745,7 @@ fn a_descriptor_the_engine_inherited_reaches_no_harness() {
         .arg("/proc/self/fd")
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
-    let control = crazyagent::spawn_gate::spawn_handing(&mut plain, inherited.into())
+    let control = kernel_processes::spawn_gate::spawn_handing(&mut plain, inherited.into())
         .unwrap()
         .wait_with_output()
         .unwrap();
@@ -2807,7 +2786,7 @@ fn a_helper_that_cannot_list_its_inherited_descriptors_starts_nothing() {
     for (name, _) in std::env::vars_os().filter(|(name, _)| loader_variable(name)) {
         nest.env_remove(name);
     }
-    let output = crazyagent::spawn_gate::collected(
+    let output = kernel_processes::spawn_gate::collected(
         nest.args(shared)
             .args(["--tmpfs", "/proc", "--", HELPER, "--read", "/", "--write"])
             .arg(&case.tmp)
@@ -2843,7 +2822,7 @@ fn broker_runs(port: u16) -> bool {
 #[test]
 fn the_broker_runs_while_the_agent_does_and_ends_with_it() {
     let case = case();
-    let held = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let held = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = held.local_addr().unwrap().port();
     let network = SandboxNetwork::Only(vec![SandboxRemote::Loopback(port)]);
     let Some(bridged) = nested(policy(&case, network)) else {
@@ -2866,7 +2845,7 @@ fn the_broker_runs_while_the_agent_does_and_ends_with_it() {
 /// `iptables-restore` on the nf_tables backend. No input. Output: true when it has both.
 fn routing_tools() -> bool {
     let slirp = SLIRP_PATHS.iter().all(|path| Path::new(path).is_file());
-    let version = crazyagent::spawn_gate::collected(
+    let version = kernel_processes::spawn_gate::collected(
         Command::new("/usr/sbin/iptables-restore")
             .arg("--version")
             .stdin(Stdio::null()),
@@ -2886,7 +2865,7 @@ fn routed(sandbox: ProjectSandbox) -> Option<LinuxSandbox> {
         return None;
     }
     let data = tempfile::tempdir().unwrap();
-    let host = crazyagent::sandbox::linux::read_host(Path::new(HELPER), Some(data.path()));
+    let host = read_host(Path::new(HELPER), Some(data.path()));
     assert!(
         host.routed,
         "this machine can route agents, so the report says so: {host:?}"
@@ -2913,10 +2892,10 @@ fn bash(sandbox: &dyn Sandbox, case: &Case, script: &str) -> String {
 /// Serves `pong` on every address at a port Linux picks, for up to 16 connections. No
 /// input. Output: the port.
 fn pong_everywhere() -> u16 {
-    let served = crazyagent::spawn_gate::bind_tcp_std("0.0.0.0:0").unwrap();
+    let served = kernel_processes::spawn_gate::bind_tcp_std("0.0.0.0:0").unwrap();
     let port = served.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        for mut asked in crazyagent::spawn_gate::incoming_tcp_std(&served)
+        for mut asked in kernel_processes::spawn_gate::incoming_tcp_std(&served)
             .flatten()
             .take(16)
         {
@@ -3115,7 +3094,7 @@ fn a_failed_setup_never_starts_the_agent() {
     };
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().canonicalize().unwrap();
-    let mut staged = crazyagent::spawn_gate::spawn(
+    let mut staged = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sh")
             .args(["-c", STAGED, "sh"])
             .arg(&folder)
@@ -3158,7 +3137,7 @@ fn a_nested_helper_starts_only_on_the_go_byte_after_bubblewraps_own() {
     let run = |bytes: &str| {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().canonicalize().unwrap();
-        let mut staged = crazyagent::spawn_gate::spawn(
+        let mut staged = kernel_processes::spawn_gate::spawn(
             Command::new("/bin/sh")
                 .args(["-c", GO_STAGED, "sh"])
                 .arg(&folder)
@@ -3196,7 +3175,7 @@ fn a_nested_helper_starts_only_on_the_go_byte_after_bubblewraps_own() {
 /// need no bubblewrap, so they hold on every machine.
 #[test]
 fn the_setup_child_runs_only_on_its_nests_pipes_for_its_nests_child() {
-    let mut stand_in = crazyagent::spawn_gate::spawn(
+    let mut stand_in = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("60")
             .stdin(Stdio::null())
@@ -3216,7 +3195,7 @@ fn the_setup_child_runs_only_on_its_nests_pipes_for_its_nests_child() {
         } else {
             setup.stdin(Stdio::null()).stdout(Stdio::null());
         }
-        let mut child = crazyagent::spawn_gate::spawn(&mut setup).unwrap();
+        let mut child = kernel_processes::spawn_gate::spawn(&mut setup).unwrap();
         if let Some(mut input) = child.stdin.take() {
             let info = format!("{{\n    \"child-pid\": {named}\n}}\n");
             let _ = input.write_all(info.as_bytes());
@@ -3237,39 +3216,6 @@ fn the_setup_child_runs_only_on_its_nests_pipes_for_its_nests_child() {
     assert!(unrelated.contains(SETUP_NOT_CHILD), "{unrelated}");
     assert!(unnested.contains(SETUP_NOT_NEST), "{unnested}");
     assert!(alive, "a refused setup child kills nothing");
-}
-
-#[test]
-fn without_slirp_the_agent_keeps_the_shared_network_and_the_supervisor() {
-    if let Some(slirp) = SLIRP_PATHS.iter().find(|path| Path::new(path).exists()) {
-        eprintln!("skipped: {slirp} is installed here");
-        return;
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().canonicalize().unwrap();
-    let host = crazyagent::sandbox::linux::read_host(Path::new(HELPER), Some(data.as_path()));
-    assert!(!host.routed, "{host:?}");
-    let case = case();
-    let other = outward_address();
-    let port = pong_everywhere();
-    let network = SandboxNetwork::Only(vec![
-        SandboxRemote::AnyHost(443),
-        SandboxRemote::Loopback(port),
-    ]);
-    let Some(sandbox) = nested(policy(&case, network)) else {
-        return;
-    };
-    assert!(sandbox.routed().is_none());
-    let supervised = sandbox.supervise(LinuxSupervisor::On, Some(data.as_path()));
-    let script = format!(
-        "read -r line </dev/tcp/127.0.0.1/{port}; echo \"loopback=$line\"; \
-         (exec 4<>/dev/tcp/{other}/{port}) 2>/dev/null && echo other=reached || echo other=refused"
-    );
-    assert_eq!(
-        bash(&supervised, &case, &script),
-        "loopback=pong\nother=refused\n",
-        "the call supervisor refuses the loopback port on another host"
-    );
 }
 
 #[test]
@@ -3326,8 +3272,10 @@ fn kept_started(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let (mut child, keeper) =
-        crazyagent::spawn_gate::kept(move || crazyagent::spawn_gate::spawn(&mut command)).unwrap();
+    let (mut child, keeper) = kernel_processes::spawn_gate::kept(move || {
+        kernel_processes::spawn_gate::spawn(&mut command)
+    })
+    .unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
@@ -3391,7 +3339,7 @@ fn a_kept_nested_agent_ends_with_the_engine() {
     }
     let token = format!("604.{}", std::process::id());
     let ready = case.tmp.join("kept-engine-ready");
-    let mut engine = crazyagent::spawn_gate::spawn(
+    let mut engine = kernel_processes::spawn_gate::spawn(
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "a_kept_nested_agent_ends_with_the_engine",
@@ -3435,7 +3383,7 @@ fn a_nested_agent_ends_with_its_harness_and_leaves_nothing_it_started() {
         .arg("-c")
         .arg(format!("setsid sleep {token} & exit 5"))
         .current_dir(case.project.join("worktrees"));
-    let mut child = crazyagent::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         sandbox
             .wrap(&harness)
             .unwrap()
@@ -3474,7 +3422,8 @@ fn supervised(case: &Case, flags: &[&str], program: &str, args: &[&str]) -> Comm
 
 /// Runs a launch to its end. Input: the launch. Output: what it wrote and how it ended.
 fn finished(mut command: Command) -> Output {
-    crazyagent::spawn_gate::output(command.stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap()
+    kernel_processes::spawn_gate::output(command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+        .unwrap()
 }
 
 /// What a finished launch wrote to its output, after it ended well. Input: the output.
@@ -3500,7 +3449,7 @@ fn the_call_supervisor_probe_holds_on_this_machine_and_fails_with_nothing_superv
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        crazyagent::spawn_gate::status(silenced).unwrap()
+        kernel_processes::spawn_gate::status(silenced).unwrap()
     };
     let held = tempfile::tempdir().unwrap();
     let folder = held.path().canonicalize().unwrap().join("probe");
@@ -3512,7 +3461,7 @@ fn the_call_supervisor_probe_holds_on_this_machine_and_fails_with_nothing_superv
         "Linux test machines need Linux 5.19 or newer and a ptrace scope below 2: {probe:?}"
     );
     let case = case();
-    let listener = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     let mut check = helper_command();
     check.arg("--probe-supervised").arg(&port).arg(&case.tmp);
@@ -3557,7 +3506,7 @@ print('wide=' + (str(ctypes.get_errno()) if refused else 'ok'))
 #[test]
 fn a_supervised_agent_reaches_a_guarded_port_on_this_machine_and_on_no_other_host() {
     let case = case();
-    let listener = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     let limited = ["--limit-network", "--connect", &port];
     let guarded = [&limited[..], &["--guard-loopback", &port][..]].concat();
@@ -3832,7 +3781,7 @@ fn a_supervised_agent_makes_no_name_outside_ascii_where_a_held_name_is_not_there
         "ref: refs/heads/main\n",
     )
     .unwrap();
-    let folding = crazyagent::spawn_gate::status(
+    let folding = kernel_processes::spawn_gate::status(
         Command::new("chattr")
             .arg("+F")
             .arg(case.project.join("folding"))
@@ -3951,7 +3900,7 @@ print('ended=' + str(child.wait()))
 #[test]
 fn a_supervised_agent_signals_only_the_programs_it_started() {
     let case = case();
-    let mut outside = crazyagent::spawn_gate::spawn(
+    let mut outside = kernel_processes::spawn_gate::spawn(
         Command::new("/bin/sleep")
             .arg("60")
             .stdin(Stdio::null())
@@ -4058,7 +4007,7 @@ fn a_supervised_agent_ends_with_its_harness_code_and_stops_with_its_group() {
     assert_eq!(code("kill -KILL $$"), Some(137));
     let token = format!("611.{}", std::process::id());
     let script = format!("trap 'echo stopped; exit 9' TERM; echo ready; sleep {token} & wait");
-    let mut child = crazyagent::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         supervised(&case, &guard, "/bin/sh", &["-c", &script])
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
@@ -4638,30 +4587,6 @@ fn an_installed_sandbox_with_a_hidden_folder_keeps_it_out_or_refuses_it() {
     );
 }
 
-/// A confined agent whose project hides a folder is still refused on Linux, for its
-/// confinement and not for the folder, since neither backend holds a confined agent yet:
-/// team and research launches stay refused as they were (leader 12:25).
-#[test]
-fn a_confined_agent_with_a_hidden_folder_is_refused_as_confined_not_for_the_folder() {
-    let checkouts = checkouts();
-    let folder = checkouts.project.join("private");
-    fs::create_dir(&folder).unwrap();
-    let profiles = checkouts.project.parent().unwrap().join("profiles");
-    fs::create_dir_all(&profiles).unwrap();
-    let refused = InstalledSandbox::install(
-        confined(&checkouts).hide(&folder).unwrap(),
-        &profiles.join("agent.sb"),
-        LinuxSupervisor::On,
-        LinuxStrict::Off,
-    )
-    .err();
-    assert!(
-        matches!(&refused, Some(SandboxError::Unavailable(reason))
-            if reason.contains("confined") && !reason.contains("hidden")),
-        "{refused:?}"
-    );
-}
-
 /// A launch request for the case's project at `boundary`, signed in with the account home
 /// `home`, made owner-only as every account home is, with the owner's git identity. Inputs:
 /// the case, the boundary and the home. Output: the request, built only at the boundary.
@@ -4768,64 +4693,7 @@ fn a_linux_launch_starts_at_its_installed_boundary_with_the_agent_environment() 
     );
 }
 
-/// A Full access launch on Linux is refused and builds nothing (rv-sec3 #709 F1, rv-sec2
-/// #710 C5): Full access is only an installed boundary marked unconfined, and that boundary
-/// refuses with the macOS-only line, so no request reaches the unconfined command here.
-#[test]
-fn a_full_access_launch_on_linux_is_refused_and_builds_nothing() {
-    let case = case();
-    let full = team_boundary(&case).unconfined();
-    assert!(matches!(
-        full.wrap(&Command::new("/usr/bin/true")),
-        Err(SandboxError::Unavailable(reason))
-            if reason == crazyagent::sandbox::FULL_ACCESS_NEEDS_MACOS
-    ));
-    let request = linux_launch(&case, LaunchBoundary::Installed(Arc::new(full)), &case.home);
-    assert!(request.boundary.is_unconfined());
-    let before = tree(&case.home);
-    let refused = crazyagent::harnesses::launch::command(&request).unwrap_err();
-    assert_eq!(refused.0, "launch_sandbox_unavailable");
-    assert_eq!(tree(&case.home), before);
-}
-
-/// A launch on Linux whose account home is not the boundary's agent home is refused: the
-/// boundary sets HOME to its own agent home, so the harness would otherwise run with a home
-/// its account was not made in.
-#[test]
-fn a_linux_launch_with_another_home_than_its_boundary_is_refused() {
-    let case = case();
-    let other = case.outside.join("other-home");
-    fs::create_dir_all(&other).unwrap();
-    let request = linux_launch(
-        &case,
-        LaunchBoundary::Installed(Arc::new(team_boundary(&case))),
-        &other,
-    );
-    let refused = crazyagent::harnesses::launch::command(&request).unwrap_err();
-    assert_eq!(refused.0, "launch_environment_refused");
-}
-
-/// A Full access pane on Linux is refused before its command is built (rv-sec3 #709 F1,
-/// rv-sec2 #710 C5): the pane path takes the same launch check as a headless start, so an
-/// unconfined boundary never becomes a bare pane command that runs outside any sandbox.
-#[test]
-fn a_full_access_pane_on_linux_is_refused_before_its_command_is_built() {
-    let case = case();
-    let full = team_boundary(&case).unconfined();
-    let mut request = linux_launch(&case, LaunchBoundary::Installed(Arc::new(full)), &case.home);
-    request.harness = "claude-code".into();
-    let before = tree(&case.home);
-    let refused = crazyagent::harnesses::interactive::command(
-        &request,
-        None,
-        &crazyagent::harnesses::interactive::Run {
-            session_id: "s5a-full-access-pane",
-            key_file: None,
-            resume: false,
-        },
-    )
-    .err()
-    .unwrap_or_else(|| panic!("a Full access pane command was built on Linux"));
-    assert_eq!(refused.0, "launch_sandbox_unavailable");
-    assert_eq!(tree(&case.home), before);
-}
+#[path = "linux_sandbox/installed_launches.rs"]
+mod installed_launches;
+#[path = "linux_sandbox/refused_launches.rs"]
+mod refused_launches;

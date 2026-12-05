@@ -1,20 +1,20 @@
-use crate::config::EffectiveConfig;
-use crate::engine::owner::native_auth as owner_auth;
 use crate::engine::owner::*;
 use crate::engine::{EngineError, NativeProfileCustody};
 use crate::model_gateway::{self, ConnectionState, Observation};
 use crate::protocol::*;
+use crate::{config::EffectiveConfig, engine::owner::native_auth as owner_auth};
 #[cfg(windows)]
 use crazyagent_win_sandbox::private;
+use kernel_sandbox::host::{linux_host, linux_host_kept, linux_other_git};
 use rusqlite::OpenFlags;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
+pub mod account_keys;
 pub(crate) mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod harness_groups;
@@ -26,21 +26,34 @@ pub(crate) use master_session::turn_task_id;
 pub(crate) use master_session::{
     MasterRuntimeCommand, MasterRuntimeObservation, MasterRuntimeResult, PreparedMasterTurn,
     close_master_for_removal, master_resolve_ready, member_request, native_sign_in,
-    validate_configured_initial_conversation_receipt,
+    validate_configured_initial_conversation_receipt, validate_listed_initial_conversation_receipt,
 };
-pub use migrations::backup_failure;
 pub(crate) mod agent_text;
+mod events;
+mod gateway_jobs;
 pub(crate) mod narrowing;
 mod native_auth;
 pub(crate) use native_auth::SIGN_OUT_NOT_RUN;
 #[cfg(all(test, unix))]
 mod native_auth_custody_tests;
+pub(crate) use events::{Changes, changes};
+use events::{events, persist_event, persist_event_ids};
+use gateway_jobs::{gateway_connection_state, gateway_observe};
+mod owner_fence;
+pub(crate) use owner_fence::{check_owner_admission, check_owner_host};
+mod owner_page;
+use owner_page::page_next;
 pub(crate) mod plugins;
 pub(crate) mod reinstall;
 pub(crate) mod setup;
+/// The project setup reads an owner read answers with: the stored setup, or why there is
+/// none.
+mod setup_reads;
+use setup_reads::{no_setup_code, stored_setup};
 pub(crate) mod trash;
 #[cfg(unix)]
 pub(crate) use native_auth::CUSTODIAN_CODES;
+pub mod opening;
 pub mod versioned;
 #[cfg(all(test, unix))]
 pub(crate) use native_auth::NativeAuthRetirementCheckpoint;
@@ -176,6 +189,7 @@ mod projects_home;
 #[cfg(all(test, unix))]
 mod projects_home_tests;
 mod settings;
+pub(crate) use settings::store_config;
 #[cfg(all(test, windows))]
 mod windows_tests;
 pub(crate) mod worker_dispatch;
@@ -204,6 +218,12 @@ pub(crate) enum NativeAuthAsk {
 }
 
 pub(crate) enum Job {
+    AppPlugins(crate::app_plugins::Command, settings::AppPluginsReply),
+    PluginSession(
+        Admission,
+        crate::plugin_sessions::Action,
+        oneshot::Sender<Result<crate::plugin_sessions::Answer, EngineError>>,
+    ),
     Accounts(
         Admission,
         accounts::Command,
@@ -639,10 +659,9 @@ pub(crate) fn not_submitted(code: &str) -> bool {
 }
 
 impl Job {
-    /// Tells whether losing this job would leave more access than the owner asked for:
-    /// a revocation, a sign-out or sign-in cancel, an account or secret removal, a replaced
-    /// key storage deletes, a grant narrowed, or an access level that may be lowered. Such a
-    /// job is never withdrawn. Input: the job. Output: the answer.
+    /// Tells whether losing this job leaves more access than the owner asked for: a revocation,
+    /// a sign-out or cancel, a removal, turn off or unbind, a replaced key, a narrowed grant or a
+    /// lowered access level; such a job is never withdrawn. Input: the job. Output: the answer.
     pub(crate) fn narrows_access(&self) -> bool {
         match self {
             Self::OwnerControl(_, control, _, _) => control.decision == OwnerDecision::Revoke,
@@ -655,6 +674,10 @@ impl Job {
                 accounts::Command::Remove(_) | accounts::Command::KeyReplaced(..)
             ),
             Self::Plugins(command, _) => plugin_narrows_access(command),
+            Self::AppPlugins(command, _) => command.narrows_access(),
+            Self::PluginSession(_, action, _) => {
+                matches!(action, crate::plugin_sessions::Action::Close { .. })
+            }
             Self::OwnerApply(_, request, _) => match &request.operation {
                 OwnerOperation::Apply { mutation } => mutation_narrows_access(mutation),
                 _ => false,
@@ -860,7 +883,8 @@ impl Storage {
                     if let Err(e) = projects_home::delete_settle(&connection, None, false) {
                         eprintln!("project_delete_not_settled cause={}", e.0);
                     }
-                    match crate::github::proposals::start_store(&connection) {
+                    let open = opening::Opening::now();
+                    match crate::github::proposals::start_store(&connection, open) {
                         Ok(0) => {}
                         Ok(ended) => eprintln!("github_rule_proposals_cut_short count={ended}"),
                         Err(e) => eprintln!("github_rule_proposals_not_settled cause={}", e.0),
@@ -879,6 +903,7 @@ impl Storage {
                 #[cfg(all(test, unix))]
                 wait_while_held(&path, Stage::Start);
                 let _ = receiving_send.send(true);
+                let mut plugin_sessions = crate::plugin_sessions::State::default();
                 while let Some(job) = receiver.blocking_recv() {
                     let job = match job {
                         Job::Claimed(job, claim) => {
@@ -897,6 +922,21 @@ impl Storage {
                         job => job,
                     };
                     match job {
+                        Job::AppPlugins(command, reply) => {
+                            let job = (readonly, sources.as_ref(), command);
+                            let _ = reply.send(settings::app_plugins(&connection, &mut config, job));
+                        }
+                        Job::PluginSession(admission, action, reply) => {
+                            crate::plugin_sessions::answer_plugin_session(
+                                &mut connection,
+                                &mut plugin_sessions,
+                                host::gateway::bundled_grants(),
+                                host::gateway::host_refusals(),
+                                &admission,
+                                action,
+                                reply,
+                            );
+                        }
                         Job::Accounts(admission, command, reply) => {
                             let result = if readonly {
                                 Err(error("accounts_readonly"))
@@ -1143,6 +1183,7 @@ impl Storage {
                             };
                             if let Ok(started) = &result {
                                 owner_runtime = Some(started.host.clone());
+                                crate::state_log::fence::host_started(&started.host);
                                 if let Err(error) = native_auth::recover_native_auth(
                                     &mut connection,
                                     custody.as_mut().unwrap(),
@@ -1159,6 +1200,7 @@ impl Storage {
                             let result = owner_stop(&mut connection, &stamp);
                             if result.is_ok() {
                                 owner_runtime = None;
+                                crate::state_log::fence::host_stopped(&stamp);
                             }
                             let _ = reply.send(result);
                         }
@@ -1674,8 +1716,9 @@ impl Storage {
                             let _ = reply.send(result);
                         }
                         Job::Close(reply) => {
-                            if let Some(stamp) = &owner_runtime {
-                                let _ = owner_stop(&mut connection, stamp);
+                            if let Some(stamp) = owner_runtime.take() {
+                                let _ = owner_stop(&mut connection, &stamp);
+                                crate::state_log::fence::host_stopped(&stamp);
                             }
                             drop(connection);
                             drop(custody.take());
@@ -1694,6 +1737,9 @@ impl Storage {
                         }
                         Job::Claimed(..) => unreachable!("a claimed job wraps one plain job"),
                     }
+                }
+                if let Some(stamp) = &owner_runtime {
+                    crate::state_log::fence::host_stopped(stamp);
                 }
             })
             .map_err(|e| error(format!("database_worker_spawn_failed: {e}")))?;
@@ -1770,7 +1816,7 @@ fn open_actor_database(
         .busy_timeout(std::time::Duration::from_millis(250))
         .map_err(error)?;
     if readonly {
-        migrations::check(&connection, migrations::STEPS)?;
+        kernel_storage::upgrade::check(&connection, migrations::STEPS)?;
     } else {
         migrations::upgrade(&mut connection, path, settings, migrations::STEPS)?;
         initialize_authority_schemas(&connection)?;
@@ -1851,7 +1897,7 @@ fn open_actor_database(
         .busy_timeout(std::time::Duration::from_millis(250))
         .map_err(error)?;
     if readonly {
-        migrations::check(&connection, migrations::STEPS)?;
+        kernel_storage::upgrade::check(&connection, migrations::STEPS)?;
     } else {
         migrations::upgrade(&mut connection, path, settings, migrations::STEPS)?;
         initialize_authority_schemas(&connection)?;
@@ -1884,13 +1930,7 @@ pub(crate) fn initialize_authority_schemas(connection: &Connection) -> Result<()
     crate::demo::initialize(connection)?;
     crate::onboarding::initialize(connection)?;
     crate::projects_home::initialize(connection)?;
-    crate::sandbox_settings::initialize(connection)?;
-    crate::cleanup_settings::initialize(connection)?;
-    crate::quit_settings::initialize(connection)?;
-    crate::provider_retry::initialize(connection)?;
-    crate::master_step_limit::initialize(connection)?;
-    crate::master_time_limit::initialize(connection)?;
-    crate::master_frame_limit::initialize(connection)?;
+    crate::settings_log::initialize(connection)?;
     crate::learning::initialize(connection)?;
     crate::project_setup::repair_repositories(connection)?;
     crate::team::initialize(connection)?;
@@ -1901,20 +1941,21 @@ pub(crate) fn initialize_authority_schemas(connection: &Connection) -> Result<()
     crate::ide::bridge::memory::initialize(connection)?;
     crate::coord::ensure(connection)?;
     crate::activity::initialize(connection)?;
-    crate::instruction_files::initialize(connection).map_err(error)?;
     crate::scheduling::initialize(connection)?;
-    crate::roadmap_status::initialize(connection)?;
     crate::project_overview::initialize(connection)?;
     plugins::initialize(connection)?;
+    crate::app_plugins::initialize(connection)?;
+    crate::state_log::initialize(connection)?;
     accounts::initialize(connection)?;
     trash::initialize(connection)?;
     setup::initialize(connection)?;
     crate::assets::initialize(connection)?;
     crate::verification::initialize(connection)?;
     crate::worktrees::initialize(connection)?;
-    crate::worktrees::reconcile(connection)?;
     crate::project_setup::removed::initialize(connection)?;
-    crate::project_setup::forget_removed(connection, &["repository_admissions"])?;
+    let opened = opening::Opening::now();
+    crate::worktrees::log::sweep(connection, opened.clone())?;
+    crate::memory::log::sweep(connection, opened)?;
     worker_dispatch::initialize(connection)?;
     model_gateway::initialize(connection)?;
     master_session::initialize(connection)?;
@@ -2038,53 +2079,6 @@ fn native_profile_connection<'a>(
     Ok(connection)
 }
 
-fn gateway_observe(
-    db: &mut Connection,
-    config: &EffectiveConfig,
-    host: &HostStamp,
-    observation: &Observation,
-) -> Result<(), EngineError> {
-    settings::ensure_clear(db)?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(error)?;
-    check_owner_host(&tx, host)?;
-    model_gateway::observe(&tx, config, observation)?;
-    tx.commit().map_err(error)
-}
-
-fn gateway_connection_state(
-    db: &mut Connection,
-    config: &EffectiveConfig,
-    host: &HostStamp,
-    id: &CredentialRef,
-) -> Result<ConnectionState, EngineError> {
-    let tx = db.transaction().map_err(error)?;
-    check_owner_host(&tx, host)?;
-    let connection = config
-        .settings
-        .model_access
-        .as_ref()
-        .and_then(|catalog| {
-            catalog
-                .connections
-                .iter()
-                .find(|connection| &connection.id == id)
-        })
-        .ok_or_else(|| error("gateway_connection_missing"))?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| error("gateway_time_bounds"))?
-        .as_millis();
-    let now_ms = u64::try_from(now_ms)
-        .ok()
-        .filter(|value| *value <= i64::MAX as u64)
-        .ok_or_else(|| error("gateway_time_bounds"))?;
-    let state = model_gateway::connection_state(&tx, connection, now_ms)?;
-    tx.commit().map_err(error)?;
-    Ok(state)
-}
-
 /// The engine's exclusive hold on its database. Dropping it unlocks the file before closing
 /// it, so a child forked meanwhile that still shares the file until its exec cannot keep the
 /// database locked after the hold ends (a restart in the same process then locks at once).
@@ -2183,25 +2177,6 @@ pub fn engine_lock_released(root: &Path) -> bool {
     }
 }
 
-/// Releases the engine database lock and reports whether the unlock succeeded.
-/// Takes the hold. Returns once the lock is released, or `database_lock_release_failed`.
-fn release_database_lock(lock: EngineLock) -> Result<(), EngineError> {
-    unlock_database(&lock.file)
-}
-
-/// Unlocks the engine database lock file on Windows over the range `private::lock` took.
-/// Takes the locked file. Returns `database_lock_release_failed` when the unlock fails.
-#[cfg(windows)]
-fn unlock_database(file: &std::fs::File) -> Result<(), EngineError> {
-    private::unlock(file).map_err(|e| error(format!("database_lock_release_failed: {e}")))
-}
-
-#[cfg(unix)]
-fn unlock_database(file: &std::fs::File) -> Result<(), EngineError> {
-    rustix::fs::flock(file, rustix::fs::FlockOperation::Unlock)
-        .map_err(|e| error(format!("database_lock_release_failed: {e}")))
-}
-
 /// Asks SQLite for write-ahead logging and reads the mode back, since a store that cannot take
 /// WAL answers with the journal it kept, not an error. An anonymous in-memory store, which no
 /// other connection can open, may keep `memory` (DEC-147 addendum). Takes the connection.
@@ -2295,6 +2270,8 @@ fn apply(
             | Command::OwnerAgentCleanup { .. }
             | Command::OwnerAgentQuit { .. }
             | Command::OwnerProviderRetry { .. }
+            | Command::OwnerLogCompaction { .. }
+            | Command::OwnerPluginEventsKeep { .. }
             | Command::OwnerMasterSteps { .. }
             | Command::OwnerMasterTime { .. }
             | Command::OwnerMasterFrames { .. }
@@ -2315,7 +2292,7 @@ fn apply(
             | Command::ProposeBaseline { .. }
             | Command::OwnerVerification { .. }
     ) {
-        bytes = format!("sha256:{}", crate::memory::hash(&bytes)).into_bytes();
+        bytes = format!("sha256:{}", kernel_common::hash(&bytes)).into_bytes();
     }
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -2382,6 +2359,12 @@ fn apply(
     } else {
         (transaction, outcome)
     };
+    let revision = match &request.command {
+        Command::AdmitRepository { .. } | Command::AllocateWorktree { .. } => {
+            owner_revision(&transaction)?
+        }
+        _ => revision,
+    };
     let changed = mutation && outcome == Outcome::Applied;
     let next = if changed {
         revision
@@ -2391,6 +2374,12 @@ fn apply(
     } else {
         revision
     };
+    crate::memory::log::close_request(
+        &transaction,
+        &request.command,
+        changed.then_some(next),
+        false,
+    )?;
     let reply = WireReply {
         request_id: request.request_id.clone(),
         revision: Cursor::new(next),
@@ -2429,8 +2418,8 @@ fn finish_operation(
     if changed {
         persist_event(&transaction, config, request, next)?;
     }
-    if !replay {
-        let reply_bytes = if mutation { &frame[4..] } else { &[][..] };
+    if !replay && mutation {
+        let reply_bytes = &frame[4..];
         transaction
             .execute(
                 "INSERT INTO operations VALUES (?1,?2,?3,?4)",
@@ -2480,24 +2469,24 @@ fn execute(
             code: "settings_read_only".into(),
         }),
         Command::OwnerConversation { mutation } => {
-            crate::conversation::apply(tx, mutation, revision)
+            crate::sessions_log::conversation(tx, mutation, revision)
         }
-        Command::OwnerProfile { profile } => crate::owner_profile::save(tx, profile),
-        Command::OwnerSandbox { settings, version } => {
-            crate::sandbox_settings::save_from(tx, settings, *version)
-        }
-        Command::OwnerAgentCleanup { settings } => crate::cleanup_settings::save(tx, settings),
-        Command::OwnerAgentQuit { settings } => crate::quit_settings::save(tx, settings),
-        Command::OwnerProviderRetry { choice } => crate::provider_retry::save(tx, *choice),
-        Command::OwnerMasterSteps { settings } => crate::master_step_limit::save(tx, settings),
-        Command::OwnerMasterTime { settings } => crate::master_time_limit::save(tx, settings),
-        Command::OwnerMasterFrames { settings } => crate::master_frame_limit::save(tx, settings),
+        Command::OwnerProfile { .. }
+        | Command::OwnerSandbox { .. }
+        | Command::OwnerAgentCleanup { .. }
+        | Command::OwnerAgentQuit { .. }
+        | Command::OwnerProviderRetry { .. }
+        | Command::OwnerLogCompaction { .. }
+        | Command::OwnerPluginEventsKeep { .. }
+        | Command::OwnerMasterSteps { .. }
+        | Command::OwnerMasterTime { .. }
+        | Command::OwnerMasterFrames { .. } => crate::settings_log::owner(tx, command, revision),
         Command::OwnerLearningMark { step, on } => crate::learning::mark(tx, *step, *on),
         Command::OwnerMemory { action } => {
             crate::memory::library::execute(tx, config, action, revision)
         }
         Command::ProposeBaseline { .. } | Command::OwnerVerification { .. } => {
-            crate::verification::execute(tx, config, command)
+            crate::verification::execute(tx, config, command, revision)
         }
         Command::Knowledge { action } => crate::memory::execute(tx, config, action, revision),
         Command::Assets { action } => crate::assets::execute(tx, config, action),
@@ -2699,112 +2688,6 @@ fn created_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn snapshot(tx: &Transaction<'_>) -> Result<Outcome, EngineError> {
-    let projects = read_rows(tx, "SELECT body FROM projects ORDER BY id LIMIT 129")?;
-    let tasks = read_rows(tx, "SELECT body FROM tasks ORDER BY id LIMIT 129")?;
-    if projects.len() > 128 || tasks.len() > 128 {
-        return Err(error("state_capacity"));
-    }
-    assert!(projects.len() <= 128);
-    assert!(tasks.len() <= 128);
-    Ok(Outcome::Snapshot { projects, tasks })
-}
-
-fn read_rows<T: serde::de::DeserializeOwned>(
-    tx: &Transaction<'_>,
-    sql: &str,
-) -> Result<Vec<T>, EngineError> {
-    let mut statement = tx.prepare(sql).map_err(error)?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(error)?;
-    rows.map(|row| serde_json::from_str(&row.map_err(error)?).map_err(error))
-        .collect()
-}
-
-fn enforce_snapshot_bound(tx: &Transaction<'_>) -> Result<(), EngineError> {
-    let snapshot = snapshot(tx)?;
-    let bytes = serde_json::to_vec(&snapshot).map_err(error)?;
-    if bytes.len() > FRAME_BYTES_MAX - 1024 {
-        return Err(error("state_capacity"));
-    }
-    assert!(bytes.len() <= FRAME_BYTES_MAX - 1024);
-    Ok(())
-}
-
-fn events(tx: &Transaction<'_>, after: u64, revision: u64) -> Result<Outcome, EngineError> {
-    let first: Option<i64> = tx
-        .query_row("SELECT MIN(cursor) FROM events", [], |row| row.get(0))
-        .map_err(error)?;
-    if after > revision || first.is_some_and(|first| after.saturating_add(1) < first as u64) {
-        return Ok(Outcome::ResyncRequired);
-    }
-    let mut statement = tx
-        .prepare("SELECT body FROM events WHERE cursor>?1 ORDER BY cursor LIMIT 128")
-        .map_err(error)?;
-    let rows = statement
-        .query_map([after as i64], |row| row.get::<_, String>(0))
-        .map_err(error)?;
-    let events = rows
-        .map(|row| serde_json::from_str(&row.map_err(error)?).map_err(error))
-        .collect::<Result<Vec<Event>, _>>()?;
-    assert!(events.len() <= 128);
-    assert!(
-        events
-            .windows(2)
-            .all(|w| w[0].cursor.value() < w[1].cursor.value())
-    );
-    Ok(Outcome::Events { events })
-}
-
-fn persist_event(
-    tx: &Transaction<'_>,
-    config: &EffectiveConfig,
-    request: &WireRequest,
-    revision: u64,
-) -> Result<(), EngineError> {
-    persist_event_ids(
-        tx,
-        config,
-        &request.request_id,
-        &request.client_id,
-        revision,
-    )
-}
-
-fn persist_event_ids(
-    tx: &Transaction<'_>,
-    config: &EffectiveConfig,
-    request_id: &RequestId,
-    client_id: &ClientId,
-    revision: u64,
-) -> Result<(), EngineError> {
-    settings::ensure_clear(tx)?;
-    let event = Event {
-        cursor: Cursor::new(revision),
-        request_id: request_id.clone(),
-        client_id: client_id.clone(),
-    };
-    tx.execute("UPDATE state SET revision=?1 WHERE id=1", [revision as i64])
-        .map_err(error)?;
-    tx.execute(
-        "INSERT INTO events VALUES (?1,?2)",
-        params![
-            revision as i64,
-            serde_json::to_string(&event).map_err(error)?
-        ],
-    )
-    .map_err(error)?;
-    tx.execute(
-        "DELETE FROM events WHERE cursor<=?1",
-        [revision.saturating_sub(config.settings.events_retained as u64) as i64],
-    )
-    .map_err(error)?;
-    assert!(revision > 0);
-    assert_eq!(event.cursor.value(), revision);
-    Ok(())
-}
-
 pub(crate) fn task_context(
     tx: &Transaction<'_>,
     task_id: &TaskId,
@@ -2903,22 +2786,6 @@ fn migrate_task(
     assert_eq!(&context.config_id, config_id);
     assert!(context.allowed_destinations.len() <= 64);
     Ok(Outcome::Applied)
-}
-
-pub(crate) fn store_config(
-    connection: &Connection,
-    config: &EffectiveConfig,
-) -> Result<(), EngineError> {
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO configs VALUES (?1,?2)",
-            params![
-                config.id.as_str(),
-                serde_json::to_string(config).map_err(error)?
-            ],
-        )
-        .map_err(error)?;
-    Ok(())
 }
 
 const OWNER_META: &str = "CREATE TABLE owner_meta (
@@ -3041,14 +2908,6 @@ fn owner_start(db: &mut Connection) -> Result<Started, EngineError> {
     Ok(Started { host, owners })
 }
 
-fn check_owner_host(tx: &Transaction<'_>, stamp: &HostStamp) -> Result<(), EngineError> {
-    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_meta WHERE singleton=1 AND schema_version=1 AND db_instance=?1 AND engine_epoch=?2 AND runtime_state='active')", params![stamp.db_instance, stamp.engine_epoch], |r|r.get(0)).map_err(error)?;
-    if !valid {
-        return Err(error("owner_runtime_stale"));
-    }
-    Ok(())
-}
-
 fn owner_registration(
     tx: &Transaction<'_>,
     host: &HostStamp,
@@ -3085,21 +2944,6 @@ fn owner_identity(
         return Err(error("owner_registration_invalid"));
     }
     Ok((id, epoch, status == "active"))
-}
-
-fn check_owner_admission(tx: &Transaction<'_>, a: &Admission) -> Result<(), EngineError> {
-    check_owner_host(
-        tx,
-        &HostStamp {
-            db_instance: a.db_instance.clone(),
-            engine_epoch: a.engine_epoch.clone(),
-        },
-    )?;
-    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_identities WHERE owner_id=?1 AND owner_epoch=?2 AND status='active')", params![a.owner_id,a.owner_epoch], |r|r.get(0)).map_err(error)?;
-    if !valid {
-        return Err(error("owner_grant_stale_or_revoked"));
-    }
-    Ok(())
 }
 
 fn owner_stop(db: &mut Connection, host: &HostStamp) -> Result<(), EngineError> {
@@ -3288,13 +3132,69 @@ fn setup_plan(
     )
 }
 
+/// Runs one owner request, then logs the plugin refusals the engine sink queued, after
+/// the request's own commit or rollback. Inputs: as [`owner_apply_request`]. Output: that
+/// request's result.
+fn owner_apply_with(
+    db: &mut Connection,
+    config: &EffectiveConfig,
+    path: &Path,
+    a: &Admission,
+    request: &OwnerRequest,
+    effect: Option<Effect<'_>>,
+) -> Result<OwnerApplied, EngineError> {
+    owner_apply_draining(
+        db,
+        config,
+        path,
+        a,
+        request,
+        effect,
+        host::gateway::host_refusals(),
+    )
+}
+
+/// Runs one owner request, then, after its commit or rollback, appends the refusals queued
+/// in a sink as `CallRefused` events in a transaction of their own; a receipt then names
+/// the revision that transaction committed, its provenance kept. Inputs: as [`owner_apply_request`], plus
+/// the sink. Output: the request's result.
+fn owner_apply_draining(
+    db: &mut Connection,
+    config: &EffectiveConfig,
+    path: &Path,
+    a: &Admission,
+    request: &OwnerRequest,
+    effect: Option<Effect<'_>>,
+    refusals: &host::gateway::HostRefusals,
+) -> Result<OwnerApplied, EngineError> {
+    let mut result = owner_apply_request(db, config, path, a, request, effect);
+    let host = HostStamp {
+        db_instance: a.db_instance.clone(),
+        engine_epoch: a.engine_epoch.clone(),
+    };
+    match crate::sdk_slice::drain_refusals(db, &host, refusals) {
+        Ok(None) => {}
+        Ok(Some(drained)) => {
+            if let Ok(applied) = result.as_mut() {
+                assert!(
+                    drained.revision.value() > applied.current_revision.value(),
+                    "the drain commits after the request"
+                );
+                applied.current_revision = drained.revision;
+            }
+        }
+        Err(refused) => eprintln!("plugin_call_refused_not_logged code={}", refused.0),
+    }
+    result
+}
+
 /// Applies one owner mutation, optionally with a disk effect already done.
 /// Input: as `owner_apply`, plus the owner transport's finished disk work for
 /// AddExistingFolder, MoveProjectsHome or New Project. Output: the recorded
 /// receipt; such a mutation is checked again and recorded even when the
 /// revision moved meanwhile, because its revision was checked before the
 /// effect.
-fn owner_apply_with(
+fn owner_apply_request(
     db: &mut Connection,
     config: &EffectiveConfig,
     path: &Path,
@@ -3329,18 +3229,16 @@ fn owner_apply_with(
             current_revision: Cursor::new(revision),
         });
     }
+    let deleting = matches!(effect, Some(Effect::Delete(_)));
+    let removing = crate::project_setup::removed::event::removing(&tx, &command, deleting)?;
     let mut onboarded = None;
     let outcome = match (effect, &command) {
         (Some(Effect::Home(effect)), _) => {
             projects_home::record(&tx, path, &request.request_id, &command, effect)?
         }
         (Some(Effect::NewProject(staged)), Command::ProjectSetup { action }) => {
-            let demo = matches!(
-                &request.operation,
-                OwnerOperation::Apply {
-                    mutation: OwnerMutation::CreateDemo { .. }
-                }
-            );
+            let fence = crate::state_log::fence::Fence::Owner(a.clone());
+            let demo = matches!(mutation, OwnerMutation::CreateDemo { .. }).then_some(&fence);
             let outcome = crate::project_setup::record_new(&tx, config, action, staged, demo)?;
             if let (
                 Outcome::Applied,
@@ -3402,6 +3300,8 @@ fn owner_apply_with(
     } else {
         revision
     };
+    crate::memory::log::close_request(&tx, &command, changed.then_some(next), deleting)?;
+    let mut redacted = 0;
     if changed {
         let wire = WireRequest {
             protocol_version: PROTOCOL_VERSION,
@@ -3411,6 +3311,10 @@ fn owner_apply_with(
             command,
         };
         persist_event(&tx, config, &wire, next)?;
+        if let Some((removed, worktrees)) = &removing {
+            redacted =
+                crate::project_setup::removed::event::settle(&tx, next, a, removed, worktrees)?;
+        }
     }
     let provenance = OwnerProvenance {
         origin: "native_owner".into(),
@@ -3432,6 +3336,11 @@ fn owner_apply_with(
     )?;
     tx.commit().map_err(error)?;
     assert_eq!(next > revision, changed);
+    assert!(redacted == 0 || changed, "only an applied removal redacts");
+    crate::project_setup::removed::checkpoint_after(db, redacted, changed, &request.operation);
+    if let Err(refused) = kernel_storage::plugin_emits::settle(db) {
+        eprintln!("plugin_events_checkpoint_failed: {}", refused.0);
+    }
     if changed
         && let OwnerOperation::Apply {
             mutation: OwnerMutation::CreateDemo { project_id, .. },
@@ -3502,7 +3411,7 @@ fn owner_control_in(
 ) -> Result<OwnerControlReply, EngineError> {
     let (owner_id, owner_epoch, _) = owner_identity(tx, control.target)?;
     let bytes = serde_json::to_vec(control).map_err(error)?;
-    let hash_text = crate::memory::hash(&bytes);
+    let hash_text = kernel_common::hash(&bytes);
     if let Some((_, result)) = owner_lookup(
         tx,
         "trusted_host",
@@ -3755,7 +3664,7 @@ fn owner_control_reconcile(
     let tx = db.transaction().map_err(error)?;
     check_owner_host(&tx, host)?;
     let registration = owner_registration(&tx, host, control.target)?;
-    let hash = crate::memory::hash(&serde_json::to_vec(control).map_err(error)?);
+    let hash = kernel_common::hash(&serde_json::to_vec(control).map_err(error)?);
     owner_lookup(
         &tx,
         "trusted_host",
@@ -3784,10 +3693,9 @@ fn project_other_git(
         .ok()
         .map(|settings| settings.linux_supervisor);
     drop(tx);
-    let host = crate::sandbox::linux_host_kept().map(|host| host.under(calls));
-    let other_git = crate::sandbox::policy::LevelView::other_git;
-    let folder = setup.map(|setup| setup.project_folder());
-    Ok(folder.is_none_or(|folder| other_git(host, &folder)))
+    let host = linux_host_kept().map(|host| host.under(calls));
+    let other_git = kernel_sandbox::policy::LevelView::other_git;
+    Ok(setup.is_none_or(|setup| other_git(host, &setup.project_folder(), linux_other_git)))
 }
 
 fn owner_read(
@@ -3801,7 +3709,7 @@ fn owner_read(
         query,
         OwnerRead::ProjectCatalog { .. } | OwnerRead::ProjectAgentPolicy { .. }
     ) {
-        crate::sandbox::policy::LevelView::refresh();
+        linux_host();
     }
     let other_git = match query {
         OwnerRead::ProjectAgentPolicy { project_id } => project_other_git(db, a, project_id)?,
@@ -3818,10 +3726,10 @@ fn owner_read(
             let names: Vec<_> = config.descriptors.keys().cloned().collect();
             assert!(!names.is_empty());
             assert!(config.validate().is_ok());
-            assert!(names.len() <= 25 + usize::from(config.settings.model_access.is_some()));
+            assert!(names.len() <= crate::config::listed_settings_max(&config.settings));
             OwnerData::Settings { names }
         }
-        OwnerRead::Setting { name } => read_owner_setting(config, name)?,
+        OwnerRead::Setting { name } => settings::read_owner_setting(config, name)?,
         OwnerRead::ConversationHistory {
             project_id,
             cursor,
@@ -3858,7 +3766,7 @@ fn owner_read(
         },
         OwnerRead::ProjectReadPaths { project_id } => OwnerData::ProjectReadPaths {
             project_id: project_id.clone(),
-            paths: crate::sandbox::extra_paths::load(&tx, project_id.as_str())
+            paths: crate::sandbox::access_store::read::load(&tx, project_id.as_str())
                 .map_err(error)?
                 .into_iter()
                 .map(|path| path.display().to_string())
@@ -3866,12 +3774,12 @@ fn owner_read(
             version: versioned::current(&tx, &versioned::read_paths_item(project_id))?.version,
         },
         OwnerRead::ProjectHiddenPaths { project_id } => {
-            let saved =
-                crate::sandbox::hidden_paths::load(&tx, project_id.as_str()).map_err(error)?;
+            let saved = crate::sandbox::access_store::hidden::load(&tx, project_id.as_str())
+                .map_err(error)?;
             OwnerData::ProjectHiddenPaths {
                 project_id: project_id.clone(),
-                runs: crate::sandbox::hidden_paths::runs_seeing(project_id.as_str(), &saved),
-                unavailable: crate::sandbox::HIDDEN_UNHELD,
+                runs: kernel_sandbox::hidden_paths::runs_seeing(project_id.as_str(), &saved),
+                unavailable: kernel_sandbox::profile::consts::HIDDEN_UNHELD,
                 paths: saved
                     .iter()
                     .map(|path| path.display().to_string())
@@ -3884,11 +3792,13 @@ fn owner_read(
             let Some(setup) = crate::project_setup::load_setup(&tx, project_id)? else {
                 return Err(error(no_setup_code(&tx, project_id)?));
             };
-            let homes = crate::sandbox::toolchains::ToolHomes::owner()
+            let homes = kernel_sandbox::toolchains::ToolHomes::owner()
                 .map_err(|_| error("agent_policy_unreadable"))?;
-            let mut policy = crate::sandbox::policy::load(&tx, project_id.as_str())
+            let mut policy = crate::sandbox::policy_store::load(&tx, project_id.as_str())
                 .map_err(error)?
                 .view(
+                    &crate::sandbox::POLICY_HOOKS,
+                    linux_host_kept(),
                     &setup.project_folder(),
                     &homes,
                     versioned::current(&tx, &versioned::agent_policy_item(project_id))?.version,
@@ -3896,7 +3806,7 @@ fn owner_read(
                     other_git,
                 );
             policy.grant_log =
-                crate::sandbox::grants::history(&tx, project_id.as_str()).map_err(error)?;
+                crate::sandbox::grants_store::history(&tx, project_id.as_str()).map_err(error)?;
             OwnerData::ProjectAgentPolicy {
                 project_id: project_id.clone(),
                 policy,
@@ -4001,7 +3911,9 @@ fn owner_read(
         OwnerRead::SandboxSettings => crate::sandbox_settings::read(&tx)?,
         OwnerRead::CleanupSettings => crate::cleanup_settings::read(&tx)?,
         OwnerRead::QuitSettings => crate::quit_settings::read(&tx)?,
+        OwnerRead::PluginGrants => crate::app_plugins::grants(&tx)?,
         OwnerRead::ProviderRetry => crate::provider_retry::read(&tx)?,
+        OwnerRead::LogCompaction => crate::log_compaction::read(&tx)?,
         OwnerRead::MasterStepSettings => crate::master_step_limit::read(&tx)?,
         OwnerRead::MasterTimeSettings => crate::master_time_limit::read(&tx)?,
         OwnerRead::MasterFrameSettings => crate::master_frame_limit::read(&tx)?,
@@ -4076,34 +3988,6 @@ fn owner_read(
     Ok(reply)
 }
 
-fn stored_setup(
-    tx: &Transaction<'_>,
-    project_id: &ProjectId,
-) -> Result<crate::project_setup::StoredSetup, EngineError> {
-    crate::project_setup::load_setup(tx, project_id)?.ok_or_else(|| error("project_setup_missing"))
-}
-
-/// Names why a project has no setup to read. Takes the transaction and the project. Returns
-/// `project_setup_missing` for a project the store holds, made before project setup, and
-/// `invalid_project` for one it does not hold.
-fn no_setup_code(
-    tx: &Transaction<'_>,
-    project_id: &ProjectId,
-) -> Result<&'static str, EngineError> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
-            [project_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(error)?;
-    Ok(if exists {
-        "project_setup_missing"
-    } else {
-        "invalid_project"
-    })
-}
-
 /// Whether a native managed connection's latest sign-in ended authenticated. Takes the store
 /// and the connection. Returns false for any other connection or a latest operation that did
 /// not end so; a stored fact past its bound is a `native_auth_fact_bounds` failure.
@@ -4114,7 +3998,7 @@ pub(crate) fn latest_sign_in_authenticated(
     let crate::config::ModelAuthentication::NativeManaged { profile_ref } = &model.auth else {
         return Ok(false);
     };
-    let key = crate::memory::hash(profile_ref.as_str().as_bytes());
+    let key = kernel_common::hash(profile_ref.as_str().as_bytes());
     let fact: Option<Option<Vec<u8>>> = connection
         .query_row(
             "SELECT CASE WHEN length(fact)<=16384 THEN fact END FROM native_auth_operations WHERE profile_key=?1 ORDER BY generation DESC LIMIT 1",
@@ -4174,19 +4058,6 @@ fn pool_summaries(
     Ok(OwnerData::PoolSummaries { pools, next_offset })
 }
 
-fn read_owner_setting(config: &EffectiveConfig, name: &str) -> Result<OwnerData, EngineError> {
-    let descriptor = config
-        .descriptors
-        .get(name)
-        .ok_or_else(|| error("owner_setting_not_found"))?;
-    assert_eq!(descriptor.name, name);
-    assert!(config.validate().is_ok());
-    assert!(config.descriptors.len() <= 25 + usize::from(config.settings.model_access.is_some()));
-    Ok(OwnerData::Setting {
-        descriptor: Box::new(descriptor.clone()),
-    })
-}
-
 fn read_owner_baseline(tx: &Transaction<'_>, id: &BaselineId) -> Result<OwnerData, EngineError> {
     let (body,approved,revoked,current): (Option<String>,i64,i64,bool) = tx.query_row("SELECT CASE WHEN length(CAST(b.body AS BLOB))<=32768 THEN b.body END,b.approved,b.revoked,EXISTS(SELECT 1 FROM verification_current c WHERE c.project=b.project AND c.baseline=b.id) FROM verification_baselines b WHERE b.id=?1", [id.as_str()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(error)?;
     let body = body.ok_or_else(|| error("owner_baseline_bounds"))?;
@@ -4233,7 +4104,14 @@ fn read_owner_page(
     let after = cursor.map_or("", |c| c.after_id.as_str());
     let sql = match view {
         OwnerView::Projects => {
-            "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM projects WHERE id>?1 ORDER BY id LIMIT ?2"
+            let kept = crate::sdk_projects::page(tx, after, u16::from(limit))?;
+            let last = kept.page.rows.last().map(|row| row.id.clone());
+            let next = page_next(config, a, view, revision, kept.page.more, last)?;
+            assert!(kept.items.len() <= usize::from(limit));
+            return Ok(OwnerData::Page {
+                items: kept.items,
+                next,
+            });
         }
         OwnerView::Tasks => {
             "SELECT CASE WHEN length(id)<=128 THEN id END,CASE WHEN length(CAST(body AS BLOB))<=65536 THEN body END FROM tasks WHERE id>?1 ORDER BY id LIMIT ?2"
@@ -4270,20 +4148,7 @@ fn read_owner_page(
             .ok_or_else(|| error("owner_row_bounds"))?;
         RequestId::new(id.clone()).map_err(error)?;
         let item = match view {
-            OwnerView::Projects => {
-                let p: StoredProject = serde_json::from_str(&body).map_err(error)?;
-                if p.project_id.as_str() != id
-                    || p.spec.name.len() > 256
-                    || p.spec.repositories.len() > 64
-                {
-                    return Err(error("owner_row_invalid"));
-                }
-                OwnerSummary::Project {
-                    project_id: p.project_id,
-                    name: p.spec.name,
-                    repository_count: p.spec.repositories.len(),
-                }
-            }
+            OwnerView::Projects => unreachable!("the projects page returns before this loop"),
             OwnerView::Tasks => {
                 let t: ExecutionContext = serde_json::from_str(&body).map_err(error)?;
                 if t.task_id.as_str() != id {
@@ -4342,1144 +4207,27 @@ fn read_owner_page(
         }
         last = Some(id);
     }
-    let next = if more {
-        Some(OwnerPageCursor {
-            db_instance: a.db_instance.clone(),
-            owner_id: a.owner_id.clone(),
-            engine_epoch: a.engine_epoch.clone(),
-            owner_epoch: a.owner_epoch,
-            config_id: config.id.clone(),
-            at_revision: Cursor::new(revision),
-            view,
-            after_id: last.ok_or_else(|| error("owner_page_progress"))?,
-        })
-    } else {
-        None
-    };
+    let next = page_next(config, a, view, revision, more, last)?;
     assert!(items.len() <= usize::from(limit));
     Ok(OwnerData::Page { items, next })
 }
 
 #[cfg(all(test, unix))]
-mod owner_actor_tests {
-    use super::*;
-
-    #[test]
-    fn only_a_change_whose_loss_leaves_more_access_is_classed_narrowing() {
-        let secret = plugins::Command::DetachSecret {
-            id: "server".into(),
-            name: "token".into(),
-        };
-        let removed = plugins::Command::RemoveServer {
-            id: "server".into(),
-            version: 1,
-        };
-        let skill_removed = plugins::Command::RemoveSkill {
-            id: "skill".into(),
-            version: 1,
-        };
-        for (on, narrowing) in [(false, true), (true, false)] {
-            let server = plugins::Command::SetServer {
-                id: "server".into(),
-                enabled: on,
-                version: 1,
-            };
-            let skill = plugins::Command::SetSkill {
-                id: "skill".into(),
-                enabled: on,
-                version: 1,
-            };
-            let hook = plugins::Command::SetHook {
-                id: "hook".into(),
-                enabled: on,
-            };
-            let pack = OwnerMutation::SetPackEntry {
-                id: "rust".into(),
-                on,
-                version: 1,
-            };
-            assert_eq!(plugin_narrows_access(&server), narrowing);
-            assert_eq!(plugin_narrows_access(&skill), narrowing);
-            assert_eq!(plugin_narrows_access(&hook), narrowing);
-            assert_eq!(mutation_narrows_access(&pack), narrowing);
-        }
-        assert!(plugin_narrows_access(&secret));
-        assert!(plugin_narrows_access(&removed));
-        assert!(plugin_narrows_access(&skill_removed));
-        assert!(mutation_narrows_access(&OwnerMutation::RemovePackEntry {
-            id: "rust".into(),
-            version: 1,
-        }));
-    }
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn gateway_actor_schema_initialization_is_writable_only() {
-        let (_root, path, _) = fixture();
-        let (db, lock) = open_database(&path, false).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('model_gateway_observations','model_gateway_attempts')",
-                [],
-                |row| row.get::<_, i64>(0)
-            ).unwrap(),
-            2
-        );
-        db.execute_batch(
-            "DROP TABLE model_gateway_attempts; DROP TABLE model_gateway_observations;",
-        )
-        .unwrap();
-        drop(db);
-        drop(lock);
-        let (db, lock) = open_database(&path, true).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'model_gateway_%'",
-                [],
-                |row| row.get::<_, i64>(0)
-            ).unwrap(),
-            0
-        );
-        drop(db);
-        drop(lock);
-        let (db, _lock) = open_database(&path, false).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('model_gateway_observations','model_gateway_attempts')",
-                [],
-                |row| row.get::<_, i64>(0)
-            ).unwrap(),
-            2
-        );
-    }
-
-    fn fixture() -> (tempfile::TempDir, std::path::PathBuf, EffectiveConfig) {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = root.path().join("db");
-        let cfg =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        (root, path, cfg)
-    }
-
-    async fn start(storage: &Storage) -> Started {
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerStart(tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        rx.await.unwrap().unwrap()
-    }
-
-    #[test]
-    fn settings_reader_asserts_impossible_internal_metadata_corruption() {
-        for case in 0..4 {
-            let (_root, path, mut cfg) = fixture();
-            let (mut db, _lock) = open_database(&path, false).unwrap();
-            let started = owner_start(&mut db).unwrap();
-            let owner = &started.owners[0].admission;
-            let query = serde_json::from_value(serde_json::json!({"kind":"Settings"})).unwrap();
-            assert!(owner_read(&mut db, &cfg, &path, owner, &query).is_ok());
-            match case {
-                0 => cfg.descriptors.clear(),
-                1 | 3 => {
-                    let descriptor = cfg.descriptors.values().next().unwrap().clone();
-                    for index in 0..26 {
-                        cfg.descriptors
-                            .insert(format!("invalid-{index}"), descriptor.clone());
-                    }
-                }
-                _ => {
-                    cfg.descriptors.get_mut("timeout_ms").unwrap().name = "corrupt".into();
-                }
-            }
-            let query = if case >= 2 {
-                serde_json::from_value(serde_json::json!({"kind":"Setting","name":"timeout_ms"}))
-                    .unwrap()
-            } else {
-                query
-            };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                owner_read(&mut db, &cfg, &path, owner, &query)
-            }));
-            assert!(
-                outcome.is_err(),
-                "internal corruption case {case} must trip an invariant"
-            );
-            let tx = db.transaction().unwrap();
-            assert_eq!(owner_revision(&tx).unwrap(), 0);
-        }
-    }
-
-    #[tokio::test]
-    async fn queued_owner_read_rechecks_epoch_after_revoke() {
-        let (_root, path, cfg) = fixture();
-        let storage = Storage::open(&path, cfg, false).await.unwrap();
-        let started = start(&storage).await;
-        let owner = started.owners[0].admission.clone();
-        let control = OwnerControl {
-            operation_id: RequestId::new("revoke").unwrap(),
-            target: OwnerClientKind::Tui,
-            expected_epoch: owner.owner_epoch,
-            decision: OwnerDecision::Revoke,
-        };
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerControl(started.host, control, None, tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        let (read_tx, read_rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerRead(owner, OwnerRead::Capabilities, read_tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(!rx.await.unwrap().unwrap().0.active);
-        assert!(read_rx.await.unwrap().is_err());
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::Close(tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        rx.await.unwrap().unwrap();
-    }
-
-    fn mutation(id: &str) -> OwnerRequest {
-        OwnerRequest {
-            protocol_version: PROTOCOL_VERSION,
-            request_id: RequestId::new(id).unwrap(),
-            expected_revision: Cursor::new(0),
-            operation: OwnerOperation::Apply {
-                mutation: OwnerMutation::Coordination {
-                    action: crate::coordination::OwnerAction::ApprovePlan {
-                        plan_id: PlanId::new("missing").unwrap(),
-                    },
-                },
-            },
-        }
-    }
-
-    #[tokio::test]
-    async fn fifo_apply_revoke_and_dropped_ack_have_real_actor_barriers() {
-        let (_root, path, cfg) = fixture();
-        use crate::verification::*;
-        let draft = BaselineDraft {
-            version: 1,
-            project_id: ProjectId::new("p").unwrap(),
-            origin: BaselineOrigin::Imported,
-            requirements: "exact accepted checks".into(),
-            checks: vec![
-                CheckSpec {
-                    id: RequestId::new("code").unwrap(),
-                    kind: CheckKind::Code,
-                    minimum_risk: Risk::Low,
-                    content: b"code".to_vec(),
-                },
-                CheckSpec {
-                    id: RequestId::new("integrity").unwrap(),
-                    kind: CheckKind::TestIntegrity,
-                    minimum_risk: Risk::Low,
-                    content: b"integrity".to_vec(),
-                },
-            ],
-            rules: vec![],
-            retry_limit: 0,
-        };
-        let baseline = draft.identity().unwrap();
-        {
-            let (mut db, _lock) = open_database(&path, false).unwrap();
-            for (n, command) in [
-                Command::CreateProject {
-                    project_id: draft.project_id.clone(),
-                    spec: ProjectSpec {
-                        name: "Project".into(),
-                        repositories: vec![],
-                    },
-                },
-                Command::ProposeBaseline { draft },
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let req = WireRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    client_id: ClientId::new("host").unwrap(),
-                    request_id: RequestId::new(format!("seed-{n}")).unwrap(),
-                    expected_revision: Cursor::new(n as u64),
-                    command,
-                };
-                assert_eq!(
-                    apply(&mut db, &cfg, &path, req).unwrap().outcome,
-                    Outcome::Applied
-                );
-            }
-        }
-        let storage = Storage::open(&path, cfg.clone(), false).await.unwrap();
-        let started = start(&storage).await;
-        let owner = started.owners[0].admission.clone();
-        let req = OwnerRequest {
-            protocol_version: PROTOCOL_VERSION,
-            request_id: RequestId::new("lost-ack").unwrap(),
-            expected_revision: Cursor::new(2),
-            operation: OwnerOperation::Apply {
-                mutation: OwnerMutation::ApproveBaseline {
-                    baseline_id: baseline.clone(),
-                },
-            },
-        };
-        let (tx, rx) = oneshot::channel();
-        drop(rx);
-        storage
-            .sender
-            .try_send(Job::OwnerApply(owner.clone(), req.clone(), tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerReconcile(
-                owner.clone(),
-                req.request_id.clone(),
-                Some(req.mutation_hash().unwrap()),
-                tx,
-            ))
-            .unwrap_or_else(|_| panic!("queue"));
-        let recovered = rx.await.unwrap().unwrap();
-        let OwnerResponse::Committed {
-            operation: original,
-        } = recovered
-        else {
-            panic!("committed")
-        };
-        assert_eq!(original.result, OwnerResult::Applied);
-        let control = OwnerControl {
-            operation_id: RequestId::new("lost-ack").unwrap(),
-            target: OwnerClientKind::Tui,
-            expected_epoch: 1,
-            decision: OwnerDecision::Revoke,
-        };
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerControl(
-                started.host.clone(),
-                control.clone(),
-                None,
-                tx,
-            ))
-            .unwrap_or_else(|_| panic!("queue"));
-        let (late_tx, late_rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerApply(
-                owner.clone(),
-                mutation("after-revoke"),
-                late_tx,
-            ))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(!rx.await.unwrap().unwrap().0.active);
-        assert!(late_rx.await.unwrap().is_err());
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerReconcile(
-                owner.clone(),
-                req.request_id.clone(),
-                None,
-                tx,
-            ))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(rx.await.unwrap().is_err());
-        let reactivate = OwnerControl {
-            operation_id: RequestId::new("reactivate").unwrap(),
-            expected_epoch: 2,
-            decision: OwnerDecision::Reactivate,
-            ..control.clone()
-        };
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerControl(started.host, reactivate, None, tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(rx.await.unwrap().unwrap().0.active);
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::Close(tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        rx.await.unwrap().unwrap();
-        let storage = Storage::open(&path, cfg, false).await.unwrap();
-        let restarted = start(&storage).await;
-        assert_eq!(restarted.owners[0].admission.owner_id, owner.owner_id);
-        assert_ne!(restarted.host.engine_epoch, owner.engine_epoch);
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerApply(owner, req.clone(), tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(rx.await.unwrap().is_err());
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerApply(
-                restarted.owners[0].admission.clone(),
-                req,
-                tx,
-            ))
-            .unwrap_or_else(|_| panic!("queue"));
-        let replay = rx.await.unwrap().unwrap();
-        assert!(replay.historical_replay);
-        assert_eq!(replay.provenance, original.provenance);
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerControlReconcile(restarted.host, control, tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        assert!(!rx.await.unwrap().unwrap().unwrap().active);
-        let (tx, rx) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::Close(tx))
-            .unwrap_or_else(|_| panic!("queue"));
-        rx.await.unwrap().unwrap();
-        let db = Connection::open(&path).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM owner_operations WHERE origin='native_owner'",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM operations", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            db.query_row("SELECT revision FROM state", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            3
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            3
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT approved FROM verification_baselines WHERE id=?1",
-                [baseline.as_str()],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            1
-        );
-    }
-
-    #[test]
-    fn operation_history_keeps_a_recent_window_and_replays_recent_mutations() {
-        let (_root, path, cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let request = |client: &str, id: String, revision: u64, command: Command| WireRequest {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: ClientId::new(client).unwrap(),
-            request_id: RequestId::new(id).unwrap(),
-            expected_revision: Cursor::new(revision),
-            command,
-        };
-        let create = |id: &str| Command::CreateProject {
-            project_id: ProjectId::new(id).unwrap(),
-            spec: ProjectSpec {
-                name: "Project".into(),
-                repositories: vec![],
-            },
-        };
-        let rows = |db: &Connection, client: &str| -> (usize, usize) {
-            db.query_row(
-                "SELECT count(*), count(*) FILTER (WHERE length(reply)>0) FROM operations WHERE client=?1",
-                [client],
-                |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize)),
-            )
-            .unwrap()
-        };
-        let created = request("tui-a", "create".into(), 0, create("p"));
-        let first = apply(&mut db, &cfg, &path, created.clone()).unwrap();
-        assert_eq!(first.outcome, Outcome::Applied);
-        for n in 0..OPERATIONS_PER_CLIENT_MAX + 8 {
-            let poll = request("tui-a", format!("poll-{n}"), 1, Command::Snapshot);
-            assert!(matches!(
-                apply(&mut db, &cfg, &path, poll).unwrap().outcome,
-                Outcome::Snapshot { .. }
-            ));
-        }
-        assert_eq!(rows(&db, "tui-a"), (OPERATIONS_PER_CLIENT_MAX + 1, 1));
-        assert_eq!(apply(&mut db, &cfg, &path, created).unwrap(), first);
-        let newest = request(
-            "tui-a",
-            format!("poll-{}", OPERATIONS_PER_CLIENT_MAX + 7),
-            1,
-            create("q"),
-        );
-        assert_eq!(
-            apply(&mut db, &cfg, &path, newest).unwrap_err().0,
-            "operation_identity_conflict"
-        );
-        for n in 0..OPERATIONS_PER_CLIENT_MAX + 8 {
-            let stale = request("tui-a", format!("stale-{n}"), 0, create("r"));
-            assert_eq!(
-                apply(&mut db, &cfg, &path, stale).unwrap().outcome,
-                Outcome::Rejected {
-                    code: "stale_revision".into()
-                }
-            );
-        }
-        assert_eq!(
-            rows(&db, "tui-a"),
-            (2 * OPERATIONS_PER_CLIENT_MAX, OPERATIONS_PER_CLIENT_MAX)
-        );
-        let clients = OPERATIONS_MAX / OPERATIONS_PER_CLIENT_MAX + 1;
-        for client in 0..clients {
-            for n in 0..OPERATIONS_PER_CLIENT_MAX {
-                let poll = request(
-                    &format!("tui-{client}"),
-                    format!("poll-{n}"),
-                    1,
-                    Command::Snapshot,
-                );
-                assert!(matches!(
-                    apply(&mut db, &cfg, &path, poll).unwrap().outcome,
-                    Outcome::Snapshot { .. }
-                ));
-            }
-        }
-        let total: i64 = db
-            .query_row("SELECT count(*) FROM operations", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(total as usize, OPERATIONS_MAX);
-        assert_eq!(
-            rows(&db, &format!("tui-{}", clients - 1)),
-            (OPERATIONS_PER_CLIENT_MAX, 0)
-        );
-        assert_eq!(rows(&db, "tui-a"), (0, 0));
-        assert_eq!(
-            db.query_row("SELECT revision FROM state", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-    }
-
-    /// An engine database an earlier b19 build wrote keeps its `team_settings_revision` table,
-    /// which no code of this engine reads or writes: it opens again, the owner starts on it,
-    /// and removing a project works and leaves that table as it was (I3).
-    /// Input: a fresh engine database given the b19 table. Output: none.
-    #[test]
-    fn a_database_with_the_b19_team_settings_revision_table_opens_and_removes_projects() {
-        let (_root, path, cfg) = fixture();
-        {
-            let (db, _lock) = open_database(&path, false).unwrap();
-            db.execute_batch(
-                "CREATE TABLE team_settings_revision (
-                     project TEXT PRIMARY KEY,
-                     revision INTEGER NOT NULL CHECK(revision > 0)
-                 );
-                 INSERT INTO team_settings_revision VALUES ('old', 4);",
-            )
-            .unwrap();
-        }
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        owner_stop(&mut db, &started.host).unwrap();
-        db.execute("INSERT INTO projects(id, body) VALUES ('old', '{}')", [])
-            .unwrap();
-        let tx = db.transaction().unwrap();
-        assert_eq!(
-            crate::project_setup::execute(
-                &tx,
-                &cfg,
-                &crate::project_setup::SetupAction::Remove {
-                    project_id: crate::protocol::ProjectId::new("old").unwrap(),
-                },
-                2,
-            )
-            .unwrap(),
-            crate::protocol::Outcome::Applied
-        );
-        tx.commit().unwrap();
-        let kept = db
-            .prepare("SELECT project, revision FROM team_settings_revision")
-            .unwrap()
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(
-            kept,
-            [("old".to_owned(), 4)],
-            "the engine leaves the old table as it was"
-        );
-    }
-
-    /// A project's change sets stay when the project is removed, so their numbers stay too:
-    /// sets A and B keep 1 and 2 through the removal, and a set D the project adds once it is
-    /// added again under the same id gets 3 (AL17, rv-code M1).
-    /// Input: a fresh engine database. Output: none.
-    #[test]
-    fn removing_a_project_keeps_its_change_set_numbers() {
-        let (_root, path, cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        owner_stop(&mut db, &started.host).unwrap();
-        let add_project = |db: &Connection| {
-            db.execute("INSERT INTO projects(id, body) VALUES ('kept', '{}')", [])
-                .unwrap();
-        };
-        let add_set = |db: &Connection, digit: char, created_ms: i64| {
-            db.execute(
-                "INSERT INTO landing_change_sets(id,project,agent_kind,agent_id,label,repository,\
-                 worktree,git_dir,base,head,state,last_outcome,turn,prompt_line,files,added,\
-                 removed,conflicts,created_ms,updated_ms) VALUES (?1,'kept','sub','agent-1',\
-                 'Agent 1','/r','/w','/g','b','h','discarded','succeeded','t','Fix',1,1,0,'[]',?2,?2)",
-                params![digit.to_string().repeat(32), created_ms],
-            )
-            .unwrap();
-            crate::landing::number_change_sets(db).unwrap();
-        };
-        let numbers = |db: &Connection| -> Vec<(char, i64)> {
-            db.prepare("SELECT change_set, number FROM landing_change_set_numbers ORDER BY number")
-                .unwrap()
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .unwrap()
-                .map(|row| {
-                    let (id, number) = row.unwrap();
-                    (id.chars().next().unwrap(), number)
-                })
-                .collect()
-        };
-        add_project(&db);
-        crate::landing::number_change_sets(&db).unwrap();
-        add_set(&db, 'a', 1);
-        add_set(&db, 'b', 2);
-        assert_eq!(numbers(&db), [('a', 1), ('b', 2)]);
-
-        let tx = db.transaction().unwrap();
-        assert_eq!(
-            crate::project_setup::execute(
-                &tx,
-                &cfg,
-                &crate::project_setup::SetupAction::Remove {
-                    project_id: crate::protocol::ProjectId::new("kept").unwrap(),
-                },
-                2,
-            )
-            .unwrap(),
-            crate::protocol::Outcome::Applied
-        );
-        tx.commit().unwrap();
-        assert_eq!(
-            numbers(&db),
-            [('a', 1), ('b', 2)],
-            "the removal keeps the sets, so it keeps their numbers"
-        );
-
-        add_project(&db);
-        add_set(&db, 'd', 3);
-        assert_eq!(
-            numbers(&db),
-            [('a', 1), ('b', 2), ('d', 3)],
-            "a set the project adds once it is back gets the next number"
-        );
-    }
-
-    /// The owner's questions log keeps out of the names the owner schema check reserves, so
-    /// an engine whose owner start made the log (F12) and whose questions write kept it
-    /// starts again ready. Input: a fresh engine database. Output: none; the second owner
-    /// start succeeds.
-    #[test]
-    fn an_engine_that_created_the_questions_log_restarts_ready() {
-        let (_root, path, _cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        owner_stop(&mut db, &started.host).unwrap();
-        let logged = |db: &Connection| -> bool {
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='questions_log')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert!(logged(&db), "the owner start makes the questions log");
-        let tx = db.transaction().unwrap();
-        crate::questions::forget_project(&tx, &crate::protocol::ProjectId::new("asked").unwrap())
-            .unwrap();
-        tx.commit().unwrap();
-        assert!(logged(&db), "a questions write keeps the log");
-        let restarted = owner_start(&mut db).unwrap();
-        owner_stop(&mut db, &restarted.host).unwrap();
-    }
-
-    #[test]
-    fn owner_schema_is_additive_and_unknown_schema_is_preserved() {
-        let (_root, path, _cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        db.execute(
-            "INSERT INTO operations VALUES ('owner:tui','legacy',x'01',x'02')",
-            [],
-        )
-        .unwrap();
-        let started = owner_start(&mut db).unwrap();
-        assert_ne!(
-            started.owners[0].admission.owner_id,
-            started.owners[1].admission.owner_id
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT request FROM operations WHERE client='owner:tui'",
-                [],
-                |r| r.get::<_, Vec<u8>>(0)
-            )
-            .unwrap(),
-            vec![1]
-        );
-        owner_stop(&mut db, &started.host).unwrap();
-        db.execute("UPDATE owner_meta SET schema_version=2", [])
-            .unwrap_err();
-        db.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE owner_meta SET schema_version=2; PRAGMA ignore_check_constraints=OFF;").unwrap();
-        assert!(owner_start(&mut db).is_err());
-        assert_eq!(
-            db.query_row("SELECT schema_version FROM owner_meta", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        let other = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(other.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (mut conflict, _other_lock) = open_database(&other.path().join("db"), false).unwrap();
-        conflict
-            .execute("CREATE TABLE owner_meta (unknown TEXT)", [])
-            .unwrap();
-        conflict
-            .execute("INSERT INTO owner_meta VALUES ('preserve')", [])
-            .unwrap();
-        assert!(owner_start(&mut conflict).is_err());
-        assert_eq!(
-            conflict
-                .query_row("SELECT unknown FROM owner_meta", [], |r| r
-                    .get::<_, String>(0))
-                .unwrap(),
-            "preserve"
-        );
-        assert_eq!(
-            conflict
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_schema WHERE name='owner_identities'",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "assertion `left == right` failed")]
-    fn internal_ledger_hash_shape_is_a_runtime_invariant() {
-        let (_root, path, cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        let result = owner_apply(
-            &mut db,
-            &cfg,
-            &path,
-            &started.owners[0].admission,
-            &mutation("shape"),
-        )
-        .unwrap();
-        let tx = db.transaction().unwrap();
-        owner_record(&tx, &result.provenance, &[0; 31], b"{}").unwrap();
-    }
-
-    #[test]
-    fn epoch_exhaustion_revokes_and_cannot_reactivate() {
-        let (_root, path, _cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        db.execute(
-            "UPDATE owner_identities SET owner_epoch=?1 WHERE client_kind='tui'",
-            [i64::MAX],
-        )
-        .unwrap();
-        let control = OwnerControl {
-            operation_id: RequestId::new("exhausted").unwrap(),
-            target: OwnerClientKind::Tui,
-            expected_epoch: i64::MAX,
-            decision: OwnerDecision::Revoke,
-        };
-        let (reply, _) = owner_control(&mut db, &started.host, &control).unwrap();
-        assert!(!reply.active);
-        assert!(reply.epoch_exhausted_revoked);
-        assert_eq!(reply.owner_epoch, i64::MAX);
-        let reactivate = OwnerControl {
-            operation_id: RequestId::new("reactivate").unwrap(),
-            decision: OwnerDecision::Reactivate,
-            ..control.clone()
-        };
-        assert!(owner_control(&mut db, &started.host, &reactivate).is_err());
-        assert!(
-            !owner_control(&mut db, &started.host, &control)
-                .unwrap()
-                .0
-                .active
-        );
-    }
-
-    #[test]
-    fn owner_ledger_abort_rolls_back_domain_effect_and_pages_bound_corrupt_body() {
-        let (_root, path, cfg) = fixture();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let started = owner_start(&mut db).unwrap();
-        let a = &started.owners[0].admission;
-        db.execute(
-            "INSERT INTO projects VALUES ('huge',?1)",
-            ["x".repeat(FRAME_BYTES_MAX + 1)],
-        )
-        .unwrap();
-        assert!(
-            owner_read(
-                &mut db,
-                &cfg,
-                &path,
-                a,
-                &OwnerRead::Page {
-                    view: OwnerView::Projects,
-                    cursor: None,
-                    limit: 2
-                }
-            )
-            .is_err()
-        );
-        db.execute("DELETE FROM projects WHERE id='huge'", [])
-            .unwrap();
-        use crate::verification::*;
-        let draft = BaselineDraft {
-            version: 1,
-            project_id: ProjectId::new("p").unwrap(),
-            origin: BaselineOrigin::Imported,
-            requirements: "approved checks".into(),
-            checks: vec![
-                CheckSpec {
-                    id: RequestId::new("code").unwrap(),
-                    kind: CheckKind::Code,
-                    minimum_risk: Risk::Low,
-                    content: b"code".to_vec(),
-                },
-                CheckSpec {
-                    id: RequestId::new("integrity").unwrap(),
-                    kind: CheckKind::TestIntegrity,
-                    minimum_risk: Risk::Low,
-                    content: b"integrity".to_vec(),
-                },
-            ],
-            rules: vec![],
-            retry_limit: 0,
-        };
-        let baseline = draft.identity().unwrap();
-        for (n, command) in [
-            Command::CreateProject {
-                project_id: draft.project_id.clone(),
-                spec: ProjectSpec {
-                    name: "Project".into(),
-                    repositories: vec![],
-                },
-            },
-            Command::ProposeBaseline { draft },
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let input = WireRequest {
-                protocol_version: PROTOCOL_VERSION,
-                client_id: ClientId::new("host").unwrap(),
-                request_id: RequestId::new(format!("fixture-{n}")).unwrap(),
-                expected_revision: Cursor::new(n as u64),
-                command,
-            };
-            assert_eq!(
-                apply(&mut db, &cfg, &path, input).unwrap().outcome,
-                Outcome::Applied
-            );
-        }
-        db.execute_batch("CREATE TRIGGER owner_abort BEFORE INSERT ON owner_operations BEGIN SELECT RAISE(ABORT,'real_sqlite_abort'); END;").unwrap();
-        let before: i64 = db
-            .query_row("SELECT COUNT(*) FROM owner_operations", [], |r| r.get(0))
-            .unwrap();
-        let approve = OwnerRequest {
-            protocol_version: PROTOCOL_VERSION,
-            request_id: RequestId::new("aborted").unwrap(),
-            expected_revision: Cursor::new(2),
-            operation: OwnerOperation::Apply {
-                mutation: OwnerMutation::ApproveBaseline {
-                    baseline_id: baseline.clone(),
-                },
-            },
-        };
-        assert!(
-            owner_apply(&mut db, &cfg, &path, a, &approve)
-                .unwrap_err()
-                .0
-                .contains("real_sqlite_abort")
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM owner_operations", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            before
-        );
-        assert_eq!(
-            db.query_row("SELECT revision FROM state", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT approved FROM verification_baselines WHERE id=?1",
-                [baseline.as_str()],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-    }
-}
+mod owner_actor_tests;
 
 #[cfg(all(test, unix))]
-mod knowledge_storage_tests {
-    use super::*;
-    use crate::memory::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn bounded_sqlite_full_rolls_back_knowledge_and_operation_acknowledgement() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = root.path().join("db");
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let (mut db, _lock) = open_database(&path, false).unwrap();
-        let mut revision = 0;
-        let mut sequence = 0;
-        let project_id = ProjectId::new("p").unwrap();
-        let task_id = TaskId::new("t").unwrap();
-        let mut call = |db: &mut Connection, command| {
-            sequence += 1;
-            let reply = apply(
-                db,
-                &config,
-                &path,
-                WireRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    client_id: ClientId::new("host").unwrap(),
-                    request_id: RequestId::new(format!("op-{sequence}")).unwrap(),
-                    expected_revision: Cursor::new(revision),
-                    command,
-                },
-            );
-            if let Ok(reply) = &reply {
-                revision = reply.revision.value();
-            }
-            reply
-        };
-        assert_eq!(
-            call(
-                &mut db,
-                Command::CreateProject {
-                    project_id: project_id.clone(),
-                    spec: ProjectSpec {
-                        name: "p".into(),
-                        repositories: vec![]
-                    }
-                }
-            )
-            .unwrap()
-            .outcome,
-            Outcome::Applied
-        );
-        assert_eq!(
-            call(
-                &mut db,
-                Command::PinTask {
-                    context: ExecutionContext {
-                        project_id: project_id.clone(),
-                        task_id: task_id.clone(),
-                        config_id: config.id.clone(),
-                        snapshot_id: SnapshotId::new("s").unwrap(),
-                        baseline_id: BaselineId::new("b").unwrap(),
-                        allowed_destinations: vec![],
-                        budget_ref: CredentialRef::new("budget").unwrap(),
-                    }
-                }
-            )
-            .unwrap()
-            .outcome,
-            Outcome::Applied
-        );
-        assert_eq!(
-            call(
-                &mut db,
-                Command::Knowledge {
-                    action: KnowledgeAction::Admit {
-                        principal: Principal {
-                            id: RequestId::new("writer").unwrap(),
-                            project_id,
-                            task_id,
-                            session_id: SessionId::new("session").unwrap(),
-                            role: KnowledgeRole::Contributor,
-                        }
-                    }
-                }
-            )
-            .unwrap()
-            .outcome,
-            Outcome::Applied
-        );
-        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
-        let bounded: i64 = db
-            .query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(pages, bounded);
-        let before: (i64, i64) = db
-            .query_row(
-                "SELECT revision,(SELECT COUNT(*) FROM operations) FROM state",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        let result = call(
-            &mut db,
-            Command::Knowledge {
-                action: KnowledgeAction::Capture {
-                    principal_id: RequestId::new("writer").unwrap(),
-                    activity: ActivityInput {
-                        id: RequestId::new("full").unwrap(),
-                        source_id: RequestId::new("source").unwrap(),
-                        category: CaptureCategory::ToolOutput,
-                        text: "x".repeat(config.settings.knowledge.excerpt_bytes_max),
-                        gaps: vec![],
-                    },
-                },
-            },
-        );
-        assert!(result.unwrap_err().0.contains("database or disk is full"));
-        let after: (i64, i64) = db
-            .query_row(
-                "SELECT revision,(SELECT COUNT(*) FROM operations) FROM state",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(before, after);
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM knowledge_activity", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM knowledge_sources", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert!(db.is_autocommit());
-    }
-}
+mod knowledge_storage_tests;
 
 #[cfg(all(test, unix))]
-mod database_lock_tests {
-    use super::*;
-
-    #[test]
-    fn release_does_not_depend_on_a_stale_file_description_alias() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("db");
-        let lock = lock_database(&path).unwrap();
-        let stale_alias = lock.file.try_clone().unwrap();
-        assert!(lock_database(&path).is_err());
-
-        release_database_lock(lock).unwrap();
-        let new_owner = lock_database(&path).unwrap();
-        drop(stale_alias);
-        assert!(lock_database(&path).is_err());
-
-        release_database_lock(new_owner).unwrap();
-        let final_owner = lock_database(&path).unwrap();
-        release_database_lock(final_owner).unwrap();
-    }
-
-    #[test]
-    fn dropping_the_lock_frees_it_while_a_forked_alias_still_shares_its_file() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("db");
-        let lock = lock_database(&path).unwrap();
-        let forked_alias = lock.file.try_clone().unwrap();
-
-        drop(lock);
-        let next_owner = lock_database(&path).unwrap();
-        drop(forked_alias);
-        assert!(lock_database(&path).is_err());
-
-        drop(next_owner);
-        release_database_lock(lock_database(&path).unwrap()).unwrap();
-    }
-}
+mod open_tests;
 
 #[cfg(all(test, unix))]
-mod journal_mode_tests {
-    use super::*;
+mod project_removed_tests;
 
-    fn journal_mode(connection: &Connection) -> String {
-        connection
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .unwrap()
-    }
-
-    /// SQLITE-WAL-UNCHECKED: a store that answers the WAL request by keeping a rollback journal,
-    /// here an anonymous temporary database, fails the engine schema with one plain code instead
-    /// of opening in rollback mode, where a read-only reader beside the writer gets IOERR_LOCK.
-    #[test]
-    fn the_engine_schema_refuses_a_store_that_keeps_a_rollback_journal() {
-        let temporary = Connection::open("").unwrap();
-        let refused = initialize_schema(&temporary);
-        assert_eq!(
-            refused.map_err(|error| error.0),
-            Err("database_wal_refused: delete".to_owned())
-        );
-        assert_eq!(journal_mode(&temporary), "delete");
-    }
-
-    /// A store with a file name runs in write-ahead logging, and an anonymous in-memory store,
-    /// which no other connection can open, keeps its memory journal (DEC-147 addendum).
-    #[test]
-    fn a_file_store_runs_in_wal_and_an_anonymous_memory_store_keeps_its_memory_journal() {
-        let root = tempfile::tempdir().unwrap();
-        let file = Connection::open(root.path().join("engine.db")).unwrap();
-        initialize_schema(&file).unwrap();
-        assert_eq!(journal_mode(&file), "wal");
-        let memory = Connection::open_in_memory().unwrap();
-        initialize_schema(&memory).unwrap();
-        assert_eq!(journal_mode(&memory), "memory");
-    }
-}
+#[cfg(all(test, unix))]
+mod plugin_session_tests;
+#[cfg(all(test, unix))]
+mod refused_event_tests;
 
 #[cfg(all(test, unix))]
 pub(crate) use configured_conversation_fixture::{
@@ -5487,343 +4235,12 @@ pub(crate) use configured_conversation_fixture::{
 };
 
 #[cfg(all(test, unix))]
-mod configured_conversation_fixture {
-    use super::*;
-    use crate::master_session::{
-        MasterBackend, MasterOwnerAction, MasterSelection, MasterSessionView,
-        RcliConfiguredProfileProof,
-    };
-    use crate::model_gateway::AttemptRequest;
-    use crate::routing::{ResourceBudget, RouteRequest};
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+mod configured_conversation_fixture;
 
-    const CONFIG: &str = r#"version = 1
-timeout_ms = 2000
-allowed_destinations = ["configured-profile"]
-[routing]
-approved_accounts = ["configured-account"]
-global_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-project_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-task_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-[model_access]
-accounts = ["configured-account"]
-[[model_access.connections]]
-id = "configured-connection"
-provider = "local-provider"
-harness = "rcli"
-protocol = "openai-chat"
-account_ref = "configured-account"
-endpoint = { kind = "http", url = "http://127.0.0.1:11434/v1" }
-model = { id = "local-model", author = "local-author" }
-auth = { method = "none" }
-[[model_access.pools]]
-id = "configured-pool"
-members = ["configured-connection"]
-projects = ["configured-project"]
-roles = ["project_leader"]
-fallback_allowed = false
-"#;
+/// The owner's snapshot of the stored projects and tasks, and the check that it fits in one
+/// frame.
+mod state_snapshot;
+use state_snapshot::{enforce_snapshot_bound, snapshot};
 
-    pub(crate) struct ConfiguredInitialConversationFixture {
-        pub(crate) db: Connection,
-        pub(crate) config: EffectiveConfig,
-        pub(crate) request: AttemptRequest,
-        pub(crate) proof: RcliConfiguredProfileProof,
-        pub(crate) binding: NativeProfileBinding,
-        pub(crate) generation: u64,
-        pub(crate) host: HostStamp,
-        pub(crate) session: MasterSessionView,
-        pub(crate) global_path: PathBuf,
-        pub(crate) profile_home: PathBuf,
-        storage: Storage,
-        root: tempfile::TempDir,
-    }
-
-    impl ConfiguredInitialConversationFixture {
-        pub(crate) async fn close(self) {
-            let (send, receive) = oneshot::channel();
-            self.storage
-                .sender
-                .try_send(Job::OwnerStop(self.host, send))
-                .unwrap_or_else(|_| {
-                    panic!("actual configured fixture owner stop queue unavailable")
-                });
-            receive.await.unwrap().unwrap();
-            let (send, receive) = oneshot::channel();
-            self.storage
-                .sender
-                .try_send(Job::Close(send))
-                .unwrap_or_else(|_| {
-                    panic!("actual configured fixture actor close queue unavailable")
-                });
-            receive.await.unwrap().unwrap();
-            self.db.close().map_err(|(_, error)| error).unwrap();
-            assert!(self.root.path().is_dir());
-        }
-    }
-
-    fn reference(value: &str) -> CredentialRef {
-        CredentialRef::new(value).unwrap()
-    }
-
-    fn private_file(path: &Path, bytes: &[u8]) {
-        std::fs::write(path, bytes).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    async fn read(storage: &Storage, started: &Started, query: OwnerRead) -> OwnerReadReply {
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerRead(
-                started.owners[0].admission.clone(),
-                query,
-                send,
-            ))
-            .unwrap_or_else(|_| panic!("actual configured fixture owner read queue unavailable"));
-        receive.await.unwrap().unwrap()
-    }
-
-    async fn apply(storage: &Storage, started: &Started, id: &str, mutation: OwnerMutation) {
-        let basis = read(storage, started, OwnerRead::Capabilities).await;
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerApply(
-                started.owners[0].admission.clone(),
-                OwnerRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    request_id: RequestId::new(id).unwrap(),
-                    expected_revision: basis.revision,
-                    operation: OwnerOperation::Apply { mutation },
-                },
-                send,
-            ))
-            .unwrap_or_else(|_| {
-                panic!("actual configured fixture owner mutation queue unavailable")
-            });
-        assert_eq!(receive.await.unwrap().unwrap().result, OwnerResult::Applied);
-    }
-
-    pub(crate) async fn configured_initial_conversation_fixture()
-    -> ConfiguredInitialConversationFixture {
-        let root = tempfile::Builder::new()
-            .prefix("ca-cgf-")
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let global_path = root.path().join("global.toml");
-        private_file(&global_path, CONFIG.as_bytes());
-        let profile_home = root.path().join("configured-home");
-        std::fs::create_dir(&profile_home).unwrap();
-        std::fs::set_permissions(&profile_home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let sdk = profile_home.join(".backboard");
-        std::fs::create_dir(&sdk).unwrap();
-        std::fs::set_permissions(&sdk, std::fs::Permissions::from_mode(0o700)).unwrap();
-        private_file(&sdk.join("config.json"), &serde_json::to_vec(&serde_json::json!({
-            "model": { "provider": "local-provider", "model": "local-model" },
-            "providers": [{"id": "local-provider", "name": "Local provider", "protocol": "openai-chat",
-                "baseUrl": "http://127.0.0.1:11434/v1", "auth": { "type": "none" }}]
-        })).unwrap());
-        let database_path = root.path().join("engine.db");
-        let (storage, config) = Storage::open_with_settings_sources(
-            &database_path,
-            &global_path,
-            &root.path().join("project.toml"),
-        )
-        .await
-        .unwrap();
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerStart(send))
-            .unwrap_or_else(|_| panic!("actual configured fixture owner start queue unavailable"));
-        let started = receive.await.unwrap().unwrap();
-        let project = ProjectId::new("configured-project").unwrap();
-        apply(
-            &storage,
-            &started,
-            "create-configured-project",
-            OwnerMutation::CreateProject {
-                project_id: project.clone(),
-                spec: ProjectSpec {
-                    name: "Configured conversation gateway".into(),
-                    repositories: vec![],
-                },
-            },
-        )
-        .await;
-        let basis = read(
-            &storage,
-            &started,
-            OwnerRead::ModelAccessPage {
-                collection: ModelAccessCollection::Pools,
-                cursor: None,
-                limit: 1,
-            },
-        )
-        .await;
-        let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-            panic!("actual configured fixture source basis missing");
-        };
-        apply(
-            &storage,
-            &started,
-            "open-configured-master",
-            OwnerMutation::ProjectMaster {
-                action: MasterOwnerAction::Open {
-                    project_id: project.clone(),
-                    expected_config_id: basis.config_id,
-                    expected_source_hash: source_hash,
-                    selection: Box::new(MasterSelection {
-                        backend: MasterBackend::Rcli,
-                        pool_ref: reference("configured-pool"),
-                        target_profile_ref: reference("configured-profile"),
-                        route: RouteRequest {
-                            preferred_target: Some(reference("configured-profile")),
-                            required_target: Some(reference("configured-profile")),
-                            required_capabilities: vec![],
-                            account_ref: reference("configured-account"),
-                            budget_ref: reference("conversation-budget"),
-                            resources: ResourceBudget::unit(),
-                        },
-                    }),
-                },
-            },
-        )
-        .await;
-        let state = read(
-            &storage,
-            &started,
-            OwnerRead::ProjectMaster {
-                project_id: project.clone(),
-            },
-        )
-        .await;
-        let OwnerData::ProjectMaster {
-            session: Some(session),
-        } = state.data
-        else {
-            panic!("actual configured fixture committed session missing");
-        };
-        let session = *session;
-        apply(
-            &storage,
-            &started,
-            "submit-configured-conversation",
-            OwnerMutation::ProjectMaster {
-                action: MasterOwnerAction::Submit {
-                    project_id: project.clone(),
-                    session_id: session.session_id.clone(),
-                    text: "Describe this project without using tools.".into(),
-                },
-            },
-        )
-        .await;
-        let state = read(
-            &storage,
-            &started,
-            OwnerRead::ProjectMaster {
-                project_id: project.clone(),
-            },
-        )
-        .await;
-        let OwnerData::ProjectMaster {
-            session: Some(session),
-        } = state.data
-        else {
-            panic!("actual configured fixture queued session missing");
-        };
-        let session = *session;
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::MasterRuntime(
-                Box::new(MasterRuntimeCommand::RegisterRcliProfile {
-                    host: started.host.clone(),
-                    project_id: project.clone(),
-                    session_id: session.session_id.clone(),
-                    configured_home: profile_home.clone(),
-                }),
-                send,
-            ))
-            .unwrap_or_else(|_| panic!("actual configured fixture registration queue unavailable"));
-        let MasterRuntimeResult::ConfiguredProfile(proof) = receive.await.unwrap().unwrap() else {
-            panic!("actual configured fixture persisted registration missing");
-        };
-        let proof = *proof;
-        assert_eq!(proof.database_instance, started.host.db_instance);
-        assert_eq!(proof.engine_epoch, started.host.engine_epoch);
-        assert_eq!(proof.config_id, config.id);
-        assert_eq!(proof.source_hash, session.source_hash);
-        assert_eq!(proof.profile_ref, session.selection.target_profile_ref);
-        assert!(proof.generation > 0);
-        let binding = NativeProfileBinding {
-            database_instance: proof.database_instance.clone(),
-            engine_epoch: proof.engine_epoch.clone(),
-            config_id: proof.config_id.clone(),
-            source_hash: proof.source_hash.clone(),
-            at_revision: proof.at_revision.clone(),
-            connection: proof.connection.clone(),
-            custody_id: proof.custody_id.clone(),
-        };
-        let request = AttemptRequest {
-            id: RequestId::new("configured-gateway-first-attempt").unwrap(),
-            task_id: master_session::turn_task_id(
-                &session.session_id,
-                session.current_turn.as_ref().unwrap(),
-            )
-            .unwrap(),
-            project_id: project,
-            role: crate::coordination::Role::ProjectLeader,
-            pool_ref: session.selection.pool_ref.clone(),
-            target_profile_ref: session.selection.target_profile_ref.clone(),
-            route: session.selection.route.clone(),
-            previous_attempt: None,
-        };
-        let generation = proof.generation;
-        let db = Connection::open_with_flags(
-            &database_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .unwrap();
-        db.busy_timeout(std::time::Duration::from_secs(1)).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM model_gateway_attempts", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM native_auth_operations", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM model_gateway_observations",
-                [],
-                |row| row.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        assert!(!profile_home.join(".backboard/keys.json").exists());
-        ConfiguredInitialConversationFixture {
-            db,
-            config,
-            request,
-            proof,
-            binding,
-            generation,
-            host: started.host,
-            session,
-            global_path,
-            profile_home,
-            storage,
-            root,
-        }
-    }
-}
+mod database_lock;
+use database_lock::{release_database_lock, unlock_database};

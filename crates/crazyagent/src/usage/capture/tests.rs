@@ -523,7 +523,9 @@ fn a_replaced_or_shortened_record_starts_over_and_an_overlong_line_is_skipped() 
     );
     assert_eq!(Format::of("claude-code"), Some(Format::Claude));
     assert_eq!(Format::of("codex"), Some(Format::Codex));
+    assert_eq!(Format::of("claude"), Some(Format::Claude));
     assert_eq!(Format::of("aider"), None);
+    assert_eq!(Format::of("rcli"), None);
 }
 
 #[test]
@@ -791,27 +793,11 @@ fn reported_turn_usage_adds_up_under_its_agent_and_a_bad_session_name_is_refused
 
 fn mkfifo(path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let made =
-        crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(path)).unwrap();
+    let made = kernel_processes::spawn_gate::status(
+        std::process::Command::new("/usr/bin/mkfifo").arg(path),
+    )
+    .unwrap();
     assert!(made.success());
-}
-
-#[test]
-fn a_record_that_is_a_fifo_is_skipped_without_waiting_for_a_writer() {
-    let home = tempfile::tempdir().unwrap();
-    let fifo = home.path().join("projects/-work-alpha/pipe.jsonl");
-    mkfifo(&fifo);
-    let (sent, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut progress = Progress::default();
-        let found = read_record(&fifo, Format::Claude, &mut progress, NOW);
-        let _ = sent.send((found, progress));
-    });
-    assert_eq!(
-        read.recv_timeout(std::time::Duration::from_secs(5)),
-        Ok(((Vec::new(), None), Progress::default())),
-        "a FIFO record is skipped without waiting for a writer"
-    );
 }
 
 #[test]
@@ -1912,3 +1898,5 @@ fn a_message_id_is_kept_up_to_its_bound_and_tokens_count_past_it() {
         assert_eq!(input, counted, "{length}");
     }
 }
+
+mod fifo_record;

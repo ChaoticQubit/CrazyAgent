@@ -8,6 +8,7 @@ const PINNED: &str = "sha512-94JIaFuLjF9SO2BsGTrbGtyT44K95+9OC8BdbaL/UT76xOkanJL
 struct Case {
     _directory: tempfile::TempDir,
     root: PathBuf,
+    engine: EngineRoot,
     bin: PathBuf,
 }
 
@@ -17,7 +18,7 @@ struct Case {
 /// removed when dropped.
 fn case() -> Case {
     let directory = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(directory.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(directory.path()).unwrap();
     let root = base.join("engine");
     let bin = root.join("setup").join("bin");
     fs::create_dir_all(root.join("setup").join("npm")).unwrap();
@@ -31,9 +32,11 @@ fn case() -> Case {
     ] {
         fs::write(file, "").unwrap();
     }
+    let engine = kernel_sandbox::engine_root::fixture_root(&root).unwrap();
     Case {
         _directory: directory,
         root,
+        engine,
         bin,
     }
 }
@@ -116,7 +119,7 @@ fn npm_runs_through_node_exe_and_npm_cli_never_npm_cmd() {
 /// step only, while `node --version` keeps no network (leader 04:22 and 04:36, answer A).
 #[test]
 fn the_install_step_gets_the_open_network_on_windows() {
-    assert_eq!(os::npm_network(), crate::sandbox::SandboxNetwork::Open);
+    assert_eq!(os::npm_network(), kernel_sandbox::net::SandboxNetwork::Open);
 }
 
 /// WIN-CONTEXT-MODE: the program hash never reads through a link at the program path, and a
@@ -224,7 +227,7 @@ fn a_checked_install_runs_with_node_exe_and_a_changed_program_never_runs() {
     };
     assert_eq!(shared(&folder, &node, VERSION), Some(wanted.clone()));
     assert_eq!(shared_install(&wanted), Some(folder.as_path()));
-    assert_eq!(for_launch(&case.root, npx_in(&case)), Ok(wanted));
+    assert_eq!(for_launch(&case.engine, npx_in(&case)), Ok(wanted));
     fs::write(&program, "changed").unwrap();
     assert_eq!(
         checked(&folder, VERSION),
@@ -233,7 +236,7 @@ fn a_checked_install_runs_with_node_exe_and_a_changed_program_never_runs() {
     assert_eq!(shared(&folder, &node, VERSION), None);
     fs::remove_file(npm_cli(&case.bin)).unwrap();
     assert_eq!(
-        for_launch(&case.root, npx_in(&case)),
+        for_launch(&case.engine, npx_in(&case)),
         Err(ContextModeOff::Mismatch)
     );
 }
@@ -254,7 +257,7 @@ fn any_other_server_launches_as_approved_on_windows() {
         stdio("npx", "context-mode@1.0.169"),
         stdio(r"C:\Program Files\nodejs\node.exe", "context-mode@1.0.169"),
     ] {
-        assert_eq!(for_launch(&case.root, other.clone()), Ok(other));
+        assert_eq!(for_launch(&case.engine, other.clone()), Ok(other));
     }
 }
 
@@ -262,8 +265,8 @@ fn any_other_server_launches_as_approved_on_windows() {
 /// the call supervisor's default whatever the owner stored, since only Linux reads them.
 #[test]
 fn the_windows_install_steps_take_strict_off_whatever_is_stored() {
-    use crate::sandbox::{LinuxStrict, LinuxSupervisor};
-    use crate::sandbox_settings::SandboxSettings;
+    use kernel_sandbox::settings::SandboxSettings;
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
     let case = case();
     let connection = rusqlite::Connection::open(case.root.join("engine.db")).unwrap();
     crate::sandbox_settings::initialize(&connection).unwrap();
@@ -292,7 +295,7 @@ fn system_bin() -> PathBuf {
     let Some(bin) = found else {
         panic!("UNAVAILABLE: node.exe and npm's npm-cli.js on PATH");
     };
-    let bin = crate::sandbox::canonical(&bin).unwrap();
+    let bin = kernel_sandbox::paths::canonical(&bin).unwrap();
     assert!(bin.join(NODE).is_file());
     bin
 }
@@ -310,7 +313,7 @@ fn local_tarball(folder: &Path) -> PathBuf {
     fs::write(package.join(PROGRAM), "").unwrap();
     let tarball = folder.join(format!("{PACKAGE}-{VERSION}.tgz"));
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let packed = crate::spawn_gate::status(
+    let packed = kernel_processes::spawn_gate::status(
         std::process::Command::new(system.join("tar.exe"))
             .arg("-czf")
             .arg(&tarball)
@@ -329,16 +332,16 @@ fn local_tarball(folder: &Path) -> PathBuf {
 /// the staging and work folders, npm's folder and the tarball. Output: npm's exit and output.
 fn install_output(
     case: &Case,
-    staged: &Path,
+    staged: &EngineScratch,
     work: &Path,
     bin: &Path,
     tarball: &Path,
 ) -> std::process::Output {
-    let mut command = npm_command(&case.root, staged, work, bin, VERSION).unwrap();
+    let mut command = npm_command(&case.engine, staged, work, bin, VERSION).unwrap();
     command
         .arg("install")
         .arg("--prefix")
-        .arg(staged)
+        .arg(staged.as_os_str())
         .args([
             "--no-audit",
             "--no-fund",
@@ -348,7 +351,7 @@ fn install_output(
             "--no-save",
         ])
         .arg(tarball);
-    crate::spawn_gate::collected(&mut command).unwrap()
+    kernel_processes::spawn_gate::collected(&mut command).unwrap()
 }
 
 /// npm's exit and the first 4 KiB of each of its streams, for a failed assertion. Input:
@@ -368,7 +371,7 @@ fn shown(output: &std::process::Output) -> String {
 /// folders. Inputs: npm's folder and the staging folders' parent. Output: the text.
 fn granted(bin: &Path, npm: &Path) -> String {
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let listed = crate::spawn_gate::collected(
+    let listed = kernel_processes::spawn_gate::collected(
         std::process::Command::new(system.join("icacls.exe")).arg(bin),
     )
     .unwrap();
@@ -391,9 +394,9 @@ fn the_npm_staging_folder_holds_no_project_guards() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert_eq!(staged.parent(), Some(npm.as_path()));
-    npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
+    npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
     let loaded = BoundaryProfile::load(&npm.join(format!("{prefix}.sb"))).unwrap();
     assert!(
         loaded
@@ -426,7 +429,7 @@ fn npm_installs_into_a_fresh_staging_folder() {
     let packing = work.join("tmp");
     private_folder(&packing).unwrap();
     let tarball = local_tarball(&packing);
-    let bare = staging_folder(&npm, &prefix).unwrap();
+    let bare = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert!(!bare.join(MODULES).exists());
     let installed = install_output(&case, &bare, &work, &bin, &tarball);
     assert!(
@@ -440,11 +443,11 @@ fn npm_installs_into_a_fresh_staging_folder() {
         checked(&bare, VERSION),
         Err("context_mode_integrity_mismatch")
     );
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     assert!(!staged.join(MODULES).exists());
     assert_eq!(
         fill(
-            &case.root,
+            &case.engine,
             &staged,
             &work,
             &bin,
@@ -471,14 +474,14 @@ fn a_node_folder_only_an_administrator_can_open_to_containers_is_refused_by_its_
     );
     let case = case();
     let unreadable = InstallError("context_mode_node_folder_unreadable");
-    assert_eq!(node_supported(&case.root, &bin), Err(unreadable));
+    assert_eq!(node_supported(&case.engine, &bin), Err(unreadable));
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let source = OsStr::new("context-mode.tgz");
     assert_eq!(
-        fill(&case.root, &staged, &work, &bin, VERSION, source),
+        fill(&case.engine, &staged, &work, &bin, VERSION, source),
         Err(unreadable)
     );
     assert!(!staged.join(MODULES).exists());
@@ -498,13 +501,13 @@ fn a_drive_root_no_app_container_reads_refuses_the_install_by_its_own_code() {
         bin.display()
     );
     let case = case();
-    assert_eq!(node_supported(&case.root, &bin), Ok(true));
+    assert_eq!(node_supported(&case.engine, &bin), Ok(true));
     assert_eq!(
-        can_install(&case.root, &bin, VERSION),
+        can_install(&case.engine, &bin, VERSION),
         Some(Begin::Refused(NODE_DRIVE_ROOT_UNREADABLE))
     );
     assert_eq!(
-        begin_install(&case.root, &bin, VERSION),
+        begin_install(&case.engine, &bin, VERSION),
         Begin::Refused(NODE_DRIVE_ROOT_UNREADABLE)
     );
     assert!(!install_folder(&case.root, VERSION).exists());
@@ -520,7 +523,7 @@ fn an_agent_launch_whose_node_folder_this_user_cannot_change_says_so() {
     let case = case();
     let user = std::env::var("USERNAME").unwrap();
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let locked = crate::spawn_gate::collected(
+    let locked = kernel_processes::spawn_gate::collected(
         std::process::Command::new(system.join("icacls.exe"))
             .arg(&case.bin)
             .args(["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)(RX)"])
@@ -533,7 +536,7 @@ fn an_agent_launch_whose_node_folder_this_user_cannot_change_says_so() {
         "crazyagent.test.node"
     ));
     assert_eq!(
-        for_launch(&case.root, npx_in(&case)),
+        for_launch(&case.engine, npx_in(&case)),
         Err(ContextModeOff::NodeFolderUnreadable)
     );
 }
@@ -544,7 +547,7 @@ fn an_agent_launch_whose_node_folder_this_user_cannot_change_says_so() {
 /// the farm runs rows side by side. Input: the folder. Output: the list.
 fn entries(folder: &Path) -> String {
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let listed = crate::spawn_gate::collected(
+    let listed = kernel_processes::spawn_gate::collected(
         std::process::Command::new(system.join("icacls.exe")).arg(folder),
     )
     .unwrap();
@@ -560,7 +563,7 @@ fn container_files(name: &str) -> (PathBuf, PathBuf) {
     let grants = crate::paths::Layout::current()
         .unwrap()
         .root()
-        .join(crate::sandbox::windows::GRANTS_FOLDER);
+        .join(kernel_sandbox::windows::GRANTS_FOLDER);
     let packages = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
     assert!(name.starts_with("crazyagent."));
     (
@@ -578,7 +581,7 @@ fn the_node_probe_leaves_no_container_behind() {
     let npm = case.root.join("setup").join("npm");
     let before = entries(&case.bin);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert_eq!(entries(&case.bin), before);
@@ -599,7 +602,7 @@ fn a_failed_npm_install_leaves_no_container_behind() {
     let folder = install_folder(&case.root, VERSION);
     let before = entries(&case.bin);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);
@@ -618,13 +621,15 @@ fn the_release_takes_back_what_the_npm_job_was_granted() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let work = staging_folder(&npm, &format!("{prefix}-work")).unwrap();
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let before = entries(&staged);
-    let job = crate::sandbox::canonical(&staged).unwrap();
-    let home = crate::sandbox::canonical(&work).unwrap().join("home");
-    let (record, package) = container_files(&crate::sandbox::windows::container_for(&job, &home));
-    let mut command = npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
-    let ran = crate::spawn_gate::collected(&mut command).unwrap();
+    let job = kernel_sandbox::paths::canonical(&staged).unwrap();
+    let home = kernel_sandbox::paths::canonical(&work)
+        .unwrap()
+        .join("home");
+    let (record, package) = container_files(&kernel_sandbox::windows::container_for(&job, &home));
+    let mut command = npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
+    let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(!ran.status.success(), "{}", shown(&ran));
     assert_ne!(entries(&staged), before, "{}", shown(&ran));
     assert!(record.is_file(), "{}", shown(&ran));
@@ -642,7 +647,7 @@ fn the_release_takes_back_what_the_npm_job_was_granted() {
 #[test]
 fn a_refused_release_reports_false_and_keeps_the_profile() {
     let case = case();
-    let base = crate::sandbox::canonical(&case.root).unwrap();
+    let base = kernel_sandbox::paths::canonical(&case.root).unwrap();
     let folders = ["project", "home", "tmp"].map(|name| base.join("job").join(name));
     for folder in &folders {
         fs::create_dir_all(folder).unwrap();
@@ -654,15 +659,16 @@ fn a_refused_release_reports_false_and_keeps_the_profile() {
         &folders[0],
         &folders[1]
     ));
-    let sandbox = crate::sandbox::ProjectSandbox::new(
+    let sandbox = kernel_sandbox::profile::ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         &folders[0],
         &folders[1],
         &folders[2],
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap();
-    let mut forged = crate::sandbox::windows::boundary_profile(&sandbox, &grants).unwrap();
-    let derived = crate::sandbox::windows::container_for(&folders[0], &folders[1]);
+    let mut forged = kernel_sandbox::windows::profile::boundary_profile(&sandbox, &grants).unwrap();
+    let derived = kernel_sandbox::windows::container_for(&folders[0], &folders[1]);
     assert_eq!(forged.container, derived);
     forged.container = format!("crazyagent.{}", "0".repeat(32));
     let profile = base.join("forged.sb");
@@ -678,11 +684,11 @@ fn a_refused_release_reports_false_and_keeps_the_profile() {
 fn crashed_probe(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
     let npm = case.root.join("setup").join("npm");
     let scratch = staging_folder(&npm, NODE_CHECK).unwrap();
-    let base = crate::sandbox::canonical(&scratch).unwrap();
-    let name = crate::sandbox::windows::container_for(&base.join("project"), &base.join("home"));
+    let base = kernel_sandbox::paths::canonical(&scratch).unwrap();
+    let name = kernel_sandbox::windows::container_for(&base.join("project"), &base.join("home"));
     let (record, package) = container_files(&name);
-    let mut command = node_command(&case.root, &scratch, &case.bin).unwrap();
-    let ran = crate::spawn_gate::collected(&mut command).unwrap();
+    let mut command = node_command(&case.engine, &scratch, &case.bin).unwrap();
+    let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(record.is_file(), "{}", shown(&ran));
     assert!(package.is_dir(), "{}", shown(&ran));
     (scratch, record, package)
@@ -698,7 +704,7 @@ fn a_node_probe_releases_the_container_a_crashed_probe_left() {
     let (scratch, record, package) = crashed_probe(&case);
     assert_ne!(entries(&case.bin), before);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert_eq!(entries(&case.bin), before);
@@ -723,7 +729,7 @@ fn a_node_probe_leaves_a_live_probe_container_alone() {
         .unwrap();
     held.lock_shared().unwrap();
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert!(record.is_file());
@@ -732,7 +738,7 @@ fn a_node_probe_leaves_a_live_probe_container_alone() {
     held.unlock().unwrap();
     drop(held);
     assert_eq!(
-        node_supported(&case.root, &case.bin),
+        node_supported(&case.engine, &case.bin),
         Err(InstallError(NODE_CHECK_FAILED))
     );
     assert!(!record.exists());
@@ -750,21 +756,23 @@ fn an_npm_install_releases_the_container_a_crashed_install_left() {
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
     let before = entries(&case.bin);
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let random = staged.file_name().unwrap().to_str().unwrap()[prefix.len() + 2..].to_owned();
     let work = npm.join(format!(".{prefix}-work-{random}"));
     fs::create_dir(&work).unwrap();
-    let job = crate::sandbox::canonical(&staged).unwrap();
-    let home = crate::sandbox::canonical(&work).unwrap().join("home");
-    let (record, package) = container_files(&crate::sandbox::windows::container_for(&job, &home));
-    let mut command = npm_command(&case.root, &staged, &work, &case.bin, VERSION).unwrap();
-    let ran = crate::spawn_gate::collected(&mut command).unwrap();
+    let job = kernel_sandbox::paths::canonical(&staged).unwrap();
+    let home = kernel_sandbox::paths::canonical(&work)
+        .unwrap()
+        .join("home");
+    let (record, package) = container_files(&kernel_sandbox::windows::container_for(&job, &home));
+    let mut command = npm_command(&case.engine, &staged, &work, &case.bin, VERSION).unwrap();
+    let ran = kernel_processes::spawn_gate::collected(&mut command).unwrap();
     assert!(record.is_file(), "{}", shown(&ran));
     assert!(package.is_dir(), "{}", shown(&ran));
     assert_ne!(entries(&case.bin), before);
     let folder = install_folder(&case.root, VERSION);
     assert_eq!(
-        replace(&case.root, &folder, &case.bin, VERSION),
+        replace(&case.engine, &folder, &case.bin, VERSION),
         Err(InstallError("context_mode_install_failed"))
     );
     assert_eq!(entries(&case.bin), before);
@@ -781,7 +789,7 @@ fn an_install_work_folder_is_paired_with_its_staging_folder_by_name() {
     let case = case();
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let random = staged.file_name().unwrap().to_str().unwrap()[prefix.len() + 2..].to_owned();
     let work = work_folder(&staged, &prefix).unwrap();
     assert_eq!(work, npm.join(format!(".{prefix}-work-{random}")));
@@ -800,26 +808,27 @@ fn a_left_pair_the_profile_does_not_name_is_refused_and_still_removed() {
     let case = case();
     let npm = case.root.join("setup").join("npm");
     let prefix = format!("{PACKAGE}@{VERSION}");
-    let staged = staging_folder(&npm, &prefix).unwrap();
+    let staged = staged_folder(&case.root, &npm, &prefix).unwrap();
     let work = work_folder(&staged, &prefix).unwrap();
     let (job, home) = npm_job(&staged, &work).unwrap();
-    let tmp = crate::sandbox::canonical(&work).unwrap().join("tmp");
+    let tmp = kernel_sandbox::paths::canonical(&work).unwrap().join("tmp");
     for folder in [&home, &tmp] {
         fs::create_dir_all(folder).unwrap();
     }
     let grants = case.root.join("grants");
     fs::create_dir_all(&grants).unwrap();
-    let sandbox = crate::sandbox::ProjectSandbox::new(
+    let sandbox = kernel_sandbox::profile::ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         &job,
         &home,
         &tmp,
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap();
-    let mut forged = crate::sandbox::windows::boundary_profile(&sandbox, &grants).unwrap();
+    let mut forged = kernel_sandbox::windows::profile::boundary_profile(&sandbox, &grants).unwrap();
     assert_eq!(
         forged.container,
-        crate::sandbox::windows::container_for(&job, &home)
+        kernel_sandbox::windows::container_for(&job, &home)
     );
     forged.container = format!("crazyagent.{}", "0".repeat(32));
     let profile = npm_profile(&npm, VERSION);

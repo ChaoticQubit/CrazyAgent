@@ -1,6 +1,10 @@
 use super::*;
 #[cfg(all(test, unix))]
 mod barrier_tests;
+#[cfg(unix)]
+mod dispatch_fs;
+#[cfg(unix)]
+mod dispatch_git;
 #[cfg(all(test, unix))]
 mod dispatch_identity_tests;
 pub(crate) mod master_activity;
@@ -10,6 +14,7 @@ mod master_dispatch;
 #[cfg(all(test, unix))]
 mod master_dispatch_tests;
 mod master_host_launch;
+mod master_listed;
 mod master_rcli;
 mod master_rcli_launch;
 #[cfg(all(test, unix))]
@@ -17,10 +22,10 @@ mod master_rebind_tests;
 mod master_resolve;
 mod master_runtime;
 use crate::coordination::{Role, WorkerBinding};
+use crate::engine::secret_frame::{OwnerToken, owner_token};
 use crate::engine::{
     Engine, io_error, owner_trace as trace, read_frame, verify_client, verify_server,
 };
-use crate::ipc::{Listener, Stream};
 use crate::model_gateway::{ConnectionState, Observation};
 use crate::platform::FileExt;
 use crate::storage::Job;
@@ -28,15 +33,19 @@ use crate::storage::worker_dispatch::{
     DispatchJob, DispatchRecord, DispatchResult, DispatchSnapshot,
 };
 use crate::worker_dispatch::*;
+use bus_gateway::endpoint::{self, Listener, Stream};
+use deferral::Deferral;
+#[cfg(unix)]
+use dispatch_fs::dispatch_files;
 #[cfg(unix)]
 use rustix::fs::{Mode, OFlags};
-use std::fs::File;
-use std::io::Read;
+use stale_runner::clear_stale_runner;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{fs::File, io::Read};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
@@ -45,8 +54,10 @@ use tokio::time::Instant;
 mod account_profile;
 pub(crate) mod accounts;
 pub(crate) mod agents;
+pub(crate) mod app_plugins;
 pub(crate) mod changes;
 pub(crate) mod cleanup;
+mod deferral;
 mod github;
 mod harness_catalog;
 mod icloud;
@@ -58,6 +69,8 @@ mod narrowing;
 mod native_auth;
 pub(crate) mod native_auth_channel;
 pub(crate) mod overview;
+mod owner_stream;
+mod plugin_session;
 pub(crate) mod plugins;
 pub(crate) mod process;
 mod projects_home;
@@ -66,8 +79,10 @@ pub(crate) mod recovery;
 pub(crate) mod roadmap;
 mod setup;
 pub(crate) mod sizing;
+mod stale_runner;
 pub(crate) mod terminal;
 pub(crate) mod usage;
+mod watch;
 pub(crate) use native_auth_channel::NativeAuthDispatchHost;
 use native_auth_channel::{NativeAuthHostRegistration, NativeAuthSlot};
 #[cfg(all(test, unix))]
@@ -88,6 +103,8 @@ mod owner_deadline_tests;
 mod owner_pipe_windows_tests;
 #[cfg(all(test, unix))]
 mod owner_server_tests;
+#[cfg(test)]
+mod owner_stream_tests;
 #[cfg(all(test, unix))]
 mod reply_skew_tests;
 #[cfg(all(test, windows))]
@@ -149,7 +166,7 @@ type SocketIdentity = Identity;
 /// socket file's identity on Unix, the published random part and engine pin on Windows,
 /// where the endpoint is a pipe named by the root's pipes file (W3-3).
 #[cfg(windows)]
-type SocketIdentity = crate::ipc::Published;
+type SocketIdentity = endpoint::Published;
 
 /// Whether `name` is one plain entry of a folder: not empty, no separator, drive colon or
 /// parent step, so joining it to a held root never leaves that root. Input: the name.
@@ -190,10 +207,10 @@ impl Root {
     fn open(path: &Path) -> Result<Self, EngineError> {
         use crazyagent_win_sandbox::private;
         use std::os::windows::ffi::OsStrExt;
-        let path = crate::projects_home::one_spelling(path.to_path_buf());
+        let path = kernel_sandbox::paths::one_spelling(path.to_path_buf());
         if !path
             .to_str()
-            .is_some_and(crate::sandbox::windows_clean_text)
+            .is_some_and(kernel_sandbox::paths::windows_clean_text)
         {
             return Err(failure("owner_root_requires_canonical_trusted_path"));
         }
@@ -403,8 +420,7 @@ impl Root {
     fn socket_identity_at(&self, name: &str) -> Result<SocketIdentity, EngineError> {
         self.verify()?;
         assert!(plain_entry(name), "an endpoint name is one plain entry");
-        crate::ipc::owner_endpoint(&self.path.join(name))
-            .map_err(|_| failure("owner_socket_unsafe"))
+        endpoint::owner_endpoint(&self.path.join(name)).map_err(|_| failure("owner_socket_unsafe"))
     }
 
     /// Serves the owner endpoint of this held root (W3-3) and names it: on Windows the pipe
@@ -419,9 +435,9 @@ impl Root {
     ) -> Result<(Listener, SocketIdentity), EngineError> {
         let path = self.path.join(SOCKET);
         let listener =
-            crate::ipc::owner_listener(&path, crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX)
+            endpoint::owner_listener(&path, crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX)
                 .map_err(io_error)?;
-        let named = crate::ipc::owner_listened(&listener, &path).map_err(io_error);
+        let named = endpoint::owner_listened(&listener, &path).map_err(io_error);
         let checked = named.and_then(|endpoint| {
             if self.socket_identity()? == endpoint {
                 Ok(endpoint)
@@ -433,7 +449,7 @@ impl Root {
             Ok(endpoint) => Ok((listener, endpoint)),
             Err(error) => {
                 let mut errors = vec![error.0];
-                if let Err(closed) = crate::ipc::owner_close(listener) {
+                if let Err(closed) = endpoint::owner_close(listener) {
                     errors.push(closed.to_string());
                 }
                 Err(failure(&errors.join("; ")))
@@ -450,7 +466,7 @@ impl Root {
         &self,
         created: &mut Option<Identity>,
     ) -> Result<(Listener, SocketIdentity), EngineError> {
-        let listener = crate::ipc::owner_listener(
+        let listener = endpoint::owner_listener(
             self.path.join(SOCKET),
             crate::protocol::OWNER_CLIENTS_MAX + HANDSHAKES_MAX,
         )
@@ -589,7 +605,7 @@ impl Root {
 
 struct Slot {
     registration: Registration,
-    token: [u8; 32],
+    token: OwnerToken,
     file: Option<File>,
     identity: Identity,
     closed: u64,
@@ -714,7 +730,7 @@ impl PinnedBootstrap {
 struct RunnerKey {
     file: File,
     identity: Identity,
-    token: [u8; 32],
+    token: OwnerToken,
 }
 
 struct RunnerSlot {
@@ -764,9 +780,9 @@ impl RunnerSlot {
                 &key.file,
                 key.identity,
             )?;
-            let mut observed = [0; 32];
-            key.file.read_exact_at(&mut observed, 0).map_err(io_error)?;
-            if !bool::from(key.token.ct_eq(&observed)) {
+            let mut found = owner_token();
+            key.file.read_exact_at(&mut **found, 0).map_err(io_error)?;
+            if !bool::from(key.token.ct_eq(&**found)) {
                 return Err(failure("runner_capability_content_changed"));
             }
         }
@@ -781,15 +797,18 @@ impl RunnerSlot {
 
 struct Authority {
     root: Root,
+    engine_root: kernel_sandbox::engine_root::EngineRoot,
     socket: SocketIdentity,
     host: HostStamp,
     slots: Mutex<[Slot; 2]>,
     runners: Mutex<Vec<Option<RunnerSlot>>>,
-    native_auth: Mutex<Option<NativeAuthSlot>>,
+    native_auth: Mutex<Option<Box<NativeAuthSlot>>>,
     native_auth_host: Mutex<NativeAuthHostRegistration>,
     native_auth_changed: tokio::sync::Notify,
     usable: std::sync::atomic::AtomicBool,
     deferred: std::sync::atomic::AtomicUsize,
+    watches: watch::Watches,
+    deliver: Mutex<Option<crate::sdk_deliver::Thread>>,
     running: projects_home::RunningSet,
     controls: std::sync::atomic::AtomicU64,
     master_dispatch: tokio::sync::Mutex<master_dispatch::MasterDispatch>,
@@ -802,20 +821,6 @@ struct Authority {
     icloud: crate::projects_home::icloud::Downloads,
     intake: intake::Intake,
     drain: Mutex<narrowing::Drain>,
-}
-
-/// Removes what an earlier engine left at a runner folder's place beside the engine's root
-/// (RV-DS241-77): a folder with all it holds, clearing the flags, modes and ACLs its runner
-/// set there when a plain delete stops (G5 sec F1), or a file or link itself, never what a
-/// link names. No runner of this engine owns that place: a new slot takes the next free
-/// index. Takes the folder's path. Returns Ok once nothing has that name, or the failure.
-fn clear_stale_runner(path: &Path) -> Result<(), EngineError> {
-    match std::fs::symlink_metadata(path) {
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(problem) => Err(io_error(problem)),
-        Ok(found) if found.is_dir() => crate::team::cleanup::remove_agent_tree(path),
-        Ok(_) => std::fs::remove_file(path).map_err(io_error),
-    }
 }
 
 impl Authority {
@@ -946,8 +951,8 @@ impl Authority {
             return Err(failure("runner_control_socket_replaced"));
         }
         if slot.key.is_none() {
-            let mut token = [0; 32];
-            getrandom::fill(&mut token).map_err(|_| failure("owner_entropy_unavailable"))?;
+            let mut token = owner_token();
+            getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
             let file = self
                 .root
                 .open_key(&format!("r{:02x}.cap", prepared.slot), true)?;
@@ -957,7 +962,7 @@ impl Authority {
                 token,
             });
             let key = slot.key.as_ref().unwrap();
-            key.file.write_all_at(&key.token, 0).map_err(io_error)?;
+            key.file.write_all_at(&**key.token, 0).map_err(io_error)?;
             key.file.sync_all().map_err(io_error)?;
             self.root.sync()?;
         }
@@ -1135,9 +1140,9 @@ impl Authority {
         let slot = &slots[i];
         let file = slot.held()?;
         self.root.verify_key(KEYS[i], file, slot.identity)?;
-        let mut observed = [0; 32];
-        file.read_exact_at(&mut observed, 0).map_err(io_error)?;
-        if !bool::from(slot.token.ct_eq(&observed)) {
+        let mut observed = owner_token();
+        file.read_exact_at(&mut **observed, 0).map_err(io_error)?;
+        if !bool::from(slot.token.ct_eq(&**observed)) {
             return Err(failure("owner_capability_content_changed"));
         }
         if self.root.socket_identity()? != self.socket {
@@ -1184,11 +1189,11 @@ impl Authority {
         let result = (|| {
             slot.registration.active = false;
             if registration.active {
-                let mut token = [0; 32];
-                getrandom::fill(&mut token).map_err(|_| failure("owner_entropy_unavailable"))?;
+                let mut token = owner_token();
+                getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
                 let file = slot.held()?;
                 self.root.verify_key(KEYS[i], file, slot.identity)?;
-                file.write_all_at(&token, 0).map_err(io_error)?;
+                file.write_all_at(&**token, 0).map_err(io_error)?;
                 file.sync_all().map_err(io_error)?;
                 self.root.verify_key(KEYS[i], file, slot.identity)?;
                 slot.token = token;
@@ -1568,6 +1573,7 @@ impl OwnerRuntimeHandle {
         Ok(crate::ide::bridge::IdeHost {
             grants: &self.authority.ide,
             root,
+            engine: self.authority.engine_root.clone(),
             socket: self.authority.root.path.join(SOCKET),
         })
     }
@@ -1607,6 +1613,7 @@ impl OwnerServer {
         config: &crate::config::EffectiveConfig,
     ) -> Result<(Self, OwnerRuntimeHandle), EngineError> {
         crate::config::validate_settings(&config.settings).map_err(io_error)?;
+        let engine_root = engine.engine_root()?;
         let root = Root::open(path)?;
         for name in [SOCKET, KEYS[0], KEYS[1]] {
             match std::fs::symlink_metadata(root.path.join(name)) {
@@ -1635,9 +1642,9 @@ impl OwnerServer {
                     Identity::of_file(&file)?,
                     file.try_clone().map_err(io_error)?,
                 ));
-                let mut token = [0; 32];
-                getrandom::fill(&mut token).map_err(|_| failure("owner_entropy_unavailable"))?;
-                file.write_all_at(&token, 0).map_err(io_error)?;
+                let mut token = owner_token();
+                getrandom::fill(&mut **token).map_err(|_| failure("owner_entropy_unavailable"))?;
+                file.write_all_at(&**token, 0).map_err(io_error)?;
                 file.sync_all().map_err(io_error)?;
                 let identity = Identity::of_file(&file)?;
                 root.verify_key(KEYS[i], &file, identity)?;
@@ -1668,6 +1675,7 @@ impl OwnerServer {
             let (listener, socket) = root.listen(&mut created_socket)?;
             let authority = Arc::new(Authority {
                 root,
+                engine_root,
                 socket,
                 host: host.clone(),
                 slots: Mutex::new(slots),
@@ -1677,6 +1685,8 @@ impl OwnerServer {
                 native_auth_changed: tokio::sync::Notify::new(),
                 usable: std::sync::atomic::AtomicBool::new(true),
                 deferred: std::sync::atomic::AtomicUsize::new(0),
+                watches: watch::Watches::new(),
+                deliver: Mutex::new(None),
                 running: Mutex::new(std::collections::HashSet::new()),
                 controls: std::sync::atomic::AtomicU64::new(0),
                 master_dispatch: tokio::sync::Mutex::new(master_dispatch::MasterDispatch::new()),
@@ -1746,6 +1756,20 @@ impl OwnerServer {
                 );
             }
         }
+        if let Ok(root) = changes::engine_root(&authority) {
+            match crate::sdk_deliver::Thread::start(&root) {
+                Ok(thread) => {
+                    *authority
+                        .deliver
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(thread);
+                }
+                Err(problem) => eprintln!(
+                    "plugin_deliver_start_failed cause={}",
+                    crate::protocol::plain_code(&problem.0)
+                ),
+            }
+        }
         let server = Self {
             listener,
             engine: engine.clone(),
@@ -1762,7 +1786,7 @@ impl OwnerServer {
     fn accept_owner_handshake(
         &self,
         stream: Stream,
-        auth: [u8; 37],
+        auth: crate::engine::secret_frame::OwnerPacket,
         deadline: Instant,
         tasks: &mut Tasks,
     ) {
@@ -1770,7 +1794,7 @@ impl OwnerServer {
             while let Some(result) = tasks.terminals.try_join_next() {
                 log_panic(&result, "owner_terminal_panicked");
             }
-            if tasks.terminals.len() >= crate::terminal::CONNECTIONS_MAX {
+            if tasks.terminals.len() >= kernel_processes::terminal::CONNECTIONS_MAX {
                 self.refuse_terminal(stream, auth, deadline, &mut tasks.refusals);
                 return;
             }
@@ -1807,11 +1831,12 @@ impl OwnerServer {
             let engine = self.engine.clone();
             let authority = Arc::downgrade(&self.authority);
             let timeout = self.timeout;
+            let tracked = auth.clone();
             let task = tasks.custody.spawn(async move {
                 native_auth_channel::serve(stream, auth, engine, authority, timeout, deadline)
                     .await;
             });
-            self.authority.track_native_auth(&auth, task);
+            self.authority.track_native_auth(&tracked, task);
         } else {
             while let Some(result) = tasks.clients.try_join_next() {
                 log_panic(&result, "owner_client_panicked");
@@ -1840,7 +1865,7 @@ impl OwnerServer {
     fn refuse_busy(
         &self,
         stream: Stream,
-        handshake: Option<([u8; 37], Instant)>,
+        handshake: Option<(crate::engine::secret_frame::OwnerPacket, Instant)>,
         refusals: &mut tokio::task::JoinSet<()>,
     ) {
         while let Some(result) = refusals.try_join_next() {
@@ -1877,7 +1902,7 @@ impl OwnerServer {
     fn refuse_terminal(
         &self,
         stream: Stream,
-        auth: [u8; 37],
+        auth: crate::engine::secret_frame::OwnerPacket,
         deadline: Instant,
         refusals: &mut tokio::task::JoinSet<()>,
     ) {
@@ -1964,7 +1989,7 @@ impl OwnerServer {
                         None => {}
                     }
                 }
-                accepted=crate::ipc::owner_accept(&self.listener) => {
+                accepted=endpoint::owner_accept(&self.listener) => {
                     let stream=match accepted {Ok(v)=>v,Err(e)=>break Err(io_error(e))};
                     if handshakes.len()>=HANDSHAKES_MAX {self.refuse_busy(stream, None, &mut tasks.refusals);continue;}
                     let timeout=self.timeout;
@@ -1981,7 +2006,7 @@ impl OwnerServer {
             assert!(handshakes.len() <= HANDSHAKES_MAX);
             assert!(tasks.refusals.len() <= REFUSALS_MAX);
             assert!(tasks.custody.len() <= 1);
-            assert!(tasks.terminals.len() <= crate::terminal::CONNECTIONS_MAX);
+            assert!(tasks.terminals.len() <= kernel_processes::terminal::CONNECTIONS_MAX);
             assert!(tasks.ides.len() <= crate::ide::bridge::CONNECTIONS_MAX);
         };
         drop(upkeep_stop);
@@ -2017,6 +2042,16 @@ impl OwnerServer {
             .authority
             .drain_native_auth_dispatch(&self.engine)
             .await;
+        let deliver = self
+            .authority
+            .deliver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        log_panic(
+            &tokio::task::spawn_blocking(move || drop(deliver)).await,
+            "plugin_deliver_stop_panicked",
+        );
         let stopped = async {
             invalidated?;
             drained?;
@@ -2030,7 +2065,7 @@ impl OwnerServer {
         }
         .await;
         #[cfg(windows)]
-        let closed = crate::ipc::owner_close(self.listener).map_err(io_error);
+        let closed = endpoint::owner_close(self.listener).map_err(io_error);
         #[cfg(unix)]
         let closed = Ok(());
         let cleaned = self.authority.cleanup();
@@ -2097,7 +2132,7 @@ impl Engine {
         Ok(binding.clone())
     }
 
-    async fn owner_job<T>(
+    pub(in crate::engine) async fn owner_job<T>(
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, EngineError>>) -> Job,
     ) -> Result<T, EngineError> {
@@ -2460,12 +2495,12 @@ impl Engine {
 async fn read_owner_handshake(
     mut stream: Stream,
     timeout: Duration,
-) -> Option<(Stream, [u8; 37], Instant)> {
+) -> Option<(Stream, crate::engine::secret_frame::OwnerPacket, Instant)> {
     let deadline = Instant::now() + timeout;
     let exchange = async {
         verify_client(&stream)?;
-        let mut auth = [0; 37];
-        stream.read_exact(&mut auth).await.map_err(io_error)?;
+        let mut auth = crate::engine::secret_frame::owner_packet_buffer();
+        stream.read_exact(&mut **auth).await.map_err(io_error)?;
         Ok::<_, EngineError>(auth)
     };
     match tokio::time::timeout_at(deadline, exchange).await {
@@ -2494,7 +2529,7 @@ async fn serve_owner(
 /// the stream and the stream is closed.
 async fn serve_authenticated_owner(
     mut stream: Stream,
-    auth: [u8; 37],
+    auth: crate::engine::secret_frame::OwnerPacket,
     engine: Arc<Engine>,
     authority: Arc<Authority>,
     deadline: Instant,
@@ -2589,6 +2624,9 @@ enum Protocol {
     Ide,
     IdeTab,
     Icloud,
+    AppPlugins,
+    PluginSession,
+    Watch,
     Owner,
     #[cfg(test)]
     TestPanic,
@@ -2624,6 +2662,9 @@ fn protocol(body: &[u8]) -> Result<Protocol, EngineError> {
         ("ide", Protocol::Ide),
         ("ide_tab", Protocol::IdeTab),
         ("icloud", Protocol::Icloud),
+        ("app_plugins", Protocol::AppPlugins),
+        ("plugin_session", Protocol::PluginSession),
+        ("watch", Protocol::Watch),
     ];
     Ok(named
         .into_iter()
@@ -2720,6 +2761,17 @@ async fn serve_admitted(
                     .await
                     .map(|()| None);
             }
+            Protocol::AppPlugins => {
+                return app_plugins::serve(stream, engine, authority, auth, &a, body)
+                    .await
+                    .map(|()| None);
+            }
+            Protocol::PluginSession => {
+                return plugin_session::serve(stream, engine, authority, auth, &a, body)
+                    .await
+                    .map(|()| None);
+            }
+            Protocol::Watch => return Ok(Some(Deferred::Watch(a))),
             Protocol::Owner => {}
             #[cfg(test)]
             Protocol::TestPanic => panic!("owner_test_panic"),
@@ -2849,6 +2901,11 @@ async fn serve_admitted(
     let Ok(Ok(Some(deferred))) = tokio::time::timeout_at(deadline, exchange).await else {
         return;
     };
+    if let Deferred::Watch(a) = &deferred {
+        let served = watch::serve(stream, engine, authority, auth, a, body);
+        within(watch::WATCH_TIMEOUT, served).await;
+        return;
+    }
     let Some(_deferral) = Deferral::take(&authority.deferred) else {
         let refused = refuse(stream, auth, frame, "owner_busy");
         let _ = tokio::time::timeout(engine.timeout, refused).await;
@@ -2922,6 +2979,7 @@ async fn serve_admitted(
             let served = harness_catalog::serve(stream, engine, authority, auth, &a, body);
             within(harness_catalog::UPDATES_TIMEOUT, served).await;
         }
+        Deferred::Watch(_) => {}
     }
 }
 
@@ -2939,32 +2997,6 @@ async fn within<F: std::future::Future>(bound: Duration, served: F) {
 /// up. Inputs: the client timeout and the engine's bound. Output: the wait.
 fn deferred_wait(timeout: Duration, bound: Duration) -> Duration {
     timeout + bound
-}
-
-/// One owner request served past its exchange. While it runs it is counted apart from
-/// the client slots, so a long clone or check never refuses other clients, and at most
-/// `DEFERRED_MAX` run at once. Input: the server authority's count. Output: the guard, or
-/// none when `DEFERRED_MAX` already run; dropping the guard gives its place back.
-struct Deferral<'a>(&'a std::sync::atomic::AtomicUsize);
-
-impl<'a> Deferral<'a> {
-    fn take(count: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
-        use std::sync::atomic::Ordering;
-        let before = count
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
-                (running < DEFERRED_MAX).then_some(running + 1)
-            })
-            .ok()?;
-        assert!(before < DEFERRED_MAX);
-        Some(Self(count))
-    }
-}
-
-impl Drop for Deferral<'_> {
-    fn drop(&mut self) {
-        let before = self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        assert!(before > 0 && before <= DEFERRED_MAX);
-    }
 }
 
 /// The owner server's running tasks: owner and runner requests, the native auth
@@ -3012,6 +3044,7 @@ enum Deferred {
     SkillImport(Admission),
     Usage(Admission),
     HarnessUpdates(Admission),
+    Watch(Admission),
 }
 
 /// Answers an admitted request the engine will not run, in its own protocol's reply
@@ -3060,6 +3093,9 @@ fn refusal(runner: bool, body: &[u8], code: &str) -> Result<Option<Vec<u8>>, Eng
         Protocol::Ide => ide::refusal(code)?,
         Protocol::IdeTab => ide_tab::refusal(code)?,
         Protocol::Icloud => icloud::refusal(code)?,
+        Protocol::AppPlugins => app_plugins::refusal(code)?,
+        Protocol::PluginSession => plugin_session::refusal(code)?,
+        Protocol::Watch => watch::refusal(code)?,
         #[cfg(test)]
         Protocol::TestPanic => accounts::refusal(code)?,
         Protocol::Owner => {
@@ -3207,7 +3243,7 @@ async fn runner_control(
         if root.socket_identity_at("control.sock")? != endpoint {
             return Err(failure("runner_control_socket_replaced"));
         }
-        let mut stream = crate::ipc::owner_connect(root.path.join("control.sock"))
+        let mut stream = endpoint::owner_connect(root.path.join("control.sock"))
             .await
             .map_err(io_error)?;
         verify_server(&stream)?;
@@ -3231,228 +3267,6 @@ async fn runner_control(
     .map_err(|_| failure("runner_control_outcome_unknown"))?
 }
 
-/// Opens a sealed dispatch folder without following links and checks its owner and mode.
-/// Input: the canonical folder path. Output: its live (device, inode) pair, which the
-/// caller compares with the seal under the whole-volume renumber rule.
-#[cfg(unix)]
-fn dispatch_directory(path: &Path) -> Result<(u64, u64), EngineError> {
-    if !path.is_absolute()
-        || path.components().count() > 64
-        || std::fs::canonicalize(path).map_err(io_error)? != path
-    {
-        return Err(failure("dispatch_path_not_canonical"));
-    }
-    for ancestor in path.ancestors() {
-        if std::fs::symlink_metadata(ancestor)
-            .map_err(io_error)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(failure("dispatch_symlink_path"));
-        }
-    }
-    let file = File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY
-                | OFlags::DIRECTORY
-                | OFlags::NOFOLLOW
-                | OFlags::NONBLOCK
-                | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io_error)?,
-    );
-    let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o022 != 0
-    {
-        return Err(failure("dispatch_filesystem_identity_changed"));
-    }
-    Ok((metadata.dev(), metadata.ino()))
-}
-
-/// Reads one small file of a leased worktree or its git folder that an agent may have
-/// replaced: opened without following a link and without waiting on a FIFO or device, kept
-/// only when it is this user's own regular file with one name, not group or world
-/// writable, within `limit` bytes and unchanged while it was read. Inputs: the path and
-/// the limit. Output: the bytes, or the refusal.
-#[cfg(unix)]
-fn dispatch_file(path: &Path, limit: usize) -> Result<Vec<u8>, EngineError> {
-    let file = File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io_error)?,
-    );
-    let before = file.metadata().map_err(io_error)?;
-    if !before.is_file()
-        || before.uid() != rustix::process::getuid().as_raw()
-        || before.mode() & 0o022 != 0
-        || before.nlink() != 1
-        || before.len() > limit as u64
-    {
-        return Err(failure("dispatch_file_untrusted_or_capacity"));
-    }
-    let mut bytes = Vec::new();
-    (&file)
-        .take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
-    let after = file.metadata().map_err(io_error)?;
-    let linked = std::fs::symlink_metadata(path).map_err(io_error)?;
-    if bytes.len() > limit
-        || Identity::of(&after) != Identity::of(&before)
-        || Identity::of(&linked) != Identity::of(&before)
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-    {
-        return Err(failure("dispatch_file_changed"));
-    }
-    assert!(bytes.len() <= limit);
-    Ok(bytes)
-}
-
-/// The most bytes of a repository's `.git/config` a dispatch reads: the bound the
-/// repository admission puts on the same config's listing, so a repository with thousands
-/// of tracked branches that was admitted is also dispatched.
-#[cfg(unix)]
-const DISPATCH_CONFIG_BYTES_MAX: usize = 8 * 1024 * 1024;
-
-#[cfg(unix)]
-fn dispatch_config(path: &Path) -> Result<(), EngineError> {
-    crate::worktrees::validate_metadata(path)?;
-    let bytes = dispatch_file(&path.join(".git/config"), DISPATCH_CONFIG_BYTES_MAX)?;
-    let text = std::str::from_utf8(&bytes).map_err(io_error)?;
-    let mut section = String::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.contains('\\') || line.contains('\0') {
-            return Err(failure("dispatch_git_config_unsupported"));
-        }
-        if line.starts_with('[') {
-            let value = line
-                .strip_prefix('[')
-                .and_then(|v| v.strip_suffix(']'))
-                .ok_or_else(|| failure("dispatch_git_config_unsupported"))?
-                .to_ascii_lowercase();
-            section = if matches!(value.as_str(), "core" | "user" | "init" | "extensions") {
-                value
-            } else if value.starts_with("remote \"") && value.ends_with('"') {
-                "remote".into()
-            } else if value.starts_with("branch \"") && value.ends_with('"') {
-                "branch".into()
-            } else {
-                return Err(failure("dispatch_git_config_unsupported"));
-            };
-            continue;
-        }
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| failure("dispatch_git_config_unsupported"))?;
-        let key = key.trim().to_ascii_lowercase();
-        let value = value.trim();
-        let allowed = match (section.as_str(), key.as_str()) {
-            ("core", "repositoryformatversion") => value == "0",
-            ("core", "bare") => value == "false",
-            ("core", "filemode" | "logallrefupdates" | "ignorecase" | "precomposeunicode") => {
-                matches!(value, "true" | "false")
-            }
-            ("extensions", "worktreeconfig") => value == "true",
-            ("user", "name" | "email")
-            | ("init", "defaultbranch")
-            | ("remote", "url" | "fetch")
-            | ("branch", "remote" | "merge") => true,
-            _ => false,
-        };
-        if !allowed {
-            return Err(failure("dispatch_git_config_unsupported"));
-        }
-    }
-    for name in [
-        "objects/info/alternates",
-        "objects/info/http-alternates",
-        "shallow",
-        "info/grafts",
-        "config.worktree",
-        "commondir",
-    ] {
-        match std::fs::symlink_metadata(path.join(".git").join(name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(failure("dispatch_git_metadata_unsupported")),
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn dispatch_files(seal: &DispatchLeaseSeal) -> Result<PathBuf, EngineError> {
-    let repository = Path::new(&seal.repository);
-    let target = Path::new(&seal.path);
-    let pinned = [
-        &seal.admission_root,
-        &seal.admission_metadata,
-        &seal.directory,
-        &seal.metadata,
-    ]
-    .map(|identity| (identity.device, identity.inode));
-    let mut live = vec![
-        dispatch_directory(repository)?,
-        dispatch_directory(&repository.join(".git"))?,
-        dispatch_directory(target)?,
-    ];
-    if !crate::file_identity::same_files(&pinned[..live.len()], &live) {
-        return Err(failure("dispatch_filesystem_identity_changed"));
-    }
-    dispatch_config(repository)?;
-    let pointer = dispatch_file(&target.join(".git"), 4096)?;
-    let pointer = std::str::from_utf8(&pointer).map_err(io_error)?;
-    let metadata = PathBuf::from(
-        pointer
-            .strip_prefix("gitdir: ")
-            .and_then(|value| value.strip_suffix('\n'))
-            .ok_or_else(|| failure("dispatch_git_pointer_invalid"))?,
-    );
-    if metadata.parent() != Some(repository.join(".git/worktrees").as_path()) {
-        return Err(failure("dispatch_git_metadata_escape"));
-    }
-    live.push(dispatch_directory(&metadata)?);
-    if !crate::file_identity::same_files(&pinned, &live) {
-        return Err(failure("dispatch_filesystem_identity_changed"));
-    }
-    crate::worktrees::validate_admin(repository, &metadata)?;
-    if dispatch_file(&metadata.join("commondir"), 32)? != b"../..\n"
-        || dispatch_file(&metadata.join("gitdir"), 4096)?
-            != format!("{}/.git\n", seal.path).as_bytes()
-        || dispatch_file(&metadata.join("HEAD"), 256)?
-            != format!("ref: refs/heads/{}\n", seal.branch).as_bytes()
-    {
-        return Err(failure("dispatch_git_backlink_or_branch_changed"));
-    }
-    if !crate::worktrees::remote_lock_kept(&metadata) {
-        return Err(failure("dispatch_git_metadata_unsupported"));
-    }
-    Ok(metadata)
-}
-
-#[cfg(unix)]
-struct DispatchGit(std::process::Child);
-
-#[cfg(unix)]
-impl Drop for DispatchGit {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// Refuses to observe a dispatch Git head without non-blocking Unix pipe reads.
 /// Takes the snapshot and timeout, both unused.
 /// Returns `dispatch_filesystem_unavailable`.
@@ -3470,44 +3284,40 @@ async fn observe_dispatch(
     timeout: Duration,
 ) -> Result<DispatchSnapshot, EngineError> {
     let metadata = dispatch_files(&snapshot.seal)?;
-    let mut child = DispatchGit(
-        crate::spawn_gate::spawn(
-            std::process::Command::new("/usr/bin/git")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .envs(crate::research::runner::GIT_SAFE_ENV)
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .args([
-                    "--no-replace-objects",
-                    "--no-optional-locks",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.pager=cat",
-                    "-c",
-                    "protocol.allow=never",
-                ])
-                .arg("--git-dir")
-                .arg(&metadata)
-                .arg("--work-tree")
-                .arg(&snapshot.seal.path)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null()),
-        )
-        .map_err(io_error)?,
-    );
+    let mut command = std::process::Command::new("/usr/bin/git");
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .envs(crate::research::runner::GIT_SAFE_ENV)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "--no-replace-objects",
+            "--no-optional-locks",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "protocol.allow=never",
+        ])
+        .arg("--git-dir")
+        .arg(&metadata)
+        .arg("--work-tree")
+        .arg(&snapshot.seal.path)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let (mut child, started) = dispatch_git::spawn_within(command, timeout).await?;
     let mut output = child
         .0
         .stdout
         .take()
         .ok_or_else(|| failure("dispatch_git_stdout_missing"))?;
     rustix::fs::fcntl_setfl(&output, OFlags::NONBLOCK).map_err(io_error)?;
-    let started = std::time::Instant::now();
     let mut bytes = Vec::new();
     let mut eof = false;
     loop {
@@ -3620,10 +3430,10 @@ impl RunnerClient {
             let file = generation.open_key(&name, false)?;
             let identity = Identity::of_file(&file)?;
             generation.verify_key(&name, &file, identity)?;
-            let mut token = [0; 32];
-            file.read_exact_at(&mut token, 0).map_err(io_error)?;
+            let mut token = owner_token();
+            file.read_exact_at(&mut **token, 0).map_err(io_error)?;
             let socket = generation.socket_identity()?;
-            let mut stream = crate::ipc::owner_connect(generation.path.join(SOCKET))
+            let mut stream = endpoint::owner_connect(generation.path.join(SOCKET))
                 .await
                 .map_err(io_error)?;
             verify_server(&stream)?;
@@ -3633,11 +3443,9 @@ impl RunnerClient {
             bootstrap.verify(&runtime)?;
             binding.verify()?;
             generation.verify_key(&name, &file, identity)?;
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAR1");
-            packet[4] = bootstrap.value.slot;
-            packet[5..].copy_from_slice(&token);
-            stream.write_all(&packet).await.map_err(io_error)?;
+            let packet =
+                crate::engine::secret_frame::owner_packet(b"CAR1", bootstrap.value.slot, &token);
+            stream.write_all(&**packet).await.map_err(io_error)?;
             stream
                 .write_all(&encode_frame(&request).map_err(|_| failure("runner_request_bounds"))?)
                 .await
@@ -3652,9 +3460,9 @@ impl RunnerClient {
             bootstrap.verify(&runtime)?;
             binding.verify()?;
             generation.verify_key(&name, &file, identity)?;
-            let mut observed = [0; 32];
-            file.read_exact_at(&mut observed, 0).map_err(io_error)?;
-            if !bool::from(token.ct_eq(&observed)) || generation.socket_identity()? != socket {
+            let mut observed = owner_token();
+            file.read_exact_at(&mut **observed, 0).map_err(io_error)?;
+            if !bool::from(token.ct_eq(&**observed)) || generation.socket_identity()? != socket {
                 return Err(failure("runner_capability_changed"));
             }
             if let RunnerReply::Ready { identity: ready } = &reply
@@ -3788,7 +3596,7 @@ impl RunnerClient {
 pub struct OwnerClient {
     root: Root,
     kind: OwnerClientKind,
-    token: [u8; 32],
+    token: OwnerToken,
     socket: SocketIdentity,
     timeout: Duration,
     engine_timeout: Duration,
@@ -3814,8 +3622,8 @@ impl OwnerClient {
         let file = root.open_key(KEYS[i], false)?;
         let identity = Identity::of_file(&file)?;
         root.verify_key(KEYS[i], &file, identity)?;
-        let mut token = [0; 32];
-        file.read_exact_at(&mut token, 0).map_err(io_error)?;
+        let mut token = owner_token();
+        file.read_exact_at(&mut **token, 0).map_err(io_error)?;
         root.verify_key(KEYS[i], &file, identity)?;
         let socket = root.socket_identity()?;
         Ok(Self {
@@ -3879,24 +3687,13 @@ impl OwnerClient {
     pub async fn request(&self, request: OwnerRequest) -> Result<OwnerReply, EngineError> {
         request.validate()?;
         tokio::time::timeout(self.timeout, async {
-            if self.root.socket_identity()? != self.socket {
-                return Err(failure("owner_socket_replaced"));
-            }
-            let mut stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
-                .await
-                .map_err(io_error)?;
-            verify_server(&stream)?;
-            if self.root.socket_identity()? != self.socket {
-                return Err(failure("owner_socket_replaced"));
-            }
-            let mut auth = [0; 37];
-            auth[..4].copy_from_slice(b"CAO1");
-            auth[4] = match self.kind {
-                OwnerClientKind::Tui => 0,
-                OwnerClientKind::Desktop => 1,
-            };
-            auth[5..].copy_from_slice(&self.token);
-            stream.write_all(&auth).await.map_err(io_error)?;
+            let mut stream = self.connect_checked(io_error).await?;
+            let auth = crate::engine::secret_frame::owner_packet(
+                b"CAO1",
+                crate::engine::secret_frame::client_tag(self.kind),
+                &self.token,
+            );
+            stream.write_all(&**auth).await.map_err(io_error)?;
             stream
                 .write_all(&encode_frame(&request).map_err(|_| failure("owner_request_bounds"))?)
                 .await
@@ -3950,10 +3747,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let bin = root.path().join("setup/bin");
         let found = || {
-            crate::terminal::tmux::installed_at(&crate::tools::Places::new(vec![bin.clone()], None))
+            kernel_processes::terminal::tmux::installed_at(&crate::tools::tools_new(
+                vec![bin.clone()],
+                None,
+            ))
         };
         let host = || engine.terminal_on(root.path(), found).unwrap();
         assert_eq!(found(), None);
@@ -3983,7 +3785,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let (old, new) = (root.path().join("old/tmux"), root.path().join("new/tmux"));
         let mut newer = None;
         let older = engine
@@ -4016,7 +3820,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Engine::open(&root.path().join("db"), config).await.unwrap();
+        let engine = Engine::open(&root.path().join("engine.db"), config)
+            .await
+            .unwrap();
         let (program, other) = (
             root.path().join("kept/tmux"),
             root.path().join("other/tmux"),
@@ -4391,46 +4197,6 @@ fallback_allowed = false
         assert!(directory.path().join("extra").exists());
     }
 
-    #[tokio::test]
-    async fn partial_bind_failure_removes_created_keys_and_stops_owner() {
-        let root = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let long = root.path().join("x".repeat(100));
-        std::fs::create_dir(&long).unwrap();
-        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = long.join(SOCKET);
-        let address = crate::socket_address::address(&path).unwrap();
-        let link = address.parent().unwrap();
-        std::fs::remove_file(link).unwrap();
-        std::fs::create_dir(link).unwrap();
-        let expected = crate::spawn_gate::bind_unix(&path)
-            .err()
-            .unwrap()
-            .to_string();
-        assert_eq!(expected, "socket_alias_unsafe");
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let engine = Arc::new(
-            Engine::open(&root.path().join("db"), config.clone())
-                .await
-                .unwrap(),
-        );
-        let error = OwnerServer::bind(&long, engine.clone(), &config)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0, expected);
-        assert_eq!(std::fs::read_dir(&long).unwrap().count(), 0);
-        std::fs::remove_dir(link).unwrap();
-        let (server, _) = OwnerServer::bind(root.path(), engine.clone(), &config)
-            .await
-            .unwrap();
-        let (stop, stopped) = oneshot::channel();
-        stop.send(()).unwrap();
-        server.run(stopped).await.unwrap();
-        engine.close().await.unwrap();
-    }
-
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn actual_socket_backpressure_holds_delivery_barrier_until_drained() {
@@ -4440,7 +4206,7 @@ fallback_allowed = false
         let config =
             crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
         let engine = Arc::new(
-            Engine::open(&root.path().join("db"), config.clone())
+            Engine::open(&root.path().join("engine.db"), config.clone())
                 .await
                 .unwrap(),
         );
@@ -4466,6 +4232,9 @@ fallback_allowed = false
             rules: vec![],
             retry_limit: 0,
         };
+        let (server, host) = OwnerServer::bind(root.path(), engine.clone(), &config)
+            .await
+            .unwrap();
         let id = draft.identity().unwrap();
         for (n, command) in [
             Command::CreateProject {
@@ -4489,21 +4258,21 @@ fallback_allowed = false
             };
             assert_eq!(engine.apply(req).await.unwrap().outcome, Outcome::Applied);
         }
-        let (server, host) = OwnerServer::bind(root.path(), engine.clone(), &config)
+        let mut client = endpoint::owner_connect(root.path().join(SOCKET))
             .await
             .unwrap();
-        let mut client = crate::ipc::owner_connect(root.path().join(SOCKET))
-            .await
-            .unwrap();
-        let stream = crate::ipc::owner_accept(&server.listener).await.unwrap();
+        let stream = endpoint::owner_accept(&server.listener).await.unwrap();
         nix::sys::socket::setsockopt(&stream, nix::sys::socket::sockopt::SndBuf, &1024usize)
             .unwrap();
         nix::sys::socket::setsockopt(&client, nix::sys::socket::sockopt::RcvBuf, &1024usize)
             .unwrap();
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAO1");
-        packet[5..].copy_from_slice(&std::fs::read(root.path().join(KEYS[0])).unwrap());
-        client.write_all(&packet).await.unwrap();
+        let key = std::fs::read(root.path().join(KEYS[0])).unwrap();
+        let packet = crate::engine::secret_frame::owner_packet(
+            b"CAO1",
+            0,
+            &key.as_slice().try_into().unwrap(),
+        );
+        client.write_all(&**packet).await.unwrap();
         let req = OwnerRequest {
             protocol_version: PROTOCOL_VERSION,
             request_id: RequestId::new("large-read").unwrap(),
@@ -4551,45 +4320,8 @@ fallback_allowed = false
         engine.close().await.unwrap();
     }
 
-    #[test]
-    fn dispatch_deadline_reserves_closeout_and_keeps_control_ceiling() {
-        let now = tokio::time::Instant::now();
-        for (remaining, expected) in [
-            (Duration::from_millis(10), Duration::from_millis(5)),
-            (Duration::from_millis(1000), Duration::from_millis(500)),
-            (Duration::from_secs(2), Duration::from_secs(1)),
-            (Duration::from_secs(3), Duration::from_secs(1)),
-            (Duration::from_secs(30), Duration::from_secs(1)),
-        ] {
-            let outer = now + remaining;
-            let deadline = dispatch_ipc_deadline(now, outer).unwrap();
-            assert_eq!(deadline, now + expected);
-            assert!(deadline < outer);
-            assert!(outer - deadline >= remaining / 2);
-        }
-    }
-
-    #[test]
-    fn dispatch_deadline_skips_expired_and_indivisible_budget() {
-        let now = tokio::time::Instant::now();
-        assert_eq!(dispatch_ipc_deadline(now, now), None);
-        assert_eq!(
-            dispatch_ipc_deadline(now, now - Duration::from_nanos(1)),
-            None
-        );
-        assert_eq!(
-            dispatch_ipc_deadline(now, now + Duration::from_nanos(1)),
-            None
-        );
-        assert_eq!(
-            dispatch_ipc_deadline(now, now + Duration::from_nanos(2)),
-            Some(now + Duration::from_nanos(1))
-        );
-        assert_eq!(
-            dispatch_ipc_deadline(now, now + Duration::from_nanos(3)),
-            Some(now + Duration::from_nanos(1))
-        );
-    }
+    mod bind_tests;
+    mod dispatch_deadline_tests;
 }
 
 #[cfg(all(test, unix))]

@@ -7,7 +7,7 @@ use crazyagent::protocol::CredentialRef;
 use crazyagent::provider_reach::ProviderReach;
 use crazyagent::research::jobs::{ResearchJobs, ResearchStatus};
 use crazyagent::research::runner::{
-    ResearchAccount, ResearchLimits, ResearchProject, ResearchRunner, RunError,
+    ResearchAccount, ResearchLimits, ResearchProject, ResearchRun, ResearchRunner, RunError,
 };
 use research_support::{
     EngineRuntime, claude, codex, counted_hanging_endpoint, hanging_endpoint, processes_with,
@@ -47,19 +47,22 @@ fn local_model() -> std::sync::MutexGuard<'static, ()> {
 fn require_model() {
     assert_eq!(OLLAMA, format!("http://{OLLAMA_HOST}/v1"));
     assert_eq!(OLLAMA_ANTHROPIC, format!("http://{OLLAMA_HOST}"));
-    let listed = crazyagent::spawn_gate::connect_tcp_std(OLLAMA_HOST).and_then(|mut stream| {
-        stream.set_read_timeout(Some(OLLAMA_TIME))?;
-        stream.set_write_timeout(Some(OLLAMA_TIME))?;
-        stream.write_all(
-            format!("GET /api/tags HTTP/1.1\r\nHost: {OLLAMA_HOST}\r\nConnection: close\r\n\r\n")
+    let listed =
+        kernel_processes::spawn_gate::connect_tcp_std(OLLAMA_HOST).and_then(|mut stream| {
+            stream.set_read_timeout(Some(OLLAMA_TIME))?;
+            stream.set_write_timeout(Some(OLLAMA_TIME))?;
+            stream.write_all(
+                format!(
+                    "GET /api/tags HTTP/1.1\r\nHost: {OLLAMA_HOST}\r\nConnection: close\r\n\r\n"
+                )
                 .as_bytes(),
-        )?;
-        let mut reply = String::new();
-        stream
-            .take(OLLAMA_TAGS_BYTES_MAX)
-            .read_to_string(&mut reply)?;
-        Ok(reply)
-    });
+            )?;
+            let mut reply = String::new();
+            stream
+                .take(OLLAMA_TAGS_BYTES_MAX)
+                .read_to_string(&mut reply)?;
+            Ok(reply)
+        });
     let reply = listed.unwrap_or_else(|problem| {
         panic!("the local Ollama at {OLLAMA_HOST} is required and did not answer: {problem}")
     });
@@ -133,7 +136,7 @@ fn endpoint(port: u16) -> ResearchAccount {
 /// finds the provider up for a row whose stand-in harness never calls it. Input: none.
 /// Output: the listener, which the caller holds for the run.
 fn listening_provider() -> std::net::TcpListener {
-    let provider = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let provider = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     assert!(provider.local_addr().unwrap().ip().is_loopback());
     provider
 }
@@ -395,8 +398,9 @@ fn cancelling_running_research_stops_its_process_group() {
 /// back in the queue without spending its attempt, so its next run starts without it.
 #[test]
 fn turning_a_toolchain_off_stops_running_research_and_queues_it_again() {
-    use crazyagent::sandbox::policy::{AgentAccess, AgentPolicy, ToolchainChoice, save};
-    use crazyagent::sandbox::toolchains::Toolchain;
+    use crazyagent::sandbox::policy_store::save;
+    use kernel_sandbox::policy::{AgentAccess, AgentPolicy, ToolchainChoice};
+    use kernel_sandbox::toolchains::Toolchain;
     let case = case("A plain project.");
     let jobs = ResearchJobs::open(&case.database).unwrap();
     let connection = rusqlite::Connection::open(&case.database).unwrap();
@@ -411,7 +415,7 @@ fn turning_a_toolchain_off_stops_running_research_and_queues_it_again() {
         home_caches: Default::default(),
         ide_agent_files: Default::default(),
         shared_folders: Default::default(),
-        network: crazyagent::sandbox::policy::AgentNetwork::default(),
+        network: kernel_sandbox::policy::AgentNetwork::default(),
         ..Default::default()
     };
     save(&connection, "project-a", &rust(true)).unwrap();
@@ -419,38 +423,14 @@ fn turning_a_toolchain_off_stops_running_research_and_queues_it_again() {
         .enqueue("project-a", "market_research", "codex", true)
         .unwrap();
     let (port, _server) = hanging_endpoint();
-    let runner = Arc::new(runner(&case, limits(Duration::from_secs(120))));
-    let project_root = case.project.clone();
-    let handle = {
-        let runner = runner.clone();
-        std::thread::spawn(move || {
-            runner
-                .run_once(&ResearchProject {
-                    id: "project-a",
-                    root: &project_root,
-                    account: Some(endpoint(port)),
-                })
-                .unwrap()
-                .unwrap()
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while jobs.get(id).unwrap().unwrap().status != ResearchStatus::Running {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_secs(1));
+    let handle = running_research(&case, &jobs, id, port);
     save(&connection, "project-a", &rust(false)).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !handle.is_finished() {
-        if Instant::now() >= deadline {
-            jobs.request_cancel(id).unwrap();
-            let _ = handle.join();
-            panic!("the research job kept running after Rust was turned off");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let run = handle.join().unwrap();
+    let run = ended(
+        handle,
+        &jobs,
+        id,
+        "the research job kept running after Rust was turned off",
+    );
     assert_eq!(run.status, ResearchStatus::Queued);
     let job = jobs.get(id).unwrap().unwrap();
     assert_eq!((job.status, job.attempts), (ResearchStatus::Queued, 0));
@@ -458,6 +438,101 @@ fn turning_a_toolchain_off_stops_running_research_and_queues_it_again() {
         job.error.as_deref(),
         Some(
             "A toolchain this research ran with was turned off, so it was stopped and queued again; its next run goes without it"
+        )
+    );
+    assert!(!process_group_alive(run.process_group.unwrap()));
+}
+
+/// Starts the project's queued research job on its own thread against a model endpoint
+/// that never answers, and returns once the job has run for a second. Inputs: the case,
+/// the job store, the job and the endpoint's port. Output: the thread, which returns the
+/// run.
+fn running_research(
+    case: &Case,
+    jobs: &ResearchJobs,
+    id: i64,
+    port: u16,
+) -> std::thread::JoinHandle<ResearchRun> {
+    let runner = Arc::new(runner(case, limits(Duration::from_secs(120))));
+    let project_root = case.project.clone();
+    let handle = std::thread::spawn(move || {
+        runner
+            .run_once(&ResearchProject {
+                id: "project-a",
+                root: &project_root,
+                account: Some(endpoint(port)),
+            })
+            .unwrap()
+            .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while jobs.get(id).unwrap().unwrap().status != ResearchStatus::Running {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    handle
+}
+
+/// Waits up to 15 seconds for a running research job to end by itself; past that it
+/// cancels the job and fails with `kept`. Inputs: the job's thread, the job store, the job
+/// and the failure text. Output: the run.
+fn ended(
+    handle: std::thread::JoinHandle<ResearchRun>,
+    jobs: &ResearchJobs,
+    id: i64,
+    kept: &str,
+) -> ResearchRun {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            jobs.request_cancel(id).unwrap();
+            let _ = handle.join();
+            panic!("{kept}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    handle.join().unwrap()
+}
+
+/// Saving a folder hidden that a running confined research job did not hide stops the
+/// job and puts it back in the queue without spending its attempt, with the owner's line,
+/// so its next run starts with the folder hidden.
+#[test]
+fn hiding_a_folder_stops_running_research_and_queues_it_again() {
+    use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+    let case = case("A plain project.");
+    let jobs = ResearchJobs::open(&case.database).unwrap();
+    let connection = rusqlite::Connection::open(&case.database).unwrap();
+    let policy = AgentPolicy {
+        access: AgentAccess::Sandboxed,
+        ..Default::default()
+    };
+    crazyagent::sandbox::policy_store::save(&connection, "project-a", &policy).unwrap();
+    let id = jobs
+        .enqueue("project-a", "market_research", "codex", true)
+        .unwrap();
+    let (port, _server) = hanging_endpoint();
+    let handle = running_research(&case, &jobs, id, port);
+    crazyagent::sandbox::access_store::hidden::save(
+        &connection,
+        "project-a",
+        &[case.project.join("vault")],
+    )
+    .unwrap();
+    let run = ended(
+        handle,
+        &jobs,
+        id,
+        "the research job kept running after a folder was hidden",
+    );
+    assert_eq!(run.status, ResearchStatus::Queued);
+    let job = jobs.get(id).unwrap().unwrap();
+    assert_eq!((job.status, job.attempts), (ResearchStatus::Queued, 0));
+    assert_eq!(
+        job.error.as_deref(),
+        Some(
+            "A folder was hidden from agents, so this research was stopped and queued again; its next run cannot see it"
         )
     );
     assert!(!process_group_alive(run.process_group.unwrap()));
@@ -552,72 +627,8 @@ fn research_with_tools_off_reaches_only_the_model_endpoint_and_still_reports() {
     assert!(report.starts_with("# Design research\n"), "{report}");
 }
 
-/// The tools a Responses API request body offers the model: each function tool by
-/// name and every other tool by type. Takes the body. Returns them in order.
-fn offered_tools(body: &str) -> Vec<String> {
-    let body: serde_json::Value = serde_json::from_str(body).unwrap();
-    body["tools"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no tools list: {body}"))
-        .iter()
-        .map(|tool| {
-            tool["name"]
-                .as_str()
-                .or_else(|| tool["type"].as_str())
-                .unwrap_or_else(|| panic!("unnamed tool: {tool}"))
-                .to_owned()
-        })
-        .collect()
-}
-
-#[test]
-fn codex_research_offers_its_model_tools_only_with_tools_on() {
-    for tools in [true, false] {
-        let case = case("A mobile app that stores family recipes.");
-        let jobs = ResearchJobs::open(&case.database).unwrap();
-        jobs.enqueue("project-a", "design_research", "codex", tools)
-            .unwrap();
-        let (port, _server, requests) = recording_hanging_endpoint();
-        let run = runner(&case, limits(Duration::from_secs(20)))
-            .run_once(&project(&case, Some(endpoint(port))))
-            .unwrap()
-            .unwrap();
-        assert_eq!(run.status, ResearchStatus::Failed);
-        let requests = requests
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let turn = requests
-            .iter()
-            .map(|request| String::from_utf8_lossy(request).into_owned())
-            .find(|request| request.starts_with("POST /v1/responses "))
-            .unwrap_or_else(|| {
-                panic!(
-                    "codex asked its model nothing in 20 s; {} connections",
-                    requests.len()
-                )
-            });
-        let (head, body) = turn.split_once("\r\n\r\n").unwrap();
-        let length = head
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .map(|value| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or_else(|| panic!("no content length: {head}"));
-        assert_eq!(body.len(), length, "{head}");
-        let offered = offered_tools(body);
-        if tools {
-            assert!(
-                offered.iter().any(|tool| tool == "web_search"),
-                "{offered:?}"
-            );
-            assert!(offered.len() > 1, "{offered:?}");
-        } else {
-            assert_eq!(offered, Vec::<String>::new());
-        }
-    }
-}
+#[path = "research_runner/codex_tools.rs"]
+mod codex_tools;
 
 #[test]
 #[ignore = "live qualification: needs a local Ollama at 127.0.0.1:11434 serving qwen2.5:7b and Codex and Claude Code installed"]
@@ -1271,7 +1282,7 @@ fn research_whose_engine_dies_leaves_nothing_its_harness_detached() {
         case.database,
         case.state.parent().unwrap().join("engine.db")
     );
-    let mut engine = crazyagent::spawn_gate::spawn(
+    let mut engine = kernel_processes::spawn_gate::spawn(
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "research_whose_engine_dies_leaves_nothing_its_harness_detached",
@@ -1323,13 +1334,13 @@ exit 0
 /// (S4B-R2-L1).
 #[test]
 fn a_tools_on_research_job_under_no_network_runs_with_its_model_proxy_bound() {
-    use crazyagent::sandbox::policy::{AgentNetwork, AgentPolicy};
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let case = case("A plain project.");
     let none = AgentPolicy {
         network: AgentNetwork::None,
         ..AgentPolicy::default()
     };
-    crazyagent::sandbox::policy::save(
+    crazyagent::sandbox::policy_store::save(
         &rusqlite::Connection::open(&case.database).unwrap(),
         "project-a",
         &none,
@@ -1406,7 +1417,10 @@ fn stand_in_profile(case: &Case, kind: &str, tools: bool) -> (String, u16) {
     let id = jobs.enqueue("project-a", kind, "codex", tools).unwrap();
     let provider = listening_provider();
     let port = provider.local_addr().unwrap().port();
-    assert!(!crazyagent::sandbox::OWNER_PORTS.contains(&port), "{port}");
+    assert!(
+        !kernel_sandbox::ports::OWNER_PORTS.contains(&port),
+        "{port}"
+    );
     let run = ResearchRunner::new(
         &case.database,
         &case.state,

@@ -1,9 +1,12 @@
 use super::low_probe::{Try, low_probe, probe};
 use super::{judge_home, validate_home, validate_home_for};
-use crate::sandbox::windows::{HELPER_NAME, WindowsSandbox};
-use crate::sandbox::{ProjectSandbox, Sandbox, SandboxNetwork};
 use crazyagent_win_sandbox::dacl;
 use crazyagent_win_sandbox::private::{self, Facts};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::command::Sandbox;
+use kernel_sandbox::windows::HELPER_NAME;
+use kernel_sandbox::windows::profile::WindowsSandbox;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -181,7 +184,7 @@ fn the_home_judge_refuses_a_link_a_share_a_foreign_owner_and_a_low_label() {
 }
 
 fn run(program: &str, arguments: &[&str]) {
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         Command::new(program)
             .args(arguments)
             .stdin(Stdio::null())
@@ -202,7 +205,7 @@ fn code(home: &Path) -> String {
 #[test]
 fn a_private_home_passes_and_an_open_linked_or_relative_one_is_refused() {
     let temp = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(temp.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let home = base.join("home");
     drop(private::dir(&home).unwrap());
     validate_home(&home).unwrap();
@@ -249,7 +252,7 @@ fn a_private_home_passes_and_an_open_linked_or_relative_one_is_refused() {
 #[test]
 fn the_profile_and_its_codex_and_claude_folders_are_forbidden_homes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(temp.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let owner = base.join("profile");
     drop(private::dir(&owner).unwrap());
     for name in [".codex", ".claude", "agent"] {
@@ -301,7 +304,7 @@ fn boxed(installed: &WindowsSandbox, project: &Path, line: &str) -> bool {
         .join("cmd.exe");
     let mut command = Command::new(shell);
     command.arg("/C").arg(line).current_dir(project);
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Sandbox::wrap(installed, &command)
             .unwrap()
             .stdin(Stdio::null())
@@ -336,7 +339,7 @@ fn home_list(path: &Path) -> Vec<u8> {
 #[test]
 fn a_granted_home_passes_and_a_low_integrity_process_cannot_change_it() {
     let temp = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(temp.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let project = base.join("project");
     let home = base.join("agent").join("home");
     let tmp = base.join("agent").join("tmp");
@@ -347,8 +350,14 @@ fn a_granted_home_passes_and_a_low_integrity_process_cannot_change_it() {
     }
     drop(private::dir(&home).unwrap());
     drop(private::dir(&tmp).unwrap());
-    let sandbox =
-        ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new())).unwrap();
+    let sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
+        &project,
+        &home,
+        &tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )
+    .unwrap();
     let installed =
         WindowsSandbox::install(sandbox, &helper(), &profiles.join("agent.sb"), &grants).unwrap();
     let written = home.join("boxed.txt");
@@ -430,7 +439,7 @@ fn junction(link: &Path, target: &Path) {
 #[test]
 fn a_held_home_is_judged_as_held_after_a_junction_above_it_moves() {
     let temp = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(temp.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let (first, second) = (base.join("first"), base.join("second"));
     for parent in [&first, &second] {
         drop(private::dir(parent).unwrap());
@@ -462,7 +471,7 @@ fn a_held_home_is_judged_as_held_after_a_junction_above_it_moves() {
 #[test]
 fn a_held_profile_folder_stays_forbidden_after_a_junction_above_it_moves() {
     let temp = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(temp.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let owner = base.join("profile");
     let other = base.join("other");
     for folder in [&owner, &other] {

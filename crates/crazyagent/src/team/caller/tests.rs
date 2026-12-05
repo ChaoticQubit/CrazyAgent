@@ -20,7 +20,7 @@ fn line(id: &str, digest: &[u8; DIGEST_BYTES]) -> Vec<u8> {
 }
 
 fn sent(socket: &Path, bytes: &[u8]) -> UnixStream {
-    let mut stream = crate::spawn_gate::connect_unix_std(socket).unwrap();
+    let mut stream = kernel_processes::spawn_gate::connect_unix_std(socket).unwrap();
     stream.set_read_timeout(Some(CALLER_WAIT)).unwrap();
     stream.write_all(bytes).unwrap();
     stream
@@ -151,7 +151,7 @@ fn a_mailbox_finds_the_caller_socket_in_its_agent_s_short_temp_folder() {
     let agent = Path::new("/state/team/agents/agent-3");
     assert_eq!(
         socket_for_mailbox(&agent.join("tmp").join(crate::team::tool::MAILBOX_FOLDER)),
-        Some(crate::sandbox::toolchains::tmp_path(&agent.join("home")).join(CALLER_SOCKET))
+        Some(kernel_sandbox::toolchains::tmp_path(&agent.join("home")).join(CALLER_SOCKET))
     );
     for other in [
         agent.join("tmp").join("calls"),
@@ -550,7 +550,7 @@ fn a_dropped_socket_leaves_its_node_for_hooks_to_be_refused_on() {
         std::fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()),
         "the node stays"
     );
-    assert!(crate::spawn_gate::connect_unix_std(&socket).is_err());
+    assert!(kernel_processes::spawn_gate::connect_unix_std(&socket).is_err());
 }
 
 /// A caller socket bound again, as on a native lead's relaunch or the rebind after an engine
@@ -562,7 +562,8 @@ fn a_hook_asking_while_the_socket_is_bound_again_never_reads_alone() {
     struct TmpRemoved(PathBuf);
     impl Drop for TmpRemoved {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     const REBINDS: usize = 2000;
@@ -571,7 +572,8 @@ fn a_hook_asking_while_the_socket_is_bound_again_never_reads_alone() {
     let mailbox = agent.join("tmp").join(crate::team::tool::MAILBOX_FOLDER);
     std::fs::create_dir_all(&mailbox).unwrap();
     let home = agent.join("home");
-    let scratch = crate::sandbox::toolchains::make_tmp(&home).unwrap();
+    let scratch =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let _scratch = TmpRemoved(home);
     let socket = socket_for_mailbox(&mailbox).unwrap();
     assert_eq!(socket, scratch.join(CALLER_SOCKET));

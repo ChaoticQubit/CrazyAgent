@@ -77,6 +77,7 @@ fn selection(backend: MasterBackend) -> MasterSelection {
         MasterBackend::Rcli => "api-account",
         MasterBackend::Codex => "codex-account",
         MasterBackend::Claude => "claude-account",
+        MasterBackend::Listed(id) => unreachable!("{id} is not a native backend"),
     };
     MasterSelection {
         backend,
@@ -1181,25 +1182,6 @@ async fn master_submit_rechecks_source_even_when_configuration_values_are_unchan
 }
 
 #[tokio::test]
-async fn master_worker_only_or_wrong_project_pool_cannot_authorize_a_leader() {
-    for catalog in [
-        CATALOG.replace("roles = [\"project_leader\"]", "roles = [\"worker\"]"),
-        CATALOG.replace("projects = [\"p\", \"q\"]", "projects = [\"q\"]"),
-    ] {
-        let f = Fixture::start(&catalog).await;
-        let owner = f.owner(OwnerClientKind::Tui).await;
-        f.create(&owner, "p").await;
-        let exact = f
-            .open_request(&owner, "denied-open", "p", selection(MasterBackend::Rcli))
-            .await;
-        rejected(owner.request(exact).await.unwrap());
-        assert_eq!(f.session(&owner, "p").await, None);
-        assert!(f.history(&owner, "p").await.entries.is_empty());
-        f.stop().await;
-    }
-}
-
-#[tokio::test]
 async fn master_submit_rechecks_current_config_and_pool_role_after_an_owner_settings_edit() {
     let f = Fixture::start(CATALOG).await;
     let owner = f.owner(OwnerClientKind::Tui).await;
@@ -1749,9 +1731,10 @@ async fn master_generic_worker_wire_cannot_submit_open_cancel_close_or_internal_
             let wire = json!({"protocol_version":PROTOCOL_VERSION,"client_id":"worker","request_id":format!("forged-{index}"),"expected_revision":before.3.to_string(),"command":{"kind":kind,"action":action}});
             assert!(serde_json::from_value::<WireRequest>(wire.clone()).is_err());
             let bytes = serde_json::to_vec(&wire).unwrap();
-            let mut socket = crazyagent::spawn_gate::connect_unix(f.root.path().join("e.sock"))
-                .await
-                .unwrap();
+            let mut socket =
+                kernel_processes::spawn_gate::connect_unix(f.root.path().join("e.sock"))
+                    .await
+                    .unwrap();
             socket
                 .write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
                 .await
@@ -1773,3 +1756,6 @@ async fn master_generic_worker_wire_cannot_submit_open_cancel_close_or_internal_
     assert_eq!(f.session(&owner, "p").await.unwrap(), session);
     f.stop().await;
 }
+
+#[path = "master_session/pool_authority.rs"]
+mod pool_authority;

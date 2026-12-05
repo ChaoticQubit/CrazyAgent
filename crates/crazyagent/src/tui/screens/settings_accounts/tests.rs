@@ -105,7 +105,7 @@ pub(crate) fn every_hint_once(rows: &[String], hints: &[String], size: &str) {
 }
 
 pub(crate) fn fixture(name: &str, swaps: &[(&str, &str)]) -> Vec<String> {
-    let path = format!("{}/src/tui/frames/{name}.txt", env!("CARGO_MANIFEST_DIR"));
+    let path = crate::tui::screens::frame_path(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing fixture {path}"));
     text.lines()
         .map(|row| {
@@ -841,7 +841,44 @@ fn without_a_separate_api_provider_a_company_keeps_its_own_key_choice() {
             (Provider::Claude, SignInMethod::ApiKey)
         ]
     );
-    assert_eq!(tiles.len(), 5);
+    assert_eq!(tiles.len(), 6);
+}
+
+/// Task 21 (DEC-180 addendum 2, answer 3): Add account offers the Gemini API as its own
+/// entry right after Anthropic, with one way in, an API key with its model, in its own
+/// words, and a short key is named as a Gemini key.
+#[test]
+fn add_account_offers_the_gemini_api_key_right_after_anthropic_in_its_own_words() {
+    let tiles = provider_tiles(&catalog());
+    let names: Vec<&str> = tiles.iter().map(|tile| tile.name).collect();
+    assert_eq!(
+        names,
+        [
+            "OpenAI",
+            "Anthropic",
+            "Gemini API",
+            "OpenRouter",
+            "OpenAI-compatible URL",
+            "Local model",
+        ]
+    );
+    let gemini = &tiles[2];
+    assert_eq!(gemini.mark, Provider::Gemini);
+    assert_eq!(gemini.line, "Pay-as-you-go Google Gemini API key");
+    let [key] = gemini.choices.as_slice() else {
+        panic!("one way to add a Gemini API account");
+    };
+    assert_eq!(
+        (key.provider, key.method),
+        (Provider::Gemini, SignInMethod::ApiKey)
+    );
+    assert_eq!(key.native, None);
+    assert_eq!(key.description, "Pay per use with a Gemini key.");
+    assert_eq!(
+        key_problem(Provider::Gemini, 9, true).as_deref(),
+        Some("This is too short for a Gemini key. Paste the whole key.")
+    );
+    assert_eq!(key_problem(Provider::Gemini, 51, true), None);
 }
 
 #[test]
@@ -1057,6 +1094,13 @@ mod replace_key {
         found
     }
 
+    fn custody(root: &Path, secret: &str) -> (usize, usize) {
+        let namespace = crate::github::namespace(&std::fs::canonicalize(root).unwrap());
+        let store =
+            crate::storage::account_keys::memory_store::holding(&namespace, secret.as_bytes());
+        (store, holders(root, secret).len())
+    }
+
     async fn accounts(connection: &mut Connection) -> Vec<AccountView> {
         connection
             .settings(SettingsJob::Accounts(AccountsRequest::List {
@@ -1121,7 +1165,7 @@ mod replace_key {
         while shell.ctx.next_request().is_some() {}
         let before = accounts(&mut connection).await;
         assert_eq!(before.len(), 1);
-        assert_eq!(holders(root.path(), &old).len(), 1);
+        assert_eq!(custody(root.path(), &old), (1, 0), "store only");
 
         shell.key(Key::Ctrl('k'));
         for character in "set accounts".chars() {
@@ -1162,17 +1206,8 @@ mod replace_key {
         assert_eq!(after.len(), 1, "no second account: {after:?}");
         assert_eq!(after[0].id, before[0].id);
         assert_eq!(after[0].name, "Work key");
-        assert!(
-            holders(root.path(), &old).is_empty(),
-            "the old key is deleted"
-        );
-        let held = holders(root.path(), &new);
-        assert_eq!(
-            held.len(),
-            1,
-            "only the key file holds the new key: {held:?}"
-        );
-        assert!(held[0].parent().unwrap().ends_with("account-keys"));
+        assert_eq!(custody(root.path(), &old), (0, 0), "the old key is deleted");
+        assert_eq!(custody(root.path(), &new), (1, 0), "store only");
         drop(connection);
         tokio::time::timeout(Duration::from_secs(5), service.shutdown())
             .await
@@ -1545,6 +1580,7 @@ fn too_old_versions(installed: Option<&str>) -> crate::harnesses::update::Harnes
         last: None,
         needs: None,
         sign_in_min: Some("2.1.268".into()),
+        run_min: None,
         waiting: None,
     }
 }

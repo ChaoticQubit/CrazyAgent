@@ -46,7 +46,7 @@ struct ActiveRcliMaster {
     generation: u64,
     deadline: Option<Instant>,
     reported: crate::usage::capture::Tokens,
-    granted: Vec<crate::sandbox::toolchains::Toolchain>,
+    granted: Vec<kernel_sandbox::toolchains::Toolchain>,
 }
 
 fn require_rcli_connection(connection: &ModelConnection) -> Result<(), EngineError> {
@@ -82,7 +82,7 @@ fn failed_turn_code(failure: Option<crate::rcli_host::RcliProviderFailure>) -> &
 
 /// What an rcli master's instruction file holds. Inputs: the master's startup instruction
 /// and the owner's app and project instructions. Output: the file text.
-fn instruction_file_text(instructions: &str, given: crate::agent_home::Given) -> String {
+pub(super) fn instruction_file_text(instructions: &str, given: crate::agent_home::Given) -> String {
     let fitted = super::master_host_launch::fit_process(
         instructions,
         given,
@@ -184,7 +184,7 @@ impl OwnerRuntimeHandle {
         &self,
         prepared: &PreparedMasterTurn,
         turn_id: &RequestId,
-        listed: crate::sandbox::hidden_paths::HiddenRun,
+        listed: kernel_sandbox::hidden_paths::HiddenRun,
     ) -> Result<MasterTurnView, EngineError> {
         let ran = self.run_rcli_master_turn(prepared, turn_id).await;
         super::master_runtime::keep_listed_if_uncertain(listed, &ran);
@@ -262,7 +262,7 @@ impl OwnerRuntimeHandle {
         {
             return Err(failure("master_runtime_binding"));
         }
-        let homes = crate::sandbox::toolchains::ToolHomes::owner()
+        let homes = kernel_sandbox::toolchains::ToolHomes::owner()
             .map_err(|_| failure("master_sandbox_unavailable"))?;
         crate::agent_home::remove_home_code(&launch.home_dir, profile.engine_root(), &homes)
             .map_err(|error| EngineError(error.0))?;
@@ -273,6 +273,7 @@ impl OwnerRuntimeHandle {
             super::master_host_launch::MasterRuntimeFolder::new(&self.authority.root, &runtime_ref);
         let sandbox = super::master_host_launch::master_sandbox(
             &self.authority.root,
+            &self.authority.engine_root,
             &runtime_ref,
             &prepared.repository,
             &prepared.cwd,
@@ -476,14 +477,14 @@ impl OwnerRuntimeHandle {
         &self,
         prepared: &PreparedMasterTurn,
         turn_id: &RequestId,
-        granted: &[crate::sandbox::toolchains::Toolchain],
+        granted: &[kernel_sandbox::toolchains::Toolchain],
     ) -> Result<(), EngineError> {
         let access = prepared.agent_policy.access;
         match self
             .master_turn_narrowed(prepared, turn_id, access, granted)
             .await?
         {
-            Some(narrowed) => Err(failure(narrowed.code())),
+            Some(code) => Err(failure(code)),
             None => Ok(()),
         }
     }
@@ -521,7 +522,11 @@ impl OwnerRuntimeHandle {
     }
 }
 
-fn validate_turn(
+/// Checks that a master turn read again is still the turn being run: the same turn of the
+/// same session, and unless cancelled still preparing, delivering or running its own attempt
+/// on its own connection. Inputs: the prepared turn, its id and the turn as read. Output: Ok,
+/// or `master_runtime_binding` or `master_runtime_scope_revoked`.
+pub(super) fn validate_turn(
     prepared: &PreparedMasterTurn,
     turn_id: &RequestId,
     current: &MasterTurnView,

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SessionContext, useLoad, useSession, type Loaded, type Session } from "./state";
 import { engineVersions, plainError, unconfirmedLine, PROFILE_UNCONFIRMED_LINE, STUCK_SIGN_IN_LINE, type EngineVersions } from "./api";
 import { ideFocus, type IdeFocus } from "./engine-client";
+import { onChanged, startWatch } from "./engine-changes";
 import { preloadLastIde } from "./api-ide";
 import { loadTeamEvents, teamAttention } from "./api-projects";
 import { loadQuestionCounts, pendingByProject, unseenQuestionAlerts, withPendingQuestions } from "./api-questions";
@@ -19,6 +20,7 @@ import { AppMetrics } from "./screens/metrics";
 import { useResetNotice } from "./screens/metrics/extras";
 import { NewProjectFlow } from "./screens/new-project";
 import { ProjectPage } from "./screens/project";
+import { RestoreRecovery } from "./screens/restore-recovery";
 import { Settings } from "./screens/settings";
 import { UserDialogLayer, closeUserDialog, openUserDialog, useUserDialog } from "./screens/user-menu";
 import { alertRoute, freshAlerts, unseenByProject, workingByProject } from "./screens/team/wake";
@@ -27,6 +29,7 @@ import { RestartEngine, UpdatesSettings, useEngineRestart, useUpdateWatch, type 
 import { blocking, updateStore } from "./screens/settings/updates-state";
 import { AppShell, Banner, BrandMark, Button, Icon, Sidebar, Skeleton, Toast, formatRoute, isUserMenuTab, navigate, parseRoute, shortcutKey, useRoute, type Route, type SidebarProject } from "./ui";
 import { GoToLayer } from "./ui/go-to";
+import { KeysHelpLayer } from "./plugins/keys-help";
 
 /** Support details the engine-down screen copies, like the TUI's: what is wrong, the window
  * size and the time, never paths, accounts or secrets. Inputs: the window size and the time.
@@ -170,7 +173,8 @@ function ShellSidebar({ route, projects, profileName, session }: { route: Route;
 }
 
 /** The whole app for one session and route: the engine-down or engine-outdated state, the
- * launch skeleton, the first-run Welcome page while the profile is empty, or the shell with the
+ * recovery screen for a restore that did not finish, the launch skeleton, the first-run
+ * Welcome page while the profile is empty, or the shell with the
  * routed screen. Updates, by route or as the open dialog, opens on its own in place of all but
  * the shell, so an install that restarts the engine keeps it in view. In the shell a route to
  * Profile, Updates, GitHub or Projects folder opens that dialog over the page under it.
@@ -179,7 +183,13 @@ function ShellSidebar({ route, projects, profileName, session }: { route: Route;
 export function AppView({ session, route, alerts, working, under, back }: { session: Session; route: Route; alerts?: Map<string, number>; working?: ReadonlyMap<string, number>; under?: Route; back?: string }) {
   const open = useUserDialog();
   const updates = route.name === "settings" && route.tab === "updates" || open === "updates";
-  if (session.engine === "down") return updates ? <UpdatesAlone session={session} /> : <EngineDown onRetry={session.retry} problem={session.engineProblem ?? null} />;
+  if (session.engine === "down" && !updates && session.engineProblem === plainError("engine_restore_broken")) {
+    return <><RestoreRecovery onDone={session.retry} /><KeysHelpLayer /></>;
+  }
+  if (session.engine === "down") {
+    if (updates) return <UpdatesAlone session={session} />;
+    return <><EngineDown onRetry={session.retry} problem={session.engineProblem ?? null} /><KeysHelpLayer /></>;
+  }
   if (session.engine === "outdated") return updates ? <UpdatesAlone session={session} /> : <EngineOutdated onRetry={session.retry} />;
   if (session.engine === "connecting" || session.profile.kind === "loading") return updates ? <UpdatesAlone session={session} /> : <Launching />;
   const profile = session.profile.kind === "ok" ? session.profile.value : undefined;
@@ -222,7 +232,7 @@ export function AppView({ session, route, alerts, working, under, back }: { sess
       </Banner>}
       <Screen route={page} session={session} alerts={alerts} />
       <UserDialogLayer asked={asked} under={page} back={back} />
-      <GoToLayer projects={projects ?? []} />
+      <GoToLayer projects={projects ?? []} project={page.name === "project" ? page.id : null} />
     </AppShell>
   </SessionContext.Provider>;
 }
@@ -240,8 +250,6 @@ function useShortcuts() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 }
-
-export const ALERT_READ_MS = 10_000;
 
 const NONE_WORKING: ReadonlyMap<string, number> = new Map();
 
@@ -263,8 +271,9 @@ export interface TeamAlerts {
   working: ReadonlyMap<string, number>;
 }
 
-/** Watches the owner's team notifications and pending questions while the engine runs: every
- * 10 s it reads them, shows a new notification as a toast, with Open to the Agents tab's
+/** Watches the owner's team notifications and pending questions while the engine runs: it reads
+ * them once, then after each engine change to the team or of unknown subject (v2.5 S3c, one
+ * read at a time), shows a new notification as a toast, with Open to the Agents tab's
  * Questions for you drawer on an urgent question or an agent waiting in its terminal, keeps
  * the app icon badge at the unseen notifications plus the pending questions, and asks for
  * attention when a notification is new; a Normal question only counts toward the badge. The
@@ -285,9 +294,10 @@ export function useTeamAlerts(running: boolean, showToast: (message: string, ope
     let live = true;
     let last: number | null = null;
     let shown = 0;
-    let timer = 0;
+    let reading = false;
+    let again = false;
     const watch = questionWatch((line) => toast.current(line));
-    const read = async () => {
+    const look = async () => {
       const [result, questions] = await Promise.all([loadTeamEvents(), loadQuestionCounts()]);
       if (!live) return;
       const pending = questions.kind === "ok" ? pendingByProject(questions.value) : new Map<string, number>();
@@ -306,19 +316,35 @@ export function useTeamAlerts(running: boolean, showToast: (message: string, ope
         setWorking(NONE_WORKING);
       }
       if (questions.kind === "ok") await watch.look(questions.value);
-      if (live && (result.kind !== "not_ready" || questions.kind !== "not_ready")) timer = window.setTimeout(read, ALERT_READ_MS);
+      if (result.kind === "not_ready" && questions.kind === "not_ready") stopHearing();
     };
-    void read();
+    const read = async () => {
+      if (reading) {
+        again = true;
+        return;
+      }
+      reading = true;
+      try {
+        do {
+          again = false;
+          await look();
+        } while (again && live);
+      } finally {
+        reading = false;
+      }
+    };
+    const stopHearing = onChanged(["team"], () => void read());
+    void startWatch().then(() => {
+      if (live) void read();
+    });
     return () => {
       live = false;
-      window.clearTimeout(timer);
+      stopHearing();
       watch.stop();
     };
   }, [running]);
   return { alerts: counts, working };
 }
-
-export const IDE_FOCUS_POLL_MS = 1_000;
 
 /** The route a TUI "open in IDE" brings forward: the project's IDE tab.
  * Input: the focus the engine handed over. Output: the route. */
@@ -326,25 +352,34 @@ export function ideFocusRoute(focus: IdeFocus): Route {
   return { name: "project", id: focus.project, tab: "ide" };
 }
 
-/** Brings forward the IDE tab a TUI "open in IDE" asked for: while the engine runs, every
- * second it takes the waiting focus, if any, and opens that project's IDE tab; the engine
- * raises the window. The desktop asks the engine only while an IDE webview is loaded, since
- * only a loaded IDE can take a reveal. Input: whether the engine runs. */
+/** Whether a focus the engine handed over still has to move the page: not while that
+ * project's IDE tab already shows, whatever its section, so a reveal the desktop asked for
+ * keeps its route and its answer. Inputs: the route shown and the focus. Output: true to move. */
+export function ideFocusMoves(route: Route, focus: IdeFocus): boolean {
+  return !(route.name === "project" && route.id === focus.project && route.tab === "ide");
+}
+
+/** Brings forward the IDE tab a TUI "open in IDE" asked for: while the engine runs, it takes
+ * the waiting focus once, then after each engine change to the IDE or of unknown subject
+ * (v2.5 S3c; a reveal wakes the watch with "ide"), and opens that project's IDE tab; the
+ * desktop raises its window. Only a loaded IDE webview can take a reveal, so the desktop
+ * asks the engine only while one is loaded. Input: whether the engine runs. */
 function useIdeFocus(running: boolean) {
   useEffect(() => {
     if (!running) return;
     let live = true;
-    let timer = 0;
     const read = async () => {
       const focus = await ideFocus().catch(() => null);
       if (!live) return;
-      if (focus) navigate(ideFocusRoute(focus));
-      timer = window.setTimeout(read, IDE_FOCUS_POLL_MS);
+      if (focus && ideFocusMoves(parseRoute(window.location.hash), focus)) navigate(ideFocusRoute(focus));
     };
-    void read();
+    const stopHearing = onChanged(["ide"], () => void read());
+    void startWatch().then(() => {
+      if (live) void read();
+    });
     return () => {
       live = false;
-      window.clearTimeout(timer);
+      stopHearing();
     };
   }, [running]);
 }

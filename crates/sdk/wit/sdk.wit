@@ -1,0 +1,816 @@
+package crazyagent:sdk;
+
+interface sdk-types {
+  record not-granted {
+    capability: string,
+    needs: string,
+  }
+
+  variant refusal {
+    not-granted(not-granted),
+    tier-too-high(string),
+    plugin-off(string),
+    rejected(string),
+    failed(string),
+  }
+}
+
+interface context-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record bundle {
+    items: list<string>,
+    bytes: u32,
+  }
+}
+
+interface context {
+  use sdk-types.{refusal};
+  use context-types.{bundle as context-bundle, order};
+
+  bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
+
+  save-settings: func(project: string, order: order) -> result<_, refusal>;
+}
+
+interface context-rows-types {
+  enum mode {
+    project-only,
+    app-only,
+    both,
+  }
+
+  enum repeated {
+    leave-out,
+    keep,
+  }
+
+  enum edits {
+    next-message,
+    restart,
+    badge,
+  }
+
+  record texts {
+    app: list<string>,
+    project: list<string>,
+    agent: list<string>,
+    mode: mode,
+    repeated: repeated,
+  }
+
+  record order {
+    mode: mode,
+    repeated: repeated,
+    edits: edits,
+    budget: u32,
+  }
+
+  record stored-order {
+    order: order,
+    version: u64,
+  }
+}
+
+interface context-rows {
+  use sdk-types.{refusal};
+  use context-rows-types.{order, stored-order, texts as context-rows-texts};
+
+  texts: func(project: string, agent: option<u64>) -> result<context-rows-texts, refusal>;
+
+  settings: func(project: string) -> result<stored-order, refusal>;
+
+  save-settings: func(project: string, order: order, version: option<u64>) -> result<_, refusal>;
+}
+
+interface editor-types {
+  record editor-launch {
+    project: string,
+  }
+}
+
+interface editor {
+  use sdk-types.{refusal};
+  use editor-types.{editor-launch};
+
+  spawn: func(launch: editor-launch) -> result<u32, refusal>;
+}
+
+interface events-types {
+  record logged-event {
+    seq: u64,
+    kind: string,
+    at-ms: u64,
+    body: list<u8>,
+  }
+
+  record event-page {
+    events: list<logged-event>,
+    next: u64,
+    more: bool,
+  }
+}
+
+interface events {
+  use sdk-types.{refusal};
+  use events-types.{event-page};
+
+  read: func(after: u64, kinds: list<string>) -> result<event-page, refusal>;
+}
+
+interface fs-types {
+  type pick = u64;
+
+  record moved {
+    name: string,
+  }
+
+  record home-moved {
+    folders: u32,
+  }
+
+  record home-folders {
+    generation: u64,
+    folders: list<string>,
+    more: bool,
+    readable: bool,
+  }
+}
+
+interface fs {
+  use sdk-types.{refusal};
+  use fs-types.{home-folders, home-moved, moved, pick};
+
+  watch-home: func(after: option<string>, limit: u16) -> result<home-folders, refusal>;
+
+  move-project: func(project: string, name: string) -> result<moved, refusal>;
+
+  move-home: func(target: pick) -> result<home-moved, refusal>;
+}
+
+interface message-rows-types {
+  enum party-kind {
+    owner,
+    agent,
+    engine,
+  }
+
+  enum message-kind {
+    prompt,
+    reply,
+    question,
+    note,
+  }
+
+  enum question-for {
+    me,
+    master,
+    lead,
+  }
+
+  enum severity {
+    high,
+    normal,
+    low,
+  }
+
+  enum receipt {
+    sent,
+    delivered,
+    typed,
+    read,
+    replied,
+    failed,
+    expired,
+  }
+
+  record party {
+    kind: party-kind,
+    agent: option<u64>,
+  }
+
+  record new-message {
+    project: string,
+    %from: party,
+    to: party,
+    kind: message-kind,
+    question-for: option<question-for>,
+    severity: option<severity>,
+    work: option<u64>,
+    reply-to: option<u64>,
+    body: string,
+    idempotency-key: option<string>,
+  }
+
+  record message {
+    id: u64,
+    project: string,
+    %from: party,
+    to: party,
+    kind: message-kind,
+    question-for: option<question-for>,
+    severity: option<severity>,
+    work: option<u64>,
+    reply-to: option<u64>,
+    body: string,
+    receipt: receipt,
+    created: u64,
+  }
+}
+
+interface message-rows {
+  use sdk-types.{refusal};
+  use message-rows-types.{message as message-rows-message, new-message, party, receipt};
+
+  send: func(message: new-message, now: u64) -> result<u64, refusal>;
+
+  reply: func(by: party, message: u64, body: string, now: u64) -> result<u64, refusal>;
+
+  withdraw: func(message: u64, now: u64) -> result<bool, refusal>;
+
+  pending: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  unread: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  unseen: func(agent: u64, started: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  outbox: func(agent: u64, limit: u16) -> result<list<message-rows-message>, refusal>;
+
+  mark: func(message: u64, receipt: receipt, now: u64) -> result<_, refusal>;
+
+  message: func(id: u64) -> result<message-rows-message, refusal>;
+
+  requeue-dead: func(agent: u64, now: u64) -> result<u32, refusal>;
+
+  delivered-into: func(carried: list<u64>, turn: string) -> result<_, refusal>;
+
+  requeue-aborted: func(id: u64, agent: u64, turn: string, now: u64) -> result<_, refusal>;
+}
+
+interface model-types {
+  record account {
+    id: u64,
+    provider: string,
+    label: string,
+    limited: bool,
+    signed-in: bool,
+  }
+
+  record account-page {
+    items: list<account>,
+    more: bool,
+  }
+
+  record pick {
+    account: u64,
+    model: string,
+  }
+
+  record usage {
+    account: u64,
+    input-tokens: u64,
+    output-tokens: u64,
+    cents: u64,
+  }
+}
+
+interface model {
+  use sdk-types.{refusal};
+  use model-types.{account-page, pick as model-pick, usage as model-usage};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
+
+  pick: func(
+    harness: string,
+    role: option<string>,
+    project: option<string>,
+    task: string,
+  ) -> result<model-pick, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<model-usage, refusal>;
+}
+
+interface model-rows-types {
+  enum strategy {
+    use-it-or-lose-it,
+    manual-rank,
+    balanced,
+  }
+
+  enum pin {
+    use-last,
+    never-use,
+  }
+
+  record window {
+    used-percent-bits: u64,
+    resets-at-ms: option<u64>,
+  }
+
+  record limits {
+    five-hour: option<window>,
+    weekly: option<window>,
+    polled-five-hour: option<window>,
+    polled-weekly: option<window>,
+    five-hour-reset-override-ms: option<u64>,
+    weekly-reset-override-ms: option<u64>,
+  }
+
+  record account-row {
+    seq: u64,
+    id: string,
+    provider: string,
+    name: string,
+    signed-in: bool,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+  }
+
+  record account-row-page {
+    rows: list<account-row>,
+    more: bool,
+    now-ms: u64,
+  }
+
+  record candidate-row {
+    seq: u64,
+    model: string,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<pin>,
+    limits: option<limits>,
+    paused: bool,
+  }
+
+  record choice-rows {
+    strategy: strategy,
+    now-ms: u64,
+    candidates: list<candidate-row>,
+  }
+
+  record usage-sums {
+    input: u64,
+    output: u64,
+    cache-read: u64,
+    cache-write: u64,
+    cost-nanos: u64,
+  }
+}
+
+interface model-rows {
+  use sdk-types.{refusal};
+  use model-rows-types.{account-row-page, choice-rows, usage-sums};
+
+  accounts: func(after: option<u64>, limit: u16) -> result<account-row-page, refusal>;
+
+  choice: func(harness: string, project: option<string>) -> result<choice-rows, refusal>;
+
+  usage: func(account: u64, since-ms: u64) -> result<usage-sums, refusal>;
+}
+
+interface net-types {
+  use secrets-types.{secret};
+
+  enum method {
+    get,
+    post,
+    put,
+    patch,
+    delete,
+  }
+
+  enum secret-header {
+    x-api-key,
+    x-goog-api-key,
+  }
+
+  record field {
+    name: string,
+    value: string,
+  }
+
+  record secret-field {
+    name: string,
+    secret: secret,
+  }
+
+  record secret-header-field {
+    name: secret-header,
+    secret: secret,
+  }
+
+  record capture {
+    field: string,
+    keep-as: option<string>,
+  }
+
+  record request {
+    method: method,
+    url: string,
+    headers: list<field>,
+    bearer: option<secret>,
+    form: list<field>,
+    secret-form: list<secret-field>,
+    secret-headers: list<secret-header-field>,
+    json: option<list<u8>>,
+    reply-headers: list<string>,
+    capture: list<capture>,
+  }
+
+  record captured {
+    field: string,
+    secret: secret,
+  }
+
+  record reply {
+    status: u16,
+    body: list<u8>,
+    headers: list<field>,
+    captured: list<captured>,
+  }
+}
+
+interface net {
+  use sdk-types.{refusal};
+  use net-types.{reply, request as net-request};
+
+  request: func(request: net-request) -> result<reply, refusal>;
+}
+
+interface process-types {
+  enum installer {
+    uv-release,
+    uv-tool,
+    node-archive,
+    brew-formula,
+    brew-cask,
+    npm-global,
+    winget,
+    system-package,
+    self-update,
+  }
+
+  enum install-verb {
+    install,
+    update,
+  }
+
+  enum system-manager {
+    apt-get,
+    dnf,
+  }
+
+  record install-recipe {
+    installer: installer,
+    name: string,
+    verb: option<install-verb>,
+    version: option<string>,
+    target: option<string>,
+    python: option<string>,
+    lock: option<string>,
+    sha256: option<string>,
+    manager: option<system-manager>,
+    args: list<string>,
+    %flags: list<string>,
+  }
+
+  record install-result {
+    code: u32,
+    output: list<u8>,
+  }
+}
+
+interface process {
+  use sdk-types.{refusal};
+  use process-types.{install-recipe, install-result};
+
+  install: func(recipe: install-recipe) -> result<install-result, refusal>;
+}
+
+interface project-rows-types {
+  record project-row {
+    id: string,
+    name: string,
+    repository-count: u16,
+  }
+
+  record rows-page {
+    rows: list<project-row>,
+    more: bool,
+  }
+}
+
+interface project-rows {
+  use sdk-types.{refusal};
+  use project-rows-types.{rows-page};
+
+  page: func(after: option<string>, limit: u16) -> result<rows-page, refusal>;
+}
+
+interface projects-types {
+  record project-view {
+    id: string,
+    name: string,
+    repository-count: u16,
+  }
+
+  record project-page {
+    items: list<project-view>,
+    more: bool,
+  }
+}
+
+interface projects {
+  use sdk-types.{refusal};
+  use projects-types.{project-page};
+
+  %list: func(after: option<string>, limit: u16) -> result<project-page, refusal>;
+}
+
+interface sandbox-types {
+  enum linux-sockets {
+    tcp-only,
+    refuse,
+    tcp-ports,
+  }
+
+  enum linux-supervisor {
+    on,
+    off,
+  }
+
+  enum linux-strict {
+    off,
+    on,
+  }
+
+  record sandbox-settings {
+    linux-sockets: linux-sockets,
+    linux-supervisor: linux-supervisor,
+    linux-strict: linux-strict,
+  }
+
+  record stored-sandbox-settings {
+    settings: sandbox-settings,
+    version: u64,
+  }
+
+  record sandbox-settings-saved {
+    settings: sandbox-settings,
+  }
+}
+
+interface sandbox {
+  use sdk-types.{refusal};
+  use sandbox-types.{sandbox-settings, stored-sandbox-settings};
+
+  save-settings: func(settings: sandbox-settings, version: u64) -> result<_, refusal>;
+
+  settings: func() -> result<stored-sandbox-settings, refusal>;
+}
+
+interface secrets-types {
+  type secret = u64;
+}
+
+interface secrets {
+  use sdk-types.{refusal};
+  use secrets-types.{secret};
+
+  put-from-owner: func(name: string) -> result<secret, refusal>;
+
+  find: func(name: string) -> result<option<secret>, refusal>;
+
+  forget: func(secret: secret) -> result<_, refusal>;
+}
+
+interface service-types {
+  record service-state {
+    installed: bool,
+    running: bool,
+    current: bool,
+  }
+}
+
+interface service {
+  use sdk-types.{refusal};
+  use service-types.{service-state};
+
+  status: func() -> result<service-state, refusal>;
+
+  repair: func() -> result<_, refusal>;
+
+  install: func() -> result<_, refusal>;
+
+  uninstall: func() -> result<_, refusal>;
+}
+
+interface settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  record quit-settings {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record agent-quit-saved {
+    settings: quit-settings,
+  }
+}
+
+interface settings {
+  use sdk-types.{refusal};
+  use settings-types.{quit-settings};
+
+  save-quit: func(settings: quit-settings) -> result<_, refusal>;
+}
+
+interface storage-types {
+  record key-page {
+    keys: list<string>,
+    more: bool,
+  }
+}
+
+interface storage {
+  use sdk-types.{refusal};
+  use storage-types.{key-page};
+
+  get: func(key: string) -> result<option<list<u8>>, refusal>;
+
+  put: func(key: string, value: list<u8>) -> result<_, refusal>;
+
+  remove: func(key: string) -> result<bool, refusal>;
+
+  keys: func(after: option<string>) -> result<key-page, refusal>;
+}
+
+interface update-types {
+  enum update-channel {
+    stable,
+    dev,
+  }
+}
+
+interface update {
+  use sdk-types.{refusal};
+  use update-types.{update-channel};
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
+}
+
+interface workflow-types {
+  enum outcome {
+    done,
+    failed,
+    refused,
+  }
+
+  enum block-done {
+    accepted,
+    stale,
+  }
+
+  record run-view {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: option<string>,
+    step: u32,
+    state: list<u8>,
+    paused: option<string>,
+    gaps: u32,
+  }
+
+  record run-item {
+    run: u64,
+    gaps: u32,
+  }
+
+  record run-page {
+    runs: list<run-item>,
+    more: bool,
+  }
+
+  record workflow-run-started {
+    run: u64,
+    project: string,
+    workflow: string,
+  }
+
+  record workflow-block-started {
+    run: u64,
+    step: u32,
+    block: string,
+    kind: string,
+    index: option<u16>,
+    item: option<string>,
+  }
+
+  record workflow-stepped {
+    run: u64,
+    step: u32,
+    block: string,
+    outcome: outcome,
+    item: option<u16>,
+    delta: list<u8>,
+  }
+
+  record workflow-run-ended {
+    run: u64,
+    reason: string,
+    gaps: u32,
+  }
+}
+
+interface workflow {
+  use sdk-types.{refusal};
+  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+
+  start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
+
+  status: func(run: u64) -> result<run-view, refusal>;
+
+  runs: func(after: option<u64>, limit: u16) -> result<run-page, refusal>;
+
+  block-done: func(
+    run: u64,
+    block: string,
+    item: option<u16>,
+    outcome: outcome,
+    output: list<u8>,
+  ) -> result<workflow-block-done, refusal>;
+
+  cancel: func(run: u64) -> result<_, refusal>;
+
+  resume: func() -> result<u32, refusal>;
+}
+
+interface workflow-graphs-types {
+  record loaded-graph {
+    bytes: list<u8>,
+    hash: list<u8>,
+  }
+}
+
+interface workflow-graphs {
+  use sdk-types.{refusal};
+  use workflow-graphs-types.{loaded-graph};
+
+  load: func(name: string) -> result<option<loaded-graph>, refusal>;
+}
+
+world plugin {
+  import context;
+  import context-rows;
+  import editor;
+  import events;
+  import fs;
+  import message-rows;
+  import model;
+  import model-rows;
+  import net;
+  import process;
+  import project-rows;
+  import projects;
+  import sandbox;
+  import secrets;
+  import service;
+  import settings;
+  import storage;
+  import update;
+  import workflow;
+  import workflow-graphs;
+}

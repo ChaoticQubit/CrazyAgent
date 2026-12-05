@@ -10,11 +10,24 @@ pub(super) const IN_FLIGHT: Duration = Duration::from_millis(300);
 const AT_MS: i64 = 1_800_000_000_000;
 static BUSY_STORAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Lets one test at a time write and sweep tens of thousands of real files. Run together,
-/// those tests share one disk, and each sweep then outlasts the owner waits its test was
-/// measured against. Output: the guard the test holds until it ends.
+/// Lets one test at a time measure owner waits: a removal of tens of thousands of real files
+/// loads the disk, and a test holding storage counts on its other jobs finishing inside
+/// their waits. Output: the guard the test holds until it ends.
 pub(super) async fn busy_storage() -> tokio::sync::MutexGuard<'static, ()> {
     BUSY_STORAGE.lock().await
+}
+
+/// Holds the storage actor until the returned sender sends or drops, so every storage job
+/// queued after this call waits on the test, however fast the disk and the machine are
+/// (BL-BUSY-WINDOW). Input: the engine's storage queue. Output: the sender that lets
+/// storage go on.
+pub(super) fn hold_storage(
+    storage: &tokio::sync::mpsc::Sender<crate::storage::Job>,
+) -> oneshot::Sender<()> {
+    let (release, held) = oneshot::channel();
+    storage.try_send(crate::storage::Job::Hold(held)).unwrap();
+    assert!(!release.is_closed(), "storage took the hold");
+    release
 }
 
 /// A real engine with an owner client and the folder of its usage store.
@@ -79,11 +92,8 @@ impl Usage {
     }
 
     /// The handshake packet the owner client sends. Output: the packet.
-    pub(super) fn packet(&self) -> [u8; 37] {
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAO1");
-        packet[5..].copy_from_slice(&self.client.token);
-        packet
+    pub(super) fn packet(&self) -> crate::engine::secret_frame::OwnerPacket {
+        crate::engine::secret_frame::owner_packet(b"CAO1", 0, &self.client.token)
     }
 
     pub(super) async fn stop(mut self) {
@@ -154,7 +164,7 @@ impl Restarted {
 /// A connected socket pair whose buffers hold about 1 KiB, so a reply larger than that
 /// waits for its client to read. Output: the engine end and the client end.
 fn small_buffers() -> (Stream, Stream) {
-    let (server, client) = crate::spawn_gate::unix_pair_std().unwrap();
+    let (server, client) = kernel_processes::spawn_gate::unix_pair_std().unwrap();
     for end in [&server, &client] {
         end.set_nonblocking(true).unwrap();
     }

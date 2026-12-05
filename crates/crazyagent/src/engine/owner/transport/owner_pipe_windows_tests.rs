@@ -14,7 +14,7 @@ fn canonical_temp() -> (tempfile::TempDir, PathBuf) {
 /// An engine in a fresh temp folder and a private owner root below it, as bootstrap makes a
 /// generation. Output: the temp folder, kept alive by the caller, the engine, its settings
 /// and the owner root.
-async fn engine_and_owner_root() -> (
+pub(super) async fn engine_and_owner_root() -> (
     tempfile::TempDir,
     Arc<Engine>,
     crate::config::EffectiveConfig,
@@ -24,7 +24,7 @@ async fn engine_and_owner_root() -> (
     let global = plain.join("g");
     std::fs::write(&global, "").unwrap();
     let config = crate::config::resolve_config(&global, &plain.join("p")).unwrap();
-    let engine = Engine::open(&plain.join("db"), config.clone())
+    let engine = Engine::open(&plain.join("engine.db"), config.clone())
         .await
         .unwrap();
     let owners = plain.join("gen");
@@ -82,7 +82,7 @@ async fn a_rogue_owner_instance_gets_no_byte_of_a_capability() {
         OwnerClient::attach(&owners, OwnerClientKind::Desktop, Duration::from_secs(10)).unwrap();
     stop.send(()).unwrap();
     running.await.unwrap().unwrap();
-    let rogue = crate::ipc::serve_unpinned(&owners.join(SOCKET)).unwrap();
+    let rogue = bus_gateway::endpoint::serve_unpinned(&owners.join(SOCKET)).unwrap();
     let reading = tokio::spawn(async move {
         let mut rogue = rogue;
         let connected = tokio::time::timeout(Duration::from_secs(5), rogue.connect()).await;
@@ -114,7 +114,7 @@ async fn the_check_before_the_capability_write_sees_a_rewritten_endpoint() {
     let running = tokio::spawn(server.run(stopped));
     let root = Root::open(&owners).unwrap();
     let before = root.socket_identity().unwrap();
-    let stream = crate::ipc::owner_connect(owners.join(SOCKET))
+    let stream = bus_gateway::endpoint::owner_connect(owners.join(SOCKET))
         .await
         .unwrap();
     verify_server(&stream).unwrap();
@@ -136,7 +136,7 @@ async fn the_check_before_the_capability_write_sees_a_rewritten_endpoint() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_bind_over_another_endpoint_is_refused_and_leaves_no_capability() {
     let (_temp, engine, config, owners) = engine_and_owner_root().await;
-    let other = crate::ipc::owner_listener(owners.join("other.sock"), 1).unwrap();
+    let other = bus_gateway::endpoint::owner_listener(owners.join("other.sock"), 1).unwrap();
     let refused = OwnerServer::bind(&owners, engine.clone(), &config)
         .await
         .err()
@@ -145,7 +145,7 @@ async fn an_owner_bind_over_another_endpoint_is_refused_and_leaves_no_capability
     for key in KEYS {
         assert!(!owners.join(key).exists(), "{key} left behind");
     }
-    crate::ipc::owner_close(other).unwrap();
+    bus_gateway::endpoint::owner_close(other).unwrap();
     engine.close().await.unwrap();
 }
 
@@ -159,14 +159,16 @@ async fn after_the_owner_server_stops_no_pipes_or_capability_file_is_left() {
         .unwrap();
     let (stop, stopped) = oneshot::channel();
     let running = tokio::spawn(server.run(stopped));
-    assert!(crate::ipc::owner_answering(&owners.join(SOCKET)));
+    assert!(bus_gateway::endpoint::owner_answering(&owners.join(SOCKET)));
     stop.send(()).unwrap();
     running.await.unwrap().unwrap();
     assert!(!owners.join("pipes").exists());
     for key in KEYS {
         assert!(!owners.join(key).exists(), "{key} left behind");
     }
-    assert!(!crate::ipc::owner_answering(&owners.join(SOCKET)));
+    assert!(!bus_gateway::endpoint::owner_answering(
+        &owners.join(SOCKET)
+    ));
     engine.close().await.unwrap();
 }
 

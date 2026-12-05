@@ -51,7 +51,7 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let done = crate::spawn_gate::output(&mut command).unwrap();
+    let done = kernel_processes::spawn_gate::output(&mut command).unwrap();
     assert!(
         done.status.success(),
         "{program}: {}",
@@ -80,9 +80,9 @@ fn a_cap_file_round_trips_while_the_engine_holds_it() {
     let seen = Identity::of_file(&read).unwrap();
     assert!(seen == identity);
     client.verify_key("owner-tui.cap", &read, seen).unwrap();
-    let mut token = [0; 32];
-    read.read_exact_at(&mut token, 0).unwrap();
-    assert_eq!(token, [9; 32]);
+    let mut token = crate::engine::secret_frame::owner_token();
+    read.read_exact_at(&mut **token, 0).unwrap();
+    assert_eq!(**token, [9; 32]);
     assert!(
         std::fs::rename(path.join("owner-tui.cap"), path.join("moved.cap")).is_err(),
         "a held cap file is never renamed"

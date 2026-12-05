@@ -8,47 +8,41 @@ import { displayText } from "../conversation";
 import { harnessName } from "../new-project/team-editor";
 import { AgentMessages } from "../team/agent-messages";
 import { useLinkOpener } from "./links";
-import { MarkdownView } from "./markdown";
+import { MarkdownView } from "../../render/markdown";
 import { agentKey, finishedLabel, finishedRows, liveAgent, teamLimitsLine, teamPanel } from "./research";
 import type { FinishedRow, TeamAgentRow, TeamFilter, TeamTaskRow, TeammateRow } from "./research";
 import { startRead, stampRead } from "../../state";
+import { readOnChanges } from "../../engine-changes";
 import { NotReady } from "./shared";
 import type { ProjectData, TeamRead } from "./shared";
 
-const TEAM_POLL_MS = 3000;
-
-/** Reads the project's live team now and every few seconds while shown; stops asking when the
- * engine has no team command. Input: the project id. Output: the latest read with its time, and a reload. */
+/** Reads the project's live team once the page watches the engine, then after each team change;
+ * stops asking when the engine has no team command. Input: the project id. Output:
+ * the latest read with its time, and a reload. */
 export function useTeam(id: string): [TeamRead, () => void] {
   const [team, setTeam] = useState<TeamRead>({ result: undefined, at: 0 });
   const [round, setRound] = useState(0);
-  useEffect(() => {
-    let live = true;
-    let timer: number | undefined;
-    const read = () => {
-      const started = startRead();
-      void loadTeamStatus(id).then((result) => {
-        stampRead(result, started);
-        if (!live) return;
-        setTeam({ result, at: Date.now() });
-        if (result.kind === "not_ready" && timer !== undefined) window.clearInterval(timer);
-      });
-    };
-    read();
-    timer = window.setInterval(read, TEAM_POLL_MS);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [id, round]);
+  useEffect(() => readOnChanges(["team"], () => {
+    const started = startRead();
+    return loadTeamStatus(id).then((result) => {
+      stampRead(result, started);
+      return result;
+    });
+  }, (result) => {
+    setTeam({ result, at: Date.now() });
+    return result.kind !== "not_ready";
+  }), [id, round]);
   return [team, () => setRound((value) => value + 1)];
 }
 
 /** Team panel for the project page: each agent's role, working folder, harness, account, status and current task,
  * then the tasks the master or the owner handed to sub-agents with status and a result summary.
  * Inputs: the project data, the latest team read, the filter, the harness catalog, the owner's
- * account names and a reload.
+ * account names, a reload and the row key of an agent Go to opened, whose Messages row starts open.
  * Output: the panel, or a loading, Not ready yet or error line. */
-export function TeamPanel({ data, team, filter, harnesses, accounts, reload }: {
+export function TeamPanel({ data, team, filter, harnesses, accounts, reload, opened = null }: {
   data: ProjectData; team: TeamRead; filter: TeamFilter; harnesses: HarnessEntry[] | null;
-  accounts: { id: string; name: string }[]; reload: () => void;
+  accounts: { id: string; name: string }[]; reload: () => void; opened?: string | null;
 }) {
   const [stopping, setStopping] = useState<TeamTaskRow | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +50,8 @@ export function TeamPanel({ data, team, filter, harnesses, accounts, reload }: {
   const [note, setNote] = useState("");
   const [renaming, setRenaming] = useState<{ agent: number; text: string } | null>(null);
   const [halting, setHalting] = useState<TeamAgentRow | null>(null);
-  const [messages, setMessages] = useState<string | null>(null);
+  const [messages, setMessages] = useState<string | null>(opened);
+  useEffect(() => { if (opened !== null) setMessages(opened); }, [opened]);
   const openLink = useLinkOpener(data.notify);
 
   async function rename() {

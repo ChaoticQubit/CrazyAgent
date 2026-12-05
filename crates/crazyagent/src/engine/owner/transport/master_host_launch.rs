@@ -10,18 +10,23 @@ use crate::engine::owner::random_id;
 use crate::master_session::MasterBackend;
 use crate::master_step_limit::StepLimit;
 use crate::protocol::RequestId;
-use crate::sandbox::InstalledSandbox;
-#[cfg(unix)]
-use crate::sandbox::policy::AgentAccess;
-#[cfg(unix)]
-use crate::sandbox::policy::AgentNetwork;
-use crate::sandbox::policy::AgentPolicy;
-#[cfg(unix)]
-use crate::sandbox::toolchains::{ToolHomes, Toolchains};
-#[cfg(unix)]
-use crate::sandbox::{ProjectSandbox, SandboxError, SandboxNetwork, SandboxRemote};
 use crate::storage::PreparedMasterTurn;
 use crate::worktrees::LeaseState;
+use kernel_sandbox::engine_root::EngineRoot;
+#[cfg(unix)]
+use kernel_sandbox::error::SandboxError;
+#[cfg(unix)]
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+#[cfg(unix)]
+use kernel_sandbox::policy::AgentAccess;
+#[cfg(unix)]
+use kernel_sandbox::policy::AgentNetwork;
+use kernel_sandbox::policy::AgentPolicy;
+#[cfg(unix)]
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+#[cfg(unix)]
+use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 #[cfg(unix)]
 use rustix::fs::{AtFlags, Mode};
 use std::fs::File;
@@ -110,6 +115,7 @@ impl OwnerRuntimeHandle {
             MasterBackend::Codex => self.registered_codex_executable()?,
             MasterBackend::Claude => self.registered_claude_executable()?,
             MasterBackend::Rcli => return Err(failure("master_runtime_backend_unsupported")),
+            MasterBackend::Listed(_) => return Err(failure("launch_harness_unsupported")),
         };
         let artifact_sha256 = executable.verified_sha256()?;
         if !is_hex_id(&artifact_sha256) {
@@ -123,6 +129,7 @@ impl OwnerRuntimeHandle {
         let policy = prepared.agent_policy.pinned(&prepared.repository);
         let place = MasterTurnPlace {
             root: &self.authority.root,
+            engine_root: &self.authority.engine_root,
             runtime_ref: &runtime_ref,
             repository: &prepared.repository,
             worktree: &prepared.cwd,
@@ -288,6 +295,7 @@ pub(super) fn master_prompt(instructions: &str, process: &str) -> String {
 /// `allocate_master_capture`, and the project repository and leased worktree it works in.
 pub(super) struct MasterTurnPlace<'a> {
     pub(super) root: &'a Root,
+    pub(super) engine_root: &'a EngineRoot,
     pub(super) runtime_ref: &'a RequestId,
     pub(super) repository: &'a Path,
     pub(super) worktree: &'a Path,
@@ -346,6 +354,7 @@ pub(super) fn claude_master_turn(
             )?,
             master_sandbox(
                 place.root,
+                place.engine_root,
                 place.runtime_ref,
                 place.repository,
                 place.worktree,
@@ -360,6 +369,7 @@ pub(super) fn claude_master_turn(
         Some(engine) => {
             let sandbox = master_tools_sandbox(
                 place.root,
+                place.engine_root,
                 place.runtime_ref,
                 place.repository,
                 place.worktree,
@@ -430,6 +440,7 @@ pub(super) fn codex_master_turn(
             command: master_command(executable, &home, place.worktree, model, None, retry)?,
             sandbox: master_sandbox(
                 place.root,
+                place.engine_root,
                 place.runtime_ref,
                 place.repository,
                 place.worktree,
@@ -446,6 +457,7 @@ pub(super) fn codex_master_turn(
     };
     let sandbox = master_tools_sandbox(
         place.root,
+        place.engine_root,
         place.runtime_ref,
         place.repository,
         place.worktree,
@@ -739,6 +751,7 @@ fn require_master_delegate(
             crate::engine::claude_host::require_delegate(&turn.command, expected)?
         }
         MasterBackend::Rcli => return Err(failure("master_runtime_backend_unsupported")),
+        MasterBackend::Listed(_) => return Err(failure("launch_harness_unsupported")),
     }
     if turn.tool_record.as_deref() != expected.map(|tools| tools.drop) {
         return Err(failure("master_delegate_unverified"));
@@ -765,11 +778,10 @@ fn delegate_engine(
 fn validate_master_binding(prepared: &PreparedMasterTurn) -> Result<(), EngineError> {
     let binding = prepared.profile.binding();
     let lease = &prepared.lease;
-    if !matches!(
-        prepared.session.selection.backend,
-        MasterBackend::Codex | MasterBackend::Claude
-    ) {
-        return Err(failure("master_runtime_backend_unsupported"));
+    match prepared.session.selection.backend {
+        MasterBackend::Codex | MasterBackend::Claude => {}
+        MasterBackend::Rcli => return Err(failure("master_runtime_backend_unsupported")),
+        MasterBackend::Listed(_) => return Err(failure("launch_harness_unsupported")),
     }
     if prepared.session.current_turn.is_none()
         || prepared.attempt.completion.is_some()
@@ -923,6 +935,7 @@ fn delegate_servers(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn master_sandbox(
     root: &Root,
+    engine_root: &EngineRoot,
     runtime_ref: &RequestId,
     repository: &Path,
     worktree: &Path,
@@ -934,6 +947,7 @@ pub(super) fn master_sandbox(
 ) -> Result<InstalledSandbox, EngineError> {
     turn_sandbox(
         root,
+        engine_root,
         runtime_ref,
         repository,
         worktree,
@@ -958,6 +972,7 @@ pub(super) fn master_sandbox(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn master_tools_sandbox(
     root: &Root,
+    engine_root: &EngineRoot,
     runtime_ref: &RequestId,
     repository: &Path,
     worktree: &Path,
@@ -970,6 +985,7 @@ pub(super) fn master_tools_sandbox(
 ) -> Result<InstalledSandbox, EngineError> {
     turn_sandbox(
         root,
+        engine_root,
         runtime_ref,
         repository,
         worktree,
@@ -986,6 +1002,7 @@ pub(super) fn master_tools_sandbox(
 #[allow(clippy::too_many_arguments)]
 fn turn_sandbox(
     root: &Root,
+    engine_root: &EngineRoot,
     runtime_ref: &RequestId,
     repository: &Path,
     worktree: &Path,
@@ -999,9 +1016,10 @@ fn turn_sandbox(
     if let Some((_, code)) = policy.access.refusal() {
         return Err(failure(code));
     }
-    let repository = &crate::projects_home::one_spelling(repository.to_path_buf());
-    let worktree = &crate::projects_home::one_spelling(worktree.to_path_buf());
-    crate::sandbox::hidden_paths::none_tracked(repository, hidden).map_err(failure)?;
+    let repository = &kernel_sandbox::paths::one_spelling(repository.to_path_buf());
+    let worktree = &kernel_sandbox::paths::one_spelling(worktree.to_path_buf());
+    kernel_sandbox::hidden_paths::none_tracked(&crate::sandbox::ACCESS_HOOKS, repository, hidden)
+        .map_err(failure)?;
     let refused = |_: SandboxError| failure("master_sandbox_unavailable");
     let remote = match endpoint {
         ModelEndpoint::Native {} => SandboxRemote::AnyHost(HTTPS_PORT),
@@ -1016,8 +1034,7 @@ fn turn_sandbox(
     let name = format!("master-runtime-{}", runtime_ref.as_str());
     let runtime = Root::open(&root.path.join(&name))?;
     verify_master_runtime(root, &runtime, &name)?;
-    let engine_root = root.engine_root()?;
-    let anchor = std::fs::canonicalize(engine_root).map_err(io_error)?;
+    let anchor = engine_root.path().to_path_buf();
     let tmp = runtime.path.join(MASTER_TMP);
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -1035,30 +1052,41 @@ fn turn_sandbox(
         &policy.allowed(repository),
     );
     let sandbox = match engine {
-        None => ProjectSandbox::new(worktree, &home, &tmp, network)
-            .and_then(|sandbox| sandbox.allow_read(repository)),
+        None => ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            worktree,
+            &home,
+            &tmp,
+            network,
+        )
+        .and_then(|sandbox| sandbox.allow_read(repository)),
         Some(engine) => {
             let engine = std::fs::canonicalize(engine).map_err(io_error)?;
-            ProjectSandbox::new(worktree, &home, &tmp, network)
-                .and_then(|sandbox| sandbox.allow_read(repository))
-                .and_then(|sandbox| sandbox.allow_engine(&engine))
+            ProjectSandbox::new(
+                &crate::sandbox::PROFILE_HOOKS,
+                worktree,
+                &home,
+                &tmp,
+                network,
+            )
+            .and_then(|sandbox| sandbox.allow_read(repository))
+            .and_then(|sandbox| sandbox.allow_engine(&engine))
         }
     }
     .and_then(|sandbox| sandbox.allow_read(&install))
     .and_then(|sandbox| sandbox.allow_exec(&program))
     .and_then(|sandbox| sandbox.allow_read(&runtime.path))
     .and_then(|sandbox| sandbox.allow_tools(&tools))
-    .and_then(|sandbox| sandbox.guard_engine(&root.path))
     .and_then(|sandbox| sandbox.guard_engine_around(engine_root, &root.path))
     .map(|sandbox| sandbox.anchor_home(&anchor))
     .map_err(refused)?;
     #[cfg(target_os = "macos")]
     let sandbox = crate::sandbox::tool_cache::grant(
         sandbox,
-        engine_root,
+        engine_root.path(),
         &std::fs::canonicalize(repository).map_err(io_error)?,
         policy,
-        crate::sandbox::tool_cache::CacheShape::Worktree,
+        kernel_sandbox::tool_cache::CacheShape::Worktree,
         &worktree.to_string_lossy(),
     );
     let sandbox = hidden
@@ -1082,13 +1110,13 @@ fn turn_sandbox(
     };
     #[cfg(not(target_os = "linux"))]
     let (calls, strict) = (
-        crate::sandbox::LinuxSupervisor::On,
-        crate::sandbox::LinuxStrict::Off,
+        kernel_sandbox::settings::LinuxSupervisor::On,
+        kernel_sandbox::settings::LinuxStrict::Off,
     );
     let profile = runtime.path.join(MASTER_PROFILE);
     let installed =
         InstalledSandbox::install(sandbox, &profile, calls, strict).map_err(|error| {
-            match crate::sandbox::refusal_code(&error) {
+            match kernel_sandbox::lines::refusal_code(&error) {
                 Some(code) => failure(code),
                 None => refused(error),
             }
@@ -1122,7 +1150,7 @@ fn turn_sandbox(
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn stored_sandbox_settings(
     root: &Root,
-) -> Result<crate::sandbox_settings::SandboxSettings, EngineError> {
+) -> Result<kernel_sandbox::settings::SandboxSettings, EngineError> {
     let engine = root
         .engine_root()
         .map_err(|_| failure("master_sandbox_unavailable"))?;
@@ -1136,6 +1164,7 @@ fn stored_sandbox_settings(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn master_sandbox(
     _root: &Root,
+    _engine_root: &EngineRoot,
     _runtime_ref: &RequestId,
     _repository: &Path,
     _worktree: &Path,
@@ -1155,6 +1184,7 @@ pub(super) fn master_sandbox(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn master_tools_sandbox(
     _root: &Root,
+    _engine_root: &EngineRoot,
     _runtime_ref: &RequestId,
     _repository: &Path,
     _worktree: &Path,
@@ -1407,7 +1437,7 @@ fn default_master_tool_caches(runtime: &Path, repository: &Path) -> Vec<PathBuf>
     #[cfg(target_os = "macos")]
     {
         let project = std::fs::canonicalize(repository).unwrap();
-        let cache = crate::sandbox::tool_cache::project_folder(runtime, project.to_str().unwrap())
+        let cache = kernel_sandbox::tool_cache::project_folder(runtime, project.to_str().unwrap())
             .join("sandboxed-worktree");
         assert!(cache.is_dir(), "{}", cache.display());
         vec![cache]
@@ -1425,6 +1455,8 @@ mod tests {
     use super::super::Root;
     use super::*;
     use crate::provider_retry::{CODEX_UNBOUNDED_OFF, ProviderRetry};
+    #[cfg(target_os = "macos")]
+    use kernel_sandbox::profile::command::{SANDBOX_EXEC, SESSION_SHIM};
     use std::collections::BTreeMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
@@ -1447,8 +1479,8 @@ mod tests {
         crate::sandbox_settings::initialize(&connection).unwrap();
         crate::sandbox_settings::save(
             &connection,
-            &crate::sandbox_settings::SandboxSettings {
-                linux_sockets: crate::sandbox::LinuxSockets::TcpPorts,
+            &kernel_sandbox::settings::SandboxSettings {
+                linux_sockets: kernel_sandbox::settings::LinuxSockets::TcpPorts,
                 ..Default::default()
             },
         )
@@ -1468,13 +1500,33 @@ mod tests {
         generation
     }
 
+    /// The name the engine gives a lease worktree, 64 lowercase hex characters.
+    const LEASE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// The lease worktree of a master in an owner generation from owner_generation, where
+    /// the engine puts one: `<engine>/worktrees/<LEASE>`, its worktrees folder made private
+    /// here and the worktree itself left for the row to make. Input: the generation. Output:
+    /// the worktree's path.
+    fn lease_worktree(generation: &Path) -> PathBuf {
+        let leases = generation.parent().unwrap().join("worktrees");
+        private_directory(&leases);
+        leases.join(LEASE)
+    }
+
+    /// Names the engine root of an owner generation from owner_generation by the engine
+    /// database in the folder around it. Input: the generation's root. Output: the root.
+    fn engine_of(root: &Root) -> EngineRoot {
+        let engine = root.path.parent().unwrap();
+        EngineRoot::of_database(&engine.join("engine.db")).unwrap()
+    }
+
     /// Builds a master turn's sandbox in an owner generation from owner_generation, with
-    /// the project folders inside the generation as the other rows keep them and a stand-in
-    /// harness. Input: the generation's path. Output: the installed sandbox, or the refusal.
+    /// the repository inside the generation, the worktree where the engine leases one and a
+    /// stand-in harness. Input: the generation's path. Output: the installed sandbox, or the refusal.
     fn master_in_generation(base: &Path) -> Result<InstalledSandbox, EngineError> {
         let root = Root::open(base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -1486,6 +1538,7 @@ mod tests {
         let (runtime_ref, _, _capture) = allocate_master_capture(&root).unwrap();
         master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -1495,70 +1548,6 @@ mod tests {
             &AgentPolicy::default(),
             &[],
         )
-    }
-
-    /// V243-FIRMLINK-LAUNCH-ROOT (rv-sec2 19:24): a master turn of a project stored under the
-    /// data volume's long name builds its sandbox on the short name, while a worktree reached
-    /// through a link is still refused, never followed.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_master_turn_takes_the_long_name_of_its_folders_but_never_follows_a_link() {
-        let long = |path: &Path| PathBuf::from(format!("/System/Volumes/Data{}", path.display()));
-        let temporary = private_root();
-        let base = owner_generation(&temporary);
-        let root = Root::open(&base).unwrap();
-        let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
-        let home = base.join("profile-home");
-        let install = base.join("install").join("bin");
-        for directory in [&repository, &worktree, &home, &install] {
-            private_directory(directory);
-        }
-        let linked = base.join("worktrees").join("linked");
-        std::os::unix::fs::symlink(&worktree, &linked).unwrap();
-        let executable = install.join("codex");
-        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let build = |repository: &Path, worktree: &Path| {
-            let (runtime_ref, _, _capture) = allocate_master_capture(&root).unwrap();
-            master_sandbox(
-                &root,
-                &runtime_ref,
-                repository,
-                worktree,
-                &home,
-                &executable,
-                &ModelEndpoint::Native {},
-                &AgentPolicy::default(),
-                &[],
-            )
-            .is_ok()
-        };
-        assert!(long(&worktree).is_dir());
-        assert!(
-            build(&long(&repository), &long(&worktree)),
-            "a long-named project must build its master sandbox"
-        );
-        assert!(
-            !build(&repository, &linked),
-            "a linked worktree must be refused, not followed"
-        );
-    }
-
-    /// A master reads its sandbox settings from the engine database in the engine root, the
-    /// folder around its owner generation, as the real layout has it; the generation holds
-    /// no database and none is made there. Linux reads them before every master boundary.
-    #[test]
-    fn a_master_reads_its_sandbox_settings_from_the_engine_root_around_its_generation() {
-        let temporary = private_root();
-        let base = owner_generation(&temporary);
-        let root = Root::open(&base).unwrap();
-        let settings = stored_sandbox_settings(&root).unwrap();
-        assert_eq!(
-            settings.linux_sockets,
-            crate::sandbox::LinuxSockets::TcpPorts
-        );
-        assert!(!base.join("engine.db").exists());
     }
 
     /// rv-code2 b8 F1: a master turn whose home the owner chose outside the engine's data
@@ -1581,7 +1570,7 @@ mod tests {
             std::os::unix::fs::symlink(dotfiles.join(name), home.join(format!(".{name}"))).unwrap();
         }
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -1593,6 +1582,7 @@ mod tests {
 
         let outside = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -1640,7 +1630,7 @@ mod tests {
         let home = owner_folder.path().canonicalize().unwrap().join("home");
         private_directory(&home);
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &install] {
             private_directory(directory);
@@ -1652,6 +1642,7 @@ mod tests {
 
         let outside = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -1713,8 +1704,8 @@ mod tests {
         master_in_generation(&base).unwrap();
         let project = std::fs::canonicalize(base.join("repository")).unwrap();
         let project = project.to_str().unwrap();
-        assert!(crate::sandbox::tool_cache::project_folder(&engine, project).is_dir());
-        assert!(!crate::sandbox::tool_cache::project_folder(&base, project).exists());
+        assert!(kernel_sandbox::tool_cache::project_folder(&engine, project).is_dir());
+        assert!(!kernel_sandbox::tool_cache::project_folder(&base, project).exists());
     }
 
     /// A master's boundary denies the engine root's secrets as well as its own owner
@@ -1729,9 +1720,9 @@ mod tests {
         let older = engine.join("o0badc0de");
         private_directory(&older);
         let _sockets = [
-            crate::spawn_gate::bind_unix_std(engine.join("e.sock")).unwrap(),
-            crate::spawn_gate::bind_unix_std(older.join("owner.sock")).unwrap(),
-            crate::spawn_gate::bind_unix_std(base.join("owner.sock")).unwrap(),
+            kernel_processes::spawn_gate::bind_unix_std(engine.join("e.sock")).unwrap(),
+            kernel_processes::spawn_gate::bind_unix_std(older.join("owner.sock")).unwrap(),
+            kernel_processes::spawn_gate::bind_unix_std(base.join("owner.sock")).unwrap(),
         ];
         let sandbox = master_in_generation(&base).unwrap();
         let secrets = sandbox.sandbox().secret_paths();
@@ -2090,7 +2081,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2106,6 +2097,7 @@ mod tests {
         write_master_instructions(&root, &runtime_ref, "instructions").unwrap();
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2130,7 +2122,11 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        assert!(crate::spawn_gate::status(&mut child).unwrap().success());
+        assert!(
+            kernel_processes::spawn_gate::status(&mut child)
+                .unwrap()
+                .success()
+        );
         assert!(tmp.join("work/scratch.txt").is_file());
         assert!(
             std::fs::symlink_metadata(tmp.join("link"))
@@ -2155,12 +2151,12 @@ mod tests {
 
     #[test]
     fn the_live_master_keeps_only_its_model_port_under_every_project_choice() {
-        use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+        use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
         let temporary = private_root();
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2178,6 +2174,7 @@ mod tests {
             };
             let sandbox = master_sandbox(
                 &root,
+                &engine_of(&root),
                 &runtime_ref,
                 &repository,
                 &worktree,
@@ -2206,12 +2203,12 @@ mod tests {
     /// cannot run (Own branch on Linux) is refused as `agent_access_unavailable`.
     #[test]
     fn the_live_master_sandbox_is_confined_under_sandboxed_and_own_branch() {
-        use crate::sandbox::policy::AgentPolicy;
+        use kernel_sandbox::policy::AgentPolicy;
         let temporary = private_root();
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2230,6 +2227,7 @@ mod tests {
             if access.unavailable().is_some() {
                 let refused = master_sandbox(
                     &root,
+                    &engine_of(&root),
                     &runtime_ref,
                     &repository,
                     &worktree,
@@ -2248,6 +2246,7 @@ mod tests {
             }
             let sandbox = master_sandbox(
                 &root,
+                &engine_of(&root),
                 &runtime_ref,
                 &repository,
                 &worktree,
@@ -2275,7 +2274,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &worktree, &home, &install] {
@@ -2288,6 +2287,7 @@ mod tests {
         let native = ModelEndpoint::Native {};
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2344,13 +2344,13 @@ mod tests {
         )
         .unwrap();
         let wrapped = sandbox.wrap(&master).unwrap();
-        assert_eq!(wrapped.get_program(), crate::sandbox::SANDBOX_EXEC);
+        assert_eq!(wrapped.get_program(), SANDBOX_EXEC);
         let args = wrapped
             .get_args()
             .map(|arg| arg.to_str().unwrap())
             .collect::<Vec<_>>();
         let mut start = vec!["-f", sandbox.profile().to_str().unwrap()];
-        start.extend(crate::sandbox::SESSION_SHIM);
+        start.extend(SESSION_SHIM);
         start.push(executable.to_str().unwrap());
         assert_eq!(args[..start.len()], start);
         assert!(
@@ -2371,12 +2371,12 @@ mod tests {
             ("PATH", "/usr/bin:/bin"),
             ("TMPDIR", tmp.to_str().unwrap()),
         ]);
-        expected.extend(crate::sandbox::AGENT_GIT_ENV);
-        expected.extend(crate::sandbox::AGENT_TLS_ENV);
-        expected.extend(crate::sandbox::AGENT_HOME_ENV);
-        let prefix = crate::sandbox::shell_tmp_prefix(&tmp);
+        expected.extend(kernel_sandbox::profile::consts::AGENT_GIT_ENV);
+        expected.extend(kernel_sandbox::profile::consts::AGENT_TLS_ENV);
+        expected.extend(kernel_sandbox::profile::consts::AGENT_HOME_ENV);
+        let prefix = kernel_sandbox::profile::env::shell_tmp_prefix(&tmp);
         expected.insert("TMPPREFIX", prefix.to_str().unwrap());
-        let tools = crate::sandbox::toolchains::agent_env(&home, &ToolHomes::owner().unwrap());
+        let tools = kernel_sandbox::toolchains::agent_env(&home, &ToolHomes::owner().unwrap());
         expected.extend(
             tools
                 .iter()
@@ -2409,13 +2409,13 @@ mod tests {
         )
         .unwrap();
         let claude = sandbox.wrap(&claude).unwrap();
-        assert_eq!(claude.get_program(), crate::sandbox::SANDBOX_EXEC);
+        assert_eq!(claude.get_program(), SANDBOX_EXEC);
         let claude_args = claude
             .get_args()
             .map(|arg| arg.to_str().unwrap())
             .collect::<Vec<_>>();
         let mut start = vec!["-f", sandbox.profile().to_str().unwrap()];
-        start.extend(crate::sandbox::SESSION_SHIM);
+        start.extend(SESSION_SHIM);
         start.push(executable.to_str().unwrap());
         assert_eq!(claude_args[..start.len()], start);
         assert!(claude_args.windows(2).any(|pair| pair == ["--tools", ""]));
@@ -2424,7 +2424,7 @@ mod tests {
             .get_envs()
             .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
             .collect::<BTreeMap<_, _>>();
-        let claude_path = crate::sandbox::toolchains::agent_path(
+        let claude_path = kernel_sandbox::toolchains::agent_path(
             &ToolHomes::owner().unwrap(),
             "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
         );
@@ -2439,9 +2439,9 @@ mod tests {
             ("TERM", "dumb"),
             ("TMPDIR", tmp.to_str().unwrap()),
         ]);
-        expected_claude.extend(crate::sandbox::AGENT_GIT_ENV);
-        expected_claude.extend(crate::sandbox::AGENT_TLS_ENV);
-        expected_claude.extend(crate::sandbox::AGENT_HOME_ENV);
+        expected_claude.extend(kernel_sandbox::profile::consts::AGENT_GIT_ENV);
+        expected_claude.extend(kernel_sandbox::profile::consts::AGENT_TLS_ENV);
+        expected_claude.extend(kernel_sandbox::profile::consts::AGENT_HOME_ENV);
         expected_claude.insert("TMPPREFIX", prefix.to_str().unwrap());
         expected_claude.extend(
             tools
@@ -2467,7 +2467,9 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            crate::spawn_gate::status(&mut child).unwrap().success()
+            kernel_processes::spawn_gate::status(&mut child)
+                .unwrap()
+                .success()
         };
         for allowed in [
             worktree.join("work.txt"),
@@ -2498,6 +2500,7 @@ mod tests {
         assert!(
             master_sandbox(
                 &root,
+                &engine_of(&root),
                 &runtime_ref,
                 &repository,
                 &worktree,
@@ -2526,6 +2529,7 @@ mod tests {
             assert_eq!(
                 master_sandbox(
                     &root,
+                    &engine_of(&root),
                     &fresh,
                     &repository,
                     &worktree,
@@ -2552,6 +2556,7 @@ mod tests {
         };
         let text = master_sandbox(
             &root,
+            &engine_of(&root),
             &local,
             &repository,
             &worktree,
@@ -2592,7 +2597,7 @@ mod tests {
             std::fs::write(home.join(".backboard").join("config.json"), text).unwrap();
         }
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let install = base.join("install").join("bin");
         for directory in [&homes, &repository, &worktree, &install] {
             private_directory(directory);
@@ -2603,6 +2608,7 @@ mod tests {
         let (runtime_ref, _capture_ref, _capture) = allocate_master_capture(&root).unwrap();
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2633,7 +2639,7 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            crate::spawn_gate::output(&mut child).unwrap()
+            kernel_processes::spawn_gate::output(&mut child).unwrap()
         };
         let quoted = |path: &Path| format!("'{}'", path.display());
         let own_config = own.join(".backboard").join("config.json");
@@ -2671,6 +2677,178 @@ mod tests {
         assert!(!String::from_utf8_lossy(&listed.stdout).contains(&"b".repeat(64)));
     }
 
+    /// A listed master's home is its session's private home in its own keyless slot inside
+    /// the engine's native profiles folder (DEC-180 Task 20): the sandbox carves that one
+    /// home back out while the folder of profiles stays denied, so a real child reads and
+    /// writes its own home but neither another session's home in that slot nor another
+    /// slot. Runs on macOS only: it checks Seatbelt.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_listed_master_reaches_its_own_session_home_and_no_other() {
+        use std::process::{Command, Stdio};
+        let temporary = private_root();
+        let base = owner_generation(&temporary);
+        let root = Root::open(&base).unwrap();
+        let engine = root.engine_root().unwrap().to_path_buf();
+        let profiles = engine.join("native-profiles");
+        let key = crate::engine::bootstrap::listed_slot_key("account-1");
+        let slot = profiles.join(key).join("home");
+        let own = slot.join("session-a").join("standin-acp").join("account-1");
+        let neighbour = slot.join("session-b").join("standin-acp").join("account-1");
+        let other = profiles.join("b".repeat(64)).join("home");
+        for (home, text) in [(&own, "own"), (&neighbour, "neighbour"), (&other, "other")] {
+            private_directory(home);
+            std::fs::write(home.join("mcp.json"), text).unwrap();
+        }
+        let repository = base.join("repository");
+        let worktree = lease_worktree(&base);
+        let install = base.join("install").join("bin");
+        for directory in [&repository, &worktree, &install] {
+            private_directory(directory);
+        }
+        let executable = install.join("standin-acp");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (runtime_ref, _capture_ref, _capture) = allocate_master_capture(&root).unwrap();
+        let built = master_sandbox(
+            &root,
+            &engine_of(&root),
+            &runtime_ref,
+            &repository,
+            &worktree,
+            &own,
+            &executable,
+            &ModelEndpoint::Native {},
+            &AgentPolicy::default(),
+            &[],
+        );
+        assert!(
+            built.is_ok(),
+            "a listed master's own session home is refused: {:?}",
+            built.as_ref().err()
+        );
+        let sandbox = built.unwrap();
+        let text = sandbox.sandbox().profile();
+        let deny = text
+            .find(&format!("\n  (subpath \"{}\")", profiles.display()))
+            .expect("the profile denies the native profiles folder");
+        let allow = text
+            .find(&format!(
+                "(allow file-read* file-write*\n  (subpath \"{}\"))",
+                own.display()
+            ))
+            .expect("the profile allows the master's own session home");
+        assert!(deny < allow, "{text}");
+        assert!(!text.contains(&neighbour.display().to_string()), "{text}");
+        assert!(!text.contains(&other.display().to_string()), "{text}");
+        let run = |script: &str| {
+            let mut harness = Command::new("/bin/sh");
+            harness.arg("-c").arg(script).current_dir(&worktree);
+            let mut child = sandbox.wrap(&harness).unwrap();
+            child
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            kernel_processes::spawn_gate::output(&mut child).unwrap()
+        };
+        let quoted = |path: &Path| format!("'{}'", path.display());
+        let read = run(&format!("cat {}", quoted(&own.join("mcp.json"))));
+        assert!(read.status.success(), "{read:?}");
+        assert_eq!(String::from_utf8_lossy(&read.stdout), "own");
+        let write = run(&format!("echo turn > {}", quoted(&own.join("turn.txt"))));
+        assert!(write.status.success(), "{write:?}");
+        for (home, text) in [(&neighbour, "neighbour"), (&other, "other")] {
+            let stolen = run(&format!("cat {}", quoted(&home.join("mcp.json"))));
+            assert!(!stolen.status.success(), "{stolen:?}");
+            assert!(!String::from_utf8_lossy(&stolen.stdout).contains(text));
+            let planted = run(&format!("echo x > {}", quoted(&home.join("planted"))));
+            assert!(!planted.status.success());
+            assert!(!home.join("planted").exists());
+        }
+        for folder in [&profiles, &slot] {
+            let listed = run(&format!("ls {}", quoted(folder)));
+            assert!(!listed.status.success(), "{listed:?}");
+            assert!(!String::from_utf8_lossy(&listed.stdout).contains("session-b"));
+        }
+    }
+
+    /// Only a listed master session's home in its own listed slot, of the exact shape, with
+    /// no sign-in's record in the slot home, is carved out of the native profiles folder: a
+    /// home in a slot with a Codex or Claude Code record, in a slot that is not its account's
+    /// listed one, under a slot folder other than `home`, or one folder too shallow or too
+    /// deep stays inside the secret and is refused. Runs on macOS only, beside the row above.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_listed_master_home_in_a_signed_in_slot_or_of_another_shape_is_not_carved() {
+        use crate::engine::bootstrap::{CLAUDE_RECORD, CODEX_RECORD, listed_slot_key};
+        let temporary = private_root();
+        let base = owner_generation(&temporary);
+        let root = Root::open(&base).unwrap();
+        let profiles = root.engine_root().unwrap().join("native-profiles");
+        let session = |key: &str, slot: &str| {
+            profiles
+                .join(key)
+                .join(slot)
+                .join("session-a")
+                .join("standin-acp")
+        };
+        let own = listed_slot_key("account-1");
+        let codex = listed_slot_key("account-2");
+        let claude = listed_slot_key("account-3");
+        let shaped = session(&own, "home").join("account-1");
+        let refused = [
+            session(&codex, "home").join("account-2"),
+            session(&claude, "home").join("account-3"),
+            session(&"e".repeat(64), "home").join("account-1"),
+            session(&own, "home").join("account-5"),
+            session(&own, "profile").join("account-1"),
+            session(&own, "home"),
+            session(&own, "home").join("account-1").join("deeper"),
+            profiles.join(&own).join("home"),
+        ];
+        for home in refused.iter().chain([&shaped]) {
+            private_directory(home);
+        }
+        let record = |key: &str, name: &str| profiles.join(key).join("home").join(name);
+        std::fs::write(record(&codex, CODEX_RECORD), "{}").unwrap();
+        std::fs::write(record(&claude, CLAUDE_RECORD), "{}").unwrap();
+        let repository = base.join("repository");
+        let worktree = lease_worktree(&base);
+        let install = base.join("install").join("bin");
+        for directory in [&repository, &worktree, &install] {
+            private_directory(directory);
+        }
+        let executable = install.join("standin-acp");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = |home: &Path| {
+            let (runtime_ref, _, _) = allocate_master_capture(&root).unwrap();
+            master_sandbox(
+                &root,
+                &engine_of(&root),
+                &runtime_ref,
+                &repository,
+                &worktree,
+                home,
+                &executable,
+                &ModelEndpoint::Native {},
+                &AgentPolicy::default(),
+                &[],
+            )
+        };
+        let carved = build(&shaped);
+        assert!(carved.is_ok(), "{:?}", carved.as_ref().err());
+        for home in &refused {
+            let built = build(home);
+            assert_eq!(
+                built.as_ref().err().map(|error| error.0.as_str()),
+                Some("master_sandbox_unavailable"),
+                "{}",
+                home.display()
+            );
+        }
+    }
+
     /// A hidden folder inside the project reaches the master's own boundary: the installed
     /// master profile denies it and a real sandboxed read of a file inside it is refused,
     /// while a plain file elsewhere in the repository stays readable. Runs on macOS, where
@@ -2683,7 +2861,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -2698,6 +2876,7 @@ mod tests {
         let (runtime_ref, _, _) = allocate_master_capture(&root).unwrap();
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2726,7 +2905,9 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            crate::spawn_gate::status(&mut child).unwrap().success()
+            kernel_processes::spawn_gate::status(&mut child)
+                .unwrap()
+                .success()
         };
         assert!(read(&repository.join("open.txt")));
         assert!(!read(&hidden.join("key.txt")));
@@ -2748,7 +2929,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -2763,6 +2944,7 @@ mod tests {
         let (runtime_ref, _, _) = allocate_master_capture(&root).unwrap();
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2786,7 +2968,7 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            crate::spawn_gate::output(&mut child).unwrap()
+            kernel_processes::spawn_gate::output(&mut child).unwrap()
         };
         let open = read(&repository.join("open.txt"));
         assert!(
@@ -2819,7 +3001,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let hidden = repository.join("secret");
@@ -2837,7 +3019,11 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            assert!(crate::spawn_gate::status(&mut command).unwrap().success());
+            assert!(
+                kernel_processes::spawn_gate::status(&mut command)
+                    .unwrap()
+                    .success()
+            );
         };
         git(&["init", "-q"]);
         git(&["add", "secret/key.txt"]);
@@ -2848,6 +3034,7 @@ mod tests {
         assert_eq!(
             master_sandbox(
                 &root,
+                &engine_of(&root),
                 &runtime_ref,
                 &repository,
                 &worktree,
@@ -2878,7 +3065,7 @@ mod tests {
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let leases = base.join("worktrees");
+        let leases = lease_worktree(&base).parent().unwrap().to_path_buf();
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         for directory in [&repository, &leases, &home, &install] {
@@ -2886,7 +3073,7 @@ mod tests {
         }
         let git = crate::research::runner::setup_git();
         let owner = |args: &[&str]| -> String {
-            let output = crate::spawn_gate::output(
+            let output = kernel_processes::spawn_gate::output(
                 Command::new(git)
                     .args([
                         "-c",
@@ -2922,7 +3109,7 @@ mod tests {
         std::fs::write(repository.join("main.txt"), "owner\n").unwrap();
         owner(&["commit", "-q", "-am", "owner"]);
         let tip = owner(&["rev-parse", "HEAD"]);
-        let worktree = leases.join("lease");
+        let worktree = leases.join(LEASE);
         let other = leases.join("other");
         for (path, branch) in [(&worktree, "lease"), (&other, "other")] {
             owner(&[
@@ -2934,11 +3121,12 @@ mod tests {
                 path.to_str().unwrap(),
             ]);
         }
+        private_directory(&worktree);
         let refs = owner(&["for-each-ref", "--format=%(refname) %(objectname)"]);
         let git_dir = repository.join(".git");
         let head = std::fs::read(git_dir.join("HEAD")).unwrap();
         let reflog = std::fs::read(git_dir.join("logs/HEAD")).unwrap();
-        let lease_head = std::fs::read(git_dir.join("worktrees/lease/HEAD")).unwrap();
+        let lease_head = std::fs::read(git_dir.join(format!("worktrees/{LEASE}/HEAD"))).unwrap();
         let other_head = std::fs::read(git_dir.join("worktrees/other/HEAD")).unwrap();
         let executable = install.join("codex");
         std::fs::write(&executable, "#!/bin/sh\n").unwrap();
@@ -2946,6 +3134,7 @@ mod tests {
         let (runtime_ref, _, _capture) = allocate_master_capture(&root).unwrap();
         let sandbox = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -2964,7 +3153,9 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            crate::spawn_gate::status(&mut child).unwrap().success()
+            kernel_processes::spawn_gate::status(&mut child)
+                .unwrap()
+                .success()
         };
         let repository_text = repository.to_str().unwrap();
         let other_admin = git_dir.join("worktrees/other");
@@ -2999,12 +3190,13 @@ mod tests {
         for args in refused {
             assert!(!run(git, args), "git {args:?}");
         }
+        let lease_admin = format!("worktrees/{LEASE}/HEAD");
         for file in [
             "HEAD",
             "packed-refs",
             "logs/HEAD",
             "refs/heads/planted",
-            "worktrees/lease/HEAD",
+            lease_admin.as_str(),
             "worktrees/other/HEAD",
         ] {
             let target = git_dir.join(file);
@@ -3024,7 +3216,7 @@ mod tests {
         assert_eq!(std::fs::read(git_dir.join("HEAD")).unwrap(), head);
         assert_eq!(std::fs::read(git_dir.join("logs/HEAD")).unwrap(), reflog);
         assert_eq!(
-            std::fs::read(git_dir.join("worktrees/lease/HEAD")).unwrap(),
+            std::fs::read(git_dir.join(format!("worktrees/{LEASE}/HEAD"))).unwrap(),
             lease_head
         );
         assert_eq!(
@@ -3049,12 +3241,12 @@ mod tests {
     /// tools-off turn still runs, reaching only its model (S4B-M1).
     #[test]
     fn a_tools_on_master_turn_under_no_network_is_refused_rather_than_reaching_every_host() {
-        use crate::sandbox::policy::AgentNetwork;
+        use kernel_sandbox::policy::AgentNetwork;
         let temporary = private_root();
         let base = owner_generation(&temporary);
         let root = Root::open(&base).unwrap();
         let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
+        let worktree = lease_worktree(&base);
         let home = base.join("profile-home");
         let install = base.join("install").join("bin");
         let engine_bin = base.join("engine").join("bin");
@@ -3074,6 +3266,7 @@ mod tests {
         let (runtime_ref, _, _) = allocate_master_capture(&root).unwrap();
         let refused = master_tools_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -3090,6 +3283,7 @@ mod tests {
         let (runtime_ref, _, _) = allocate_master_capture(&root).unwrap();
         let off = master_sandbox(
             &root,
+            &engine_of(&root),
             &runtime_ref,
             &repository,
             &worktree,
@@ -3108,220 +3302,9 @@ mod tests {
         );
     }
 
-    /// A tools-on master writes in its worktree and its own folders, nowhere else, and starts
-    /// the engine executable. On Linux the row first states the known v2.2.0 limit, a master
-    /// cannot add an entry at the top of its worktree, and then makes the worktree file
-    /// itself: the Linux boundary lets a master write the entries its worktree holds when a
-    /// command starts.
-    #[test]
-    fn a_tools_on_master_writes_only_in_its_worktree_and_own_folders_and_runs_the_engine() {
-        use std::process::{Command, Stdio};
-        let temporary = private_root();
-        let base = owner_generation(&temporary);
-        let root = Root::open(&base).unwrap();
-        let repository = base.join("repository");
-        let worktree = base.join("worktrees").join("lease");
-        let home = base.join("profile-home");
-        let install = base.join("install").join("bin");
-        let engine_bin = base.join("engine").join("bin");
-        let elsewhere = base.join("elsewhere");
-        for directory in [
-            &repository,
-            &worktree,
-            &home,
-            &install,
-            &engine_bin,
-            &elsewhere,
-        ] {
-            private_directory(directory);
-        }
-        let script = |path: &Path, body: &str| {
-            std::fs::write(
-                path,
-                format!("#!/bin/sh\n[ \"$1\" = first-exec ] && exit 3\n{body}"),
-            )
-            .unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let first = crate::spawn_gate::first_run(
-                Command::new(path).arg("first-exec").current_dir(&base),
-            );
-            assert_eq!(first.code(), Some(3));
-        };
-        let executable = install.join("claude");
-        script(&executable, "exit 0\n");
-        let engine = engine_bin.join("crazyagent");
-        script(
-            &engine,
-            "[ \"$1\" = team-mcp ] || exit 2\necho '{\"task\":\"probe\"}' >> \"$2\"\n",
-        );
-        let stray = elsewhere.join("tool");
-        script(&stray, "exit 0\n");
-        let main = repository.join("main.txt");
-        std::fs::write(&main, "owner\n").unwrap();
-        let (runtime_ref, capture_ref, capture) = allocate_master_capture(&root).unwrap();
-        let sandbox = master_tools_sandbox(
-            &root,
-            &runtime_ref,
-            &repository,
-            &worktree,
-            &home,
-            &executable,
-            &ModelEndpoint::Native {},
-            &engine,
-            &AgentPolicy::default(),
-            &[],
-        )
-        .unwrap();
-        let turn = base.join(format!("master-runtime-{}", runtime_ref.as_str()));
-        let tmp = turn.join(MASTER_TMP);
-        let caches = default_master_tool_caches(root.engine_root().unwrap(), &repository);
-        assert_eq!(
-            sandbox
-                .sandbox()
-                .writable_roots()
-                .map(PathBuf::as_path)
-                .collect::<Vec<_>>(),
-            [worktree.as_path(), home.as_path(), tmp.as_path()]
-                .into_iter()
-                .chain(caches.iter().map(PathBuf::as_path))
-                .collect::<Vec<_>>()
-        );
-        let profile = sandbox.sandbox().profile();
-        let owner = crate::sandbox::toolchains::ToolHomes::owner()
-            .unwrap()
-            .home()
-            .to_path_buf();
-        for denied in [".claude", ".codex", "Library/Keychains"] {
-            assert!(
-                profile.contains(&format!("(subpath \"{}\")", owner.join(denied).display())),
-                "{denied}"
-            );
-        }
-        assert!(profile.contains("(global-name \"com.apple.SecurityServer\")"));
-        assert!(profile.contains("(allow network-outbound (remote ip \"*:443\"))"));
-        assert!(!profile.contains("(allow network*)"));
-        let run = |program: &Path, args: &[&Path]| {
-            let mut child = Command::new(program);
-            child.args(args).current_dir(&worktree);
-            let mut child = sandbox.wrap(&child).unwrap();
-            child
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            crate::spawn_gate::status(&mut child).unwrap().success()
-        };
-        let write = |target: &Path| {
-            run(
-                Path::new("/bin/sh"),
-                &[
-                    Path::new("-c"),
-                    Path::new("echo agent >> \"$1\""),
-                    Path::new("sh"),
-                    target,
-                ],
-            )
-        };
-        #[cfg(target_os = "linux")]
-        {
-            let fresh = worktree.join("fresh.txt");
-            assert!(!write(&fresh), "{}", fresh.display());
-            assert!(!fresh.exists());
-            std::fs::write(worktree.join("work.txt"), "").unwrap();
-        }
-        for allowed in [
-            worktree.join("work.txt"),
-            home.join("account.txt"),
-            tmp.join("scratch.txt"),
-        ] {
-            assert!(write(&allowed), "{}", allowed.display());
-            assert_eq!(std::fs::read_to_string(&allowed).unwrap(), "agent\n");
-        }
-        for refused in [
-            main.clone(),
-            repository.join("new.txt"),
-            base.join("escape.txt"),
-            turn.join("escape.txt"),
-            turn.join(format!("capture-{}.jsonl", capture_ref.as_str())),
-            engine_bin.join("planted"),
-        ] {
-            assert!(!write(&refused), "{}", refused.display());
-        }
-        assert_eq!(std::fs::read_to_string(&main).unwrap(), "owner\n");
-        assert!(!repository.join("new.txt").exists());
-        assert_eq!(capture.metadata().unwrap().len(), 0);
-        let drop = tmp.join(crate::team::tool::DROP_FILE);
-        assert!(run(&engine, &[Path::new("team-mcp"), &drop]));
-        assert_eq!(
-            std::fs::read_to_string(&drop).unwrap(),
-            "{\"task\":\"probe\"}\n"
-        );
-        assert!(!run(&stray, &[]));
-    }
-
-    #[test]
-    fn capture_allocates_distinct_actual_private_artifacts() {
-        let temporary = private_root();
-        let root = Root::open(temporary.path()).unwrap();
-        let (first_runtime, first_capture, first) = allocate_master_capture(&root).unwrap();
-        let (second_runtime, second_capture, second) = allocate_master_capture(&root).unwrap();
-        assert_ne!(first_runtime, second_runtime);
-        assert_ne!(first_capture, second_capture);
-        assert_ne!(first_runtime, first_capture);
-        assert_ne!(
-            first.metadata().unwrap().ino(),
-            second.metadata().unwrap().ino()
-        );
-        for (runtime_ref, capture_ref, capture) in [
-            (first_runtime, first_capture, first),
-            (second_runtime, second_capture, second),
-        ] {
-            let runtime = temporary
-                .path()
-                .join(format!("master-runtime-{}", runtime_ref.as_str()));
-            let path = runtime.join(format!("capture-{}.jsonl", capture_ref.as_str()));
-            let named = std::fs::symlink_metadata(path).unwrap();
-            let held = capture.metadata().unwrap();
-            assert_eq!(
-                std::fs::symlink_metadata(runtime).unwrap().mode() & 0o7777,
-                0o700
-            );
-            assert_eq!(named.ino(), held.ino());
-            assert_eq!(named.dev(), held.dev());
-            assert_eq!(held.mode() & 0o7777, 0o600);
-            assert_eq!(held.nlink(), 1);
-            assert_eq!(held.len(), 0);
-            assert_eq!(held.uid(), rustix::process::geteuid().as_raw());
-        }
-    }
-
-    #[test]
-    fn capture_refuses_replaced_owner_root_without_writing_replacement() {
-        let temporary = private_root();
-        let path = temporary.path().join("runtime");
-        std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let root = Root::open(&path).unwrap();
-        std::fs::rename(&path, temporary.path().join("retained")).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(allocate_master_capture(&root).is_err());
-        assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
-        assert_eq!(
-            std::fs::read_dir(temporary.path().join("retained"))
-                .unwrap()
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn capture_refuses_owner_root_permission_drift() {
-        let temporary = private_root();
-        let root = Root::open(temporary.path()).unwrap();
-        std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(allocate_master_capture(&root).is_err());
-        assert_eq!(std::fs::read_dir(temporary.path()).unwrap().count(), 0);
-    }
+    mod capture_tests;
+    mod lease_tests;
+    mod tools_on_tests;
 }
 
 #[cfg(all(test, windows))]
@@ -3331,6 +3314,27 @@ mod turn_folder_windows_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "master_host_launch/dec_090_tests.rs"]
 mod dec_090_tests;
+
+/// Lays out a live master row's engine in its private folder: an engine database file and
+/// one owner generation folder beside it, the shape a running engine has. Input: the
+/// private folder. Output: the engine root, named by that database, and the generation.
+#[cfg(all(test, target_os = "macos"))]
+fn live_generation(base: &Path) -> (EngineRoot, PathBuf) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let database = base.join("engine.db");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&database)
+        .unwrap();
+    let generation = base.join("o0123abcd");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&generation)
+        .unwrap();
+    (EngineRoot::of_database(&database).unwrap(), generation)
+}
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "master_host_launch/live_claude_tests.rs"]
@@ -3349,3 +3353,7 @@ mod claude_turn_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "master_host_launch/codex_turn_tests.rs"]
 mod codex_turn_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "master_host_launch/parity_tests.rs"]
+mod parity_tests;

@@ -1,7 +1,7 @@
 use crate::engine::EngineError;
 use crate::protocol::{Command, Outcome, StoredProject};
 use crate::protocol::{ProjectId, SessionId, TaskId};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -16,6 +16,15 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::time::{Duration, Instant};
+
+/// Pure checks of the names Git keeps in a worktree's metadata: a HEAD file's content, a
+/// branch name and a hex file name.
+mod git_names;
+/// The worktrees aggregate on the state log: its events, their projection, replay and
+/// snapshot run (v2.5 L6).
+pub mod log;
+
+use git_names::{hex, plain_head};
 
 const OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// The most entries of a repository's .git outside its object store that the metadata walk
@@ -118,6 +127,7 @@ pub struct WorktreeLease {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Identity {
     device: u64,
     inode: u64,
@@ -131,15 +141,17 @@ impl Identity {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Admission {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admission {
     repository: String,
     root: Identity,
     metadata: Identity,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct LeaseRecord {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LeaseRecord {
     lease: WorktreeLease,
     admission: Admission,
     head: String,
@@ -216,6 +228,13 @@ fn identified(metadata: &std::fs::Metadata, directory: bool) -> Result<Identity,
     })
 }
 
+/// The tree copy a new lease is written with: the submodule stores, the bounded tree read,
+/// the descriptor-relative folder chain and the file and link writes that stay inside it.
+#[cfg(unix)]
+mod tree_copy;
+#[cfg(unix)]
+use tree_copy::*;
+
 #[cfg(all(test, windows))]
 mod canonical_windows_tests;
 
@@ -285,7 +304,8 @@ fn git_until(
     output_max: usize,
     deadline: Instant,
 ) -> Result<Vec<u8>, EngineError> {
-    let child = crate::spawn_gate::spawn(&mut git_command(repository, args)).map_err(error)?;
+    let child =
+        kernel_processes::spawn_gate::spawn(&mut git_command(repository, args)).map_err(error)?;
     collect_git_output(child, output_max, deadline)
 }
 
@@ -621,53 +641,6 @@ fn shared_worktree_files(metadata: &Path, admin: &Path) -> Result<(), EngineErro
         }
     }
     Ok(())
-}
-
-/// Whether a worktree's HEAD names only what Git resolves outside that worktree's own
-/// folder: a detached object id, or a branch in `refs/heads/`, whose ref the walk of the
-/// shared refs checks. Per-worktree refs such as `refs/worktree/` or `refs/bisect/` and
-/// pseudo refs are refused. It is read with [`bounded_read`], so a FIFO swapped in is
-/// never waited on. Input: the HEAD file. Output: the answer.
-fn plain_head(path: &Path) -> bool {
-    let Ok(bytes) = bounded_read(path, HEAD_BYTES_MAX) else {
-        return false;
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    match line.strip_prefix("ref: refs/heads/") {
-        Some(branch) => branch_name(branch),
-        None => {
-            matches!(line.len(), 40 | 64)
-                && line
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        }
-    }
-}
-
-/// Whether text is a branch name Git accepts after `refs/heads/`, by the rules of
-/// `git check-ref-format`: no control character, space or any of `~^:?*[\`, no `..` or
-/// `@{`, not `@`, no empty component or one starting with `.` or ending in `.lock`, and no
-/// trailing `.`. Input: the name. Output: the answer.
-fn branch_name(name: &str) -> bool {
-    name != "@"
-        && !name.ends_with('.')
-        && !name.contains("..")
-        && !name.contains("@{")
-        && !name
-            .bytes()
-            .any(|byte| byte < 0x20 || byte == 0x7f || b" ~^:?*[\\".contains(&byte))
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
-}
-
-/// Whether a file name is made only of hex digits, in either case, since a folder that
-/// ignores case resolves Git's lowercase name to it. Input: the name. Output: the answer.
-fn hex(name: &std::ffi::OsStr) -> bool {
-    !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
 }
 
 /// Builds the refusal that names an offending .git entry for the owner, shown as its path
@@ -1186,7 +1159,7 @@ fn inspect(repository: &str) -> Result<Admission, EngineError> {
 /// `admitted_repository_replaced`.
 fn verify(admission: &Admission) -> Result<Admission, EngineError> {
     let current = inspect(&admission.repository)?;
-    if !crate::file_identity::same_files(
+    if !kernel_common::file_identity::same_files(
         &[admission.root.pair(), admission.metadata.pair()],
         &[current.root.pair(), current.metadata.pair()],
     ) {
@@ -1209,8 +1182,12 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), EngineError> {
         .map_err(error)
 }
 
+/// Admits a repository to a project after inspecting it, logging the admission through
+/// `own` behind the store's engine host (v2.5 L6), so it is refused before the owner
+/// runtime starts. Inputs: the transaction, the project and the repository. Output: Applied,
+/// a plain rejection before anything is written, or the log's refusal.
 pub(crate) fn admit(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     project: &ProjectId,
     repository: &str,
 ) -> Result<Outcome, EngineError> {
@@ -1233,26 +1210,28 @@ pub(crate) fn admit(
         Ok(admission) => admission,
         Err(e) => return Ok(rejected(&e.0)),
     };
-    let count = connection
-        .execute(
-            "INSERT OR IGNORE INTO repository_admissions VALUES (?1,?2,?3)",
-            params![
-                project.as_str(),
-                repository,
-                serde_json::to_string(&admission).map_err(error)?
-            ],
+    let admitted: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM repository_admissions WHERE project=?1 AND repository=?2)",
+            params![project.as_str(), repository],
+            |row| row.get(0),
         )
         .map_err(error)?;
-    if count == 0 {
+    if admitted {
         return Ok(rejected("repository_already_admitted"));
     }
-    assert_eq!(count, 1);
+    assert_eq!(admission.repository, repository);
+    let event = log::Event::Admitted(log::Admitted {
+        project: project.clone(),
+        body: log::AdmissionBody::new(admission)?,
+    });
+    log::record_own(connection, &event)?;
     assert!(!connection.is_autocommit());
     Ok(Outcome::Applied)
 }
 
 pub(crate) fn reserve(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     runtime: &Path,
     command: &Command,
 ) -> Result<Outcome, EngineError> {
@@ -1307,7 +1286,7 @@ pub(crate) fn reserve(
 }
 
 pub(crate) fn reserve_master_bootstrap(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     runtime: &Path,
     project: &ProjectId,
     task: &TaskId,
@@ -1349,8 +1328,11 @@ pub(crate) fn reserve_master_bootstrap(
     persist_reservation(connection, &record)
 }
 
+/// Stores a new reserved lease through the log (`own`, v2.5 L6), in the reservation's
+/// transaction, and reads the task's leases back. Inputs: the transaction and the record.
+/// Output: Applied, `lease_capacity`, or the log's refusal.
 fn persist_reservation(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     record: &LeaseRecord,
 ) -> Result<Outcome, EngineError> {
     assert_record_consistent(record);
@@ -1360,17 +1342,11 @@ fn persist_reservation(
     if count >= 128 {
         return Ok(rejected("lease_capacity"));
     }
-    connection
-        .execute(
-            "INSERT INTO worktree_leases VALUES (?1,?2,?3,?4)",
-            params![
-                record.lease.task_id.as_str(),
-                record.lease.repository,
-                record.lease.path,
-                serde_json::to_string(&record).map_err(error)?
-            ],
-        )
-        .map_err(error)?;
+    let event = log::Event::Reserved(log::Reserved {
+        task: record.lease.task_id.clone(),
+        body: log::LeaseBody::new(record.clone())?,
+    });
+    log::record_own(connection, &event)?;
     leases(connection, &record.lease.task_id)?;
     assert!(!connection.is_autocommit());
     assert_eq!(record.lease.state, LeaseState::Reserved);
@@ -1788,10 +1764,11 @@ impl Provisioning {
     }
 }
 
-/// Stores a checkout: the lease becomes Ready, or Uncertain when the checkout failed, but
-/// only while the database still holds it reserved as it was taken out. Inputs: the
-/// connection, outside any transaction, and the checkout. Output: the checkout's result,
-/// or `lease_changed_during_checkout`.
+/// Stores a checkout in its own transaction: the lease becomes Ready, or Uncertain when the
+/// checkout failed, but only while the database still holds it reserved as it was taken
+/// out; the save is logged through `own` (v2.5 L6 Q8 item 2). Inputs: the connection,
+/// outside any transaction, and the checkout. Output: the checkout's result,
+/// `lease_changed_during_checkout`, or the log's refusal.
 pub(crate) fn finish_provision(
     connection: &Connection,
     provisioned: Provisioned,
@@ -1799,7 +1776,9 @@ pub(crate) fn finish_provision(
     let Provisioned { mut record, result } = provisioned;
     assert_eq!(record.lease.state, LeaseState::Reserved);
     assert!(connection.is_autocommit());
-    let stored = load(connection, &record.lease.task_id, &record.lease.repository)?;
+    let tx =
+        Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(error)?;
+    let stored = load(&tx, &record.lease.task_id, &record.lease.repository)?;
     if stored.map(|stored| stored.lease).as_ref() != Some(&record.lease) {
         return Err(error("lease_changed_during_checkout"));
     }
@@ -1808,25 +1787,41 @@ pub(crate) fn finish_provision(
     } else {
         LeaseState::Uncertain
     };
-    save(connection, &record)?;
+    log::record_own(&tx, &saved(&record)?)?;
+    tx.commit().map_err(error)?;
+    assert!(connection.is_autocommit());
     result
+}
+
+/// The log event of a lease body save. Input: the record as it will be stored. Output: the
+/// event, or the encoding failure.
+fn saved(record: &LeaseRecord) -> Result<log::Event, EngineError> {
+    assert_record_consistent(record);
+    assert!(!record.lease.path.is_empty(), "a lease has its path");
+    Ok(log::Event::Saved(log::Saved {
+        task: record.lease.task_id.clone(),
+        body: log::LeaseBody::new(record.clone())?,
+    }))
 }
 
 /// Returns a lease an engine restart left RecoveryRequired to Ready when its worktree still
 /// verifies. The caller has already proved that no writer from an earlier run can still
-/// run in it. Inputs: the connection, task and repository. Output: true when the lease is
-/// Ready now; any other state, or a worktree that no longer verifies, is left unchanged.
+/// run in it. The save is logged at the owner request's signed next revision, moving
+/// `state` there (v2.5 L6 Q8 item 4). Inputs: the request's transaction, task, repository
+/// and next revision. Output: true when the lease is Ready now; any other state, or a
+/// worktree that no longer verifies, is left unchanged with `state` unmoved.
 pub(crate) fn requalify(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     task: &TaskId,
     repository: &str,
+    next: u64,
 ) -> Result<bool, EngineError> {
     let mut record = load(connection, task, repository)?.ok_or_else(|| error("lease_missing"))?;
     if record.lease.state != LeaseState::RecoveryRequired || verify_record(&record).is_err() {
         return Ok(false);
     }
     record.lease.state = LeaseState::Ready;
-    save(connection, &record)?;
+    log::record_at(connection, next, &saved(&record)?)?;
     assert_eq!(
         load(connection, task, repository)?.map(|stored| stored.lease.state),
         Some(LeaseState::Ready)
@@ -1928,343 +1923,6 @@ fn materialize(record: &mut LeaseRecord) -> Result<(), EngineError> {
     assert!(left_out.len() <= LINKS_LEFT_OUT_MAX);
     assert!(record.directory.is_some());
     Ok(())
-}
-
-/// Makes the two submodule-store folders a sandbox profile denies writes to, the common
-/// `.git/modules` and this lease's admin `modules`, through `sandbox::ensure_store`, so every
-/// platform guards a real folder. A store already there is kept when it is a plain folder;
-/// a file or link there is refused, never trusted. Inputs: the repository and the lease
-/// admin git dir. Output: success, or `submodule_store_invalid` or the filesystem refusal.
-#[cfg(unix)]
-fn ensure_submodule_stores(repository: &Path, admin: &Path) -> Result<(), EngineError> {
-    for store in [
-        repository.join(".git").join("modules"),
-        admin.join("modules"),
-    ] {
-        crate::sandbox::ensure_store(&store).map_err(|problem| match problem.kind() {
-            std::io::ErrorKind::InvalidData => error("submodule_store_invalid"),
-            _ => error(problem),
-        })?;
-    }
-    Ok(())
-}
-
-/// Lists the files and symlinks of a commit tree and refuses one the lease cannot copy:
-/// past its bounds, holding a submodule or other non-blob entry, an unsafe or `.git`
-/// path, or a symlink target longer than the system path limit. Inputs: the repository,
-/// the commit, the bounds and the deadline. Output: the entries in Git's tree order.
-#[cfg(unix)]
-fn tree_entries(
-    repository: &Path,
-    head: &str,
-    bounds: &TreeBounds,
-    deadline: Instant,
-) -> Result<Vec<TreeEntry>, EngineError> {
-    let bytes = git_until(
-        repository,
-        &["ls-tree", "-r", "-z", "-l", head],
-        TREE_LISTING_BYTES_MAX,
-        deadline,
-    )?;
-    let mut entries = Vec::new();
-    let mut total: u64 = 0;
-    for entry in bytes.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        if entries.len() >= bounds.files {
-            return Err(error("tree_file_capacity"));
-        }
-        let entry = std::str::from_utf8(entry).map_err(error)?;
-        let (header, name) = entry
-            .split_once('\t')
-            .ok_or_else(|| error("invalid_tree_entry"))?;
-        let fields = header.split_whitespace().collect::<Vec<_>>();
-        let path = PathBuf::from(name);
-        if fields.len() != 4
-            || !matches!(fields[0], "100644" | "100755" | "120000")
-            || fields[1] != "blob"
-            || path
-                .components()
-                .any(|p| !matches!(p, Component::Normal(_)))
-            || path
-                .components()
-                .any(|p| crate::instruction_files::names_git(&p.as_os_str().to_string_lossy()))
-        {
-            return Err(error("unsupported_or_unsafe_tree_entry"));
-        }
-        if path.components().count() > bounds.components {
-            return Err(error("tree_path_depth"));
-        }
-        validate_oid(fields[2])?;
-        let size = fields[3]
-            .parse::<u64>()
-            .map_err(|_| error("invalid_tree_entry"))?;
-        let link = fields[0] == "120000";
-        if link && size > LINK_TARGET_BYTES_MAX {
-            return Err(error("unsupported_or_unsafe_tree_entry"));
-        }
-        total = total.saturating_add(size);
-        if total > bounds.bytes {
-            return Err(error("tree_byte_capacity"));
-        }
-        entries.push(TreeEntry {
-            link,
-            executable: fields[0] == "100755",
-            oid: fields[2].into(),
-            size,
-            path,
-        });
-    }
-    assert!(entries.len() <= bounds.files);
-    assert!(total <= bounds.bytes);
-    Ok(entries)
-}
-
-/// Streams every entry's blob from one `git cat-file --batch` into the worktree folder,
-/// killing Git when the deadline passes. Inputs: the repository, the sealed worktree
-/// folder, the listed entries and the deadline. Output: the paths of the symlinks left
-/// out because they would point outside the lease, or the refusal code.
-#[cfg(unix)]
-fn write_tree(
-    repository: &Path,
-    directory: &std::fs::File,
-    entries: &[TreeEntry],
-    deadline: Instant,
-) -> Result<Vec<String>, EngineError> {
-    let mut child = crate::spawn_gate::spawn(
-        git_command(repository, &["cat-file", "--batch"]).stdin(Stdio::piped()),
-    )
-    .map_err(error)?;
-    let input = child
-        .stdin
-        .take()
-        .ok_or_else(|| error("git_stdin_missing"))?;
-    let output = child
-        .stdout
-        .take()
-        .ok_or_else(|| error("git_stdout_missing"))?;
-    let copied = std::thread::scope(|scope| {
-        let worker = scope.spawn(move || copy_blobs(input, output, directory, entries));
-        loop {
-            if Instant::now() >= deadline {
-                child.kill().map_err(error)?;
-                let _ = worker.join();
-                break Err(error("materialization_deadline"));
-            }
-            if worker.is_finished() {
-                break worker
-                    .join()
-                    .map_err(|_| error("materialization_worker_failed"))?;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    });
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(error)? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            child.kill().map_err(error)?;
-            child.wait().map_err(error)?;
-            return Err(error("materialization_deadline"));
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    };
-    let left_out = copied?;
-    if !status.success() {
-        return Err(error("git_operation_failed_or_output_capacity"));
-    }
-    assert!(left_out.len() <= LINKS_LEFT_OUT_MAX);
-    Ok(left_out)
-}
-
-/// Asks Git for each entry's blob in turn and writes it: a file with its exact bytes and
-/// mode, a symlink when its target stays inside the lease. Inputs: Git's batch input and
-/// output, the worktree folder and the entries. Output: the left-out symlink paths.
-#[cfg(unix)]
-fn copy_blobs(
-    mut input: std::process::ChildStdin,
-    output: std::process::ChildStdout,
-    directory: &std::fs::File,
-    entries: &[TreeEntry],
-) -> Result<Vec<String>, EngineError> {
-    use std::io::BufRead;
-    let mut output = std::io::BufReader::with_capacity(64 * 1024, output);
-    let mut folders = Folders::new(directory);
-    let mut left_out = Vec::new();
-    for entry in entries {
-        input
-            .write_all(format!("{}\n", entry.oid).as_bytes())
-            .map_err(error)?;
-        input.flush().map_err(error)?;
-        let mut header = Vec::new();
-        (&mut output)
-            .take(128)
-            .read_until(b'\n', &mut header)
-            .map_err(error)?;
-        if header != format!("{} blob {}\n", entry.oid, entry.size).as_bytes() {
-            return Err(error("tree_object_mismatch"));
-        }
-        let mut body = (&mut output).take(entry.size);
-        if entry.link {
-            let mut target = Vec::new();
-            body.read_to_end(&mut target).map_err(error)?;
-            if target.len() as u64 != entry.size {
-                return Err(error("tree_object_truncated"));
-            }
-            if link_stays_inside(&entry.path, &target) {
-                folders.write_link(&entry.path, &target)?;
-            } else {
-                if left_out.len() >= LINKS_LEFT_OUT_MAX {
-                    return Err(error("tree_link_capacity"));
-                }
-                let path = entry
-                    .path
-                    .to_str()
-                    .ok_or_else(|| error("invalid_tree_entry"))?;
-                left_out.push(path.to_owned());
-            }
-        } else {
-            folders.write_file(&entry.path, &mut body, entry.size, entry.executable)?;
-        }
-        let mut end = [0u8; 1];
-        output.read_exact(&mut end).map_err(error)?;
-        if end != *b"\n" {
-            return Err(error("tree_object_mismatch"));
-        }
-    }
-    assert!(left_out.len() <= LINKS_LEFT_OUT_MAX);
-    Ok(left_out)
-}
-
-/// Says whether a tracked symlink resolves inside the lease wherever it is followed from:
-/// its target is relative, climbs only with leading `..` steps and no higher than the
-/// folder holding the link, then names plain components other than `.git` in any spelling
-/// a case-insensitive volume opens as it ([`crate::instruction_files::names_git`]). Inputs:
-/// the link's path in the tree and its target bytes. Output: true when it stays inside.
-#[cfg(unix)]
-fn link_stays_inside(link: &Path, target: &[u8]) -> bool {
-    let Ok(target) = std::str::from_utf8(target) else {
-        return false;
-    };
-    let depth = link.components().count().saturating_sub(1);
-    let mut climbing = true;
-    let mut up = 0;
-    for part in target.split('/') {
-        match part {
-            ".." if climbing => up += 1,
-            "" | "." | ".." => return false,
-            name if crate::instruction_files::names_git(name) || name.contains('\0') => {
-                return false;
-            }
-            _ => climbing = false,
-        }
-    }
-    up <= depth
-}
-
-/// The worktree folder and the chain of subfolders opened for the previous entry, so
-/// entries in Git's tree order reuse open folders. Every folder is created or opened
-/// relative to its parent descriptor without following a symlink.
-#[cfg(unix)]
-struct Folders<'a> {
-    root: &'a std::fs::File,
-    open: Vec<(std::ffi::OsString, std::fs::File)>,
-}
-
-#[cfg(unix)]
-impl<'a> Folders<'a> {
-    fn new(root: &'a std::fs::File) -> Self {
-        Self {
-            root,
-            open: Vec::new(),
-        }
-    }
-
-    /// Opens, creating where missing, the folders above a tree path. Input: the path.
-    /// Output: the descriptor of its parent folder and its final component.
-    fn parent<'p>(
-        &mut self,
-        path: &'p Path,
-    ) -> Result<(&std::fs::File, &'p std::ffi::OsStr), EngineError> {
-        use rustix::fs::{Mode, OFlags, mkdirat, openat};
-        let components = path
-            .components()
-            .map(|c| match c {
-                Component::Normal(name) => Ok(name),
-                _ => Err(error("invalid_materialization_path")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some((name, folders)) = components.split_last() else {
-            return Err(error("invalid_materialization_path"));
-        };
-        if components.len() > TREE_BOUNDS.components {
-            return Err(error("invalid_materialization_path"));
-        }
-        let shared = self
-            .open
-            .iter()
-            .zip(folders.iter())
-            .take_while(|((open, _), folder)| open.as_os_str() == **folder)
-            .count();
-        self.open.truncate(shared);
-        for folder in &folders[shared..] {
-            let parent = self.open.last().map_or(self.root, |(_, file)| file);
-            match mkdirat(parent, *folder, Mode::from_raw_mode(0o700)) {
-                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                Err(e) => return Err(error(e)),
-            }
-            let next = openat(
-                parent,
-                *folder,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map(std::fs::File::from)
-            .map_err(error)?;
-            self.open.push((folder.to_os_string(), next));
-        }
-        assert_eq!(self.open.len(), folders.len());
-        Ok((self.open.last().map_or(self.root, |(_, file)| file), name))
-    }
-
-    /// Creates a new file at a tree path with the given bytes. Inputs: the path, the
-    /// source, its exact size and whether it is executable. Output: success or the error.
-    fn write_file(
-        &mut self,
-        path: &Path,
-        source: &mut impl Read,
-        size: u64,
-        executable: bool,
-    ) -> Result<(), EngineError> {
-        use rustix::fs::{Mode, OFlags, openat};
-        let (parent, name) = self.parent(path)?;
-        let mode = Mode::from_raw_mode(if executable { 0o700 } else { 0o600 });
-        let mut file = openat(
-            parent,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            mode,
-        )
-        .map(std::fs::File::from)
-        .map_err(error)?;
-        let written = std::io::copy(&mut source.take(size), &mut file).map_err(error)?;
-        if written != size {
-            return Err(error("tree_object_truncated"));
-        }
-        let metadata = file.metadata().map_err(error)?;
-        assert_eq!(metadata.len(), size);
-        assert_eq!(metadata.nlink(), 1);
-        Ok(())
-    }
-
-    /// Creates a symlink at a tree path. Inputs: the path and a target that
-    /// `link_stays_inside` accepted. Output: success or the error.
-    fn write_link(&mut self, path: &Path, target: &[u8]) -> Result<(), EngineError> {
-        assert!(link_stays_inside(path, target));
-        let target = std::str::from_utf8(target).map_err(error)?;
-        let (parent, name) = self.parent(path)?;
-        rustix::fs::symlinkat(target, parent, name).map_err(error)?;
-        Ok(())
-    }
 }
 
 /// Finds a linked worktree's Git metadata folder from its `.git` file and checks that it
@@ -2630,7 +2288,7 @@ fn same_lease_files(record: &LeaseRecord, live: [Identity; 4]) -> Result<(), Eng
         admin,
     ]
     .map(Identity::pair);
-    if !crate::file_identity::same_files(&pinned, &live.map(|identity| identity.pair())) {
+    if !kernel_common::file_identity::same_files(&pinned, &live.map(|identity| identity.pair())) {
         return Err(error("worktree_identity_changed"));
     }
     Ok(())
@@ -2691,55 +2349,6 @@ fn verify_record(record: &LeaseRecord) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Checks that an Uncertain lease's worktree is whole: no cut-off Git writer left its index
-/// lock, its index exists, and no tracked file differs from that index; staged changes are
-/// its agent's or a turn end's. Read only: `status` honours `--no-optional-locks`, unlike
-/// `diff`, which refreshes the index. Input: the record. Output: success, or the refusal.
-fn worktree_matches_index(record: &LeaseRecord) -> Result<(), EngineError> {
-    let metadata = worktree_metadata(record)?;
-    match std::fs::symlink_metadata(metadata.join("index.lock")) {
-        Ok(_) => return Err(error("worktree_index_locked")),
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
-        Err(problem) => return Err(error(problem)),
-    }
-    if !std::fs::symlink_metadata(metadata.join("index"))
-        .map_err(error)?
-        .is_file()
-    {
-        return Err(error("worktree_index_missing"));
-    }
-    let gitdir = metadata.to_str().ok_or_else(|| error("non_utf8_gitdir"))?;
-    let entries = git(
-        Path::new(&record.lease.repository),
-        &[
-            "-c",
-            "core.protectHFS=true",
-            "-c",
-            "core.protectNTFS=true",
-            "--git-dir",
-            gitdir,
-            "--work-tree",
-            &record.lease.path,
-            "-C",
-            &record.lease.path,
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-branch",
-            "--no-renames",
-            "--untracked-files=no",
-            "--ignore-submodules=all",
-        ],
-    )?;
-    let unstaged = entries
-        .split(|byte| *byte == 0)
-        .any(|entry| !entry.is_empty() && entry.get(1) != Some(&b' '));
-    if unstaged {
-        return Err(error("worktree_content_differs_from_index"));
-    }
-    Ok(())
-}
-
 /// Checks a stored lease at an engine start: [`verify_record`], and for an Uncertain lease
 /// also [`worktree_matches_index`], so a checkout that failed after its folder was pinned
 /// is never requalified on its pins alone. Input: the stored record. Output: success, or
@@ -2753,8 +2362,8 @@ fn verify_at_start(record: &LeaseRecord) -> Result<(), EngineError> {
 }
 
 /// Settles every stored lease when the engine starts, checking each through
-/// [`verify_at_start`]. Input: the connection, outside any transaction. Output: success,
-/// or `lease_capacity` or the storage failure.
+/// [`verify_at_start`]. Input: the open sweep's transaction (`log::sweep`), which logs the
+/// result. Output: success, or `lease_capacity` or the storage failure.
 pub(crate) fn reconcile(connection: &Connection) -> Result<(), EngineError> {
     reconcile_with(connection, verify_at_start)
 }
@@ -2763,7 +2372,7 @@ pub(crate) fn reconcile(connection: &Connection) -> Result<(), EngineError> {
 /// RecoveryRequired or pinned Uncertain, or a Ready or RecoveryRequired one whose check ran
 /// out of time or met a git older than the floor, becomes RecoveryRequired, checked again
 /// before any use; any other lease is Uncertain. Each failed check is logged. Inputs: the
-/// connection, outside any transaction, and the lease check. Output: success,
+/// connection or the open sweep's transaction, and the lease check. Output: success,
 /// `lease_capacity` or the storage error.
 fn reconcile_with(
     connection: &Connection,
@@ -2799,9 +2408,15 @@ fn reconcile_with(
             }
             None => LeaseState::Uncertain,
         };
+        assert!(
+            matches!(
+                record.lease.state,
+                LeaseState::RecoveryRequired | LeaseState::Uncertain
+            ),
+            "a start leaves no lease Reserved or Ready"
+        );
         save(connection, &record)?;
     }
-    assert!(connection.is_autocommit());
     Ok(())
 }
 
@@ -2809,1295 +2424,8 @@ fn reconcile_with(
 mod windows_tests;
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
+mod tests;
 
-    fn reserved_record() -> LeaseRecord {
-        LeaseRecord {
-            lease: WorktreeLease {
-                project_id: ProjectId::new("project").unwrap(),
-                task_id: TaskId::new("task").unwrap(),
-                repository: "/repository".into(),
-                path: "/runtime/worktrees/task".into(),
-                branch: "crazyagent/task".into(),
-                owner_session: SessionId::new("owner").unwrap(),
-                native_descendant: None,
-                state: LeaseState::Reserved,
-            },
-            admission: Admission {
-                repository: "/repository".into(),
-                root: Identity {
-                    device: 1,
-                    inode: 2,
-                },
-                metadata: Identity {
-                    device: 1,
-                    inode: 3,
-                },
-            },
-            head: "a".repeat(40),
-            directory: None,
-            metadata: None,
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "lease repository must match its admission")]
-    fn internal_record_assertion_detects_cross_repository_lease() {
-        let mut record = reserved_record();
-        record.lease.repository = "/other-repository".into();
-        assert_record_consistent(&record);
-    }
-
-    #[test]
-    #[should_panic(expected = "ready lease requires directory identity")]
-    fn internal_record_assertion_detects_unsealed_ready_lease() {
-        let mut record = reserved_record();
-        record.lease.state = LeaseState::Ready;
-        assert_record_consistent(&record);
-    }
-
-    #[test]
-    fn repository_config_rule_refuses_keys_git_runs_and_accepts_tool_metadata() {
-        for (key, value) in [
-            ("branch.feature/x.vscode-merge-base", "origin/trunk"),
-            ("branch.trunk.remote", "origin"),
-            ("branch.trunk.merge", "refs/heads/trunk"),
-            ("branch.trunk.description", "Owner notes"),
-            (
-                "remote.origin.url",
-                "https://example.invalid/owner/project.git",
-            ),
-            (
-                "remote.origin.pushurl",
-                "https://example.invalid/owner/project.git",
-            ),
-            ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-            ("remote.origin.gh-resolved", "base"),
-            ("core.repositoryformatversion", "0"),
-            ("core.repositoryformatversion", "1"),
-            ("core.bare", "false"),
-            ("core.filemode", "true"),
-            ("core.logallrefupdates", "true"),
-            ("core.ignorecase", "true"),
-            ("core.precomposeunicode", "true"),
-            ("core.autocrlf", "input"),
-            ("extensions.worktreeconfig", "true"),
-            ("extensions.worktreeconfig", "FALSE"),
-            ("codex.localenvironmentconfigpath", "__none__"),
-            ("user.name", "Owner"),
-            ("user.email", "owner@example.invalid"),
-            ("init.defaultbranch", "trunk"),
-            ("alias.st", "status"),
-            ("lfs.repositoryformatversion", "0"),
-            ("submodule.lib.url", "https://example.invalid/lib.git"),
-            ("pull.rebase", "true"),
-        ] {
-            assert!(
-                refused_key(key, value).is_none(),
-                "{key}={value} must stay accepted"
-            );
-        }
-        let mut seen = Vec::new();
-        for (key, value, code) in [
-            ("core.repositoryformatversion", "2", "repository_format"),
-            ("core.bare", "true", "core_bare"),
-            (
-                "extensions.worktreeconfig",
-                "maybe",
-                "extensions_worktreeconfig",
-            ),
-            ("extensions.objectformat", "sha256", "repository_extension"),
-            ("core.hookspath", ".githooks", "core_hookspath"),
-            ("hook.lint.command", "make lint", "hook_command"),
-            ("hook.lint.event", "pre-commit", "hook_command"),
-            ("core.fsmonitor", "true", "core_fsmonitor"),
-            ("core.sshcommand", "ssh -F config", "core_sshcommand"),
-            ("core.gitproxy", "proxy-command", "core_gitproxy"),
-            ("core.editor", "vim", "core_editor"),
-            ("core.pager", "less", "core_pager"),
-            ("core.askpass", "prompt", "core_askpass"),
-            (
-                "core.alternaterefscommand",
-                "list",
-                "core_alternaterefscommand",
-            ),
-            ("core.worktree", "/elsewhere", "core_worktree"),
-            ("core.attributesfile", "/elsewhere", "core_attributesfile"),
-            (
-                "filter.lfs.process",
-                "git-lfs filter-process",
-                "filter_driver",
-            ),
-            ("filter.lfs.required", "true", "filter_driver"),
-            ("filter.a.b.smudge", "command", "filter_driver"),
-            ("diff.pdf.textconv", "pdftotext", "diff_driver"),
-            ("diff.pdf.command", "command", "diff_driver"),
-            ("diff.external", "command", "diff_external"),
-            ("difftool.vim.cmd", "command", "difftool"),
-            ("difftool.prompt", "false", "difftool"),
-            ("merge.ours.driver", "true", "merge_driver"),
-            ("mergetool.vim.cmd", "command", "mergetool"),
-            ("sequence.editor", "command", "sequence_editor"),
-            ("credential.helper", "store", "credential"),
-            (
-                "credential.https://example.invalid.helper",
-                "store",
-                "credential",
-            ),
-            ("gpg.program", "command", "gpg_program"),
-            ("gpg.openpgp.program", "command", "gpg_program"),
-            ("gpg.ssh.defaultkeycommand", "command", "gpg_program"),
-            ("pager.log", "command", "pager_command"),
-            ("trailer.sign.command", "command", "trailer_command"),
-            ("trailer.sign.cmd", "command", "trailer_command"),
-            (
-                "interactive.difffilter",
-                "command",
-                "interactive_difffilter",
-            ),
-            ("submodule.lib.update", "!command", "submodule_update"),
-            (
-                "url.https://example.invalid/.insteadof",
-                "git@example.invalid:",
-                "url_rewrite",
-            ),
-            ("url.ssh://h/.pushinsteadof", "https://h/", "url_rewrite"),
-            ("include.path", "/elsewhere", "include"),
-            ("includeif.gitdir:/a.b/.path", "/elsewhere", "include_if"),
-            ("remote.origin.uploadpack", "command", "remote_command"),
-            ("remote.origin.receivepack", "command", "remote_command"),
-            ("remote.origin.vcs", "helper", "remote_command"),
-            ("remote.origin.proxy", "http://proxy", "remote_command"),
-            ("http.proxy", "http://proxy", "http_proxy"),
-            (
-                "http.https://example.invalid.proxy",
-                "http://proxy",
-                "http_proxy",
-            ),
-            ("protocol.allow", "always", "protocol_allow"),
-            ("protocol.ext.allow", "always", "protocol_allow"),
-            ("uploadpack.packobjectshook", "command", "uploadpack_hook"),
-            ("gc.recentobjectshook", "command", "gc_hook"),
-            ("sendemail.sendmailcmd", "command", "sendemail_command"),
-            (
-                "sendemail.smtpserver",
-                "/usr/bin/command",
-                "sendemail_command",
-            ),
-            ("imap.tunnel", "command", "imap_tunnel"),
-            ("browser.firefox.cmd", "command", "browser_command"),
-            ("man.viewer.path", "command", "man_command"),
-            ("guitool.lint.cmd", "command", "guitool_command"),
-        ] {
-            assert_eq!(
-                refused_key(key, value).map(|rule| rule.code),
-                Some(code),
-                "{key}={value}"
-            );
-            seen.push(code);
-        }
-        let mut codes: Vec<_> = REFUSED_KEYS.iter().map(|rule| rule.code).collect();
-        codes.sort_unstable();
-        codes.dedup();
-        assert_eq!(codes.len(), REFUSED_KEYS.len(), "rule codes must be unique");
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen, codes, "every rule needs a refused case");
-        assert_eq!(
-            refused_config_line("repository_config_refused:core_hookspath", "/owner/repo")
-                .as_deref(),
-            Some(concat!(
-                "/owner/repo has the Git setting core.hooksPath, which runs hooks from a ",
-                "folder the repository chooses. Remove it from the repository's .git/config, ",
-                "then send again."
-            ))
-        );
-        assert_eq!(refused_config_line("unsupported", "/owner/repo"), None);
-        assert_eq!(
-            refused_config_line("repository_config_refused:unknown", "/owner/repo"),
-            None
-        );
-    }
-
-    #[test]
-    fn descriptor_materialization_resists_renamed_root_symlink_swap() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("worktree");
-        let retained = temporary.path().join("retained");
-        let outside = temporary.path().join("outside");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(&outside).unwrap();
-        let directory = std::fs::File::open(&root).unwrap();
-        std::fs::rename(&root, &retained).unwrap();
-        std::os::unix::fs::symlink(&outside, &root).unwrap();
-        Folders::new(&directory)
-            .write_file(
-                Path::new("nested/tracked"),
-                &mut &b"source bytes"[..],
-                12,
-                false,
-            )
-            .unwrap();
-        assert_eq!(
-            std::fs::read(retained.join("nested/tracked")).unwrap(),
-            b"source bytes"
-        );
-        assert!(!outside.join("nested").exists());
-        std::os::unix::fs::symlink(&outside, retained.join("escape")).unwrap();
-        assert!(
-            Folders::new(&directory)
-                .write_file(Path::new("escape/file"), &mut &b"forbidden"[..], 9, false)
-                .is_err()
-        );
-        assert!(!outside.join("file").exists());
-        let mut folders = Folders::new(&directory);
-        folders
-            .write_file(Path::new("open/first"), &mut &b"one"[..], 3, false)
-            .unwrap();
-        std::fs::rename(retained.join("open"), retained.join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, retained.join("open")).unwrap();
-        folders
-            .write_file(Path::new("open/second"), &mut &b"two"[..], 3, false)
-            .unwrap();
-        assert_eq!(
-            std::fs::read(retained.join("moved/second")).unwrap(),
-            b"two"
-        );
-        assert!(!outside.join("second").exists());
-    }
-
-    fn committed_repository(root: &Path) -> PathBuf {
-        let repository = root.join("repository");
-        std::fs::create_dir(&repository).unwrap();
-        std::fs::create_dir_all(repository.join("one/two")).unwrap();
-        std::fs::write(repository.join("top"), b"12345").unwrap();
-        std::fs::write(repository.join("one/middle"), b"123").unwrap();
-        std::fs::write(repository.join("one/two/leaf"), b"1").unwrap();
-        std::os::unix::fs::symlink("../top", repository.join("one/link")).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "-A"],
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@invalid",
-                "commit",
-                "-q",
-                "-m",
-                "base",
-            ],
-        ] {
-            git(&repository, args).unwrap();
-        }
-        repository
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn submodule_stores_are_created_private_and_idempotent() {
-        let temporary = tempfile::tempdir().unwrap();
-        let repository = temporary.path().join("repository");
-        let admin = temporary.path().join("admin");
-        std::fs::create_dir_all(repository.join(".git")).unwrap();
-        std::fs::create_dir(&admin).unwrap();
-        ensure_submodule_stores(&repository, &admin).unwrap();
-        for store in [repository.join(".git/modules"), admin.join("modules")] {
-            let metadata = std::fs::metadata(&store).unwrap();
-            assert!(metadata.is_dir(), "{} is not a folder", store.display());
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
-        }
-        ensure_submodule_stores(&repository, &admin).unwrap();
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_submodule_store_that_is_a_file_or_a_link_is_refused_not_trusted() {
-        let temporary = tempfile::tempdir().unwrap();
-        let repository = temporary.path().join("repository");
-        let admin = temporary.path().join("admin");
-        let elsewhere = temporary.path().join("elsewhere");
-        std::fs::create_dir_all(repository.join(".git")).unwrap();
-        std::fs::create_dir(&admin).unwrap();
-        std::fs::create_dir(&elsewhere).unwrap();
-        let common = repository.join(".git").join("modules");
-        std::fs::write(&common, b"planted").unwrap();
-        assert_eq!(
-            ensure_submodule_stores(&repository, &admin).unwrap_err().0,
-            "submodule_store_invalid"
-        );
-        assert_eq!(std::fs::read(&common).unwrap(), b"planted");
-        std::fs::remove_file(&common).unwrap();
-        let private = admin.join("modules");
-        std::os::unix::fs::symlink(&elsewhere, &private).unwrap();
-        assert_eq!(
-            ensure_submodule_stores(&repository, &admin).unwrap_err().0,
-            "submodule_store_invalid"
-        );
-        assert!(
-            std::fs::symlink_metadata(&private)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
-    }
-
-    /// A repository whose .git holds what Git makes and removes while it works: lock files,
-    /// a temporary pack, loose objects in fan-out folders, another worktree's admin folder
-    /// and a folder of a running rebase. Input: the folder to make it in. Output: the
-    /// repository.
-    fn metadata_folder(root: &Path) -> PathBuf {
-        let repository = root.join("repository");
-        let git = repository.join(".git");
-        for folder in [
-            "refs/heads",
-            "objects/ab",
-            "objects/cd",
-            "objects/ef",
-            "objects/pack",
-            "worktrees/other",
-            "rebase-merge",
-        ] {
-            std::fs::create_dir_all(git.join(folder)).unwrap();
-        }
-        for file in [
-            "HEAD",
-            "index.lock",
-            "refs/heads/main.lock",
-            "objects/ab/0123",
-            "objects/ab/4567",
-            "objects/pack/tmp_pack_1",
-        ] {
-            std::fs::write(git.join(file), b"kept\n").unwrap();
-        }
-        repository
-    }
-
-    /// Removes one entry as Git does when it is done with it. Input: the file or folder.
-    fn unlink(path: &Path) {
-        if std::fs::symlink_metadata(path).unwrap().is_dir() {
-            std::fs::remove_dir_all(path).unwrap();
-        } else {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_git_entry_removed_between_its_listing_and_its_read_is_no_finding() {
-        let root = tempfile::tempdir().unwrap();
-        let repository = metadata_folder(root.path());
-        let git = repository.join(".git");
-        let gone = [
-            "index.lock",
-            "refs/heads/main.lock",
-            "objects/pack/tmp_pack_1",
-            "objects/ab/0123",
-            "objects/cd",
-            "worktrees/other",
-        ]
-        .map(|name| git.join(name));
-        let emptied = ["rebase-merge", "objects/ef"].map(|name| git.join(name));
-        let step = {
-            let (gone, emptied) = (gone.clone(), emptied.clone());
-            BeforeRead::set(move |path, listing| {
-                let named = if listing { &emptied[..] } else { &gone[..] };
-                if named.iter().any(|entry| entry == path) {
-                    unlink(path);
-                }
-            })
-        };
-        validate_metadata(&repository).unwrap();
-        drop(step);
-        for entry in gone.iter().chain(&emptied) {
-            assert!(
-                std::fs::symlink_metadata(entry).is_err(),
-                "the walk never read {}",
-                entry.display()
-            );
-        }
-        assert!(git.join("objects/ab/4567").is_file());
-        validate_metadata(&repository).unwrap();
-    }
-
-    #[test]
-    fn a_link_or_a_pipe_put_in_a_listed_entry_s_place_is_still_refused() {
-        for (name, pipe) in [
-            ("index.lock", false),
-            ("index.lock", true),
-            ("objects/ab/0123", false),
-            ("objects/ab/0123", true),
-            ("refs/heads", false),
-            ("refs/heads", true),
-            ("objects/cd", false),
-            ("worktrees/other", false),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let repository = metadata_folder(root.path());
-            let outside = root.path().join("outside");
-            std::fs::create_dir(&outside).unwrap();
-            let swapped = repository.join(".git").join(name);
-            let step = {
-                let swapped = swapped.clone();
-                BeforeRead::set(move |path, listing| {
-                    let kept = std::fs::symlink_metadata(path)
-                        .is_ok_and(|entry| entry.is_file() || entry.is_dir());
-                    if path != swapped || listing || !kept {
-                        return;
-                    }
-                    unlink(path);
-                    if pipe {
-                        let made = crate::spawn_gate::status(
-                            std::process::Command::new("/usr/bin/mkfifo").arg(path),
-                        )
-                        .unwrap();
-                        assert!(made.success());
-                    } else {
-                        std::os::unix::fs::symlink(&outside, path).unwrap();
-                    }
-                })
-            };
-            let refused = validate_metadata(&repository).unwrap_err();
-            drop(step);
-            assert_eq!(
-                refused.0,
-                format!("{UNTRUSTED_GIT_ENTRY}{name}"),
-                "pipe {pipe}"
-            );
-            let left = std::fs::symlink_metadata(&swapped).unwrap();
-            assert!(
-                !left.is_file() && !left.is_dir(),
-                "{name} was never swapped"
-            );
-        }
-    }
-
-    #[test]
-    fn a_missing_start_or_an_unreadable_folder_is_a_failure_not_an_entry_gone() {
-        let root = tempfile::tempdir().unwrap();
-        let repository = metadata_folder(root.path());
-        let git = repository.join(".git");
-        validate_admin(&repository, &git.join("worktrees/other")).unwrap();
-        assert!(validate_admin(&repository, &git.join("worktrees/absent")).is_err());
-        let closed = git.join("refs/heads");
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = validate_metadata(&repository);
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(refused.is_err(), "an unreadable folder was skipped as gone");
-        validate_metadata(&repository).unwrap();
-        std::fs::remove_dir_all(&git).unwrap();
-        assert!(validate_metadata(&repository).is_err());
-    }
-
-    #[test]
-    fn only_a_read_failure_of_a_lease_check_is_tried_once_more() {
-        let run = |answers: &[Result<(), &str>]| {
-            let calls = std::cell::Cell::new(0);
-            let result = checked(|| {
-                let answer = answers[calls.get()];
-                calls.set(calls.get() + 1);
-                answer.map_err(error)
-            });
-            (
-                result.map_err(|(problem, retried)| (problem.0, retried)),
-                calls.get(),
-            )
-        };
-        let missing = "No such file or directory (os error 2)";
-        assert_eq!(run(&[Ok(())]), (Ok(()), 1));
-        assert_eq!(run(&[Err(missing), Ok(())]), (Ok(()), 2));
-        assert_eq!(
-            run(&[Err(missing), Err("Permission denied (os error 13)")]),
-            (Err(("Permission denied (os error 13)".to_owned(), true)), 2)
-        );
-        assert_eq!(
-            run(&[Err(missing), Err("untrusted_git_entry:index.lock")]),
-            (Err(("untrusted_git_entry:index.lock".to_owned(), true)), 2)
-        );
-        for fast in GIT_FAST_FAILURES {
-            assert_eq!(run(&[Err(fast), Ok(())]), (Ok(()), 2), "{fast}");
-            assert_eq!(
-                run(&[Err(fast), Err(fast)]),
-                (Err((fast.to_owned(), true)), 2),
-                "{fast}"
-            );
-        }
-        for rule in [
-            "git_deadline",
-            "untrusted_git_entry:index.lock",
-            "git_metadata_capacity",
-            "unsupported_shared_or_partial_git_metadata",
-            "repository_path_not_canonical",
-            "untrusted_filesystem_identity",
-        ] {
-            assert_eq!(
-                run(&[Err(rule), Ok(())]),
-                (Err((rule.to_owned(), false)), 1),
-                "{rule}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_lease_log_line_names_a_code_and_never_text_or_a_path_outside_git() {
-        for (failure, logged) in [
-            (
-                "No such file or directory (os error 2)",
-                "lease_read_failed_os_2",
-            ),
-            ("Permission denied (os error 13)", "lease_read_failed_os_13"),
-            (
-                "/Users/owner/project: Permission denied (os error 13)",
-                "lease_read_failed_os_13",
-            ),
-            (
-                "missing field `lease` at line 1 column 2",
-                "lease_read_failed",
-            ),
-            ("failed (os error 1234567)", "lease_read_failed"),
-            ("", "lease_read_failed"),
-            ("git_deadline", "git_deadline"),
-            (
-                "repository_path_not_canonical",
-                "repository_path_not_canonical",
-            ),
-            (
-                "untrusted_git_entry:refs/heads/main.lock",
-                "untrusted_git_entry:refs/heads/main.lock",
-            ),
-            ("untrusted_git_entry:/Users/owner/x", "untrusted_git_entry"),
-            ("untrusted_git_entry:../../outside", "untrusted_git_entry"),
-            ("untrusted_git_entry:a b", "untrusted_git_entry"),
-            ("some_rule:/Users/owner/project", "some_rule"),
-        ] {
-            assert_eq!(logged_failure(&error(failure)), logged, "{failure}");
-        }
-    }
-
-    #[test]
-    fn a_failing_lease_is_logged_once_per_cause_and_the_log_is_bounded() {
-        let new = || LeaseLog {
-            leases: std::collections::BTreeMap::new(),
-            full: false,
-        };
-        let mut log = new();
-        let lost = "worktree_lease_uncertain cause=lease_read_failed_os_2 retried=true";
-        let linked = "worktree_lease_uncertain cause=untrusted_git_entry:index retried=false";
-        let mut written = Vec::new();
-        for _ in 0..50 {
-            written.extend(log.line("task-a", "/repo", "lease_read_failed_os_2", true));
-            written.extend(log.line("task-b", "/repo", "untrusted_git_entry:index", false));
-            written.extend(log.line("task-a", "/other", "untrusted_git_entry:index", false));
-        }
-        assert_eq!(written, [lost, linked, linked], "one line a lease");
-        assert!(
-            written
-                .iter()
-                .all(|line| !line.contains("task") && !line.contains("repo"))
-        );
-
-        let mut log = new();
-        let mut flapping = 0;
-        for turn in 0..50 {
-            let cause = if turn % 2 == 0 {
-                "git_deadline"
-            } else {
-                "git_reader_failed"
-            };
-            flapping += usize::from(log.line("task-a", "/repo", cause, false).is_some());
-        }
-        assert_eq!(flapping, LOGGED_LINES_PER_LEASE_MAX as usize);
-
-        let mut log = new();
-        for lease in 0..LOGGED_LEASES_MAX {
-            assert!(
-                log.line(&format!("task-{lease}"), "/repo", "git_deadline", false)
-                    .is_some()
-            );
-        }
-        assert_eq!(
-            log.line("task-late", "/repo", "git_deadline", false)
-                .as_deref(),
-            Some("worktree_lease_log_full")
-        );
-        assert_eq!(log.line("task-late", "/repo", "git_deadline", false), None);
-        assert_eq!(log.line("task-later", "/repo", "git_deadline", false), None);
-        assert_eq!(log.line("task-0", "/repo", "git_deadline", false), None);
-        assert!(
-            log.line("task-0", "/repo", "git_reader_failed", false)
-                .is_some()
-        );
-        assert_eq!(log.leases.len(), LOGGED_LEASES_MAX);
-    }
-
-    #[test]
-    fn tree_listing_refuses_a_tree_past_its_file_byte_or_depth_bound() {
-        let temporary = tempfile::tempdir().unwrap();
-        let repository = committed_repository(temporary.path());
-        let later = Instant::now() + Duration::from_secs(5);
-        let bounds = |files, bytes, components| TreeBounds {
-            files,
-            bytes,
-            components,
-        };
-        let entries = tree_entries(&repository, "HEAD", &bounds(4, 15, 3), later).unwrap();
-        assert_eq!(
-            entries
-                .iter()
-                .map(|e| (e.path.to_str().unwrap(), e.size, e.link))
-                .collect::<Vec<_>>(),
-            [
-                ("one/link", 6, true),
-                ("one/middle", 3, false),
-                ("one/two/leaf", 1, false),
-                ("top", 5, false),
-            ]
-        );
-        for (bounds, code) in [
-            (bounds(3, 15, 3), "tree_file_capacity"),
-            (bounds(4, 14, 3), "tree_byte_capacity"),
-            (bounds(4, 15, 2), "tree_path_depth"),
-        ] {
-            assert_eq!(
-                tree_entries(&repository, "HEAD", &bounds, later)
-                    .unwrap_err()
-                    .0,
-                code
-            );
-        }
-    }
-
-    /// A tree path with a part a case-insensitive HFS+ volume opens as `.git`, such as
-    /// `.g\u{200c}it` or `\u{feff}.GIT`, is refused like `.git` itself, so a lease never
-    /// writes into a git folder on such a volume (RV-DS241-148).
-    #[test]
-    fn tree_listing_refuses_a_path_part_hfs_opens_as_git() {
-        for part in [".g\u{200c}it", "\u{feff}.GIT"] {
-            let temporary = tempfile::tempdir().unwrap();
-            let repository = committed_repository(temporary.path());
-            let folder = repository.join("sub").join(part);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("config"), b"[core]\n").unwrap();
-            for args in [
-                &[
-                    "-c",
-                    "core.protectHFS=false",
-                    "-c",
-                    "core.protectNTFS=false",
-                    "add",
-                    "-A",
-                ][..],
-                &[
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@invalid",
-                    "commit",
-                    "-q",
-                    "-m",
-                    "planted",
-                ],
-            ] {
-                git(&repository, args).unwrap();
-            }
-            let later = Instant::now() + Duration::from_secs(5);
-            assert_eq!(
-                tree_entries(&repository, "HEAD", &TREE_BOUNDS, later)
-                    .unwrap_err()
-                    .0,
-                "unsupported_or_unsafe_tree_entry",
-                "{part:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn writing_a_tree_stops_at_its_deadline() {
-        let temporary = tempfile::tempdir().unwrap();
-        let repository = committed_repository(temporary.path());
-        let later = Instant::now() + Duration::from_secs(5);
-        let entries = tree_entries(&repository, "HEAD", &TREE_BOUNDS, later).unwrap();
-        let target = temporary.path().join("copy");
-        std::fs::create_dir(&target).unwrap();
-        let directory = std::fs::File::open(&target).unwrap();
-        assert_eq!(
-            write_tree(&repository, &directory, &entries, Instant::now())
-                .unwrap_err()
-                .0,
-            "materialization_deadline"
-        );
-        let copy = temporary.path().join("second-copy");
-        std::fs::create_dir(&copy).unwrap();
-        let directory = std::fs::File::open(&copy).unwrap();
-        assert!(
-            write_tree(&repository, &directory, &entries, later)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(std::fs::read(copy.join("one/two/leaf")).unwrap(), b"1");
-        assert_eq!(
-            std::fs::read_link(copy.join("one/link")).unwrap(),
-            Path::new("../top")
-        );
-    }
-
-    #[test]
-    fn a_tracked_symlink_stays_inside_only_by_leading_parent_steps_within_its_depth() {
-        for (link, target, inside) in [
-            ("CLAUDE.md", "AGENTS.md", true),
-            ("docs/current", "../src/m0", true),
-            ("a/b/up", "../..", true),
-            ("a/b/c", "../../x/y", true),
-            ("top", "../outside", false),
-            ("a/b/c", "../../../outside", false),
-            ("abs", "/etc/passwd", false),
-            ("a/mid", "x/../../outside", false),
-            ("a/dot", "./x", false),
-            ("a/empty", "x//y", false),
-            ("a/trailing", "x/", false),
-            ("none", "", false),
-            ("a/git", "../.git/config", false),
-            ("a/git-case", "../.GIT", false),
-            ("a/git-hfs", "../.g\u{200c}it/config", false),
-            ("a/git-bom", "../\u{feff}.GIT", false),
-            ("a/nul", "x\0y", false),
-        ] {
-            assert_eq!(
-                link_stays_inside(Path::new(link), target.as_bytes()),
-                inside,
-                "{link} -> {target}"
-            );
-        }
-        assert!(!link_stays_inside(Path::new("bytes"), &[0xff, 0xfe]));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_a_missing_config_or_the_exact_remote_lock_counts_as_kept() {
-        let temporary = tempfile::tempdir().unwrap();
-        let metadata = temporary.path();
-        let config = metadata.join("config.worktree");
-        assert_eq!(remote_lock(metadata), None);
-        assert!(remote_lock_kept(metadata));
-        std::fs::write(&config, REMOTE_LOCK).unwrap();
-        assert_eq!(remote_lock(metadata), Some(true));
-        assert!(remote_lock_kept(metadata));
-        std::fs::write(&config, PREVIOUS_REMOTE_LOCK).unwrap();
-        assert_eq!(remote_lock(metadata), Some(false));
-        assert!(remote_lock_kept(metadata));
-        let mut previous_longer = PREVIOUS_REMOTE_LOCK.to_vec();
-        previous_longer.extend_from_slice(b"[core]\n\tfsmonitor = touch /tmp/x\n");
-        std::fs::write(&config, &previous_longer).unwrap();
-        assert!(!remote_lock_kept(metadata));
-        let mut longer = REMOTE_LOCK.to_vec();
-        longer.extend_from_slice(b"[core]\n\tfsmonitor = touch /tmp/x\n");
-        std::fs::write(&config, &longer).unwrap();
-        assert!(!remote_lock_kept(metadata));
-        let mut same_length = REMOTE_LOCK.to_vec();
-        same_length[2] = b'x';
-        std::fs::write(&config, &same_length).unwrap();
-        assert!(!remote_lock_kept(metadata));
-        std::fs::remove_file(&config).unwrap();
-        let elsewhere = metadata.join("elsewhere");
-        std::fs::write(&elsewhere, REMOTE_LOCK).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
-        assert!(!remote_lock_kept(metadata));
-        std::fs::remove_file(&config).unwrap();
-        std::fs::create_dir(&config).unwrap();
-        assert!(!remote_lock_kept(metadata));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_missing_cut_short_or_previous_lock_is_replaced_and_any_other_config_is_left_alone() {
-        let temporary = tempfile::tempdir().unwrap();
-        let metadata = temporary.path();
-        let config = metadata.join("config.worktree");
-        let partial = metadata.join(LOCK_PARTIAL);
-        let repaired: [&[u8]; 6] = [
-            b"",
-            &REMOTE_LOCK[..1],
-            &REMOTE_LOCK[..REMOTE_LOCK.len() - 1],
-            PREVIOUS_REMOTE_LOCK,
-            &PREVIOUS_REMOTE_LOCK[..PREVIOUS_REMOTE_LOCK.len() - 3],
-            REMOTE_LOCK,
-        ];
-        assert_eq!(lock_state(metadata), LockState::Open);
-        lock_metadata(metadata).unwrap();
-        assert_eq!(std::fs::read(&config).unwrap(), REMOTE_LOCK);
-        for held in repaired {
-            std::fs::write(&config, held).unwrap();
-            std::fs::write(&partial, b"[core]\n\tfsmonitor = touch /tmp/x\n").unwrap();
-            let expected = if held == REMOTE_LOCK {
-                LockState::Locked
-            } else {
-                LockState::Open
-            };
-            assert_eq!(lock_state(metadata), expected, "{held:?}");
-            lock_metadata(metadata).unwrap();
-            assert_eq!(std::fs::read(&config).unwrap(), REMOTE_LOCK, "{held:?}");
-            assert_eq!(remote_lock(metadata), Some(true));
-            if held != REMOTE_LOCK {
-                assert!(!partial.exists(), "{held:?}");
-            }
-        }
-        let mut longer = REMOTE_LOCK.to_vec();
-        longer.extend_from_slice(b"\n");
-        let mut changed = REMOTE_LOCK[..REMOTE_LOCK.len() / 2].to_vec();
-        changed[1] = b'x';
-        let foreign: [&[u8]; 3] = [b"[core]\n\tfsmonitor = touch /tmp/x\n", &longer, &changed];
-        for held in foreign {
-            std::fs::write(&config, held).unwrap();
-            assert_eq!(lock_state(metadata), LockState::Foreign, "{held:?}");
-            assert_eq!(
-                lock_metadata(metadata).unwrap_err().0,
-                "worktree_config_present"
-            );
-            assert_eq!(std::fs::read(&config).unwrap(), held);
-        }
-        std::fs::remove_file(&config).unwrap();
-        let elsewhere = metadata.join("elsewhere");
-        std::fs::write(&elsewhere, &REMOTE_LOCK[..4]).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
-        assert_eq!(lock_state(metadata), LockState::Foreign);
-        assert!(lock_metadata(metadata).is_err());
-        assert_eq!(std::fs::read(&elsewhere).unwrap(), &REMOTE_LOCK[..4]);
-        assert!(
-            std::fs::symlink_metadata(&config)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_worktree_config_switch_is_read_like_git_reads_it() {
-        let cases: [(&[u8], bool); 10] = [
-            (b"", false),
-            (b"core.bare\nfalse\0", false),
-            (b"extensions.worktreeconfig\ntrue\0", true),
-            (b"extensions.worktreeConfig\nYes\0", true),
-            (b"extensions.worktreeconfig\n1\0", true),
-            (b"extensions.worktreeconfig\0", true),
-            (b"extensions.worktreeconfig\nfalse\0", false),
-            (
-                b"extensions.worktreeconfig\ntrue\0extensions.worktreeconfig\noff\0",
-                false,
-            ),
-            (
-                b"extensions.worktreeconfig\nno\0extensions.worktreeconfig\non\0",
-                true,
-            ),
-            (b"remote.origin.url\nextensions.worktreeconfig\0", false),
-        ];
-        for (listing, on) in cases {
-            assert_eq!(
-                worktree_config_on(listing),
-                on,
-                "{}",
-                String::from_utf8_lossy(listing)
-            );
-        }
-    }
-
-    const WORKTREE_CONFIG_RACERS: usize = 8;
-    const WORKTREE_CONFIG_ROUNDS: usize = 10;
-
-    /// First-time setups of one repository that turn `extensions.worktreeConfig` on at the
-    /// same moment all succeed: one that loses `.git/config.lock` to another reads the switch
-    /// again and finds it on, so no lease or worktree fails on the race.
-    #[cfg(unix)]
-    #[test]
-    fn first_time_worktree_config_writes_that_race_all_succeed() {
-        for _ in 0..WORKTREE_CONFIG_ROUNDS {
-            let temporary = tempfile::tempdir().unwrap();
-            let repository = committed_repository(temporary.path());
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(WORKTREE_CONFIG_RACERS));
-            let racers: Vec<_> = (0..WORKTREE_CONFIG_RACERS)
-                .map(|_| {
-                    let (repository, barrier) = (repository.clone(), barrier.clone());
-                    std::thread::spawn(move || {
-                        barrier.wait();
-                        turn_on_worktree_config(&repository)
-                    })
-                })
-                .collect();
-            for racer in racers {
-                assert_eq!(racer.join().unwrap(), Ok(()));
-            }
-            let listing = git(
-                &repository,
-                &["config", "--local", "--no-includes", "--null", "--list"],
-            )
-            .unwrap();
-            assert!(worktree_config_on(&listing));
-        }
-    }
-
-    /// Appends tracked branch sections to a repository's config, as a repository with many
-    /// branches holds them. Inputs: the repository and how many branches. Output: none; the
-    /// config file grows by about 105 bytes a branch.
-    #[cfg(unix)]
-    fn track_branches(repository: &Path, count: usize) {
-        use std::fmt::Write;
-        let config = repository.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        for branch in 0..count {
-            let name = format!("feature/scholar-scope-{branch:04}");
-            write!(
-                text,
-                "[branch \"{name}\"]\n\tremote = origin\n\tmerge = refs/heads/{name}\n"
-            )
-            .unwrap();
-        }
-        std::fs::write(&config, text).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_repository_whose_config_lists_more_than_64_kib_is_inspected() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        track_branches(&repository, 1000);
-        let listing = git(
-            &repository,
-            &["config", "--local", "--no-includes", "--null", "--list"],
-        )
-        .unwrap();
-        assert!(listing.len() > 100_000);
-        let admission = inspect(repository.to_str().unwrap()).unwrap();
-        assert_eq!(Path::new(&admission.repository), repository);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_refused_key_after_64_kib_of_config_is_still_refused() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        track_branches(&repository, 1000);
-        let config = repository.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("[core]\n\tfsmonitor = /bin/true\n");
-        std::fs::write(&config, text).unwrap();
-        assert_eq!(
-            inspect(repository.to_str().unwrap()).unwrap_err().0,
-            "repository_config_refused:core_fsmonitor"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_config_listing_past_the_git_output_bound_is_refused() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        let config = repository.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("[user]\n\tname = ");
-        text.push_str(&"n".repeat(OUTPUT_BYTES_MAX + 1));
-        text.push('\n');
-        std::fs::write(&config, text).unwrap();
-        assert_eq!(
-            inspect(repository.to_str().unwrap()).unwrap_err().0,
-            "git_operation_failed_or_output_capacity"
-        );
-    }
-
-    /// Fills a folder inside a repository's .git with empty files, as a long-used
-    /// repository's `rr-cache` or `logs` holds them. Inputs: the repository, the folder's
-    /// name and how many files. Output: none.
-    #[cfg(unix)]
-    fn fill_git_folder(repository: &Path, name: &str, count: usize) {
-        let folder = repository.join(".git").join(name);
-        std::fs::create_dir(&folder).unwrap();
-        for entry in 0..count {
-            std::fs::write(folder.join(format!("{entry:06}")), b"").unwrap();
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_repository_whose_git_folder_holds_more_than_8192_entries_is_inspected() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        fill_git_folder(&repository, "rr-cache", 9000);
-        let admission = inspect(repository.to_str().unwrap()).unwrap();
-        assert_eq!(Path::new(&admission.repository), repository);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_git_folder_past_the_metadata_bound_is_refused() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        fill_git_folder(&repository, "rr-cache", METADATA_ENTRIES_MAX + 1);
-        assert_eq!(
-            inspect(repository.to_str().unwrap()).unwrap_err().0,
-            "git_metadata_capacity"
-        );
-    }
-
-    /// V243-WORKTREE-GIT-FLOOR: on a git older than the 2.39 floor an agent worktree is
-    /// refused with its own code at admission and at every later check, before the
-    /// repository's config is read; the floor itself goes on to the config check.
-    #[cfg(unix)]
-    #[test]
-    fn an_agent_worktree_on_a_git_older_than_the_floor_is_refused_before_its_config_is_read() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(temporary.path()).unwrap();
-        let repository = committed_repository(&root);
-        let path = repository.to_str().unwrap();
-        let admission = inspect(path).unwrap();
-        crate::landing::shape_git(Some("git version 2.34.1"));
-        assert_eq!(verify(&admission).unwrap_err().0, "worktree_git_old");
-        let config = repository.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("[core]\n\tfsmonitor = /bin/true\n");
-        std::fs::write(&config, text).unwrap();
-        assert_eq!(inspect(path).unwrap_err().0, "worktree_git_old");
-        crate::landing::shape_git(Some("git version 2.39.0"));
-        assert_eq!(
-            inspect(path).unwrap_err().0,
-            "repository_config_refused:core_fsmonitor"
-        );
-        crate::landing::shape_git(None);
-    }
-
-    /// The engine's worktree git, asked outright for the signature of an owner commit in any
-    /// armor, runs none of the repository's signature programs (RV-DS241-39).
-    #[test]
-    fn engine_worktree_git_runs_no_repository_signature_program_in_any_armor() {
-        use crate::landing::signature_tests::{Armor, signed};
-        for armor in Armor::ALL {
-            let signed = signed(armor);
-            git(
-                &signed.root,
-                &["log", "--show-signature", "-1", "--format=%s"],
-            )
-            .unwrap();
-            assert_eq!(signed.ran(), Vec::<String>::new(), "{armor:?}");
-        }
-    }
-
-    /// The engine's worktree git, asked outright 40 times for an ssh signature while three
-    /// busy threads per processor hold up its signature program, reads the subject every
-    /// time: the program it pins never starts, so none can exit before git writes it the
-    /// payload and kill git with SIGPIPE (V243-WORKTREES-GIT-FLAKE). Linux only, where the
-    /// farm saw that race.
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "load row: run alone, its busy threads slow timing rows beside it (V243-WORKTREES-GIT-FLAKE)"]
-    fn engine_worktree_git_reads_an_ssh_signed_commit_under_load_every_time() {
-        use crate::landing::signature_tests::{Armor, SUBJECT, signed};
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        /// Clears the busy flag when dropped, so the busy threads stop and the scope ends
-        /// even when a read panics. Input: the flag. Output: none.
-        struct Stop<'a>(&'a AtomicBool);
-        impl Drop for Stop<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Relaxed);
-            }
-        }
-
-        const RUNS: usize = 40;
-        let signed = signed(Armor::Ssh);
-        let busy = AtomicBool::new(true);
-        let threads = 3 * std::thread::available_parallelism().map_or(1, usize::from);
-        let reads: Vec<Result<Vec<u8>, EngineError>> = std::thread::scope(|scope| {
-            let _stop = Stop(&busy);
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    while busy.load(Ordering::Relaxed) {
-                        std::hint::spin_loop();
-                    }
-                });
-            }
-            (0..RUNS)
-                .map(|_| {
-                    git_until(
-                        &signed.root,
-                        &["log", "--show-signature", "-1", "--format=%s"],
-                        OUTPUT_BYTES_MAX,
-                        Instant::now() + Duration::from_secs(60),
-                    )
-                })
-                .collect()
-        });
-        assert_eq!(reads.len(), RUNS);
-        let subject = format!("{SUBJECT}\n");
-        let failed: Vec<(usize, String)> = reads
-            .iter()
-            .enumerate()
-            .filter_map(|(run, read)| match read {
-                Ok(bytes) if bytes.ends_with(subject.as_bytes()) => None,
-                Ok(bytes) => Some((run, format!("read {:?}", String::from_utf8_lossy(bytes)))),
-                Err(EngineError(code)) => Some((run, code.clone())),
-            })
-            .collect();
-        assert!(
-            failed.is_empty(),
-            "Ssh: {} of {RUNS} runs failed under {threads} busy threads, (run, code): {failed:?}",
-            failed.len()
-        );
-        assert_eq!(signed.ran(), Vec::<String>::new(), "Ssh");
-    }
-
-    /// Runs [`restarted_with`] for a pinned lease stored at `state`. Inputs: the state and
-    /// the answers. Output: the state stored after the start and how many checks ran.
-    fn restarted(state: LeaseState, answers: &[Result<(), &str>]) -> (LeaseState, usize) {
-        restarted_with(|record| record.lease.state = state, answers)
-    }
-
-    /// Stores one lease, with both worktree identities pinned and then changed by `change`,
-    /// in a fresh lease table, then runs one engine start's reconcile with a lease check that
-    /// gives `answers` in turn, the last one again once they run out. Inputs: the change and
-    /// the answers. Output: the state stored after the start and how many checks ran.
-    fn restarted_with(
-        change: impl FnOnce(&mut LeaseRecord),
-        answers: &[Result<(), &str>],
-    ) -> (LeaseState, usize) {
-        assert!(!answers.is_empty());
-        let connection = Connection::open_in_memory().unwrap();
-        initialize(&connection).unwrap();
-        let mut record = reserved_record();
-        record.directory = Some(Identity {
-            device: 1,
-            inode: 4,
-        });
-        record.metadata = Some(Identity {
-            device: 1,
-            inode: 5,
-        });
-        change(&mut record);
-        let inserted = connection
-            .execute(
-                "INSERT INTO worktree_leases VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    record.lease.task_id.as_str(),
-                    record.lease.repository,
-                    record.lease.path,
-                    serde_json::to_string(&record).unwrap()
-                ],
-            )
-            .unwrap();
-        assert_eq!(inserted, 1);
-        let mut calls = 0;
-        reconcile_with(&connection, |checked| {
-            assert_eq!(checked.lease, record.lease);
-            let answer = answers[calls.min(answers.len() - 1)];
-            calls += 1;
-            answer.map_err(error)
-        })
-        .unwrap();
-        let stored = load(&connection, &record.lease.task_id, &record.lease.repository)
-            .unwrap()
-            .unwrap();
-        (stored.lease.state, calls)
-    }
-
-    /// ENGINE-START-LEASE-DEMOTE: a lease check that ran out of time while a slow engine
-    /// started keeps a Ready or RecoveryRequired lease waiting for recovery, checked again
-    /// later, instead of leaving it Uncertain for good.
-    #[test]
-    fn a_lease_check_that_ran_out_of_time_at_start_keeps_the_lease_for_recovery() {
-        for state in [LeaseState::Ready, LeaseState::RecoveryRequired] {
-            assert_eq!(
-                restarted(state.clone(), &[Err("git_deadline")]),
-                (LeaseState::RecoveryRequired, 1),
-                "{state:?}"
-            );
-        }
-    }
-
-    /// V243-WORKTREE-GIT-FLOOR: a lease check at start refused for a git older than the floor
-    /// says nothing about the lease, so a Ready or RecoveryRequired lease waits for recovery,
-    /// checked again once Git is updated, instead of turning Uncertain.
-    #[test]
-    fn a_lease_check_refused_for_an_old_git_at_start_keeps_the_lease_for_recovery() {
-        for state in [LeaseState::Ready, LeaseState::RecoveryRequired] {
-            assert_eq!(
-                restarted(state.clone(), &[Err("worktree_git_old")]),
-                (LeaseState::RecoveryRequired, 1),
-                "{state:?}"
-            );
-        }
-    }
-
-    /// ENGINE-START-LEASE-DEMOTE: a lease check at start that failed on a read is tried once
-    /// more, as a lease read's check is; a second failed read leaves the lease Uncertain.
-    #[test]
-    fn a_lease_check_that_failed_on_a_read_at_start_is_tried_once_more() {
-        let missing = "No such file or directory (os error 2)";
-        assert_eq!(
-            restarted(LeaseState::RecoveryRequired, &[Err(missing), Ok(())]),
-            (LeaseState::RecoveryRequired, 2)
-        );
-        assert_eq!(
-            restarted(LeaseState::RecoveryRequired, &[Err(missing)]),
-            (LeaseState::Uncertain, 2)
-        );
-    }
-
-    /// ENGINE-START-LEASE-DEMOTE guard: a lease that verifies at start waits for recovery; one
-    /// that broke a rule is Uncertain after one check; a Reserved lease is Uncertain without
-    /// a check.
-    #[test]
-    fn a_lease_at_start_is_uncertain_on_a_rule_and_waits_for_recovery_when_it_verifies() {
-        assert_eq!(
-            restarted(LeaseState::Ready, &[Ok(())]),
-            (LeaseState::RecoveryRequired, 1)
-        );
-        for rule in [
-            "worktree_branch_mismatch",
-            "worktree_identity_changed",
-            "untrusted_git_entry:index.lock",
-        ] {
-            assert_eq!(
-                restarted(LeaseState::RecoveryRequired, &[Err(rule)]),
-                (LeaseState::Uncertain, 1),
-                "{rule}"
-            );
-        }
-        assert_eq!(
-            restarted(LeaseState::Reserved, &[Ok(())]),
-            (LeaseState::Uncertain, 0)
-        );
-    }
-
-    /// LEASE-LEGACY-UNCERTAIN: every Uncertain lease with both worktree identities pinned is
-    /// checked again at each engine start, renumbered volume or not, and waits for recovery
-    /// once its check passes; a check that times out leaves it Uncertain, and a lease whose
-    /// checkout never pinned its folder is not checked at all.
-    #[test]
-    fn a_pinned_uncertain_lease_is_checked_again_at_each_start() {
-        assert_eq!(
-            restarted(LeaseState::Uncertain, &[Ok(())]),
-            (LeaseState::RecoveryRequired, 1)
-        );
-        for failure in ["git_deadline", "worktree_content_differs_from_index"] {
-            assert_eq!(
-                restarted(LeaseState::Uncertain, &[Err(failure)]),
-                (LeaseState::Uncertain, 1),
-                "{failure}"
-            );
-        }
-        assert_eq!(
-            restarted_with(
-                |record| {
-                    record.lease.state = LeaseState::Uncertain;
-                    record.directory = None;
-                    record.metadata = None;
-                },
-                &[Ok(())]
-            ),
-            (LeaseState::Uncertain, 0)
-        );
-    }
-}
+/// The start check that an Uncertain lease's worktree matches its index.
+mod index_check;
+use index_check::worktree_matches_index;

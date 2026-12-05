@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
 #[cfg(unix)]
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,13 +31,14 @@ use tokio::task::JoinSet;
 
 /// The held-folder layer native profile custody opens its files through, one arm per
 /// system (DESIGN-0515 D1).
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub(crate) mod held;
 #[cfg(unix)]
 mod native_profiles;
 #[cfg(not(unix))]
 #[path = "bootstrap/native_profiles_unavailable.rs"]
 mod native_profiles;
+mod service_drop;
 #[cfg(all(test, unix))]
 pub(crate) use native_profiles::MAX_PROFILES;
 pub(crate) use native_profiles::{
@@ -45,7 +46,9 @@ pub(crate) use native_profiles::{
     NativeProfileUsePurpose, generated_home_needs_key,
 };
 #[cfg(unix)]
-pub(crate) use native_profiles::{remove_generated_home, remove_sign_in};
+pub(crate) use native_profiles::{
+    CLAUDE_RECORD, CODEX_RECORD, listed_slot_key, move_aside, remove_generated_home, remove_sign_in,
+};
 
 /// The folder in the engine root that holds every native sign-in profile, one per account,
 /// with its credentials. Agent sandboxes deny it as an engine secret.
@@ -291,10 +294,10 @@ impl Anchor {
             String::from_utf16(&private::place(&directory).map_err(io_error)?)
                 .map_err(|_| fail("owner_anchor_requires_private_directory"))?,
         );
-        let path = crate::projects_home::one_spelling(PathBuf::from(place));
+        let path = kernel_sandbox::paths::one_spelling(PathBuf::from(place));
         if !path
             .to_str()
-            .is_some_and(crate::sandbox::windows_clean_text)
+            .is_some_and(kernel_sandbox::paths::windows_clean_text)
         {
             return Err(fail("owner_anchor_requires_private_directory"));
         }
@@ -537,13 +540,8 @@ fn check_socket(_anchor: &Anchor, _name: &Path, _identity: Identity) -> Result<(
 #[cfg(unix)]
 fn check_socket(anchor: &Anchor, name: &Path, identity: Identity) -> Result<(), EngineError> {
     anchor.verify()?;
-    let metadata = std::fs::symlink_metadata(name).map_err(io_error)?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-        || Identity::of(&metadata) != identity
-    {
+    let (device, inode) = bus_gateway::endpoint::private_socket(name).map_err(io_error)?;
+    if (Identity { device, inode }) != identity {
         return Err(fail("owner_endpoint_replaced_or_unsafe"));
     }
     Ok(())
@@ -666,7 +664,7 @@ fn owner_timeout(anchor: &Anchor, value: &Locator) -> Result<Option<Duration>, E
         .ok()
         .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|text| text.parse::<u64>().ok())
-        .filter(|ms| crate::config::TIMEOUT_MS_BOUNDS.contains(ms))
+        .filter(|ms| bus_gateway::listener::TIMEOUT_MS_BOUNDS.contains(ms))
         .ok_or_else(|| fail("owner_locator_invalid"))?;
     Ok(Some(Duration::from_millis(ms)))
 }
@@ -862,7 +860,7 @@ fn cancelled(shutdown: &watch::Receiver<bool>) -> Result<(), EngineError> {
 /// `owner_socket_path_too_long`.
 #[cfg(unix)]
 fn check_path_length(path: &Path) -> Result<(), EngineError> {
-    if !crate::socket_address::fits(path) {
+    if !kernel_processes::socket_address::fits(path) {
         return Err(fail("owner_socket_path_too_long"));
     }
     Ok(())
@@ -1218,7 +1216,7 @@ impl EngineService {
         )?;
         let stream = tokio::time::timeout(
             self.timeout,
-            crate::ipc::owner_connect(self.anchor.path.join(ordinary)),
+            bus_gateway::endpoint::owner_connect(self.anchor.path.join(ordinary)),
         )
         .await
         .map_err(|_| fail("ordinary_readiness_timeout"))?
@@ -1254,7 +1252,7 @@ impl EngineService {
             owner_socket,
             ordinary_name: ordinary.into(),
             ordinary_socket,
-            engine_version: crate::version::VERSION.into(),
+            engine_version: kernel_processes::version::VERSION.into(),
         };
         self.publish(value, previous)?;
         self.sweep_generations();
@@ -1319,7 +1317,7 @@ impl EngineService {
             return false;
         }
         let refused = matches!(
-            tokio::time::timeout(self.timeout, crate::spawn_gate::connect_unix(&path)).await,
+            tokio::time::timeout(self.timeout, kernel_processes::spawn_gate::connect_unix(&path)).await,
             Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused
         );
         refused && check_socket(&self.anchor, &path, identity).is_ok()
@@ -1429,7 +1427,12 @@ impl EngineService {
         if check_socket(&self.anchor, path, identity).is_err() {
             return Err(fail("socket_path_already_exists"));
         }
-        match tokio::time::timeout(self.timeout, crate::spawn_gate::connect_unix(path)).await {
+        match tokio::time::timeout(
+            self.timeout,
+            kernel_processes::spawn_gate::connect_unix(path),
+        )
+        .await
+        {
             Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
             _ => return Err(fail("socket_path_already_exists")),
         }
@@ -1476,7 +1479,12 @@ impl EngineService {
         };
         old.verify(&self.anchor)?;
         check_socket(&self.anchor, &path, old.value.ordinary_socket)?;
-        match tokio::time::timeout(self.timeout, crate::spawn_gate::connect_unix(&path)).await {
+        match tokio::time::timeout(
+            self.timeout,
+            kernel_processes::spawn_gate::connect_unix(&path),
+        )
+        .await
+        {
             Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
             _ => return Err(fail("ordinary_socket_not_proven_stale")),
         }
@@ -1516,7 +1524,7 @@ impl EngineService {
         }
         let timeout = u64::try_from(self.timeout.as_millis())
             .ok()
-            .filter(|ms| crate::config::TIMEOUT_MS_BOUNDS.contains(ms))
+            .filter(|ms| bus_gateway::listener::TIMEOUT_MS_BOUNDS.contains(ms))
             .ok_or_else(|| fail("owner_timeout_bounds"))?;
         let named = File::from(
             rustix::fs::openat(
@@ -1741,32 +1749,13 @@ fn remove_locator(_anchor: &Anchor) -> Result<(), EngineError> {
     Err(fail("owner_anchor_unavailable"))
 }
 
-impl Drop for EngineService {
-    /// Stops native sign-in dispatch and reaps its custodian child when the service is
-    /// dropped without a completed shutdown, so no custodian outlives its engine.
-    /// Inputs: the service being dropped. Output: none; an unconfirmed cleanup is logged.
-    fn drop(&mut self) {
-        if let Some(owner) = self.owner_runtime.as_ref() {
-            owner.abort_narrowing_drain();
-        }
-        if let Some(owner) = self.owner_runtime.as_ref()
-            && let Err(error) = owner.invalidate_native_auth_dispatch()
-        {
-            eprintln!(
-                "native_auth_dispatch_drop_cleanup_uncertain cause={}",
-                error.0
-            );
-        }
-    }
-}
-
 #[cfg(all(test, windows))]
 mod anchor_windows_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     fn sample() -> Locator {
         let id = Identity {
@@ -1783,7 +1772,7 @@ mod tests {
             owner_socket: id,
             ordinary_name: "engine.sock".into(),
             ordinary_socket: id,
-            engine_version: crate::version::VERSION.into(),
+            engine_version: kernel_processes::version::VERSION.into(),
         }
     }
 
@@ -1928,7 +1917,7 @@ mod tests {
     #[test]
     fn locator_carries_a_bounded_engine_version_and_tolerates_older_engines() {
         let parsed = parse_locator(&serde_json::to_vec(&sample()).unwrap()).unwrap();
-        assert_eq!(parsed.engine_version, crate::version::VERSION);
+        assert_eq!(parsed.engine_version, kernel_processes::version::VERSION);
         let mut older = serde_json::to_value(sample()).unwrap();
         older.as_object_mut().unwrap().remove("engine_version");
         let parsed = parse_locator(&serde_json::to_vec(&older).unwrap()).unwrap();
@@ -2190,7 +2179,7 @@ mod tests {
         std::fs::create_dir(&generation).unwrap();
         std::fs::set_permissions(&generation, std::fs::Permissions::from_mode(0o700)).unwrap();
         let dead_socket = |socket: &Path| {
-            drop(crate::spawn_gate::bind_unix_std(socket).unwrap());
+            drop(kernel_processes::spawn_gate::bind_unix_std(socket).unwrap());
             std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).unwrap();
             Identity::of(&std::fs::symlink_metadata(socket).unwrap())
         };
@@ -2245,7 +2234,7 @@ mod tests {
             crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
         let (_stop, stopped) = watch::channel(false);
         let socket = root.path().join("e.sock");
-        let listener = crate::spawn_gate::bind_unix_std(&socket).unwrap();
+        let listener = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         drop(listener);
         assert!(
@@ -2294,10 +2283,10 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         let dead = root.path().join("e.sock.stale-0000000a");
-        drop(crate::spawn_gate::bind_unix_std(&dead).unwrap());
+        drop(kernel_processes::spawn_gate::bind_unix_std(&dead).unwrap());
         private(&dead, 0o600);
         let live = root.path().join("e.sock.stale-0000000b");
-        let listener = crate::spawn_gate::bind_unix_std(&live).unwrap();
+        let listener = kernel_processes::spawn_gate::bind_unix_std(&live).unwrap();
         private(&live, 0o600);
         let old_locator = root.path().join("owner-current.stale-0000000c");
         std::fs::write(&old_locator, b"{}").unwrap();
@@ -2309,7 +2298,7 @@ mod tests {
         std::fs::write(&unrelated, b"owner notes").unwrap();
         private(&unrelated, 0o600);
         let other_socket = root.path().join("other.sock.stale-0000000e");
-        drop(crate::spawn_gate::bind_unix_std(&other_socket).unwrap());
+        drop(kernel_processes::spawn_gate::bind_unix_std(&other_socket).unwrap());
         private(&other_socket, 0o600);
 
         let mut service = EngineService::start(root.path(), "e.sock", &config, &stopped)

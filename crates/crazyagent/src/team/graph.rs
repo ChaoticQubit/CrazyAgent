@@ -5,7 +5,9 @@ use super::{
 use crate::coord::{AgentState, Party, Presence, Receipt, Snapshot, Waiting};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
-use crate::terminal::{AGENT_ID_BYTES_MAX, AgentId, KEPT_MAX, PANES_PER_PROJECT_MAX};
+use crate::terminal::PANES_PER_PROJECT_MAX;
+use kernel_processes::terminal::kept::KEPT_MAX;
+use kernel_processes::terminal::{AGENT_ID_BYTES_MAX, AgentId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +72,8 @@ impl NodeKind {
 /// counts and flags come from its transcript like any other agent's (OQ-8). `message_note`
 /// is its agent row's sentence when the Delivery setting leaves it no way to get messages.
 /// `started_ms` is when the earliest of its running tasks started, none while no task runs on it.
-/// `sees_hidden` marks a running agent that can still open a folder hidden after it started.
+/// `sees_hidden` marks an agent that can still open a folder hidden after it started, running
+/// or stopped with its work held until the owner restarts it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
