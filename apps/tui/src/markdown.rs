@@ -227,19 +227,13 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
     let mut out = Vec::with_capacity(characters.len());
     let mut runs: Option<HashMap<usize, (Vec<usize>, usize)>> = None;
     let mut ends: Option<Ends> = None;
+    let mut delimiters = Vec::new();
     let mut index = 0;
-    let mut bold = false;
-    let mut italic = false;
-    let emphasis = |bold: bool, italic: bool| match (base, bold, italic) {
-        (Role::Plain, true, _) => Role::Bold,
-        (Role::Plain, false, true) => Role::Italic,
-        (role, _, _) => role,
-    };
     while index < characters.len() {
         let character = characters[index];
         let rest = &characters[index..];
         if escaped(&characters, index) {
-            out.push((characters[index + 1], emphasis(bold, italic)));
+            out.push((characters[index + 1], base));
             index += 2;
             continue;
         }
@@ -252,8 +246,7 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
                 out.extend(code.iter().map(|c| (*c, Role::Code)));
                 index = close + run;
             } else {
-                let role = emphasis(bold, italic);
-                out.extend(rest[..run].iter().map(|c| (*c, role)));
+                out.extend(rest[..run].iter().map(|c| (*c, base)));
                 index += run;
             }
             continue;
@@ -277,10 +270,19 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
                 &ends.get_or_insert_with(|| link_ends(&characters)).links,
             )
         {
-            let role = emphasis(bold, italic);
-            out.extend(label.chars().map(|c| (c, role)));
+            let drawn = inline(&format!("[{label}]"), base);
+            assert!(
+                drawn.len() >= 2
+                    && drawn[0] == ('[', base)
+                    && drawn[drawn.len() - 1] == (']', base)
+            );
+            out.extend(
+                drawn[1..drawn.len() - 1]
+                    .iter()
+                    .map(|(c, role)| (*c, if *role == Role::Link { base } else { *role })),
+            );
             if !url.is_empty() && url != label {
-                out.extend("  ".chars().map(|c| (c, role)));
+                out.extend("  ".chars().map(|c| (c, base)));
                 out.extend(url.chars().map(|c| (c, Role::Link)));
             }
             index += used;
@@ -297,20 +299,158 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
             index += end;
             continue;
         }
-        if starts_with(rest, "**") || starts_with(rest, "__") {
-            bold = !bold;
-            index += 2;
+        if character == '*' || character == '_' {
+            let run = delimiter(&characters, index, out.len());
+            out.extend(rest[..run.length].iter().map(|c| (*c, base)));
+            index += run.length;
+            if run.open || run.close {
+                delimiters.push(run);
+            }
             continue;
         }
-        if (character == '*' || character == '_') && emphasis_marker(&characters, index) {
-            italic = !italic;
-            index += 1;
-            continue;
-        }
-        out.push((character, emphasis(bold, italic)));
+        out.push((character, base));
         index += 1;
     }
+    if !delimiters.is_empty() {
+        emphasize(&mut out, &mut delimiters, base);
+    }
     out
+}
+
+/// A run of `*` or `_` the inline pass met: where its first piece is drawn, its marker and
+/// length, how many of its markers are still unpaired, and whether it can open or close
+/// emphasis.
+struct Delimiter {
+    at: usize,
+    marker: char,
+    length: usize,
+    left: usize,
+    open: bool,
+    close: bool,
+}
+
+/// Reads the run of `*` or `_` at an index as cmark-gfm does: left-flanking when not followed
+/// by whitespace, and not followed by punctuation unless whitespace or punctuation comes
+/// before; right-flanking the mirror; the line's ends count as whitespace. A `_` run that
+/// flanks both sides opens or closes only next to punctuation, so `_` inside a word does
+/// nothing. Inputs: the line's characters, the index and where the run is drawn. Output: the run.
+fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
+    let marker = characters[index];
+    assert!(marker == '*' || marker == '_');
+    let length = characters[index..]
+        .iter()
+        .take_while(|c| **c == marker)
+        .count();
+    let before = index.checked_sub(1).map(|i| characters[i]);
+    let after = characters.get(index + length).copied();
+    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let mark = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
+    let left = !space(after) && (!mark(after) || space(before) || mark(before));
+    let right = !space(before) && (!mark(before) || space(after) || mark(after));
+    let (open, close) = if marker == '_' {
+        (
+            left && (!right || mark(before)),
+            right && (!left || mark(after)),
+        )
+    } else {
+        (left, right)
+    };
+    Delimiter {
+        at,
+        marker,
+        length,
+        left: length,
+        open,
+        close,
+    }
+}
+
+/// Pairs a line's runs as cmark-gfm's process_emphasis does and styles the drawn pieces: each
+/// closer takes the nearest opener of its marker the rule of 3 allows, above the floor for its
+/// marker and length mod 3; a pair uses 2 markers when both hold 2, the runs between drop out,
+/// and unpaired markers stay as written. A failed search raises its floor, so the pass is linear.
+/// Inputs: the drawn pieces, the runs and the base role. Output: the pieces, styled in place.
+fn emphasize(out: &mut Vec<(char, Role)>, runs: &mut [Delimiter], base: Role) {
+    let mut marks: Vec<Option<(bool, i32)>> = vec![None; out.len()];
+    let mut below: Vec<Option<usize>> = (0..runs.len()).map(|at| at.checked_sub(1)).collect();
+    let mut floors: HashMap<(char, usize), usize> = HashMap::new();
+    let mut closer = 0;
+    while closer < runs.len() {
+        if !runs[closer].close {
+            closer += 1;
+            continue;
+        }
+        let (marker, length) = (runs[closer].marker, runs[closer].length);
+        let floor = floors.get(&(marker, length % 3)).copied().unwrap_or(0);
+        let mut candidate = below[closer].filter(|at| *at >= floor);
+        while let Some(at) = candidate {
+            let (opener, shut) = (&runs[at], &runs[closer]);
+            let odd = (shut.open || opener.close)
+                && shut.length % 3 != 0
+                && (opener.length + shut.length) % 3 == 0;
+            if opener.open && opener.marker == marker && !odd {
+                break;
+            }
+            candidate = below[at].filter(|at| *at >= floor);
+        }
+        let Some(opener) = candidate else {
+            floors.insert((marker, length % 3), closer);
+            if !runs[closer].open && closer + 1 < runs.len() {
+                below[closer + 1] = below[closer];
+            }
+            closer += 1;
+            continue;
+        };
+        assert!(opener < closer && runs[opener].left > 0 && runs[closer].left > 0);
+        let used = if runs[opener].left >= 2 && runs[closer].left >= 2 {
+            2
+        } else {
+            1
+        };
+        let from = runs[opener].at + runs[opener].left - used;
+        let to = runs[closer].at + runs[closer].length - runs[closer].left;
+        for at in 0..used {
+            marks[from + at] = Some((used == 2, 1));
+            marks[to + at] = Some((used == 2, -1));
+        }
+        runs[opener].left -= used;
+        runs[closer].left -= used;
+        below[closer] = if runs[opener].left == 0 {
+            below[opener]
+        } else {
+            Some(opener)
+        };
+        if runs[closer].left == 0 {
+            if closer + 1 < runs.len() {
+                below[closer + 1] = below[closer];
+            }
+            closer += 1;
+        }
+    }
+    let (mut strong, mut em) = (0, 0);
+    let mut styled = Vec::with_capacity(out.len());
+    for (&(character, role), mark) in out.iter().zip(marks) {
+        match mark {
+            Some((true, step)) => strong += step,
+            Some((false, step)) => em += step,
+            None => styled.push((
+                character,
+                match (base, role) {
+                    (Role::Plain, Role::Plain | Role::Italic | Role::Bold)
+                        if strong > 0 || role == Role::Bold =>
+                    {
+                        Role::Bold
+                    }
+                    (Role::Plain, Role::Plain | Role::Italic) if em > 0 || role == Role::Italic => {
+                        Role::Italic
+                    }
+                    _ => role,
+                },
+            )),
+        }
+    }
+    assert!(strong == 0 && em == 0);
+    *out = styled;
 }
 
 /// Lists every maximal backtick run of a line by its length: the starts in order and a cursor
@@ -358,13 +498,6 @@ fn span_text(code: &[char]) -> &[char] {
     } else {
         code
     }
-}
-
-fn emphasis_marker(characters: &[char], index: usize) -> bool {
-    let before = index.checked_sub(1).map(|i| characters[i]);
-    let after = characters.get(index + 1).copied();
-    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    !(word(before) && word(after)) && (after.is_some_and(|c| !c.is_whitespace()) || word(before))
 }
 
 fn starts_with(characters: &[char], prefix: &str) -> bool {
