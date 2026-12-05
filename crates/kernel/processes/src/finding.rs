@@ -1,3 +1,5 @@
+/// The places a path's resolution passes through, the link walk every finding hook set shares.
+pub mod links;
 pub mod permission_fix;
 /// The methods of [`Places`]: how the places are built, which folders they keep and which
 /// paths agents can write.

@@ -26,6 +26,8 @@ export const TABLE_COLUMNS_MAX = 8;
 export const SPLIT_RATIO_MIN = 10;
 /** The largest share, in percent, a split gives its first child. */
 export const SPLIT_RATIO_MAX = 90;
+/** The most columns one grid may set its children in. */
+export const GRID_COLUMNS_MAX = 4;
 /** The most UTF-8 bytes one Markdown document may hold. */
 export const MARKDOWN_BYTES_MAX = 1_048_576;
 /** The most lines one diff may hold. */
@@ -75,9 +77,10 @@ export type DiffKind = "hunk" | "context" | "add" | "remove" | "no_newline";
 export type DiffLine = { readonly kind: DiffKind; readonly text: string; readonly clipped: boolean };
 
 /** The components a page is built from, mirroring the Rust `ui::Component`. Containers are
- * stack, list, list_row, card, dialog, drawer, tabs, split and form. `owner_confirmation` is
- * reserved for the clients and refused in any page. A split holds exactly two children; a form
- * submits every input under it, in drawing order. */
+ * stack, list, list_row, card, dialog, drawer, tabs, split, grid and form. `owner_confirmation`
+ * is reserved for the clients and refused in any page. A split holds exactly two children; a
+ * grid sets its children in rows of 1 to GRID_COLUMNS_MAX cells; a form submits every input
+ * under it, in drawing order. A message is one author, tone, plain text and optional time. */
 export type Component =
   | { readonly kind: "stack"; readonly direction: "row" | "column"; readonly gap: number }
   | { readonly kind: "heading"; readonly text: string }
@@ -111,6 +114,9 @@ export type Component =
       readonly submit: Action }
   | { readonly kind: "markdown"; readonly text: string }
   | { readonly kind: "diff"; readonly path: string; readonly lines: readonly DiffLine[] }
+  | { readonly kind: "grid"; readonly columns: number }
+  | { readonly kind: "message"; readonly author: string; readonly tone: Tone;
+      readonly text: string; readonly time?: string | null }
   | { readonly kind: "owner_confirmation" };
 
 /** One node: its component, its children's indexes in drawing order, and an optional TUI-only
@@ -144,7 +150,7 @@ export type TuiForm =
   | { readonly form: "line"; readonly line: string };
 
 const CONTAINERS: ReadonlySet<string> = new Set(
-  ["stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "form"]);
+  ["stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "grid", "form"]);
 const INPUTS: ReadonlySet<string> = new Set(["field", "select", "segmented", "switch", "tabs"]);
 
 invariant(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX,
@@ -260,6 +266,15 @@ function component(value: Component, at: number): void {
     case "form": id(value.id, at); text(value.label, at); return action(value.submit, at);
     case "markdown": return text(value.text, at, MARKDOWN_BYTES_MAX);
     case "diff": return diff(value.path, value.lines, at);
+    case "grid":
+      if (value.columns === 0) refuse("ui_no_columns", at);
+      if (value.columns > GRID_COLUMNS_MAX) refuse("ui_too_many_items", at);
+      return;
+    case "message":
+      text(value.author, at);
+      text(value.text, at);
+      if (value.time !== undefined && value.time !== null) text(value.time, at);
+      return;
   }
 }
 

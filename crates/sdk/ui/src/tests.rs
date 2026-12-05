@@ -537,6 +537,56 @@ fn split_and_form_hold_children_and_table_and_kv_are_leaves_all_drawn_by_the_tui
     }
 }
 
+/// A component read from its JSON form, as a plugin's reply carries it. Input: the
+/// component as JSON. Output: the component.
+fn component(value: Value) -> Component {
+    serde_json::from_value(value).expect("the component decodes")
+}
+
+#[test]
+fn a_grid_holds_children_and_a_message_is_a_leaf_both_drawn_by_the_tui() {
+    let grid = component(json!({ "kind": "grid", "columns": 2 }));
+    let message = component(json!({
+        "kind": "message", "author": "Ana", "tone": "accent", "text": "Done", "time": null,
+    }));
+    assert!(grid.is_container());
+    assert!(!message.is_container());
+    for each in [grid, message] {
+        assert_eq!(each.tui_form(), TuiForm::Drawn, "{each:?}");
+    }
+}
+
+/// A message node. Inputs: its author, text and time label. Output: the node value.
+fn message(author: &str, text: &str, time: Option<&str>) -> Value {
+    json!({
+        "component": {
+            "kind": "message", "author": author, "tone": "normal", "text": text, "time": time,
+        },
+    })
+}
+
+#[test]
+fn each_message_text_holds_the_text_cap_and_one_byte_more_is_refused_at_the_message() {
+    let full = "a".repeat(TEXT_BYTES_MAX);
+    let over = format!("{full}a");
+    let at_cap = reply(vec![message(&full, &full, Some(full.as_str()))], 0);
+    assert_eq!(verdict(&at_cap), "ok");
+    for each in [
+        message(&over, "a", None),
+        message("a", &over, None),
+        message("a", "a", Some(over.as_str())),
+    ] {
+        let page = serde_json::to_vec(&reply(vec![stack(vec![1]), each], 0)).unwrap();
+        assert_eq!(
+            decode_reply(&page).map(|_| ()),
+            Err(UiRefusal {
+                code: "ui_text_too_long",
+                node: Some(1)
+            })
+        );
+    }
+}
+
 /// A leaf markdown node. Input: the text. Output: the node value.
 fn markdown(text: &str) -> Value {
     json!({ "component": { "kind": "markdown", "text": text } })

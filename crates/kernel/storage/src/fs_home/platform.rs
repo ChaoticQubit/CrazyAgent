@@ -132,10 +132,22 @@ impl Entry {
         rustix::fs::Mode::from_raw_mode(self.0.st_mode)
     }
 
-    /// Whether two entries have the same permission bits. Input: the other. Output: the
-    /// answer.
-    pub(super) fn same_mode(&self, other: &Self) -> bool {
-        (self.0.st_mode ^ other.0.st_mode) & 0o7777 == 0
+    /// The permission bits a copy of this entry takes: a regular file drops its set-user-ID
+    /// and set-group-ID bits, since its copy belongs to the engine user whoever owned it;
+    /// any other entry keeps all its bits. Output: the mode.
+    pub(super) fn copied_mode(&self) -> rustix::fs::Mode {
+        if self.is_file() {
+            self.mode()
+                .difference(rustix::fs::Mode::SUID | rustix::fs::Mode::SGID)
+        } else {
+            self.mode()
+        }
+    }
+
+    /// Whether `copy` holds the permission bits a copy of this entry takes
+    /// ([`Entry::copied_mode`]). Input: the copy. Output: the answer.
+    pub(super) fn copied_to(&self, copy: &Self) -> bool {
+        self.copied_mode() == copy.mode()
     }
 
     /// Whether two entries are of one kind: both links, folders or files, or none.
@@ -612,12 +624,19 @@ fn new_file(into: &fs::File, name: &std::ffi::OsStr) -> std::io::Result<fs::File
     Ok(fs::File::from(written))
 }
 
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    /// Whether [`copy_opened`] on this thread refuses its clone as another volume would, for
+    /// a row whose copy must take the descriptor fallback.
+    pub(crate) static CLONE_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Copies an opened regular file to a new file `name` in the open folder `into`. macOS: an
 /// APFS clone made only where nothing holds the name yet, else the new file is created first
 /// and `fs::copy` runs from one descriptor to the other through `/dev/fd/<n>`, so the bytes,
-/// extended attributes, access list and permissions are written as before and no path is
-/// resolved again. Inputs: the source, its listed metadata, the folder and the name.
-/// Output: Ok, or the I/O error.
+/// extended attributes and access list are written and no path is resolved again; either
+/// way the new file then takes [`Entry::copied_mode`]. Inputs: the source, its listed
+/// metadata, the folder and the name. Output: Ok, or the I/O error.
 #[cfg(target_os = "macos")]
 fn copy_opened(
     source: &fs::File,
@@ -628,20 +647,30 @@ fn copy_opened(
     use rustix::io::Errno;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
-    let permissions = fs::Permissions::from_mode(u32::from(seen.mode().bits()));
-    match rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty()) {
+    let permissions = fs::Permissions::from_mode(u32::from(seen.copied_mode().bits()));
+    #[cfg(test)]
+    let cloned = if CLONE_REFUSED.with(std::cell::Cell::get) {
+        Err(Errno::XDEV)
+    } else {
+        rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty())
+    };
+    #[cfg(not(test))]
+    let cloned = rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty());
+    match cloned {
         Ok(()) => return set_mode_at(into, name, &permissions),
         Err(Errno::NOTSUP | Errno::XDEV) => {}
         Err(error) => return Err(error.into()),
     }
     let written = new_file(into, name)?;
     let handle = |file: &fs::File| PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd()));
-    fs::copy(handle(source), handle(&written)).map(drop)
+    fs::copy(handle(source), handle(&written))?;
+    rustix::fs::fchmod(&written, seen.copied_mode())?;
+    Ok(())
 }
 
 /// Copies an opened regular file to a new file `name` in the open folder `into`: its bytes
-/// and then its permissions, through the new file's own descriptor. Inputs: the source, its
-/// listed metadata, the folder and the name. Output: Ok, or the I/O error.
+/// and then [`Entry::copied_mode`], through the new file's own descriptor. Inputs: the
+/// source, its listed metadata, the folder and the name. Output: Ok, or the I/O error.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn copy_opened(
     source: &fs::File,
@@ -652,7 +681,7 @@ fn copy_opened(
     let mut written = new_file(into, name)?;
     let mut reader = source;
     std::io::copy(&mut reader, &mut written)?;
-    rustix::fs::fchmod(&written, seen.mode())?;
+    rustix::fs::fchmod(&written, seen.copied_mode())?;
     Ok(())
 }
 

@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::{
     ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
-    DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, ID_BYTES_MAX, ITEMS_MAX, KeyHint, KvRow,
-    MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
+    DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint,
+    KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
     SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal,
     WIDTH_CELLS_MAX,
 };
@@ -102,7 +102,8 @@ fn check_page(page: &Page) -> Result<(), UiRefusal> {
 
 /// Checks the fields of one component. Inputs: the component and its node index. Output:
 /// nothing, or `ui_reserved_component`, a text, id or item refusal, `ui_no_choices`,
-/// `ui_selected_out_of_range`, `ui_bad_ratio` or a table refusal.
+/// `ui_selected_out_of_range`, `ui_bad_ratio`, a table refusal, or for a grid of no columns
+/// or more than [`GRID_COLUMNS_MAX`] `ui_no_columns` or `ui_too_many_items`.
 fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
     match component {
@@ -183,6 +184,18 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             check_id(id, at)?;
             check_text(label, at)?;
             check_action(submit, at)
+        }
+        Component::Grid { columns: 0 } => Err(refuse("ui_no_columns", Some(at))),
+        Component::Grid { columns } if *columns > GRID_COLUMNS_MAX => {
+            Err(refuse("ui_too_many_items", Some(at)))
+        }
+        Component::Grid { .. } => Ok(()),
+        Component::Message {
+            author, text, time, ..
+        } => {
+            check_text(author, at)?;
+            check_text(text, at)?;
+            time.as_deref().map_or(Ok(()), |time| check_text(time, at))
         }
     }
 }
