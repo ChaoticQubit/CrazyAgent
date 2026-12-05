@@ -876,6 +876,11 @@ fn each_exec_code_has_one_class() {
         kernel_processes::exec::RUNS_FULL,
         kernel_processes::exec::SPAWN_FAILED,
         kernel_processes::exec::WRITE_TOO_LARGE,
+        kernel_sandbox::lines::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS,
+        kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTED_AGAIN,
+        kernel_sandbox::profile::consts::LINUX_HIDDEN_MOUNTS_NOT_PRIVATE,
+        kernel_sandbox::profile::consts::LINUX_HIDDEN_NEEDS_NAMESPACES,
+        kernel_sandbox::profile::consts::LINUX_NOT_FULL,
     ];
     let mut distinct = codes.to_vec();
     distinct.sort_unstable();
