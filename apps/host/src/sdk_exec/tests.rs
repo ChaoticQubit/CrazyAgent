@@ -227,6 +227,11 @@ impl Case {
     }
 }
 
+/// The system tool a row starts when it reads none of the tool's output: `env` in
+/// `/usr/bin` on Unix and `where.exe` in `System32` on Windows, each one the resolver finds
+/// in [`system_folders`].
+const STAND_IN: &str = if cfg!(windows) { "where.exe" } else { "env" };
+
 /// The folders a test looks for system tools in. Output: the folders.
 fn system_folders() -> Vec<PathBuf> {
     if cfg!(windows) {
@@ -320,7 +325,7 @@ fn failed(code: &str) -> Refusal {
 fn a_plugin_without_the_exec_grant_is_refused() {
     let case = Case::new();
     case.bind(NO_EXEC);
-    let started = case.start(NO_EXEC, pipe("env", &[], &case.worktree));
+    let started = case.start(NO_EXEC, pipe(STAND_IN, &[], &case.worktree));
     assert_eq!(
         started.err(),
         Some(Refusal::NotGranted {
@@ -337,11 +342,11 @@ fn a_plugin_without_the_exec_grant_is_refused() {
 #[test]
 fn an_unbound_plugin_is_refused() {
     let case = Case::new();
-    let started = case.start(A, pipe("env", &[], &case.worktree));
+    let started = case.start(A, pipe(STAND_IN, &[], &case.worktree));
     assert_eq!(started.err(), Some(failed(RUN_UNBOUND)));
     case.bind(A);
     case.caps.unbind(A);
-    let started = case.start(A, pipe("env", &[], &case.worktree));
+    let started = case.start(A, pipe(STAND_IN, &[], &case.worktree));
     assert_eq!(started.err(), Some(failed(RUN_UNBOUND)));
     assert_eq!(case.leaves(), (0, 0));
 }
@@ -377,7 +382,7 @@ fn a_folder_outside_the_worktree_is_refused() {
     let link = None;
     let folders = [case.project.clone(), elsewhere].into_iter().chain(link);
     for folder in folders {
-        let started = case.start(A, pipe("env", &[], &folder));
+        let started = case.start(A, pipe(STAND_IN, &[], &folder));
         assert_eq!(started.err(), Some(rejected(OUTSIDE_GRANT)), "{folder:?}");
     }
     assert_eq!(case.leaves(), (0, 0));
@@ -463,7 +468,7 @@ fn a_program_path_or_unknown_tool_is_refused() {
 fn a_terminal_launch_is_refused() {
     let case = Case::new();
     case.bind(A);
-    let mut launch = pipe("env", &[], &case.worktree);
+    let mut launch = pipe(STAND_IN, &[], &case.worktree);
     launch.terminal = true;
     launch.rows = 24;
     launch.cols = 80;
@@ -555,7 +560,7 @@ fn a_repeated_or_unlisted_env_name_is_refused() {
         vec![var("TERM", "dumb"), var("TERM", "xterm")],
     ];
     for env in sets {
-        let mut launch = pipe("env", &[], &case.worktree);
+        let mut launch = pipe(STAND_IN, &[], &case.worktree);
         launch.env = env.clone();
         let names: Vec<&str> = env.iter().map(|var| var.name.as_str()).collect();
         assert_eq!(
@@ -598,7 +603,7 @@ fn another_plugins_run_answers_unknown() {
 fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     let held = Case::with_legacy(Some("project/legacy"));
     held.bind(A);
-    let started = held.start(A, pipe("env", &[], &held.worktree));
+    let started = held.start(A, pipe(STAND_IN, &[], &held.worktree));
     assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
     assert_eq!(held.leaves(), (0, 0));
 
@@ -607,7 +612,7 @@ fn each_2_4_4_secret_path_read_from_a_confined_child_is_refused() {
     let inner = legacy.join("worktree");
     fs::create_dir_all(&inner).unwrap();
     case.bind_to(A, &legacy, &inner);
-    let started = case.start(A, pipe("env", &[], &inner));
+    let started = case.start(A, pipe(STAND_IN, &[], &inner));
     assert_eq!(started.err(), Some(failed(SANDBOX_REFUSED)));
     assert_eq!(case.leaves(), (0, 0));
 
