@@ -178,6 +178,11 @@ test("a palette alias reads its own theme's value, and a token with no hex reads
   assert.throws(() => palette(":root {\n  --a: var(--b);\n  --b: var(--a);\n}\n", false), /alias loop/);
 });
 
+test("a palette block reads a last declaration with no semicolon before its closing brace", () => {
+  assert.deepEqual(block(":root { --a: #111111; --b: #222222 }", ":root {"), { a: "#111111", b: "#222222" });
+  assert.deepEqual(block(":root { --a: #111111; --b: #222222; }", ":root {"), { a: "#111111", b: "#222222" });
+});
+
 test("the extension contributes both themes under their fixed labels", () => {
   const manifest = JSON.parse(read("../package.json"));
   assert.deepEqual(manifest.contributes.themes, [
