@@ -6,20 +6,24 @@ use crate::private::{
     Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list,
     secret_file_label,
 };
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
     FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
-    FileRenameInformationEx, NtSetInformationFile,
+    FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_READ,
-    GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    ERROR_ALREADY_EXISTS, ERROR_HANDLE_EOF, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
+    ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    OBJ_CASE_INSENSITIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
@@ -31,16 +35,19 @@ use windows_sys::Win32::Security::{
     SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, SetSecurityDescriptorSacl,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ADD_FILE,
+    FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_STREAM_INFO,
+    FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
     FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, READ_CONTROL, SetFileInformationByHandle,
-    UnlockFileEx, WRITE_DAC, WRITE_OWNER,
+    FileStandardInfo, FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, READ_CONTROL,
+    SYNCHRONIZE, SetFileInformationByHandle, UnlockFileEx, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
@@ -583,48 +590,339 @@ pub struct Stat {
     pub changed: i64,
 }
 
+/// The most entries [`names`] lists from one folder before it refuses the folder, so a
+/// folder that keeps growing cannot hold a listing without end.
+const NAMES_MAX: usize = 1_048_576;
+
+/// The longest entry name, in UTF-16 units, one folder part holds.
+const NAME_UNITS_MAX: usize = 255;
+
+/// The largest buffer, in 8-byte words, [`has_named_stream`] grows to for one file's
+/// stream list.
+const STREAM_WORDS_MAX: usize = 131_072;
+
+/// The attributes [`set_basic`] may give an entry: the ones a copy keeps.
+const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+/// Checks an entry name is one plain folder part before any call: not empty, not `.` or
+/// `..`, at most 255 units, and holding no `\`, `/`, `:` or NUL, so no path, parent hop or
+/// stream name passes. Input: the name. Output: its UTF-16 units, or `InvalidInput`.
+fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
+    const DOT: u16 = b'.' as u16;
+    let units: Vec<u16> = name.encode_wide().collect();
+    let plain = !units.is_empty()
+        && units.len() <= NAME_UNITS_MAX
+        && units != [DOT]
+        && units != [DOT, DOT]
+        && !units
+            .iter()
+            .any(|unit| [0, u16::from(b'\\'), u16::from(b'/'), u16::from(b':')].contains(unit));
+    if plain {
+        Ok(units)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an entry name must be one plain folder part",
+        ))
+    }
+}
+
+/// Opens or creates the entry named by `units` relative to the held folder through
+/// `NtCreateFile`, opening a reparse point as itself and never recalling a cloud file.
+/// Inputs: the folder, the checked name, the access, the disposition and the [`Kind`].
+/// Output: the handle, or the Windows error.
+fn nt_open(
+    folder: &File,
+    units: &[u16],
+    access: u32,
+    disposition: u32,
+    kind: Kind,
+) -> io::Result<File> {
+    let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: units.as_ptr().cast_mut(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: folder.as_raw_handle(),
+        ObjectName: &raw const name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: std::ptr::null(),
+        SecurityQualityOfService: std::ptr::null(),
+    };
+    let options = FILE_OPEN_REPARSE_POINT
+        | FILE_OPEN_FOR_BACKUP_INTENT
+        | FILE_OPEN_NO_RECALL
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | match kind {
+            Kind::Folder => FILE_DIRECTORY_FILE,
+            Kind::NotFolder => FILE_NON_DIRECTORY_FILE,
+            Kind::Any => 0,
+        };
+    let mut handle = std::ptr::null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            &mut status_block,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            disposition,
+            options,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(code(unsafe { RtlNtStatusToDosError(status) }));
+    }
+    assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
 /// Opens the entry `name` in the held folder `folder` as itself, never by a path and never
 /// following a reparse point or recalling a cloud file. Inputs: the folder, one plain name,
 /// the access wanted and the [`Kind`]. Output: the handle, `InvalidInput` for a name that is
 /// not one plain segment, or the Windows error.
-pub fn open_at(_folder: &File, _name: &OsStr, _access: u32, _kind: Kind) -> io::Result<File> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn open_at(folder: &File, name: &OsStr, access: u32, kind: Kind) -> io::Result<File> {
+    let units = segment(name)?;
+    nt_open(folder, &units, access, FILE_OPEN, kind)
 }
 
 /// Creates the new entry `name` in the held folder `folder`, never over an existing name and
 /// with no security descriptor of its own, so it takes the folder's inherited access list.
 /// Inputs: the folder, one plain name and the [`Kind`], a folder or a file. Output: the handle
 /// open for writing, `InvalidInput`, `AlreadyExists` when the name is taken, or the error.
-pub fn create_at(_folder: &File, _name: &OsStr, _kind: Kind) -> io::Result<File> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn create_at(folder: &File, name: &OsStr, kind: Kind) -> io::Result<File> {
+    let units = segment(name)?;
+    let content = match kind {
+        Kind::Folder => FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE,
+        Kind::NotFolder => FILE_READ_DATA | FILE_WRITE_DATA,
+        Kind::Any => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a new entry is a folder or a file",
+            ));
+        }
+    };
+    let access = content | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL | DELETE;
+    nt_open(folder, &units, access, FILE_CREATE, kind)
+}
+
+/// Reads one fixed-size information class of an open entry through its handle. Relies on
+/// `class` naming the record `T` lays out. Inputs: the handle and the class. Output: the
+/// record, or the Windows error.
+fn info<T: Default>(object: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+    let mut record = T::default();
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            object.as_raw_handle(),
+            class,
+            (&raw mut record).cast(),
+            size_of::<T>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(record)
 }
 
 /// Reads the identity, attributes, reparse tag, size and times of an open entry. Relies on
 /// the handle staying open for the call. Input: the handle. Output: the [`Stat`], or the
 /// Windows error.
-pub fn stat(_object: &File) -> io::Result<Stat> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn stat(object: &File) -> io::Result<Stat> {
+    let (volume, id) = id(object)?;
+    let basic: FILE_BASIC_INFO = info(object, FileBasicInfo)?;
+    let standard: FILE_STANDARD_INFO = info(object, FileStandardInfo)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO = info(object, FileAttributeTagInfo)?;
+    let len = u64::try_from(standard.EndOfFile)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a negative file size"))?;
+    Ok(Stat {
+        volume,
+        id,
+        attributes: basic.FileAttributes,
+        reparse_tag: tag.ReparseTag,
+        len,
+        created: basic.CreationTime,
+        written: basic.LastWriteTime,
+        changed: basic.ChangeTime,
+    })
 }
 
 /// Gives an open entry the attributes and the creation and last write times a copy keeps,
 /// through its handle. Only readonly, hidden, system, archive and not-content-indexed may be
 /// set. Inputs: the handle, the attributes and both times. Output: Ok, `InvalidInput` for any
 /// other attribute, or the Windows error.
-pub fn set_basic(_object: &File, _attributes: u32, _created: i64, _written: i64) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn set_basic(object: &File, attributes: u32, created: i64, written: i64) -> io::Result<()> {
+    if attributes & !KEPT_ATTRIBUTES != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only the attributes a copy keeps may be set",
+        ));
+    }
+    let basic = FILE_BASIC_INFO {
+        CreationTime: created,
+        LastWriteTime: written,
+        FileAttributes: if attributes == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            attributes
+        },
+        ..FILE_BASIC_INFO::default()
+    };
+    let set = unsafe {
+        SetFileInformationByHandle(
+            object.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Lists the entries of a held folder with their attributes, read from the folder's handle,
-/// `.` and `..` left out. Input: the folder. Output: each name and its attributes, or the
-/// Windows error, `InvalidData` past the bound on entries.
-pub fn names(_folder: &File) -> io::Result<Vec<(std::ffi::OsString, u32)>> {
-    Err(io::ErrorKind::Unsupported.into())
+/// `.` and `..` left out. Relies on Windows writing whole records inside the buffer, each at
+/// an offset it names. Input: the folder. Output: each name and its attributes, or the
+/// Windows error, `InvalidData` past [`NAMES_MAX`] entries.
+pub fn names(folder: &File) -> io::Result<Vec<(OsString, u32)>> {
+    const DOT: u16 = b'.' as u16;
+    let mut buffer = vec![0u64; 8192];
+    let bytes = buffer.len() * size_of::<u64>();
+    let next_at = std::mem::offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset);
+    let attributes_at = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileAttributes);
+    let length_at = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
+    let name_at = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+    let mut listed = Vec::new();
+    let mut class = FileFullDirectoryRestartInfo;
+    loop {
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                folder.as_raw_handle(),
+                class,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        };
+        if read == 0 {
+            let error = last_error();
+            return if error == ERROR_NO_MORE_FILES {
+                Ok(listed)
+            } else {
+                Err(code(error))
+            };
+        }
+        class = FileFullDirectoryInfo;
+        let base = buffer.as_ptr().cast::<u8>();
+        let mut at = 0;
+        loop {
+            assert!(at + name_at <= bytes);
+            let field =
+                |offset: usize| unsafe { base.add(at + offset).cast::<u32>().read_unaligned() };
+            let (next, attributes) = (field(next_at) as usize, field(attributes_at));
+            let units = field(length_at) as usize / 2;
+            assert!(at + name_at + units * 2 <= bytes);
+            let name: Vec<u16> = (0..units)
+                .map(|index| unsafe {
+                    base.add(at + name_at + index * 2)
+                        .cast::<u16>()
+                        .read_unaligned()
+                })
+                .collect();
+            if name != [DOT] && name != [DOT, DOT] {
+                if listed.len() == NAMES_MAX {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "a folder holds more entries than one listing takes",
+                    ));
+                }
+                listed.push((OsString::from_wide(&name), attributes));
+            }
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
 }
 
 /// Says whether an open file holds a named data stream besides its main one, which a copy
-/// would otherwise lose. Input: the handle. Output: the answer, or the Windows error.
-pub fn has_named_stream(_file: &File) -> io::Result<bool> {
-    Err(io::ErrorKind::Unsupported.into())
+/// would otherwise lose, read from the handle's stream list. Input: the handle. Output: the
+/// answer, or the Windows error, `InvalidData` for a list past its buffer bound.
+pub fn has_named_stream(file: &File) -> io::Result<bool> {
+    let main: Vec<u16> = "::$DATA".encode_utf16().collect();
+    let next_at = std::mem::offset_of!(FILE_STREAM_INFO, NextEntryOffset);
+    let length_at = std::mem::offset_of!(FILE_STREAM_INFO, StreamNameLength);
+    let name_at = std::mem::offset_of!(FILE_STREAM_INFO, StreamName);
+    let mut words = 8192;
+    loop {
+        let mut buffer = vec![0u64; words];
+        let bytes = words * size_of::<u64>();
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStreamInfo,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        };
+        if read == 0 {
+            let error = last_error();
+            if error == ERROR_HANDLE_EOF {
+                return Ok(false);
+            }
+            if error == ERROR_MORE_DATA && words < STREAM_WORDS_MAX {
+                words *= 2;
+                continue;
+            }
+            if error == ERROR_MORE_DATA {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a file's stream list is past its bound",
+                ));
+            }
+            return Err(code(error));
+        }
+        let base = buffer.as_ptr().cast::<u8>();
+        let mut at = 0;
+        loop {
+            assert!(at + name_at <= bytes);
+            let field =
+                |offset: usize| unsafe { base.add(at + offset).cast::<u32>().read_unaligned() };
+            let next = field(next_at) as usize;
+            let units = field(length_at) as usize / 2;
+            assert!(at + name_at + units * 2 <= bytes);
+            let named = units != main.len()
+                || (0..units).any(|index| {
+                    let unit = unsafe {
+                        base.add(at + name_at + index * 2)
+                            .cast::<u16>()
+                            .read_unaligned()
+                    };
+                    unit != main[index]
+                });
+            if named {
+                return Ok(true);
+            }
+            if next == 0 {
+                return Ok(false);
+            }
+            at += next;
+        }
+    }
 }
 
 /// Deletes the private file at `path` only while it is still the object a caller pinned
