@@ -276,12 +276,13 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
                     && drawn[0] == ('[', base)
                     && drawn[drawn.len() - 1] == (']', base)
             );
+            let shown = &drawn[1..drawn.len() - 1];
             out.extend(
-                drawn[1..drawn.len() - 1]
+                shown
                     .iter()
                     .map(|(c, role)| (*c, if *role == Role::Link { base } else { *role })),
             );
-            if !url.is_empty() && url != label {
+            if !url.is_empty() && !shown.iter().map(|(c, _)| *c).eq(url.chars()) {
                 out.extend("  ".chars().map(|c| (c, base)));
                 out.extend(url.chars().map(|c| (c, Role::Link)));
             }
