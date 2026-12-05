@@ -327,9 +327,12 @@ fn assert_untouched(folder: &Path, name: &str) {
 }
 
 /// A context that gives a process, as an agent launch with its project does, with the
-/// agent's own text and a caches choice. Inputs: the project's data folder, the text and
-/// the choice. Output: it.
+/// agent's own text and a caches choice. It first loads the engine's plugin off set from an
+/// empty plugin store, as every engine open does, so the launch reads the context plugin as
+/// on. Inputs: the project's data folder, the text and the choice. Output: it.
 fn process_context(data: &Path, agent: &str, choice: HomeCaches) -> AgentContext {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
     AgentContext {
         process: Some(Box::new(Process {
             project: crate::agent_home::AgentProject {
