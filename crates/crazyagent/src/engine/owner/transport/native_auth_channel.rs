@@ -1424,23 +1424,8 @@ impl Authority {
         {
             return Err(failure("owner_runtime_stale"));
         }
-        let slots = self
-            .slots
-            .lock()
-            .map_err(|_| failure("owner_authority_unavailable"))?;
-        let (index, slot) = slots
-            .iter()
-            .enumerate()
-            .find(|(_, slot)| slot.registration.active && &slot.registration.admission == admission)
-            .ok_or_else(|| failure("owner_grant_stale_or_revoked"))?;
-        let file = slot.held()?;
-        self.root.verify_key(KEYS[index], file, slot.identity)?;
-        let mut actual = owner_token();
-        file.read_exact_at(&mut **actual, 0).map_err(io_error)?;
-        if !bool::from(slot.token.ct_eq(&**actual)) || self.root.socket_identity()? != self.socket {
-            return Err(failure("owner_capability_content_changed"));
-        }
-        Ok(())
+        let unchanged = || self.socket_unchanged();
+        Ok(self.owners.verify_admitted(admission, unchanged)?)
     }
 
     #[cfg(unix)]

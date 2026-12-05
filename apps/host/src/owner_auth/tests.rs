@@ -108,15 +108,12 @@ fn a_bad_token_is_refused_in_constant_time() {
     let (_temp, root) = key_root();
     let keys = made(&root);
     let good = packet(&root, 0);
-    assert_eq!(
-        keys.authenticate(&root, &good, unchanged).unwrap(),
-        owner(1)
-    );
+    assert_eq!(keys.authenticate(&good, unchanged).unwrap(), owner(1));
     for at in [5, super::packet::OWNER_PACKET_BYTES - 1] {
         let mut bad = owner_packet_copy(&good);
         bad[at] ^= 1;
         assert_eq!(
-            refusal(keys.authenticate(&root, &bad, unchanged)),
+            refusal(keys.authenticate(&bad, unchanged)),
             "owner_authentication_failed",
             "byte {at}"
         );
@@ -132,17 +129,14 @@ fn a_changed_key_file_refuses_the_owner() {
     let (_temp, root) = key_root();
     let keys = made(&root);
     let held = packet(&root, 1);
-    assert_eq!(
-        keys.authenticate(&root, &held, unchanged).unwrap(),
-        owner(1)
-    );
+    assert_eq!(keys.authenticate(&held, unchanged).unwrap(), owner(1));
     let file = std::fs::OpenOptions::new()
         .write(true)
         .open(root.path().join(KEYS[1]))
         .unwrap();
     file.write_all_at(&[7; 32], 0).unwrap();
     assert_eq!(
-        refusal(keys.authenticate(&root, &held, unchanged)),
+        refusal(keys.authenticate(&held, unchanged)),
         "owner_capability_content_changed"
     );
 }
@@ -162,43 +156,64 @@ fn a_late_publication_never_replaces_a_newer_registration_or_reopens_a_closed_on
     let (_temp, root) = key_root();
     let keys = made(&root);
     assert!(matches!(
-        keys.publish(&root, 0, false, owner(2), 1),
+        keys.publish(0, false, owner(2), 1),
         Ok(Published::Changed { .. })
     ));
     assert!(
-        matches!(
-            keys.publish(&root, 0, true, owner(1), 2),
-            Ok(Published::Unchanged)
-        ),
+        matches!(keys.publish(0, true, owner(1), 2), Ok(Published::Unchanged)),
         "an older late settle does not replace the newer registration"
     );
     assert_eq!(registered(&keys, 0), (false, owner(2)));
     assert!(
-        matches!(
-            keys.publish(&root, 0, true, owner(2), 3),
-            Ok(Published::Unchanged)
-        ),
+        matches!(keys.publish(0, true, owner(2), 3), Ok(Published::Unchanged)),
         "a settle of the same epoch never reopens a closed slot"
     );
     assert_eq!(registered(&keys, 0), (false, owner(2)));
     assert_eq!(keys.close(0, 5).unwrap(), owner(2));
     assert!(matches!(
-        keys.publish(&root, 0, true, owner(3), 4),
+        keys.publish(0, true, owner(3), 4),
         Ok(Published::Changed { .. })
     ));
     assert_eq!(registered(&keys, 0), (false, owner(3)));
     assert_eq!(
-        refusal(keys.authenticate(&root, &packet(&root, 0), unchanged)),
+        refusal(keys.authenticate(&packet(&root, 0), unchanged)),
         "owner_authentication_failed"
     );
     assert!(matches!(
-        keys.publish(&root, 0, true, owner(4), 6),
+        keys.publish(0, true, owner(4), 6),
         Ok(Published::Changed { .. })
     ));
     assert_eq!(registered(&keys, 0), (true, owner(4)));
     assert_eq!(
-        keys.authenticate(&root, &packet(&root, 0), unchanged)
-            .unwrap(),
+        keys.authenticate(&packet(&root, 0), unchanged).unwrap(),
         owner(4)
     );
+}
+
+/// A capability file that gained a second hard link is not the file the host made, so
+/// cleanup keeps it and its link in place.
+#[cfg(unix)]
+#[test]
+fn cleanup_preserves_hardlinked_capability() {
+    use super::Identity;
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    let directory = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let root = KeyRoot::open(directory.path()).unwrap();
+    let file = root.open_key(KEYS[0], true).unwrap();
+    file.write_all_at(&[1; 32], 0).unwrap();
+    let identity = Identity::of(&file.metadata().unwrap());
+    std::fs::hard_link(
+        directory.path().join(KEYS[0]),
+        directory.path().join("extra"),
+    )
+    .unwrap();
+    assert_eq!(
+        root.unlink_owned(KEYS[0], identity, false, None)
+            .unwrap_err()
+            .0,
+        "owner_cleanup_replaced_artifact_preserved"
+    );
+    assert!(directory.path().join(KEYS[0]).exists());
+    assert!(directory.path().join("extra").exists());
 }

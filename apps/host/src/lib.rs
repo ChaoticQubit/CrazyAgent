@@ -11,8 +11,9 @@ pub mod generated_served {
 }
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
-/// The owner capability files the host keeps for its owner clients.
-mod owner_auth;
+/// The owner capability files the host keeps for its owner clients, and the check that
+/// admits an owner client by them.
+pub mod owner_auth;
 #[cfg(test)]
 mod projects_ns_tests;
 /// The `fs.watch_home` provider over the 2.5 state: the saved projects home read at call

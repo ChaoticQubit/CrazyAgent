@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 /// The variable names that never reach an agent process or a pane, and the check that tells
 /// them.
 pub mod env_names;
+/// Positional whole-buffer file reads and writes under one name on Unix and Windows.
+pub mod file_ext;
 pub mod file_identity;
 /// The name folds a case-insensitive volume applies, shared by every name compare that must
 /// match such a volume.

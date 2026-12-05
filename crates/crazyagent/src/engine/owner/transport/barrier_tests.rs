@@ -187,13 +187,11 @@ fn admitted(runtime: &OwnerRuntimeHandle, client: &OwnerClient) -> bool {
 fn tui_registration(runtime: &OwnerRuntimeHandle) -> Registration {
     runtime
         .authority
-        .slots
-        .lock()
+        .registrations()
         .unwrap()
         .iter()
-        .find(|slot| slot.registration.kind == OwnerClientKind::Tui)
+        .find(|slot| slot.kind == OwnerClientKind::Tui)
         .unwrap()
-        .registration
         .clone()
 }
 
