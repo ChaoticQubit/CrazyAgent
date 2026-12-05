@@ -180,11 +180,11 @@ pub(super) mod platform {
             .map_err(|_| MoveRefusal::Failed(step))
     }
 
-    /// The Windows move: refuses a name Windows would change or refuse, opens the source as
-    /// itself with delete access and checks it is a folder of this user and no reparse
-    /// point, then renames that handle with no replace into the open home, so a swap of the
-    /// path cannot change what moves. Inputs: the home, the source's parent, entry name and
-    /// path, and the target name. Output: Ok, or the refusal.
+    /// The Windows move: refuses a name Windows would change or refuse, opens the home and the
+    /// source as themselves, checks each has a trusted owner and is no reparse point and the
+    /// source is a folder, then renames the source's handle with no replace into the open
+    /// home, so a swap of either path cannot change what moves. Inputs: the home, the source's
+    /// parent, entry name and path, and the target name. Output: Ok, or the refusal.
     pub(super) fn move_into(
         home: &Path,
         _: &Path,
@@ -204,6 +204,10 @@ pub(super) mod platform {
         if home_facts.reparse {
             return Err(MoveRefusal::Failed("home"));
         }
+        let user = private::user_sid().map_err(|_| MoveRefusal::Failed("owner"))?;
+        if !dacl::trusted_owner(&home_facts.owner, &user) {
+            return Err(MoveRefusal::Owner);
+        }
         let folder = opened(
             source,
             DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES,
@@ -219,7 +223,6 @@ pub(super) mod platform {
         if !metadata.is_dir() {
             return Err(MoveRefusal::Failed("source"));
         }
-        let user = private::user_sid().map_err(|_| MoveRefusal::Failed("owner"))?;
         if !dacl::trusted_owner(&facts.owner, &user) {
             return Err(MoveRefusal::Owner);
         }
