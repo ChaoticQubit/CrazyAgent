@@ -865,3 +865,41 @@ fn a_step_that_ends_the_transaction_after_plugin_records_restores_the_p5_fixture
     assert_eq!(plugin_records(&db), None);
     assert_eq!(rows(&db), before);
 }
+
+/// A 2.4.2 store that a running engine left with a settings publication pending upgrades at
+/// the next start: the steps that put its rows on the log run, and the publication is still
+/// finished, its account in the settings and its journal gone.
+#[tokio::test]
+async fn a_2_4_store_left_mid_publication_upgrades_and_finishes_the_publication() {
+    let (root, _) = fixture();
+    let sources = sources(&root);
+    let mut config = sources.config().unwrap();
+    let mut db = root.connection();
+    db.execute_batch("UPDATE owner_meta SET runtime_state='active'")
+        .unwrap();
+    let admission = db
+        .query_row(
+            "SELECT m.db_instance, m.engine_epoch, i.owner_id, i.owner_epoch FROM owner_meta m
+             JOIN owner_identities i ON i.client_kind='tui' WHERE m.singleton=1",
+            [],
+            |row| {
+                Ok(crate::engine::owner::Admission {
+                    db_instance: row.get(0)?,
+                    engine_epoch: row.get(1)?,
+                    owner_id: row.get(2)?,
+                    owner_epoch: row.get(3)?,
+                })
+            },
+        )
+        .unwrap();
+    crate::storage::open_tests::leave_pending(&mut db, &mut config, &sources, &admission);
+    drop(db);
+    drop(sources);
+    drop(config);
+    let (storage, recovered) = crate::storage::open_tests::started(root.path())
+        .await
+        .unwrap();
+    crate::storage::open_tests::stopped(storage).await;
+    assert_eq!(version(&root.connection()).unwrap(), latest(STEPS));
+    crate::storage::open_tests::finished(&recovered, root.path());
+}
