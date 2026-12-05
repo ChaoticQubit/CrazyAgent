@@ -57,13 +57,13 @@ function contrast(foreground, background) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-/** Reads one token block of the desktop palette. Input: the CSS selector line it opens with.
- * Output: the token names and their raw values. */
+/** Reads one token block of the desktop palette; a declaration ends at its `;` or at the block's
+ * `}`. Input: the CSS selector line it opens with. Output: the token names and their raw values. */
 function block(css, opening) {
   const start = css.indexOf(opening);
   assert.notEqual(start, -1, opening);
   const text = css.slice(start, css.indexOf("}", start));
-  return Object.fromEntries([...text.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
+  return Object.fromEntries([...text.matchAll(/--([a-z0-9-]+):\s*([^;]+)(?:;|$)/g)].map(([, name, value]) => [name, value.trim()]));
 }
 
 /** Reads the desktop palette of one theme: the :root block, with the dark block over it for dark,
@@ -176,6 +176,11 @@ test("a palette alias reads its own theme's value, and a token with no hex reads
   assert.deepEqual(palette(css, false), { a: "#123456", b: "#123456", c: undefined, d: undefined });
   assert.deepEqual(palette(css, true), { a: "#654321", b: "#654321", c: undefined, d: undefined });
   assert.throws(() => palette(":root {\n  --a: var(--b);\n  --b: var(--a);\n}\n", false), /alias loop/);
+});
+
+test("a palette block reads a last declaration with no semicolon before its closing brace", () => {
+  assert.deepEqual(block(":root { --a: #111111; --b: #222222 }", ":root {"), { a: "#111111", b: "#222222" });
+  assert.deepEqual(block(":root { --a: #111111; --b: #222222; }", ":root {"), { a: "#111111", b: "#222222" });
 });
 
 test("the extension contributes both themes under their fixed labels", () => {
