@@ -17,6 +17,7 @@ crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
 crazyagent-kernel-common = { path = "../../crates/kernel/common" }
 crazyagent-kernel-plugin-host = { path = "../../crates/kernel/plugin_host" }
 crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
+crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
@@ -27,6 +28,10 @@ crazyagent-sdk = { path = "../../crates/sdk/rust" }
 crazyagent-sdk-host = { path = "../../crates/sdk/host" }
 rusqlite = { version = "=0.40.2", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+
 [dev-dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 tempfile = "=3.27.0"
