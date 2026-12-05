@@ -612,6 +612,13 @@ fn new_file(into: &fs::File, name: &std::ffi::OsStr) -> std::io::Result<fs::File
     Ok(fs::File::from(written))
 }
 
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    /// Whether [`copy_opened`] on this thread refuses its clone as another volume would, for
+    /// a row whose copy must take the descriptor fallback.
+    pub(crate) static CLONE_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Copies an opened regular file to a new file `name` in the open folder `into`. macOS: an
 /// APFS clone made only where nothing holds the name yet, else the new file is created first
 /// and `fs::copy` runs from one descriptor to the other through `/dev/fd/<n>`, so the bytes,
@@ -629,7 +636,15 @@ fn copy_opened(
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     let permissions = fs::Permissions::from_mode(u32::from(seen.mode().bits()));
-    match rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty()) {
+    #[cfg(test)]
+    let cloned = if CLONE_REFUSED.with(std::cell::Cell::get) {
+        Err(Errno::XDEV)
+    } else {
+        rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty())
+    };
+    #[cfg(not(test))]
+    let cloned = rustix::fs::fclonefileat(source, into, name, rustix::fs::CloneFlags::empty());
+    match cloned {
         Ok(()) => return set_mode_at(into, name, &permissions),
         Err(Errno::NOTSUP | Errno::XDEV) => {}
         Err(error) => return Err(error.into()),
