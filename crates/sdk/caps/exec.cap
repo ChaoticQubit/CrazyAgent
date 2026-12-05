@@ -1,0 +1,25 @@
+handle Run
+enum LaunchKind { pipe, git }
+type EnvVar { name: text, value: text }
+type Launch { kind: LaunchKind, program: text, args: list<text>, folder: text, env: list<EnvVar>, terminal: bool, rows: u16, cols: u16 }
+type Output { data: bytes, next: u64, ended: bool, exit_code: option<u32>, dropped: u64 }
+capability exec.start(launch: Launch) -> Run
+  tier: kernel
+  needs: exec.start
+  access: write
+capability exec.read(run: Run, from: u64) -> Output
+  tier: kernel
+  needs: exec.start
+  access: read
+capability exec.write(run: Run, data: bytes) -> unit
+  tier: kernel
+  needs: exec.start
+  access: write
+capability exec.resize(run: Run, rows: u16, cols: u16) -> unit
+  tier: kernel
+  needs: exec.start
+  access: write
+capability exec.stop(run: Run) -> unit
+  tier: kernel
+  needs: exec.start
+  access: write
