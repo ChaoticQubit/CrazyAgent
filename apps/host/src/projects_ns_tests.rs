@@ -32,7 +32,8 @@ impl Refusals for Unreached {
 /// the engine provider does: `page_keys` keys a call, 64 unless a row sets fewer, with
 /// `more`. It counts each call, refuses writes, and removes the key `remove_after_keys`
 /// names at the first `get` after a `keys` call, before that `get` reads. With
-/// `stale_after` set it lists from the first key whatever `after` names.
+/// `stale_after` set it lists from the first key whatever `after` names; with `endless`
+/// set it lists 64 head keys past `after` that hold no record, without end.
 struct TestStorage {
     db: RefCell<Connection>,
     keys_calls: Cell<u32>,
@@ -42,6 +43,7 @@ struct TestStorage {
     remove_after_keys: RefCell<Option<String>>,
     page_keys: Cell<usize>,
     stale_after: Cell<bool>,
+    endless: Cell<bool>,
 }
 
 impl TestStorage {
@@ -65,6 +67,7 @@ impl TestStorage {
             remove_after_keys: RefCell::new(None),
             page_keys: Cell::new(sdk::LIST_ITEMS_MAX),
             stale_after: Cell::new(false),
+            endless: Cell::new(false),
         }
     }
 
@@ -127,6 +130,9 @@ impl storage::Provide for TestStorage {
 
     fn keys(&self, caller: &'static str, after: Option<String>) -> Result<KeyPage, Refusal> {
         self.keys_calls.set(self.keys_calls.get() + 1);
+        if self.endless.get() {
+            return Ok(endless_keys(after.as_deref()));
+        }
         let mut db = self.db.borrow_mut();
         let tx = db.transaction().unwrap();
         let size = self.page_keys.get();
@@ -141,6 +147,20 @@ impl storage::Provide for TestStorage {
 /// The namespace of the calling plugin. Input: the caller id the bus set. Output: it.
 fn own(caller: &str) -> Namespace {
     Namespace::for_plugin(caller).unwrap()
+}
+
+/// The page an endless `keys` lists: the next 64 head keys numbered past the number in
+/// `after`, from 0 for the first page, each zero-padded to 6 digits, with `more`. Input:
+/// the key to list past. Output: the page.
+fn endless_keys(after: Option<&str>) -> KeyPage {
+    let start = after
+        .and_then(|key| key.strip_prefix("p/"))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .map_or(0, |number| number + 1);
+    let keys = (start..start + 64)
+        .map(|number| format!("p/{number:06}"))
+        .collect();
+    KeyPage { keys, more: true }
 }
 
 /// A fence that passes every check, as a running host's proof does. Output: the hook.
@@ -432,4 +452,59 @@ fn a_keys_page_that_does_not_advance_refuses_the_page() {
     assert_eq!(test.keys_calls.get(), 2);
     assert_eq!(test.get_calls.get(), 0);
     wrote_nothing(&test);
+}
+
+#[test]
+fn a_page_whose_heads_were_all_removed_reads_on() {
+    let test = TestStorage::new();
+    test.seed(0);
+    test.seed(1);
+    test.remove_after_keys.replace(Some(format!("p/{}", id(0))));
+    assert_eq!(
+        read(&test, None, 1),
+        Ok(RowsPage {
+            rows: vec![row(1)],
+            more: false,
+        })
+    );
+    assert_eq!(test.keys_calls.get(), 2);
+    assert_eq!(test.get_calls.get(), 2);
+    wrote_nothing(&test);
+}
+
+#[test]
+fn a_removed_head_is_refilled_from_the_next_ids() {
+    let test = TestStorage::new();
+    for index in 0..5 {
+        test.seed(index);
+    }
+    test.remove_after_keys.replace(Some(format!("p/{}", id(1))));
+    assert_eq!(
+        read(&test, None, 2),
+        Ok(RowsPage {
+            rows: vec![row(0), row(2)],
+            more: true,
+        })
+    );
+    assert_eq!(test.keys_calls.get(), 2);
+    assert_eq!(test.get_calls.get(), 3);
+    wrote_nothing(&test);
+}
+
+#[test]
+fn a_walk_past_every_head_bound_is_refused() {
+    let test = TestStorage::new();
+    test.endless.set(true);
+    assert_eq!(read(&test, None, 32), keys_invalid());
+    assert_eq!(test.keys_calls.get(), 129);
+    assert_eq!(test.get_calls.get(), 4096);
+    wrote_nothing(&test);
+}
+
+#[test]
+fn the_heads_bound_is_the_namespace_record_bound() {
+    assert_eq!(
+        u64::try_from(crazyagent_plugin_projects::HEADS_MAX).unwrap(),
+        namespace::RECORDS_PER_PLUGIN_MAX
+    );
 }

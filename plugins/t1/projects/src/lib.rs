@@ -12,7 +12,7 @@ use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
 
 mod page;
 
-pub use crate::page::page;
+pub use crate::page::{HEADS_MAX, page};
 
 /// The page sizes the list takes, the engine's owner page bound.
 const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
