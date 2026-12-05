@@ -847,7 +847,9 @@ mod tests {
         assert_eq!(
             line("[a`]`b](https://x.dev/)"),
             [
-                piece("a`]`b  ", Role::Plain),
+                piece("a", Role::Plain),
+                piece("]", Role::Code),
+                piece("b  ", Role::Plain),
                 piece("https://x.dev/", Role::Link)
             ]
         );
@@ -953,7 +955,7 @@ mod tests {
         assert_eq!(
             line("[a <https://x.dev/]> b](https://y.dev/)"),
             [
-                piece("a <https://x.dev/]> b  ", Role::Plain),
+                piece("a https://x.dev/] b  ", Role::Plain),
                 piece("https://y.dev/", Role::Link)
             ]
         );
@@ -990,7 +992,7 @@ mod tests {
         assert_eq!(
             line("[a <https://x.dev/> b](https://y.dev/)"),
             [
-                piece("a <https://x.dev/> b  ", Role::Plain),
+                piece("a https://x.dev/ b  ", Role::Plain),
                 piece("https://y.dev/", Role::Link)
             ]
         );
@@ -1107,5 +1109,168 @@ mod tests {
         assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
         assert!(drawn[..9].iter().all(|(_, role)| *role == Role::Link));
         assert!(drawn[9..].iter().all(|(_, role)| *role == Role::Plain));
+    }
+
+    #[test]
+    fn an_emphasis_marker_with_no_closer_draws_as_written() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(line("*a"), [piece("*a", Role::Plain)]);
+        assert_eq!(line("a*"), [piece("a*", Role::Plain)]);
+        assert_eq!(line("**a"), [piece("**a", Role::Plain)]);
+        assert_eq!(line("_a b"), [piece("_a b", Role::Plain)]);
+        assert_eq!(
+            line("*a`b*c`"),
+            [piece("*a", Role::Plain), piece("b*c", Role::Code)]
+        );
+        assert_eq!(line("*foo bar *"), [piece("*foo bar *", Role::Plain)]);
+        assert_eq!(line("**foo bar **"), [piece("**foo bar **", Role::Plain)]);
+        assert_eq!(line("# *a"), [piece("*a", Role::Heading)]);
+    }
+
+    #[test]
+    fn emphasis_pairs_its_runs_as_commonmark_does() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("foo*bar*"),
+            [piece("foo", Role::Plain), piece("bar", Role::Italic)]
+        );
+        assert_eq!(line("*foo**bar*"), [piece("foo**bar", Role::Italic)]);
+        assert_eq!(
+            line("**foo **bar baz**"),
+            [piece("**foo ", Role::Plain), piece("bar baz", Role::Bold)]
+        );
+        assert_eq!(
+            line("*foo _bar* baz_"),
+            [piece("foo _bar", Role::Italic), piece(" baz_", Role::Plain)]
+        );
+        assert_eq!(
+            line("foo-_(bar)_"),
+            [piece("foo-", Role::Plain), piece("(bar)", Role::Italic)]
+        );
+        assert_eq!(
+            line("*a `*`*"),
+            [piece("a ", Role::Italic), piece("*", Role::Code)]
+        );
+        assert_eq!(line("***foo***"), [piece("foo", Role::Bold)]);
+        assert_eq!(
+            line("*foo**bar**baz*"),
+            [
+                piece("foo", Role::Italic),
+                piece("bar", Role::Bold),
+                piece("baz", Role::Italic)
+            ]
+        );
+        assert_eq!(line("_foo_bar_baz_"), [piece("foo_bar_baz", Role::Italic)]);
+    }
+
+    #[test]
+    fn a_link_label_draws_its_emphasis_and_code_spans_but_no_link() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("[link *foo **bar** `#`*](/uri)"),
+            [
+                piece("link ", Role::Plain),
+                piece("foo ", Role::Italic),
+                piece("bar", Role::Bold),
+                piece(" ", Role::Italic),
+                piece("#", Role::Code),
+                piece("  ", Role::Plain),
+                piece("/uri", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("*[foo*](/uri)"),
+            [piece("*foo*  ", Role::Plain), piece("/uri", Role::Link)]
+        );
+        assert_eq!(
+            line("[foo *bar](baz*)"),
+            [piece("foo *bar  ", Role::Plain), piece("baz*", Role::Link)]
+        );
+        assert_eq!(
+            line("**[*a*](https://x.dev/)**"),
+            [
+                piece("a  ", Role::Bold),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("*[a](https://x.dev/)*"),
+            [
+                piece("a  ", Role::Italic),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[*a](https://x.dev/)*"),
+            [
+                piece("*a  ", Role::Plain),
+                piece("https://x.dev/", Role::Link),
+                piece("*", Role::Plain)
+            ]
+        );
+        assert_eq!(
+            line("[`*`](https://x.dev/)"),
+            [
+                piece("*", Role::Code),
+                piece("  ", Role::Plain),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[https://a.dev/*x*](https://b.dev/)"),
+            [
+                piece("https://a.dev/", Role::Plain),
+                piece("x", Role::Italic),
+                piece("  ", Role::Plain),
+                piece("https://b.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_label_draws_an_escaped_bracket_as_its_punctuation() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("[a\\]b](https://x.dev/)"),
+            [
+                piece("a]b  ", Role::Plain),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+        assert_eq!(
+            line("[a\\b\\*c\\*](https://x.dev/)"),
+            [
+                piece("a\\b*c*  ", Role::Plain),
+                piece("https://x.dev/", Role::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_size_line_of_emphasis_markers_draws_in_linear_time() {
+        let size = ui::MARKDOWN_BYTES_MAX;
+        for text in [
+            "*".repeat(size),
+            "_".repeat(size),
+            "_a ".repeat(size / 6) + &"a* ".repeat(size / 6),
+        ] {
+            let drawn = inline(&text, Role::Plain);
+            assert_eq!(drawn.len(), text.len());
+            assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
+            assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
+        }
+        let drawn = inline(&"[*a*](u)".repeat(size / 8), Role::Plain);
+        let unit = [
+            ('a', Role::Italic),
+            (' ', Role::Plain),
+            (' ', Role::Plain),
+            ('u', Role::Link),
+        ];
+        assert_eq!(drawn.len(), size / 8 * 4);
+        assert!(drawn.chunks(4).all(|piece| piece == unit));
     }
 }
