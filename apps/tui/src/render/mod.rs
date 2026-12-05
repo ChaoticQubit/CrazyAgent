@@ -1,6 +1,6 @@
 use ::ui::{
     CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, DiffKind, DiffLine, Direction,
-    KeyHint, KvRow, Page, TableRow, Tone, WIDTH_CELLS_MAX,
+    GRID_COLUMNS_MAX, KeyHint, KvRow, Page, TableRow, Tone, WIDTH_CELLS_MAX,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -30,10 +30,17 @@ pub const SPLIT_SIDE_CELLS_MIN: u16 = 60;
 /// key and its value.
 const GAP_CELLS: usize = 2;
 
+/// The narrowest cell at which a grid sets its children side by side; below it they stack.
+/// A two-column grid goes side by side from the same body width as a split.
+pub const GRID_CELL_CELLS_MIN: u16 = 29;
+
+const _: () =
+    assert!(2 * GRID_CELL_CELLS_MIN as usize + GAP_CELLS == SPLIT_SIDE_CELLS_MIN as usize);
+
 /// Draws a checked page whose root is a dialog as the TUI's modal box. Inputs: a page that
 /// passed `ui::check` (only it builds a [`CheckedPage`]), the theme, the glyph set and the
 /// screen width in cells. The body's budget is the root's width hint, else the screen width,
-/// less the box's four frame cells; splits, tables and key-value lists fit it. Output: the
+/// less the box's four frame cells; splits, grids, tables and key-value lists fit it. Output: the
 /// modal (its width from the root's TUI width hint, else the wider of the widest body line
 /// plus the four frame cells and the title plus its five header cells, at most the screen
 /// width and never under [`MODAL_WIDTH_MIN`]), or None when the root is not a dialog.
@@ -73,7 +80,7 @@ pub fn modal(
 
 /// The lines of one node and its children. Inputs: the page, the node index, its depth from
 /// the root (the root is 1), the body budget in cells, the theme and the glyph set. Output:
-/// the node's lines; splits, tables and key-value lists stay within the budget.
+/// the node's lines; splits, grids, tables and key-value lists stay within the budget.
 fn lines(
     page: &Page,
     at: u16,
@@ -121,6 +128,9 @@ fn lines(
             sides(page, below, *ratio, depth + 1, budget, theme, glyphs)
         }
         Component::Split { .. } => column(page, below, 1, depth + 1, budget, theme, glyphs),
+        Component::Grid { columns } => {
+            grid(page, below, *columns, depth + 1, budget, theme, glyphs)
+        }
         Component::Form { label, .. } => {
             let mut out = column(page, below, 0, depth + 1, budget, theme, glyphs);
             out.push(Line::default());
@@ -157,6 +167,12 @@ fn leaf_lines(
         Component::Kv { rows } => kv(rows, budget, theme, glyphs),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
+        Component::Message {
+            author,
+            tone,
+            text,
+            time,
+        } => message(author, *tone, text, time.as_deref(), budget, theme),
         Component::Icon { .. } => Vec::new(),
         Component::DesktopOnly { .. } => vec![styled(DESKTOP_ONLY_LINE, Role::Muted, theme)],
         Component::Button { label, .. } => vec![buttons(&[&one_line(label)], None, theme)],
@@ -206,6 +222,7 @@ fn leaf_lines(
         | Component::Drawer { .. }
         | Component::Tabs { .. }
         | Component::Split { .. }
+        | Component::Grid { .. }
         | Component::Form { .. } => unreachable!("containers are drawn by lines"),
     }
 }
@@ -462,6 +479,54 @@ fn sides(
     out
 }
 
+/// The lines of a grid: its children in rows of `columns` equal cells, a blank line between
+/// rows, or stacked as a column when there is one column or a cell would be narrower than
+/// [`GRID_CELL_CELLS_MIN`]. Inputs: the page, the children, the column count, the children's
+/// depth, the body budget, the theme and the glyph set. Output: lines within the budget when
+/// set side by side.
+fn grid(
+    page: &Page,
+    below: &[u16],
+    columns: u8,
+    depth: usize,
+    budget: usize,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Vec<Line<'static>> {
+    assert!((1..=GRID_COLUMNS_MAX).contains(&columns));
+    let count = usize::from(columns);
+    let cell = budget.saturating_sub(GAP_CELLS * (count - 1)) / count;
+    if count == 1 || cell < usize::from(GRID_CELL_CELLS_MIN) {
+        return column(page, below, 1, depth, budget, theme, glyphs);
+    }
+    let mut out = Vec::new();
+    for (place, chunk) in below.chunks(count).enumerate() {
+        if place > 0 {
+            out.push(Line::default());
+        }
+        let widths = vec![cell; chunk.len()];
+        let drawn: Vec<Vec<Line<'static>>> = chunk
+            .iter()
+            .map(|&child| lines(page, child, depth, cell, theme, glyphs))
+            .collect();
+        let height = drawn
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .min(ROW_LINES_MAX);
+        out.extend((0..height).map(|index| {
+            let parts = drawn
+                .iter()
+                .map(|side| side.get(index).cloned().unwrap_or_default())
+                .collect();
+            cells(&widths, parts, GAP_CELLS, glyphs)
+        }));
+    }
+    assert!(out.iter().all(|line| line.width() <= budget));
+    out
+}
+
 /// A table: a muted header line of the column labels, then one line per row, each cell padded
 /// or cut to its column and never wrapped. Hinted columns take their hint left to right while
 /// one cell stays for every column still to place; the others share the rest after the gaps,
@@ -547,6 +612,33 @@ fn kv(rows: &[KvRow], budget: usize, theme: &Theme, glyphs: &Glyphs) -> Vec<Line
         }
     }
     assert!(out.len() >= rows.len());
+    out
+}
+
+/// The lines of a message: its author in its tone (a heading when the tone is normal) and its
+/// time label muted on one line, then its text wrapped to the budget. Inputs: the author, the
+/// tone, the text, the time label if any, the body budget and the theme. Output: the lines.
+fn message(
+    author: &str,
+    tone: Tone,
+    text: &str,
+    time: Option<&str>,
+    budget: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let role = tone_role(tone).unwrap_or(Role::Heading);
+    let mut head = vec![styled(one_line(author), role, theme)];
+    if let Some(time) = time {
+        head.push(Line::raw(" ".repeat(GAP_CELLS)));
+        head.push(styled(one_line(time), Role::Muted, theme));
+    }
+    let mut out = vec![join(head)];
+    out.extend(
+        wrap(&cell_text(text), budget.max(1))
+            .into_iter()
+            .map(Line::raw),
+    );
+    assert!(!out.is_empty());
     out
 }
 

@@ -36,6 +36,8 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   form: { id: "text", label: "text", submit: "action" },
   markdown: { text: "text" },
   diff: { path: "text", lines: "diff_lines" },
+  grid: { columns: "u8" },
+  message: { author: "text", tone: TONES, text: "text", time: "text?" },
   owner_confirmation: {},
 };
 
