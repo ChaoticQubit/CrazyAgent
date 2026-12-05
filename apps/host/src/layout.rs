@@ -849,7 +849,7 @@ pub(crate) static HOST_HOOKS: ProfileHooks = ProfileHooks {
 /// The host's program finding hooks, the only [`FindingHooks`] the host passes.
 #[cfg_attr(not(test), expect(dead_code))]
 pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
-    link_hops: |_| None,
+    link_hops: kernel_processes::finding::links::link_hops,
     home_places: |_| Vec::new(),
     in_crazyagent_folder: in_project_state,
     is_shim: |_, _| false,

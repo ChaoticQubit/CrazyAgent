@@ -20,7 +20,7 @@ const PROJECTS_READ_TIME: std::time::Duration = std::time::Duration::from_secs(2
 /// The engine's real program finding hooks, the only [`FindingHooks`] production code
 /// builds. Output: the hooks.
 pub const HOOKS: FindingHooks = FindingHooks {
-    link_hops: crate::harnesses::finding::link_hops,
+    link_hops: kernel_processes::finding::links::link_hops,
     home_places: crate::harnesses::home_places,
     in_crazyagent_folder: crate::harnesses::in_crazyagent_folder,
     is_shim: crate::harnesses::is_shim,
