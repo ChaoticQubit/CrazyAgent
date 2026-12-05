@@ -146,7 +146,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(super) mod platform {
     use super::MoveRefusal;
     use crazyagent_win_sandbox::{dacl, private};
     use std::ffi::OsStr;
@@ -155,9 +155,9 @@ mod platform {
     use std::path::Path;
 
     const DELETE: u32 = 0x0001_0000;
-    const READ_CONTROL: u32 = 0x0002_0000;
+    pub(in crate::fs_home) const READ_CONTROL: u32 = 0x0002_0000;
     const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    pub(in crate::fs_home) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
     const FILE_SHARE_ALL: u32 = 0x0000_0007;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -167,7 +167,11 @@ mod platform {
 
     /// Opens a folder or a reparse point as itself with `access`. Inputs: the path, the
     /// access and the step named on failure. Output: the handle, or the refusal.
-    fn opened(path: &Path, access: u32, step: &'static str) -> Result<File, MoveRefusal> {
+    pub(in crate::fs_home) fn opened(
+        path: &Path,
+        access: u32,
+        step: &'static str,
+    ) -> Result<File, MoveRefusal> {
         OpenOptions::new()
             .access_mode(access)
             .share_mode(FILE_SHARE_ALL)
