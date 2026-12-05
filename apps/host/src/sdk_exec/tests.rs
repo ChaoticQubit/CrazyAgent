@@ -793,3 +793,75 @@ fn a_launch_without_the_agent_git_is_refused() {
     );
     assert_eq!(case.leaves(), (0, 0));
 }
+
+/// A code in neither refusal table panics, so no code reaches a plugin with a guessed class.
+#[test]
+#[should_panic(expected = "an exec code has one class")]
+fn an_exec_code_without_a_class_panics() {
+    super::refusal("exec_unclassified");
+}
+
+/// Every code the provider and the kernel exec calls return has exactly one class, the
+/// caller's when rejected and the host's when failed, and the two tables hold no other code.
+#[test]
+fn each_exec_code_has_one_class() {
+    let codes = [
+        super::AGENT_GIT_NEEDS_TOOLS,
+        super::LAUNCH_TAKEN,
+        super::PROGRAM_MISSING,
+        super::PROGRAM_REFUSED,
+        super::RUN_UNBOUND,
+        super::SANDBOX_REFUSED,
+        super::TERMINAL_UNSERVED,
+        kernel_exec_cap::ENV_REFUSED,
+        kernel_exec_cap::OUTSIDE_GRANT,
+        kernel_exec_cap::UNCONFINED_REFUSED,
+        kernel_exec_cap::WRAP_REFUSED,
+        kernel_processes::exec::INPUT_CLOSED,
+        kernel_processes::exec::INPUT_FULL,
+        kernel_processes::exec::NOT_CONFINED,
+        kernel_processes::exec::NOT_TERMINAL,
+        kernel_processes::exec::POSITION_INVALID,
+        kernel_processes::exec::RUN_ENDED,
+        kernel_processes::exec::RUN_UNKNOWN,
+        kernel_processes::exec::RUNS_FULL,
+        kernel_processes::exec::SPAWN_FAILED,
+        kernel_processes::exec::WRITE_TOO_LARGE,
+    ];
+    let mut distinct = codes.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), codes.len());
+    assert_eq!(codes.len(), super::REJECTED.len() + super::FAILED.len());
+    for code in codes {
+        let want = if super::REJECTED.contains(&code) {
+            rejected(code)
+        } else {
+            failed(code)
+        };
+        assert_eq!(super::refusal(code), want, "{code}");
+    }
+}
+
+/// A run key at the last sequence number panics instead of wrapping onto a used key.
+#[test]
+#[should_panic(expected = "the run key never wraps")]
+fn a_run_key_at_the_last_sequence_panics() {
+    super::run_key(1, u64::MAX);
+}
+
+/// A run key at sequence zero panics, since the sequence starts at 1.
+#[test]
+#[should_panic(expected = "the run key never wraps")]
+fn a_run_key_at_sequence_zero_panics() {
+    super::run_key(1, 0);
+}
+
+/// Holding a run id the table already holds panics instead of dropping the held run's files.
+#[test]
+#[should_panic(expected = "a run id is held once")]
+fn a_run_id_held_twice_panics() {
+    let mut table = std::collections::HashMap::new();
+    super::held_once(&mut table, 1, ());
+    super::held_once(&mut table, 1, ());
+}
