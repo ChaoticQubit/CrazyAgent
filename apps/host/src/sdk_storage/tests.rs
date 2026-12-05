@@ -717,3 +717,44 @@ fn a_state_off_the_log_revision_panics() {
     let tx = db.transaction().unwrap();
     let _off = at_revision(&tx, 1);
 }
+
+#[test]
+fn an_autocommit_transaction_poisons_the_log_before_any_savepoint() {
+    let (_temp, mut db) = store();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("COMMIT").unwrap();
+    let log = HostLog::writing(&tx, passing(), body);
+    let provider = StorageCaps::new(&log, AT);
+    assert_eq!(
+        put(&provider, FLOW, "k", b"v"),
+        Err(failed("host_log_poisoned"))
+    );
+    assert_eq!(
+        log.healthy(),
+        Err(StorageError("host_log_poisoned".to_owned()))
+    );
+    assert!(tx.is_autocommit(), "no savepoint opened a transaction");
+    assert!(logged(&tx).is_empty());
+    assert_eq!(revision(&tx), 0);
+}
+
+#[test]
+fn a_savepoint_that_cannot_close_poisons_the_log() {
+    let (_temp, mut db) = store();
+    let tx = db.transaction().unwrap();
+    let log = HostLog::writing(&tx, passing(), body);
+    let closed = log.with(|_| {
+        tx.execute_batch("RELEASE plugin_storage")
+            .map_err(|failed| StorageError(failed.to_string()))
+    });
+    assert_eq!(closed, Err(StorageError("host_log_poisoned".to_owned())));
+    assert_eq!(
+        log.healthy(),
+        Err(StorageError("host_log_poisoned".to_owned()))
+    );
+    let provider = StorageCaps::new(&log, AT);
+    assert_eq!(
+        put(&provider, FLOW, "k", b"v"),
+        Err(failed("host_log_poisoned"))
+    );
+}
