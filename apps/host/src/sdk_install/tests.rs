@@ -484,3 +484,31 @@ fn a_test_grant_table_reaches_the_install_provider() {
     );
     assert_eq!(refusals.count("installer-test"), 0);
 }
+
+/// A fixed engine value whose first byte equals the output's last byte redacts that
+/// one-byte tail through the provider: the back edge keeps the kernel's fail-safe rule.
+#[test]
+fn a_fixed_engine_value_redacts_a_one_byte_tail_through_the_provider() {
+    let provider = InstallCaps::with_engine(answered, || vec![OsString::from("eyJ-row-token")]);
+    assert_eq!(
+        provider.install("test-plugin", every_installer().remove(3)),
+        Ok(InstallResult {
+            code: 0,
+            output: b"don[REDACTED]".to_vec(),
+        })
+    );
+}
+
+/// An empty engine set keeps the same output whole, whatever the process environment
+/// holds: the provider redacts against its own set, never the runner's.
+#[test]
+fn an_empty_engine_set_keeps_a_one_byte_tail_through_the_provider() {
+    let provider = InstallCaps::with_engine(answered, Vec::new);
+    assert_eq!(
+        provider.install("test-plugin", every_installer().remove(3)),
+        Ok(InstallResult {
+            code: 0,
+            output: b"done".to_vec(),
+        })
+    );
+}
