@@ -919,3 +919,63 @@ fn a_run_id_held_twice_panics() {
     super::held_once(&mut table, 1, ());
     super::held_once(&mut table, 1, ());
 }
+
+/// Prints what the host's one sandbox entry point returns on this Linux for the exec rows'
+/// fixture, with the call supervisor on and the strict setting on, then off; for an install
+/// that holds, the backend detection picks and whether it holds fully once supervised. A
+/// hosted runner reading, run by name only. Output: none.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "prints this Linux's sandbox facts, run by name"]
+fn the_linux_sandbox_facts_for_the_exec_fixture_are_printed() {
+    use kernel_processes::finding::engine_root;
+    use kernel_sandbox::linux::launch::{LinuxSandbox, helper_beside_engine};
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+    let case = Case::new();
+    let layout = &case.caps.layout;
+    for (index, strict) in [LinuxStrict::On, LinuxStrict::Off].into_iter().enumerate() {
+        let folder = layout.agents().join(format!("diag-{index}"));
+        let (home, tmp) = (folder.join("home"), folder.join("tmp"));
+        for made in [&home, &tmp] {
+            fs::create_dir_all(made).expect("a diagnostic run folder");
+        }
+        let profile = layout.profiles().join(format!("exec-diag-{index}.sb"));
+        fs::write(&profile, b"").expect("a diagnostic profile file");
+        let installed = crate::layout::agent_sandbox(
+            layout,
+            &case.project,
+            &case.worktree,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+            &profile,
+            LinuxSupervisor::On,
+            strict,
+        );
+        eprintln!(
+            "diag strict={strict:?} install={:?}",
+            installed.as_ref().map(|_| "installed")
+        );
+        let Ok(installed) = installed else {
+            continue;
+        };
+        let helper = helper_beside_engine();
+        eprintln!("diag helper={helper:?} engine_root={:?}", engine_root());
+        let Ok(helper) = helper else {
+            continue;
+        };
+        match LinuxSandbox::detect(installed.sandbox().clone(), &helper) {
+            Ok(detected) => {
+                eprintln!("diag backend={:?}", detected.backend());
+                let supervised = detected.supervise(LinuxSupervisor::On, engine_root());
+                eprintln!(
+                    "diag holds_fully_supervised={} routed={}",
+                    supervised.holds_fully(),
+                    supervised.routed().is_some()
+                );
+            }
+            Err(error) => eprintln!("diag detect={error:?}"),
+        }
+    }
+}
