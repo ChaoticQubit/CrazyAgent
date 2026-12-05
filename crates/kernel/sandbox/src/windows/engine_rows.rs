@@ -794,6 +794,68 @@ mod profile_rows {
             assert!(!project.join(".git").exists() && !project.join(".crazyagent").exists());
         }
     }
+
+    /// A master agent's profile, guarded around its owner generation, names both owner
+    /// capability files as hidden paths; an agent in its AppContainer cannot read either, and
+    /// the confined launch leaves each file's owner, access list and label as the engine made
+    /// them, so the engine's own check of the held file still passes.
+    #[test]
+    fn a_confined_child_cannot_read_an_owner_capability_file() {
+        use crazyagent_win_sandbox::private;
+        let helper = helper();
+        let folders = folders();
+        let engine = folders.project.parent().unwrap().join("engine");
+        fs::create_dir_all(&engine).unwrap();
+        let generation = engine.join("o0123abcd");
+        drop(private::dir(&generation).unwrap());
+        let generation = canonical(&generation).unwrap();
+        let keys = ["owner-tui.cap", "owner-desktop.cap"];
+        let held: Vec<fs::File> = keys
+            .iter()
+            .map(|key| {
+                let maker = private::secret_file_deletable(&generation.join(key)).unwrap();
+                (&maker).write_all(b"owner capability\r\n").unwrap();
+                maker
+            })
+            .collect();
+        let facts = |key: &str| {
+            private::facts(&private::read_secret(&generation.join(key)).unwrap()).unwrap()
+        };
+        let before: Vec<_> = keys.iter().map(|key| facts(key)).collect();
+        let sandbox = policy(&folders, SandboxNetwork::Only(Vec::new()))
+            .guard_engine_around(
+                &crate::engine_root::fixture_root(&engine).unwrap(),
+                &generation,
+            )
+            .unwrap();
+        let guarded = boundary_profile(&sandbox, &folders.grants).unwrap().guarded;
+        for key in keys {
+            let path = drive_path(&generation.join(key)).unwrap();
+            assert!(
+                guarded
+                    .iter()
+                    .any(|item| item.guard == Guard::Hidden && item.path == path),
+                "{key} hidden: {guarded:?}"
+            );
+        }
+        let profile = folders.profiles.join("agent.sb");
+        let installed =
+            WindowsSandbox::install(sandbox, &helper, &profile, &folders.grants).unwrap();
+        assert!(
+            shell(&installed, &folders, r"type context\brief.md"),
+            "the agent started and reads its project"
+        );
+        for key in keys {
+            let path = drive_path(&generation.join(key)).unwrap();
+            assert!(
+                !shell(&installed, &folders, &format!("type \"{path}\"")),
+                "{key} read inside the container"
+            );
+        }
+        let after: Vec<_> = keys.iter().map(|key| facts(key)).collect();
+        assert_eq!(before, after, "the capability files' security is unchanged");
+        drop(held);
+    }
 }
 
 mod owner_git_rows {
