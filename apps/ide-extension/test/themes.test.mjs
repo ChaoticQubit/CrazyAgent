@@ -57,13 +57,13 @@ function contrast(foreground, background) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-/** Reads one token block of the desktop palette. Input: the CSS selector line it opens with.
- * Output: the token names and their raw values. */
+/** Reads one token block of the desktop palette; a declaration ends at its `;` or at the block's
+ * `}`. Input: the CSS selector line it opens with. Output: the token names and their raw values. */
 function block(css, opening) {
   const start = css.indexOf(opening);
   assert.notEqual(start, -1, opening);
   const text = css.slice(start, css.indexOf("}", start));
-  return Object.fromEntries([...text.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
+  return Object.fromEntries([...text.matchAll(/--([a-z0-9-]+):\s*([^;]+)(?:;|$)/g)].map(([, name, value]) => [name, value.trim()]));
 }
 
 /** Reads the desktop palette of one theme: the :root block, with the dark block over it for dark,
