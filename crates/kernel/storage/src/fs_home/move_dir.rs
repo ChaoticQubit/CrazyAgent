@@ -62,11 +62,11 @@ mod platform {
         rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
     }
 
-    /// The Unix move: checks the source entry through its open parent, renames it with no
-    /// replace into the open home, then checks the entry that landed is the one checked and
-    /// renames it back as `Link` when it is not, or as `Failed("verify")` when it cannot be
-    /// read back; `Failed("swap_left")` when it cannot go back. Inputs: the home, the
-    /// source's parent, entry name and path, and the target name. Output: Ok, or the refusal.
+    /// The Unix move: refuses a source entry or open home this user does not own, renames the entry
+    /// with no replace from its open parent into the home, then checks what landed is the entry
+    /// checked, renaming it back as `Link` when not, `Failed("verify")` when unreadable, or
+    /// `Failed("swap_left")` when it cannot go back. Inputs: the home, the source's parent, entry
+    /// name and path, and the target name. Output: Ok, or the refusal.
     pub(super) fn move_into(
         home: &Path,
         parent: &Path,
@@ -86,6 +86,9 @@ mod platform {
             return Err(MoveRefusal::Owner);
         }
         let home_stat = rustix::fs::fstat(&home_dir).map_err(|_| MoveRefusal::Failed("home"))?;
+        if home_stat.st_uid != rustix::process::getuid().as_raw() {
+            return Err(MoveRefusal::Owner);
+        }
         if home_stat.st_dev != checked.st_dev {
             return Err(MoveRefusal::CrossVolume);
         }

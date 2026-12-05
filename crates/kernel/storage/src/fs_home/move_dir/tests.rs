@@ -170,6 +170,51 @@ fn a_project_folder_another_user_owns_is_refused() {
     assert!(untouched(&source));
 }
 
+/// Gives a folder back to this user through `sudo -n chown` when dropped, so a row that gave
+/// it to another user leaves nothing foreign in the runner's temp folder, on a panic too.
+/// Holds the folder's path.
+#[cfg(unix)]
+struct GivenBack(PathBuf);
+
+#[cfg(unix)]
+impl Drop for GivenBack {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("sudo")
+            .args(["-n", "chown"])
+            .arg(rustix::process::getuid().as_raw().to_string())
+            .arg(&self.0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs passwordless sudo to give the folder to another user; farm ubuntu runs it"]
+fn a_home_another_user_owns_receives_no_project() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row gives a folder to another user through sudo, so it runs only on a hosted farm runner"
+    );
+    let (_temp, home, source) = layout();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let set = std::process::Command::new("sudo")
+        .args(["-n", "chown", "65534"])
+        .arg(&home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(set.success());
+    let _back = GivenBack(home.clone());
+    assert_eq!(move_into(&home, &source, "app"), Err(MoveRefusal::Owner));
+    assert!(untouched(&source));
+    assert!(std::fs::symlink_metadata(home.join("app")).is_err());
+}
+
 #[cfg(unix)]
 fn swap_for_a_link(source: &Path) {
     let parent = source.parent().unwrap();
