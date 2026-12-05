@@ -155,6 +155,29 @@ fn create_at_takes_the_folder_acl_not_a_source_acl() {
     assert!(dacl::trusted_owner(&facts.owner, &user));
     let list = facts.list.expect("a new file has an access list");
     let own = dacl::explicit(&list).unwrap();
+    eprintln!("probe base={}", base.display());
+    eprintln!("probe temp_dir={}", std::env::temp_dir().display());
+    eprintln!("probe list={list:02x?}");
+    eprintln!("probe own={own:02x?}");
+    eprintln!("probe entries={:?}", dacl::entries(&list).unwrap());
+    for path in [base.clone(), base.join("new.txt")] {
+        let shown = std::process::Command::new("icacls")
+            .arg(&path)
+            .output()
+            .unwrap();
+        eprintln!("probe icacls {}", String::from_utf8_lossy(&shown.stdout));
+    }
+    drop(made);
+    let sibling = base.join("std.txt");
+    std::fs::write(&sibling, "").unwrap();
+    let shown = std::process::Command::new("icacls")
+        .arg(&sibling)
+        .output()
+        .unwrap();
+    eprintln!(
+        "probe icacls std {}",
+        String::from_utf8_lossy(&shown.stdout)
+    );
     assert!(dacl::entries(&own).unwrap().is_empty());
 }
 
