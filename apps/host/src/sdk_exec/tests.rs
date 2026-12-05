@@ -917,6 +917,19 @@ fn each_exec_code_has_one_class() {
     }
 }
 
+/// The file names the finder is asked for a program name, as the engine searches: the name
+/// alone off Windows; on Windows `<name>.exe` then `<name>.cmd`, and a name that already
+/// has an extension alone.
+#[test]
+fn a_program_name_gives_the_file_names_the_finder_is_asked_for() {
+    use super::program_names;
+    assert_eq!(program_names("git", false), ["git"]);
+    assert_eq!(program_names("git.exe", false), ["git.exe"]);
+    assert_eq!(program_names("git", true), ["git.exe", "git.cmd"]);
+    assert_eq!(program_names("cmd.exe", true), ["cmd.exe"]);
+    assert_eq!(program_names("codex.cmd", true), ["codex.cmd"]);
+}
+
 /// The program the boundary starts: on Windows the plain drive spelling of the finder's
 /// verbatim path, none for a verbatim UNC path or a name that is not UTF-8; elsewhere the
 /// program as found.
@@ -956,7 +969,7 @@ fn a_windows_git_launch_is_not_refused_at_the_wrap() {
         case.caps.git.is_some(),
         "the case's places hold no git, so this row cannot reach the wrap: folders {:?}, miss {:?}",
         system_folders(),
-        kernel_processes::finding::resolve("git", &case.caps.places).err()
+        super::resolve_program("git", &case.caps.places).err()
     );
     let mut launch = pipe("", &["--version"], &case.worktree);
     launch.kind = LaunchKind::Git;
