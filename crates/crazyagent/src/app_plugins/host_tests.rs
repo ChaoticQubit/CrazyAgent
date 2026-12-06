@@ -151,6 +151,11 @@ fn the_handshake_flags_are_unchanged() {
     assert!(OwnerRead::PluginGrants.command().unwrap().is_none());
 }
 
+/// Every plugin id the owner read of plugin grants lists, in its order: the bundled code
+/// and UI plugins and the engine's data plugins.
+#[rustfmt::skip]
+const BUNDLED_IDS: [&str; 11] = ["agent-quit", "comms", "context", "harnesses", "keys-help", "model-access", "ollama", "openai", "projects", "voyage", "workflow"];
+
 /// The owner read of plugin grants lists the plugins of the engine root its database sits
 /// in: the bundled code plugin with its granted capability, the bundled data plugins off.
 #[test]
@@ -175,21 +180,7 @@ fn the_owner_read_lists_plugin_grants() {
         .iter()
         .map(|grants| grants.plugin.as_str())
         .collect();
-    assert_eq!(
-        ids,
-        [
-            "agent-quit",
-            "comms",
-            "context",
-            "keys-help",
-            "model-access",
-            "ollama",
-            "openai",
-            "projects",
-            "voyage",
-            "workflow"
-        ]
-    );
+    assert_eq!(ids, BUNDLED_IDS);
     assert_eq!(plugins[0].capabilities[0].name, "settings.save_quit");
 }
 
