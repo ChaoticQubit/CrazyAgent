@@ -16,7 +16,6 @@ use crate::storage::account_keys::AccountKeys;
 use crate::storage::accounts::{self, ACCOUNT_KEYS, PLUGIN_KEYS};
 
 pub mod log;
-pub mod words;
 pub mod yaml;
 
 fn folder(folder: KeyFolder) -> &'static str {
@@ -520,6 +519,3 @@ mod log_tests;
 #[cfg(test)]
 #[path = "app_plugins/switch_tests.rs"]
 mod switch_tests;
-#[cfg(test)]
-#[path = "app_plugins/words_tests.rs"]
-mod words_tests;

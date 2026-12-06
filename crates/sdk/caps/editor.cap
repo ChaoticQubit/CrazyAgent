@@ -3,3 +3,4 @@ capability editor.spawn(launch: EditorLaunch) -> u32
   tier: kernel
   needs: editor.spawn
   access: write
+  words: "Open one of your projects in the code editor"

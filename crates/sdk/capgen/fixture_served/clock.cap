@@ -2,3 +2,4 @@ capability clock.now() -> u64
   tier: kernel
   needs: clock.read
   access: read
+  words: "Use the fixture"

@@ -7,3 +7,4 @@ capability process.install(recipe: InstallRecipe) -> InstallResult
   tier: kernel
   needs: process.install
   access: write
+  words: "Install or update a tool on this computer"
