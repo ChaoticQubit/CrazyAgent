@@ -95,6 +95,22 @@ test("a pointy link destination reads to its > before a parenthesis inside it ca
   assert.deepEqual(md.parseInline("[Docs](<https://docs.example/a>)"), [link("https://docs.example/a", "Docs")]);
   assert.deepEqual(md.parseInline("[Docs](<https://docs.example/a)b>)"), [link("https://docs.example/a)b", "Docs")]);
   assert.deepEqual(md.parseInline("[d](<https://e.com/a)b>) after"), [link("https://e.com/a)b", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a> \"t\") after"), [link("https://e.com/a", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a> (t) ) after"), [link("https://e.com/a", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[](<)>>)"), [text("[](<)>>)")]);
+  assert.deepEqual(md.parseInline("[](<(>>)"), [text("[](<(>>)")]);
+  assert.deepEqual(md.parseInline("[](<)> x)"), [text("[](<)> x)")]);
+  assert.deepEqual(md.parseInline("[](<)> \"x >)"), [text("[](<)> \"x >)")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a>b) after"), [text("[d]("), link("https://e.com/a", "https://e.com/a"), text("b) after")]);
+});
+
+test("a full-size paragraph of pointy destinations with open titles parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = ["[](<a> \"", "[](<a> '", "[](<a> (", "[](<a> \"x", "[](<a> x"].map((unit) => cpuMs(() => md.parseMarkdown(fill(unit))));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `pointy destinations with open titles took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
 });
 
 test("a full-size paragraph of pointy destination openers parses in linear time", () => {
