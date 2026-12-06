@@ -143,11 +143,12 @@ const chrome = await launch();
  * as `Network.loadingFailed` and `context`, the browser context id. The page has the doctype
  * the app's page has, so a check measures the layout the app shows. A promise a script returns
  * is held by a DevTools object until it settles: awaited unheld, DevTools can answer "Promise was
- * collected" while the page goes on working. With `url`, a loopback http page, the page goes
- * there and waits for its load event before the doctype is written, so root paths such as a
- * built worker's load from that server. Output: what the check returns. */
+ * collected" while the page goes on working. With `url`, a loopback http root written as the
+ * page reports it (no default port, no leading zero), the page goes there and waits for its
+ * load event before the doctype is written, so root paths such as a built worker's load from
+ * that server. Output: what the check returns. */
 export async function withPage(check, { url } = {}) {
-  assert.ok(url === undefined || /^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/$/u.test(url), "a page url is a loopback http root");
+  assert.ok(url === undefined || (/^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/$/u.test(url) && new URL(url).href === url), "a page url is a loopback http root");
   const browser = await connect(chrome.browser);
   try {
     const { browserContextId } = await browser.send("Target.createBrowserContext");
