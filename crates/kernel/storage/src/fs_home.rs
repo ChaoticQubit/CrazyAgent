@@ -1,7 +1,7 @@
 use crate::StorageError;
 
 /// The checked copy's bounds, progress and refusals, logged by step and errno, never by path.
-#[cfg_attr(windows, expect(dead_code))]
+#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 mod copy;
 /// The folders a projects home move holds for the whole call and the scope check on them,
 /// the kernel side of the `fs.move_home` capability's guard.
