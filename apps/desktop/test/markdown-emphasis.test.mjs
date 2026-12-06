@@ -72,3 +72,13 @@ test("a marker inside a paired link label never pairs with emphasis outside it",
   assert.deepEqual(md.parseInline("*Read [a*b](no-href) now*"), [em(text("Read a*b now"))]);
   assert.deepEqual(md.parseInline("*a [b*](https://docs.example/)*"), [em(text("a "), link(text("b*")))]);
 });
+
+test("a symbol outside ASCII flanks emphasis as a letter does, as cmark-gfm reads it", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const em = (...children) => ({ kind: "em", children });
+  assert.deepEqual(md.parseInline("a*★b*"), [text("a"), em(text("★b"))]);
+  assert.deepEqual(md.parseInline("*★*"), [em(text("★"))]);
+  assert.deepEqual(md.parseInline("a_★b_"), [text("a_★b_")]);
+  assert.deepEqual(md.parseInline("**$**x"), [text("**$**x")]);
+  assert.deepEqual(md.parseInline("*£*bravo."), [em(text("£")), text("bravo.")]);
+});
