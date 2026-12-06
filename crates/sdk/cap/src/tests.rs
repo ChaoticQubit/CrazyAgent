@@ -60,7 +60,7 @@ fn settings_cap_parses_to_its_ast() {
                 tier: Tier::Kernel,
                 needs: "settings.write".to_owned(),
                 access: Access::Write,
-                words: "Save what the agents were doing when the app quits".to_owned(),
+                words: "Change what team agents do when the app quits".to_owned(),
                 emits: vec![Event {
                     kind: "AgentQuitSaved".to_owned(),
                     fields: vec![quit()],

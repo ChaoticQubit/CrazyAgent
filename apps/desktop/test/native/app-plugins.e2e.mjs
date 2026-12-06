@@ -19,7 +19,7 @@ allowed_destinations = []
 `;
 const SECTION = "When a plugin is turned off";
 const STOP_CARD = "Stop runs using it Runs using the plugin are stopped.";
-const ESSENTIAL_NOTE = "This plugin stays on. CrazyAgent needs it to save what the agents were doing when the app quits.";
+const ESSENTIAL_NOTE = "This built-in plugin stays on. CrazyAgent needs it to work.";
 const SHOWN = `(() => document.querySelector('input[type=radio][name="app-plugin-when-off"]:checked')?.value ?? null)()`;
 const LOCKED = `(() => document.querySelectorAll('ul[aria-label="Built-in code plugins"] button[role=switch][id^="app-plugin-"][aria-disabled="true"][aria-checked="true"]').length)()`;
 
