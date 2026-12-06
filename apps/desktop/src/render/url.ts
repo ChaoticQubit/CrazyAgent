@@ -54,7 +54,8 @@ export function pluginHref(url: string): string | null {
  * parser reads it (http, https, ws, wss, ftp past any / or \ run; file past two; a dotted host glued
  * before the scheme counts too), user names before an @, the host after the last @, then URL-shaped
  * pieces outside schemes and outside a special URL's rest when its host is the target's. A special URL
- * whose host has no letter or digit or whose authority is refused, or over SHOWN_HOSTS_MAX hosts, asks. */
+ * whose host has no letter or digit or whose authority, less closing punctuation that ends the text,
+ * is refused, or over SHOWN_HOSTS_MAX hosts, asks. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
@@ -103,8 +104,13 @@ export function linkTargetHost(text: string, href: string): string | null {
       if (differs(part, after, true)) return target;
       after += 1;
     }
-    const parsed = scheme === undefined ? null : urlHost(`https://${authority}/`);
-    if (match[1] !== undefined && parsed === null && authority.replaceAll("@", "") !== "") return target;
+    let read = authority.length;
+    if (isSpace(shown[match.index + match[0].length])) {
+      while (read > 0 && HOST_TAIL.test(authority[read - 1])) read -= 1;
+    }
+    const written = authority.slice(0, read);
+    const parsed = scheme === undefined ? null : urlHost(`https://${written}/`);
+    if (match[1] !== undefined && parsed === null && written.replaceAll("@", "") !== "") return target;
     if (parsed !== null && !/[\p{L}\p{N}]/u.test(parsed)) return target;
     if (match[1] !== undefined && parsed !== null && bare(parsed) === bare(target)) {
       if (end > tail) {
