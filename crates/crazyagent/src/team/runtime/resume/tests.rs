@@ -467,7 +467,7 @@ done
     /// A project with one Codex sub-agent slot on a local endpoint account, its engine
     /// database and the tmux server its agents' panes run in.
     struct Team {
-        _root: tempfile::TempDir,
+        _root: (tempfile::TempDir, tempfile::TempDir),
         base: PathBuf,
         tmux: PathBuf,
         connection: Connection,
@@ -478,15 +478,15 @@ done
         fn new() -> Self {
             let (root, base) = temporary("ca-resume-team-");
             let tmux = installed(&base).expect("tmux must be installed on this machine");
-            let connection = Connection::open(base.join("engine.db")).unwrap();
+            let connection =
+                crate::landing_log::seeded(Connection::open(base.join("engine.db")).unwrap());
             crate::storage::initialize_authority_schemas(&connection).unwrap();
             let owner = connection.unchecked_transaction().unwrap();
             crate::conversation::initialize(&owner).unwrap();
             owner.commit().unwrap();
             crate::team::initialize(&connection).unwrap();
             crate::project_setup::initialize(&connection).unwrap();
-            let folder = base.join("project");
-            std::fs::create_dir(&folder).unwrap();
+            let (project, folder) = temporary("ca-resume-project-");
             let setup = StoredSetup {
                 project_id: ProjectId::new(PROJECT).unwrap(),
                 name: "Resume".into(),
@@ -563,7 +563,7 @@ done
             std::fs::write(&codex, RESUMING_CODEX).unwrap();
             std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
             Self {
-                _root: root,
+                _root: (root, project),
                 base,
                 tmux,
                 connection,

@@ -1020,7 +1020,7 @@ fn an_empty_plan_runs_more_than_one_sub_agent_at_once() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
     let project = crate::temp_support::private_tmp("ca-team-any-run-project-");
     let folder = project.path().to_path_buf();
@@ -2290,7 +2290,7 @@ fn warm_agents_ended(script: &[u8], held: bool) -> TeamStatus {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
     let project = crate::temp_support::private_tmp("ca-team-warm-project-");
     let folder = project.path().to_path_buf();
@@ -2450,10 +2450,10 @@ fn a_master_with_tools_on_starts_with_the_engine_delegate_tool() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project_dir = crate::temp_support::private_tmp("ca-team-master-tools-project-");
+    let folder = project_dir.path().to_path_buf();
     let mut setup = stored(
         "team-tool",
         vec![HarnessSlot {
@@ -2828,10 +2828,10 @@ fn every_team_agent_is_in_the_agent_register_with_the_owners_stop_and_restart() 
     let base = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project_dir = crate::temp_support::private_tmp("ca-team-register-project-");
+    let folder = project_dir.path().to_path_buf();
     let mut setup = stored(
         "team-register",
         vec![HarnessSlot {
@@ -3016,10 +3016,10 @@ fn the_owners_register_stop_of_a_team_agent_acts_without_waiting_for_the_next_ti
     let base = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project_dir = crate::temp_support::private_tmp("ca-team-register-stop-project-");
+    let folder = project_dir.path().to_path_buf();
     let mut setup = stored(
         "team-wake",
         vec![HarnessSlot {
@@ -3867,10 +3867,10 @@ fn an_owner_shaped_codex_team_reads_the_same_in_the_status_graph_and_register_li
     let base = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
     let database = base.join("engine.db");
-    let mut connection = Connection::open(&database).unwrap();
+    let mut connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
     crate::storage::initialize_authority_schemas(&connection).unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir(&folder).unwrap();
+    let project_dir = crate::temp_support::private_tmp("ca-team-owner-shaped-project-");
+    let folder = project_dir.path().to_path_buf();
     let mut setup = stored(
         "lb52-browsky",
         vec![HarnessSlot {
