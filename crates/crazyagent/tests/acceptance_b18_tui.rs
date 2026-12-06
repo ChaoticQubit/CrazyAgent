@@ -9,6 +9,7 @@ use crazyagent::engine::owner::OwnerResult;
 use crazyagent::landing::ChangeState;
 #[cfg(target_os = "macos")]
 use crazyagent::protocol::CredentialRef;
+#[cfg(target_os = "macos")]
 use crazyagent::protocol::ProjectId;
 #[cfg(target_os = "macos")]
 use crazyagent::team::TeamAction;
