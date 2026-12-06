@@ -452,9 +452,10 @@ test("URL text with a scheme names the whole host the parser reads, and closing 
     `https://github.com${")".repeat(3000)}`]) {
     assert.equal(md.linkTargetHost(text, github), null, text.slice(0, 40));
   }
-  for (const text of ["the https:// prefix", "https://?q", "https://./x", "https://#x"]) {
+  for (const text of ["the https:// prefix", "https://?q", "https://#x"]) {
     assert.equal(md.linkTargetHost(text, other), null, `a scheme with no host names no host: ${text}`);
   }
+  assert.equal(md.linkTargetHost("https://./x", other), "other.example", "a special URL whose host is only dots asks");
   assert.equal(md.linkTargetHost("https://☃.example/", "https://xn--n3h.example/"), null, "hosts compare as the URL parser reads them");
   assert.equal(md.linkTargetHost("https://github.com@evil.example", github), "github.com", "a user name before @ is not the host");
   assert.equal(md.linkTargetHost("https://docs.example-/", "https://docs.example/"), "docs.example", "a host is read whole");
