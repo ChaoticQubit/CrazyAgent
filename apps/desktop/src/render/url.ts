@@ -53,12 +53,17 @@ export function pluginHref(url: string): string | null {
 /** Names the target host when a link's NFKC text names another: each scheme authority as the URL
  * parser reads it (http, https, ws, wss, ftp past any / or \ run; file past two; a dotted host glued
  * before the scheme counts too), user names before an @, the host after the last @, then URL-shaped
- * pieces outside schemes and outside an http(s), ws(s) or ftp URL's rest when its host is the target's.
- * Hosts compare less www. and trailing dots; a refused host or over SHOWN_HOSTS_MAX asks. */
+ * pieces outside schemes and outside a special URL's rest when its host is the target's. A special URL
+ * whose host has no letter or digit or whose authority is refused, or over SHOWN_HOSTS_MAX hosts, asks. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
-  const bare = (host: string) => host.replace(/^www\./u, "").replace(/\.+$/u, "");
+  const bare = (host: string) => {
+    const plain = host.startsWith("www.") ? host.slice(4) : host;
+    let end = plain.length;
+    while (end > 0 && plain[end - 1] === ".") end -= 1;
+    return plain.slice(0, end);
+  };
   let named = 0;
   const shown = text.normalize("NFKC");
   const differs = (piece: string, after: number, scheme: boolean) => {
@@ -80,11 +85,17 @@ export function linkTargetHost(text: string, href: string): string | null {
     const scheme = match[1] ?? match[2];
     let end = match.index + match[0].length;
     let after = end - authority.length;
+    let start = match.index;
     if (scheme !== undefined) {
       const name = after - scheme.length;
-      let glued = name;
-      while (glued > last && /[\p{L}\p{N}.-]/u.test(shown[glued - 1])) glued -= 1;
-      const host = shown.slice(glued, name);
+      while (start > last && /[\p{L}\p{N}.-]/u.test(shown[start - 1])) start -= 1;
+      let from = start;
+      let to = name;
+      if (!namesHost(shown.slice(start, name), false, false)) {
+        while (from < to && ".-".includes(shown[from])) from += 1;
+        while (to > from && ".-".includes(shown[to - 1])) to -= 1;
+      }
+      const host = shown.slice(from, to);
       if (host.includes(".") && differs(host, name, false)) return target;
     }
     for (const part of authority.split("@")) {
@@ -92,14 +103,17 @@ export function linkTargetHost(text: string, href: string): string | null {
       if (differs(part, after, true)) return target;
       after += 1;
     }
-    if (match[1] !== undefined && bare(urlHost(`https://${authority}/`) ?? "") === bare(target)) {
+    const parsed = scheme === undefined ? null : urlHost(`https://${authority}/`);
+    if (match[1] !== undefined && parsed === null && authority.replaceAll("@", "") !== "") return target;
+    if (parsed !== null && !/[\p{L}\p{N}]/u.test(parsed)) return target;
+    if (match[1] !== undefined && parsed !== null && bare(parsed) === bare(target)) {
       if (end > tail) {
         URL_TAIL.lastIndex = end;
         tail = end + URL_TAIL.exec(shown)![0].length;
       }
       end = tail;
     }
-    spans.push(match.index, match.index + match[0].indexOf(":"), end);
+    spans.push(start, match.index + match[0].indexOf(":"), end);
     last = match.index + match[0].length;
   }
   let span = 0;
