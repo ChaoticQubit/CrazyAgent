@@ -437,10 +437,11 @@ fn checked(
     Ok(folder)
 }
 
-/// Wraps a checked command in the boundary and, on Unix, makes its child start in the
-/// checked folder by an open handle, so a path swapped after the check cannot move the run.
-/// Inputs: the installed boundary, the command and its checked folder. Output: the launch,
-/// `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
+/// Wraps a checked command in the boundary; its child starts in the checked folder by an open
+/// handle, which is its folder on macOS and Linux Landlock. Nested Linux bubblewrap enters the
+/// folder again by path, so the handle refuses only a swap before launch and Landlock bounds the
+/// run; plain bubblewrap refuses confined runs. Inputs: the boundary, command and folder. Output:
+/// the launch, `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
 fn wrapped(
     installed: &InstalledSandbox,
     harness: &Command,
