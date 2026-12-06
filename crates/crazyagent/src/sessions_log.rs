@@ -1,7 +1,9 @@
 use crate::conversation::ConversationMutation;
 use crate::engine::EngineError;
 use crate::engine::owner::Admission;
-use crate::master_session::{MasterSessionView, SESSION_DELETED, SessionDeleted};
+use crate::master_session::{
+    MasterSessionPhase, MasterSessionView, SESSION_DELETED, SessionDeleted,
+};
 use crate::owner_texts::TextDigest;
 use crate::protocol::{Outcome, ProjectId, SessionId};
 use crate::state_log::Aggregate;
@@ -621,8 +623,10 @@ fn marks(db: &Connection) -> Result<Vec<Mark>, EngineError> {
 /// Reads each marked key back into its event: a present row whole, its text kept again
 /// under its holder; an absent entry, agent text, waiting Resolve or profile receipt
 /// released and gathered per project into dropped events; an absent turn or preparation
-/// only released. Inputs: the transaction and the marks. Output: the events in mark order,
-/// the dropped ones after them and the saved receipts last, or the first refusal.
+/// only released. The saved sessions come first, a configured one after every other, so a
+/// replay parks a project's session before it configures the next. Inputs: the transaction
+/// and the marks. Output: the events in mark order, the dropped ones after them and the
+/// saved receipts last, or the first refusal.
 fn settle(db: &Connection, marks: &[Mark]) -> Result<Vec<Event>, EngineError> {
     let mut events = Vec::new();
     let mut entries_gone: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
@@ -681,8 +685,30 @@ fn settle(db: &Connection, marks: &[Mark]) -> Result<Vec<Event>, EngineError> {
         }
     }
     events.extend(rest.finish()?);
+    let sessions = events
+        .iter()
+        .take_while(|event| matches!(event, Event::Session(_)))
+        .count();
+    events[..sessions].sort_by_key(configured);
+    parks_first(&events[..sessions]);
     assert!(events.len() <= marks.len());
     Ok(events)
+}
+
+/// Whether an event is the save of a configured session, which a replay must reach after
+/// every other session save of its close. Input: the event. Output: the answer.
+fn configured(event: &Event) -> bool {
+    matches!(event, Event::Session(saved) if saved.view.phase == MasterSessionPhase::Configured)
+}
+
+/// Checks the replay order of a close's session saves: no configured save comes before
+/// another save of the close, so a replay parks a project's session before it configures
+/// the next. Input: the close's leading session saves. Output: none; a wrong order panics.
+fn parks_first(saves: &[Event]) {
+    assert!(
+        saves.is_sorted_by_key(configured),
+        "no configured session save before another save of the close"
+    );
 }
 
 /// Deletes the marks a close logged. Inputs: the transaction and the marks. Output: Ok, or
