@@ -165,7 +165,7 @@ fn plain_name(name: &OsStr) -> io::Result<()> {
 
 /// Refuses an open file or folder that holds a named stream, data a copy would drop.
 /// Input: the handle. Output: Ok, or the [`refusal`] `home_copy_named_stream`.
-fn no_named_stream(opened: &File) -> io::Result<()> {
+pub(super) fn no_named_stream(opened: &File) -> io::Result<()> {
     if private::has_named_stream(opened)? {
         Err(refusal("home_copy_named_stream"))
     } else {
@@ -509,8 +509,8 @@ impl SourceFolder {
     /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
     /// I/O error, `AlreadyExists` when anything holds the name in `into`, or a [`refusal`]
     /// before anything is made: `home_copy_name_refused` for a name Windows refuses,
-    /// `home_copy_encrypted` for an encrypted file, `home_copy_named_stream` for a file
-    /// with a named stream.
+    /// `home_copy_encrypted` for a file its listing or its open handle shows encrypted,
+    /// `home_copy_named_stream` for a file with a named stream.
     pub(super) fn copy_file(
         &self,
         name: &OsStr,
@@ -522,6 +522,9 @@ impl SourceFolder {
             return Err(refusal("home_copy_encrypted"));
         }
         let mut source = file_at(&self.0, name, seen)?;
+        if private::stat(&source)?.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+            return Err(refusal("home_copy_encrypted"));
+        }
         no_named_stream(&source)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
         let copied = io::copy(&mut source, &mut written)
