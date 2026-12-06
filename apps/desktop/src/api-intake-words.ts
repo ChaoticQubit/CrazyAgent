@@ -22,3 +22,14 @@ export const HOME_PICK_COPY: Record<string, string> = {
   fs_picks_full: "CrazyAgent is handling too many folder choices right now, so nothing was moved. Wait a moment, then try again.",
   home_move_other_drive: "Moving the projects home to another drive is not available on Windows yet.",
 };
+
+/** The plain sentences for a copy Windows refused: a name it can't keep, a link or junction,
+ * a file still only in the cloud, hidden data a copy would lose, or an encrypted file. Input:
+ * none. Output: the sentence for each code. */
+export const WINDOWS_COPY_COPY: Record<string, string> = {
+  home_copy_name_refused: "A file or folder in it has a name Windows can't keep, such as one ending in a dot or a space, or a reserved name like CON. Rename it, then try again. The original is untouched.",
+  home_copy_link_point: "The folder holds a link or junction to another place, which can't be copied. Remove it or use the folder where it is. The original is untouched.",
+  home_cloud_not_downloaded: "Some files are still only in the cloud, so the folder wasn't added. Nothing was removed. Download them and try again.",
+  home_copy_named_stream: "A file or folder in it holds extra hidden data that a copy would lose. Use the folder where it is, or remove that data and try again. The original is untouched.",
+  home_copy_encrypted: "The folder holds an encrypted file, which can't be copied. Decrypt it or use the folder where it is. The original is untouched.",
+};

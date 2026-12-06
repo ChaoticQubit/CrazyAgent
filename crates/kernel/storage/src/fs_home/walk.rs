@@ -470,10 +470,10 @@ pub(super) fn verify_within(
 }
 
 /// Checks each entry of `source` against its counterpart in `copy`, every entry read under
-/// its open parent: the same kinds, link targets and bytes, and the permissions a copy
-/// takes. Inputs: both spots, the bounds, the tally, the source paths a copy left out and
-/// whether `copy` must hold nothing more. Output: the checked entries, or
-/// `home_copy_unverified`.
+/// its open parent: the same kinds, link targets and bytes, the permissions a copy takes,
+/// and on Windows no named stream in either file. Inputs: both spots, the bounds, the
+/// tally, the source paths a copy left out and whether `copy` must hold nothing more.
+/// Output: the checked entries, or `home_copy_unverified`.
 fn check_within(
     source: Spot<'_>,
     copy: Spot<'_>,
@@ -556,6 +556,10 @@ fn check_within(
             }
             let first = left.open_file(&name, &a).map_err(|_| differs())?;
             let second = right.open_file(&name, &b).map_err(|_| differs())?;
+            #[cfg(windows)]
+            for file in [&first, &second] {
+                super::platform::no_named_stream(file).map_err(|_| differs())?;
+            }
             if !same_bytes(first, second)? {
                 return Err(differs());
             }
