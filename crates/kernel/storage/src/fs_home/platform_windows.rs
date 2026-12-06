@@ -448,8 +448,9 @@ impl SourceFolder {
 
     /// Copies the file `name` in this folder, the file `seen` describes, to a new file of
     /// the same name in `into`, never over an entry there: its bytes, then the attributes a
-    /// copy keeps. Inputs: the name, its facts and the folder to write in. Output: Ok, or
-    /// the I/O error, `AlreadyExists` when anything holds the name in `into`.
+    /// copy keeps. A copy that fails after the create deletes its new file through its own
+    /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
+    /// I/O error, `AlreadyExists` when anything holds the name in `into`.
     pub(super) fn copy_file(
         &self,
         name: &OsStr,
@@ -458,8 +459,13 @@ impl SourceFolder {
     ) -> io::Result<()> {
         let mut source = file_at(&self.0, name, seen)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
-        io::copy(&mut source, &mut written)?;
-        private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0)
+        let copied = io::copy(&mut source, &mut written)
+            .and_then(|_| private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0));
+        if let Err(error) = copied {
+            let _ = private::delete(&written);
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
