@@ -547,7 +547,7 @@ fn request_local_models_fallback(scratch: &Path) -> Result<Value, String> {
 /// Output: the added account, the check and the requests.
 fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
     let recorder = Recorder::proxy(LLAMA_KEYED_URL)?;
-    let engine = engine(scratch, None)?;
+    let mut engine = engine(scratch, None)?;
     let draft = AccountDraft {
         provider: Provider::OpenaiCompatible,
         method: SignInMethod::Url,
@@ -556,7 +556,7 @@ fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
         model: Some(MODEL.to_owned()),
     };
     let key = AccountSecret::new(DUMMY_KEY.as_bytes().to_vec()).map_err(|error| error.0)?;
-    let (added, check) = with_owner(&engine, |owner| async move {
+    let owned = with_owner(&engine, |owner| async move {
         let added = match owner.controller.add_account(draft, Some(key)).await {
             Ok(view) => view,
             Err(error) => return (owner, Err(format!("add_account: {}", error.0))),
@@ -568,6 +568,21 @@ fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
         let added = serde_json::to_value(added).map_err(|error| error.to_string());
         let both = added.and_then(|added| Ok((added, check?)));
         (owner, both)
-    })?;
+    });
+    let (added, check) =
+        owned.map_err(|error| format!("{error}; engine: {}", codes(&engine.stop())))?;
     Ok(json!({"added": added, "check": check, "requests": recorder.requests()}))
+}
+
+/// Keeps the engine stderr lines that name a code: an owner request's end, a panic or a
+/// refusal, so a failed owner step shows the engine's own reason. Input: the stderr text.
+/// Output: those lines joined by ` | `.
+fn codes(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| {
+            line.contains("owner_request") || line.contains("panicked") || line.contains("_refused")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
