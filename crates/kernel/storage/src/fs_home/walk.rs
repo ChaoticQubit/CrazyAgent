@@ -61,10 +61,12 @@ fn clock() -> SystemTime {
     SystemTime::now() + CLOCK_AHEAD.with(Cell::get)
 }
 
-/// Runs and clears the step a test set on this thread. Input: the step.
+/// Runs and clears the step a test set on this thread, saying so on stderr, so a row's
+/// output shows the walk reached the step. Input: the step.
 #[cfg(test)]
 pub(super) fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
     if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
+        eprintln!("walk_test_step_ran");
         run();
     }
 }
@@ -306,7 +308,7 @@ fn token() -> Option<String> {
 /// are put back first, then the copy is moved as [`move_unclaimed`] moves it. Inputs: both
 /// spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when part
 /// of the source stayed, which, returned before the copy, means nothing was placed.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn move_by_copy(
     source: Spot<'_>,
     destination: Spot<'_>,
@@ -320,7 +322,7 @@ pub(crate) fn move_by_copy(
 /// folder named from `staging`, is checked and placed, and each source entry still as the
 /// check saw it is removed. Inputs: both spots and the staging prefix. Output: Ok, or the
 /// code; `home_move_source_left` only after the copy was placed.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn move_unclaimed(
     source: Spot<'_>,
     destination: Spot<'_>,

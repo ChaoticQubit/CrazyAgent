@@ -19,9 +19,14 @@ const FILE_READ_DATA: u32 = 0x0000_0001;
 const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
 const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+const DELETE: u32 = 0x0001_0000;
 
 /// The access a walk opens a folder with: list it, open entries under it, read its facts.
 const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+
+/// The access a write opens a folder with: what a walk reads, and its attributes changed.
+const FOLDER_WRITE: u32 = FOLDER_READ | FILE_WRITE_ATTRIBUTES;
 
 /// The attributes a copy of an entry keeps, the Windows twin of the permission bits.
 const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
@@ -132,10 +137,10 @@ fn met_link(error: io::Error) -> io::Error {
 }
 
 /// Opens the real folder `name` in an open folder as itself, refusing a reparse point.
-/// Inputs: the folder and the name. Output: the folder, or the I/O error, [`swapped`] for a
-/// reparse point or not a folder.
-fn folder_at(folder: &File, name: &OsStr) -> io::Result<File> {
-    let opened = private::open_at(folder, name, FOLDER_READ, Kind::Folder).map_err(met_link)?;
+/// Inputs: the folder, the name and the access. Output: the folder, or the I/O error,
+/// [`swapped`] for a reparse point or not a folder.
+fn folder_at(folder: &File, name: &OsStr, access: u32) -> io::Result<File> {
+    let opened = private::open_at(folder, name, access, Kind::Folder).map_err(met_link)?;
     if Entry(private::stat(&opened)?).is_link() {
         return Err(swapped());
     }
@@ -152,9 +157,84 @@ fn open_below(root: &Tree, below: &Path) -> io::Result<File> {
         let std::path::Component::Normal(name) = part else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        opened = folder_at(&opened, name)?;
+        opened = folder_at(&opened, name, FOLDER_READ)?;
     }
     Ok(opened)
+}
+
+/// The plain names of a path below a tree's root. Input: the path. Output: them, or
+/// `InvalidInput` for a part that is not a plain name.
+fn plain_parts(below: &Path) -> io::Result<Vec<&OsStr>> {
+    below
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => Ok(name),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        })
+        .collect()
+}
+
+/// Opens the regular file `name` in an open folder for a check or a copy to read, only when
+/// it is the file `seen` describes. Inputs: the folder, the name and its facts. Output: the
+/// file, or the I/O error, [`swapped`] for another entry.
+fn file_at(folder: &File, name: &OsStr, seen: &Entry) -> io::Result<File> {
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
+    let file = private::open_at(folder, name, access, Kind::NotFolder).map_err(met_link)?;
+    same_as(&file, seen)?;
+    Ok(file)
+}
+
+/// The names in an open folder, `.` and `..` left out, read whole from its handle. Input:
+/// the folder. Output: the names, or the I/O error.
+fn listed(folder: &File) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
+    Ok(private::names(folder)?
+        .into_iter()
+        .map(|(name, _)| Ok(name)))
+}
+
+/// Clears the readonly attribute of an open entry when it has it, so its removal is not
+/// refused for it; every other attribute stays. Inputs: the handle, opened with
+/// write-attributes access, and its facts. Output: Ok, or the I/O error.
+fn clear_readonly(opened: &File, entry: &Entry) -> io::Result<()> {
+    if entry.0.attributes & FILE_ATTRIBUTE_READONLY == 0 {
+        return Ok(());
+    }
+    private::clear_read_only(opened)
+}
+
+/// Removes the entry `name` in an open folder through a handle opened as itself, a reparse
+/// point removed as itself and never followed; the name goes when that handle closes.
+/// Inputs: the folder, the name and whether a real folder is wanted there. Output: Ok, or
+/// the I/O error, `NotADirectory` or `IsADirectory` for an entry of the other kind.
+fn remove_at(folder: &File, name: &OsStr, folder_wanted: bool) -> io::Result<()> {
+    let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
+    let opened = private::open_at(folder, name, access, Kind::Any)?;
+    let entry = Entry(private::stat(&opened)?);
+    match (entry.is_dir(), folder_wanted) {
+        (false, true) => return Err(io::ErrorKind::NotADirectory.into()),
+        (true, false) => return Err(io::ErrorKind::IsADirectory.into()),
+        _ => {}
+    }
+    clear_readonly(&opened, &entry)?;
+    private::delete(&opened)
+}
+
+/// Renames the entry `from` in an open folder to `to` in the open folder `into`, through a
+/// handle opened as itself, never over an entry already at `to`. Inputs: both folders and
+/// both names. Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken,
+/// `InvalidInput` for a `to` Windows refuses as one plain name.
+fn rename_at(folder: &File, from: &OsStr, into: &File, to: &OsStr) -> io::Result<()> {
+    let plain = to
+        .to_str()
+        .is_some_and(|text| !crazyagent_win_sandbox::name::refused(text));
+    if !plain {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a name Windows refuses",
+        ));
+    }
+    let opened = private::open_at(folder, from, DELETE | FILE_READ_ATTRIBUTES, Kind::Any)?;
+    private::rename(&opened, into, to, private::Mode::NoReplace)
 }
 
 /// The facts of `name` in an open folder, read through a handle opened as itself, a
@@ -257,9 +337,10 @@ impl Entry {
     }
 }
 
-/// A folder a walk works under, opened once: every entry below it is opened through it, so
-/// a walk never finds the folder by its path again. Windows: the open folder and its path,
-/// kept for the hooks that read a tree by path.
+/// A folder a walk works under, opened once: every entry below it is opened through it.
+/// Windows: the open folder and its path. The path is opened again only to change the
+/// folder's own attributes, and that handle is used only once it is checked to be this
+/// folder by volume and file id.
 pub(crate) struct Tree {
     folder: TargetFolder,
     path: PathBuf,
@@ -293,7 +374,7 @@ impl Tree {
     /// or not a folder.
     pub(super) fn below(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
-            folder: TargetFolder(folder_at(&self.folder.0, name)?),
+            folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_READ)?),
             path: self.path.join(name),
         })
     }
@@ -311,7 +392,8 @@ impl Tree {
     /// Clears the readonly attribute of the tree's own folder, its other attributes kept.
     /// Output: Ok, or the I/O error.
     pub(super) fn writable(&self) -> io::Result<()> {
-        Err(unsupported())
+        let own = TargetFolder::open(self, Path::new(""))?;
+        clear_readonly(&own.0, &own.own()?)
     }
 }
 
@@ -349,18 +431,13 @@ impl SourceFolder {
     /// Opens the file `name` in this folder for a check to read, only when it is the file
     /// `seen` describes. Output: the file, or the I/O error, [`swapped`] for another entry.
     pub(super) fn open_file(&self, name: &OsStr, seen: &Entry) -> io::Result<File> {
-        let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
-        let file = private::open_at(&self.0, name, access, Kind::NotFolder).map_err(met_link)?;
-        same_as(&file, seen)?;
-        Ok(file)
+        file_at(&self.0, name, seen)
     }
 
     /// The names in the folder, `.` and `..` left out, read whole from its handle. Output:
     /// the names, or the I/O error.
     pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
-        Ok(private::names(&self.0)?
-            .into_iter()
-            .map(|(name, _)| Ok(name)))
+        listed(&self.0)
     }
 
     /// Reads the link `name` in this folder. Windows copies no reparse point, so this
@@ -370,16 +447,25 @@ impl SourceFolder {
     }
 
     /// Copies the file `name` in this folder, the file `seen` describes, to a new file of
-    /// the same name in `into`, never over an entry there. Inputs: the name, its facts and
-    /// the folder to write in. Output: Ok, or the I/O error, `AlreadyExists` when anything
-    /// holds the name in `into`.
+    /// the same name in `into`, never over an entry there: its bytes, then the attributes a
+    /// copy keeps. A copy that fails after the create deletes its new file through its own
+    /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
+    /// I/O error, `AlreadyExists` when anything holds the name in `into`.
     pub(super) fn copy_file(
         &self,
-        _name: &OsStr,
-        _seen: &Entry,
-        _into: &TargetFolder,
+        name: &OsStr,
+        seen: &Entry,
+        into: &TargetFolder,
     ) -> io::Result<()> {
-        Err(unsupported())
+        let mut source = file_at(&self.0, name, seen)?;
+        let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
+        let copied = io::copy(&mut source, &mut written)
+            .and_then(|_| private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0));
+        if let Err(error) = copied {
+            let _ = private::delete(&written);
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -390,11 +476,26 @@ impl SourceFolder {
 pub(super) struct TargetFolder(File);
 
 impl TargetFolder {
-    /// Opens the folder `below` a tree's root. Inputs: the root and the plain names below it
-    /// (empty for the root itself). Output: the folder, or the I/O error, [`swapped`] when a
-    /// part is a reparse point or not a folder now.
-    pub(super) fn open(_root: &Tree, _below: &Path) -> io::Result<Self> {
-        Err(unsupported())
+    /// Opens the folder `below` a tree's root, its last part with write-attributes access;
+    /// the root itself opens again at its path and must be the tree's folder by volume and
+    /// file id. Inputs: the root and the plain names below it (empty for the root itself).
+    /// Output: the folder, or the I/O error, [`swapped`] when a part is a reparse point or
+    /// not a folder now.
+    pub(super) fn open(root: &Tree, below: &Path) -> io::Result<Self> {
+        let parts = plain_parts(below)?;
+        let Some((last, above)) = parts.split_last() else {
+            let again = super::move_dir::platform::opened(&root.path, FOLDER_WRITE, "target")
+                .map_err(|_| io::Error::other("the tree's folder did not open again"))?;
+            if !private::same(&root.folder.0, &again)? {
+                return Err(swapped());
+            }
+            return Ok(Self(again));
+        };
+        let mut parent = root.folder.0.try_clone()?;
+        for name in above {
+            parent = folder_at(&parent, name, FOLDER_READ)?;
+        }
+        Ok(Self(folder_at(&parent, last, FOLDER_WRITE)?))
     }
 
     /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
@@ -410,27 +511,29 @@ impl TargetFolder {
     }
 
     /// Opens the file `name` in this folder for a check to read, only when it is the file
-    /// `seen` describes. Output: the file, or the I/O error.
-    pub(super) fn open_file(&self, _name: &OsStr, _seen: &Entry) -> io::Result<File> {
-        Err(unsupported())
+    /// `seen` describes. Output: the file, or the I/O error, [`swapped`] for another entry.
+    pub(super) fn open_file(&self, name: &OsStr, seen: &Entry) -> io::Result<File> {
+        file_at(&self.0, name, seen)
     }
 
-    /// Removes the file `name` in this folder through a handle of its own, opened as itself.
-    /// Output: Ok, or the I/O error.
-    pub(super) fn remove_file(&self, _name: &OsStr) -> io::Result<()> {
-        Err(unsupported())
+    /// Removes the file or reparse point `name` in this folder through a handle of its own,
+    /// opened as itself, its readonly attribute cleared first. Output: Ok, or the I/O
+    /// error, `IsADirectory` for a real folder.
+    pub(super) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        remove_at(&self.0, name, false)
     }
 
-    /// Removes the empty folder `name` in this folder through a handle of its own, opened as
-    /// itself. Output: Ok, or the I/O error.
-    pub(super) fn remove_folder(&self, _name: &OsStr) -> io::Result<()> {
-        Err(unsupported())
+    /// Removes the empty real folder `name` in this folder through a handle of its own,
+    /// opened as itself, its readonly attribute cleared first. Output: Ok, or the I/O
+    /// error, `NotADirectory` for anything else there.
+    pub(super) fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+        remove_at(&self.0, name, true)
     }
 
     /// Renames `from` in this folder to `to` in it, never over an entry already at `to`.
     /// Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken.
-    pub(super) fn rename(&self, _from: &OsStr, _to: &OsStr) -> io::Result<()> {
-        Err(unsupported())
+    pub(super) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        rename_at(&self.0, from, &self.0, to)
     }
 
     /// Renames `from` in this folder to `to` in the folder `into`, never over an entry
@@ -438,28 +541,34 @@ impl TargetFolder {
     /// error, `AlreadyExists` when `to` is taken.
     pub(super) fn rename_to(
         &self,
-        _from: &OsStr,
-        _into: &TargetFolder,
-        _to: &OsStr,
+        from: &OsStr,
+        into: &TargetFolder,
+        to: &OsStr,
     ) -> io::Result<()> {
-        Err(unsupported())
+        rename_at(&self.0, from, &into.0, to)
     }
 
     /// The names in the folder, `.` and `..` left out. Output: the names, or the I/O error.
     pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
-        Err::<std::vec::IntoIter<io::Result<OsString>>, _>(unsupported())
+        listed(&self.0)
     }
 
     /// What holds `name` in this folder, a reparse point not followed. Input: the name.
     /// Output: the answer, or the I/O error.
-    pub(super) fn holds(&self, _name: &OsStr) -> io::Result<Held> {
-        Err(unsupported())
+    pub(super) fn holds(&self, name: &OsStr) -> io::Result<Held> {
+        match entry_at(&self.0, name) {
+            Ok(entry) if entry.is_dir() => Ok(Held::Folder),
+            Ok(_) => Ok(Held::Other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Held::Nothing),
+            Err(error) => Err(error),
+        }
     }
 
-    /// Makes the folder `name` in this folder, never over an entry there. Input: the name.
-    /// Output: Ok, or the I/O error, `AlreadyExists` when anything holds the name.
-    pub(super) fn make_folder(&self, _name: &OsStr) -> io::Result<()> {
-        Err(unsupported())
+    /// Makes the folder `name` in this folder, never over an entry there; it takes the
+    /// folder's inherited access list. Input: the name. Output: Ok, or the I/O error,
+    /// `AlreadyExists` when anything holds the name.
+    pub(super) fn make_folder(&self, name: &OsStr) -> io::Result<()> {
+        private::create_at(&self.0, name, Kind::Folder).map(drop)
     }
 
     /// Makes `name` in this folder the same link as `_original`. Windows copies no reparse
@@ -476,19 +585,28 @@ impl TargetFolder {
 
     /// The folder's own facts, read through its handle. Output: them, or the I/O error.
     pub(super) fn own(&self) -> io::Result<Entry> {
-        Err(unsupported())
+        Ok(Entry(private::stat(&self.0)?))
     }
 
     /// Gives the folder itself the attributes a copy keeps from `wanted`, through its
-    /// handle. Input: the entry whose attributes it takes. Output: Ok, or the I/O error.
-    pub(super) fn set_mode(&self, _wanted: &Entry) -> io::Result<()> {
-        Err(unsupported())
+    /// handle, its times left as they are. Input: the entry whose attributes it takes.
+    /// Output: Ok, or the I/O error.
+    pub(super) fn set_mode(&self, wanted: &Entry) -> io::Result<()> {
+        private::set_basic(&self.0, wanted.0.attributes & KEPT_ATTRIBUTES, 0, 0)
     }
 
     /// Clears the readonly attribute of the folder `name` in this folder, through a handle
-    /// opened as itself. Input: the name. Output: true once a folder was opened up, false
-    /// for a reparse point or anything else there now, or the I/O error.
-    pub(super) fn open_up(&self, _name: &OsStr) -> io::Result<bool> {
-        Err(unsupported())
+    /// opened as itself and checked to be the folder its facts were read from. Input: the
+    /// name. Output: true once a folder was opened up, false for a reparse point or
+    /// anything else there, or the I/O error, [`swapped`] for a folder replaced meanwhile.
+    pub(super) fn open_up(&self, name: &OsStr) -> io::Result<bool> {
+        let seen = entry_at(&self.0, name)?;
+        if !seen.is_dir() {
+            return Ok(false);
+        }
+        let folder = folder_at(&self.0, name, FOLDER_WRITE)?;
+        same_as(&folder, &seen)?;
+        clear_readonly(&folder, &Entry(private::stat(&folder)?))?;
+        Ok(true)
     }
 }
