@@ -193,15 +193,17 @@ test("huge or deeply nested input stays bounded", () => {
 });
 
 test("the renderer never injects raw HTML", () => {
-  for (const file of ["markdown.tsx", "inline.ts"]) {
+  for (const file of ["markdown.tsx", "inline.ts", "extent.ts", "url.ts"]) {
     const source = readFileSync(new URL(`../src/render/${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML/, file);
   }
 });
 
 test("the inline parser imports nothing from the block renderer", () => {
-  const source = readFileSync(new URL("../src/render/inline.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /["']\.\/markdown(?:\.tsx)?["']/u);
+  for (const [file, above] of [["inline.ts", "markdown"], ["extent.ts", "markdown|inline"], ["url.ts", "markdown|inline|extent"]]) {
+    const source = readFileSync(new URL(`../src/render/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, new RegExp(`["']\\./(?:${above})(?:\\.tsx?)?["']`, "u"), file);
+  }
 });
 
 test("heading and list lines that never match parse in linear time", () => {
