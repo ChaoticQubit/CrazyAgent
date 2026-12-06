@@ -2,6 +2,8 @@ use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
 #[cfg(unix)]
 use super::super::icloud::fake;
 use super::super::platform::Tree;
+#[cfg(windows)]
+use super::super::platform::{SourceFolder, TargetFolder};
 use super::{
     AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
     BEFORE_REMOVE_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, move_by_copy,
@@ -1128,4 +1130,33 @@ fn a_setuid_file_copied_without_a_clone_lands_without_setuid() {
         0o755,
         "the fallback kept the setuid bit"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_copy_that_fails_after_its_create_leaves_nothing_at_the_name() {
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let (_temp, base) = base();
+    fs::create_dir(base.join("src")).unwrap();
+    fs::create_dir(base.join("dst")).unwrap();
+    fs::write(base.join("src/a.txt"), "a\n").unwrap();
+    let locked = fs::File::open(base.join("src/a.txt")).unwrap();
+    crazyagent_win_sandbox::private::lock(&locked).unwrap();
+    let (from, into) = (tree(&base.join("src")), tree(&base.join("dst")));
+    let seen = from.folder().own().unwrap();
+    let folder = SourceFolder::open(&from, Path::new(""), &seen).unwrap();
+    let entry = folder.entry(OsStr::new("a.txt")).unwrap();
+    let target = TargetFolder::open(&into, Path::new("")).unwrap();
+    let copied = folder.copy_file(OsStr::new("a.txt"), &entry, &target);
+    assert_eq!(
+        copied.map_err(|e| e.raw_os_error()),
+        Err(Some(ERROR_LOCK_VIOLATION)),
+        "a read the lock refuses fails the copy with its own error"
+    );
+    assert!(
+        names(&base.join("dst")).is_empty(),
+        "a copy that failed after its create leaves nothing at the name"
+    );
+    drop(locked);
+    assert_eq!(fs::read_to_string(base.join("src/a.txt")).unwrap(), "a\n");
 }
