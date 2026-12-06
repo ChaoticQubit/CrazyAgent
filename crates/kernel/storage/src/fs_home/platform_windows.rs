@@ -12,6 +12,7 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x0000_4000;
 const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -118,9 +119,68 @@ pub(super) fn is_swapped(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.is::<EntrySwapped>())
 }
 
-/// The error of a call this layer does not make yet. Output: an `Unsupported` error.
-fn unsupported() -> io::Error {
-    io::ErrorKind::Unsupported.into()
+/// A refusal this layer names itself, with the `home_` code the walk reports for it, such
+/// as a name Windows would change or refuse. It rides inside an `io::Error`, the twin of
+/// [`EntrySwapped`], so the refusal keeps its own code.
+#[derive(Debug)]
+pub(super) struct Refused(&'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The error for a refusal with its own code. Input: the code, a `home_` code. Output: an
+/// `io::Error` holding [`Refused`].
+pub(super) fn refusal(code: &'static str) -> io::Error {
+    assert!(code.starts_with("home_"), "a refusal code is a home_ code");
+    io::Error::other(Refused(code))
+}
+
+/// The code a [`refusal`]'s error carries. Input: the error. Output: the code, or None for
+/// any other error.
+pub(super) fn refusal_code(error: &io::Error) -> Option<&'static str> {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Refused>())
+        .map(|refused| refused.0)
+}
+
+/// Refuses a name Windows would change or refuse as one plain name, before anything is
+/// made or renamed at it. Input: the name. Output: Ok, or the [`refusal`]
+/// `home_copy_name_refused`.
+fn plain_name(name: &OsStr) -> io::Result<()> {
+    let plain = name
+        .to_str()
+        .is_some_and(|text| !crazyagent_win_sandbox::name::refused(text));
+    if plain {
+        Ok(())
+    } else {
+        Err(refusal("home_copy_name_refused"))
+    }
+}
+
+/// Refuses an open file or folder that holds a named stream, data a copy would drop.
+/// Input: the handle. Output: Ok, or the [`refusal`] `home_copy_named_stream`.
+fn no_named_stream(opened: &File) -> io::Result<()> {
+    if private::has_named_stream(opened)? {
+        Err(refusal("home_copy_named_stream"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Opens the entry `name` in an open folder as itself, the one place this layer opens an
+/// entry, so a test build counts each open of the fake's cloud entry.
+/// Inputs: the folder, the name, the access and the kind wanted. Output: the handle, or the
+/// I/O error.
+fn open_entry(folder: &File, name: &OsStr, access: u32, kind: Kind) -> io::Result<File> {
+    #[cfg(test)]
+    fake::opened(name);
+    private::open_at(folder, name, access, kind)
 }
 
 /// Turns an open's error for an entry of the wrong kind, a file where a folder was wanted
@@ -140,7 +200,7 @@ fn met_link(error: io::Error) -> io::Error {
 /// Inputs: the folder, the name and the access. Output: the folder, or the I/O error,
 /// [`swapped`] for a reparse point or not a folder.
 fn folder_at(folder: &File, name: &OsStr, access: u32) -> io::Result<File> {
-    let opened = private::open_at(folder, name, access, Kind::Folder).map_err(met_link)?;
+    let opened = open_entry(folder, name, access, Kind::Folder).map_err(met_link)?;
     if Entry(private::stat(&opened)?).is_link() {
         return Err(swapped());
     }
@@ -179,17 +239,27 @@ fn plain_parts(below: &Path) -> io::Result<Vec<&OsStr>> {
 /// file, or the I/O error, [`swapped`] for another entry.
 fn file_at(folder: &File, name: &OsStr, seen: &Entry) -> io::Result<File> {
     let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
-    let file = private::open_at(folder, name, access, Kind::NotFolder).map_err(met_link)?;
+    let file = open_entry(folder, name, access, Kind::NotFolder).map_err(met_link)?;
     same_as(&file, seen)?;
     Ok(file)
 }
 
-/// The names in an open folder, `.` and `..` left out, read whole from its handle. Input:
-/// the folder. Output: the names, or the I/O error.
+/// The names in an open folder, `.` and `..` left out, read whole from its handle, each
+/// entry the listing shows as still in the cloud refused before anything opens it. Input:
+/// the folder. Output: the names, each or the [`refusal`] `home_cloud_not_downloaded`,
+/// or the I/O error.
 fn listed(folder: &File) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
     Ok(private::names(folder)?
         .into_iter()
-        .map(|(name, _)| Ok(name)))
+        .map(|(name, attributes)| {
+            #[cfg(test)]
+            let attributes = attributes | fake::attributes(&name);
+            if attributes & CLOUD_ATTRIBUTES == 0 {
+                Ok(name)
+            } else {
+                Err(refusal("home_cloud_not_downloaded"))
+            }
+        }))
 }
 
 /// Clears the readonly attribute of an open entry when it has it, so its removal is not
@@ -208,7 +278,7 @@ fn clear_readonly(opened: &File, entry: &Entry) -> io::Result<()> {
 /// the I/O error, `NotADirectory` or `IsADirectory` for an entry of the other kind.
 fn remove_at(folder: &File, name: &OsStr, folder_wanted: bool) -> io::Result<()> {
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
-    let opened = private::open_at(folder, name, access, Kind::Any)?;
+    let opened = open_entry(folder, name, access, Kind::Any)?;
     let entry = Entry(private::stat(&opened)?);
     match (entry.is_dir(), folder_wanted) {
         (false, true) => return Err(io::ErrorKind::NotADirectory.into()),
@@ -221,19 +291,11 @@ fn remove_at(folder: &File, name: &OsStr, folder_wanted: bool) -> io::Result<()>
 
 /// Renames the entry `from` in an open folder to `to` in the open folder `into`, through a
 /// handle opened as itself, never over an entry already at `to`. Inputs: both folders and
-/// both names. Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken,
-/// `InvalidInput` for a `to` Windows refuses as one plain name.
+/// both names. Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken, the
+/// [`refusal`] `home_copy_name_refused` for a `to` Windows refuses as one plain name.
 fn rename_at(folder: &File, from: &OsStr, into: &File, to: &OsStr) -> io::Result<()> {
-    let plain = to
-        .to_str()
-        .is_some_and(|text| !crazyagent_win_sandbox::name::refused(text));
-    if !plain {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a name Windows refuses",
-        ));
-    }
-    let opened = private::open_at(folder, from, DELETE | FILE_READ_ATTRIBUTES, Kind::Any)?;
+    plain_name(to)?;
+    let opened = open_entry(folder, from, DELETE | FILE_READ_ATTRIBUTES, Kind::Any)?;
     private::rename(&opened, into, to, private::Mode::NoReplace)
 }
 
@@ -241,7 +303,7 @@ fn rename_at(folder: &File, from: &OsStr, into: &File, to: &OsStr) -> io::Result
 /// reparse point not followed. Inputs: the folder and the name. Output: them, or the I/O
 /// error.
 fn entry_at(folder: &File, name: &OsStr) -> io::Result<Entry> {
-    let opened = private::open_at(folder, name, FILE_READ_ATTRIBUTES, Kind::Any)?;
+    let opened = open_entry(folder, name, FILE_READ_ATTRIBUTES, Kind::Any)?;
     Ok(Entry(private::stat(&opened)?))
 }
 
@@ -415,10 +477,12 @@ impl SourceFolder {
     /// Opens the folder `below` a copy's root and checks it is the folder `seen` describes.
     /// Inputs: the root, the plain names below it (empty for the root itself) and the
     /// folder's facts from its listing. Output: the folder, or the I/O error, also for a
-    /// folder replaced since it was listed.
+    /// folder replaced since it was listed, or the [`refusal`] `home_copy_named_stream`
+    /// for a folder that holds a named stream.
     pub(super) fn open(root: &Tree, below: &Path, seen: &Entry) -> io::Result<Self> {
         let folder = open_below(root, below)?;
         same_as(&folder, seen)?;
+        no_named_stream(&folder)?;
         Ok(Self(folder))
     }
 
@@ -441,23 +505,31 @@ impl SourceFolder {
     }
 
     /// Reads the link `name` in this folder. Windows copies no reparse point, so this
-    /// always fails. Output: the I/O error.
+    /// always fails. Output: the [`refusal`] `home_copy_link_point`.
     pub(super) fn read_link(&self, _name: &OsStr) -> io::Result<PathBuf> {
-        Err(unsupported())
+        Err(refusal("home_copy_link_point"))
     }
 
     /// Copies the file `name` in this folder, the file `seen` describes, to a new file of
     /// the same name in `into`, never over an entry there: its bytes, then the attributes a
     /// copy keeps. A copy that fails after the create deletes its new file through its own
     /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
-    /// I/O error, `AlreadyExists` when anything holds the name in `into`.
+    /// I/O error, `AlreadyExists` when anything holds the name in `into`, or a [`refusal`]
+    /// before anything is made: `home_copy_name_refused` for a name Windows refuses,
+    /// `home_copy_encrypted` for an encrypted file, `home_copy_named_stream` for a file
+    /// with a named stream.
     pub(super) fn copy_file(
         &self,
         name: &OsStr,
         seen: &Entry,
         into: &TargetFolder,
     ) -> io::Result<()> {
+        plain_name(name)?;
+        if seen.0.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+            return Err(refusal("home_copy_encrypted"));
+        }
         let mut source = file_at(&self.0, name, seen)?;
+        no_named_stream(&source)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
         let copied = io::copy(&mut source, &mut written)
             .and_then(|_| private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0));
@@ -505,9 +577,9 @@ impl TargetFolder {
     }
 
     /// Reads the link `name` in this folder. Windows copies no reparse point, so this
-    /// always fails. Output: the I/O error.
+    /// always fails. Output: the [`refusal`] `home_copy_link_point`.
     pub(super) fn read_link(&self, _name: &OsStr) -> io::Result<PathBuf> {
-        Err(unsupported())
+        Err(refusal("home_copy_link_point"))
     }
 
     /// Opens the file `name` in this folder for a check to read, only when it is the file
@@ -566,21 +638,23 @@ impl TargetFolder {
 
     /// Makes the folder `name` in this folder, never over an entry there; it takes the
     /// folder's inherited access list. Input: the name. Output: Ok, or the I/O error,
-    /// `AlreadyExists` when anything holds the name.
+    /// `AlreadyExists` when anything holds the name, the [`refusal`]
+    /// `home_copy_name_refused` for a name Windows refuses.
     pub(super) fn make_folder(&self, name: &OsStr) -> io::Result<()> {
+        plain_name(name)?;
         private::create_at(&self.0, name, Kind::Folder).map(drop)
     }
 
     /// Makes `name` in this folder the same link as `_original`. Windows copies no reparse
     /// point, so this always fails. Inputs: the name, the original and its target. Output:
-    /// the I/O error.
+    /// the [`refusal`] `home_copy_link_point`.
     pub(super) fn make_link(
         &self,
         _name: &OsStr,
         _original: &Path,
         _target: PathBuf,
     ) -> io::Result<()> {
-        Err(unsupported())
+        Err(refusal("home_copy_link_point"))
     }
 
     /// The folder's own facts, read through its handle. Output: them, or the I/O error.
@@ -608,5 +682,48 @@ impl TargetFolder {
         same_as(&folder, &seen)?;
         clear_readonly(&folder, &Entry(private::stat(&folder)?))?;
         Ok(true)
+    }
+}
+
+/// The cloud entry rows make, in a test build only: one name this thread's listings read as
+/// carrying the cloud attributes, and how many times an entry of that name was opened.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::cell::{Cell, RefCell};
+    use std::ffi::{OsStr, OsString};
+
+    thread_local! {
+        static CLOUD: RefCell<Option<OsString>> = const { RefCell::new(None) };
+        static OPENS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Makes this thread's listings read the entry `name` as in the cloud. Input: the name.
+    /// Output: none.
+    pub(crate) fn in_cloud(name: &str) {
+        CLOUD.with(|cloud| *cloud.borrow_mut() = Some(OsString::from(name)));
+    }
+
+    /// How many times this thread opened an entry of the name the row put in the cloud.
+    /// Output: the count.
+    pub(crate) fn opens() -> u32 {
+        OPENS.with(Cell::get)
+    }
+
+    /// The cloud attributes a listing reads for `name`: one of them for the name the row
+    /// put in the cloud, none for any other. Input: the name. Output: the attributes.
+    pub(super) fn attributes(name: &OsStr) -> u32 {
+        if CLOUD.with(|cloud| cloud.borrow().as_deref() == Some(name)) {
+            super::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        } else {
+            0
+        }
+    }
+
+    /// Counts an open of `name` when it is the name the row put in the cloud. Input: the
+    /// name. Output: none.
+    pub(super) fn opened(name: &OsStr) {
+        if CLOUD.with(|cloud| cloud.borrow().as_deref() == Some(name)) {
+            OPENS.with(|opens| opens.set(opens.get() + 1));
+        }
     }
 }

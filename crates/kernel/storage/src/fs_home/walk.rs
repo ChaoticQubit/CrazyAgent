@@ -307,7 +307,8 @@ fn token() -> Option<String> {
 /// Moves `source` to `destination` by a checked copy: entries a stopped removal left claimed
 /// are put back first, then the copy is moved as [`move_unclaimed`] moves it. Inputs: both
 /// spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when part
-/// of the source stayed, which, returned before the copy, means nothing was placed.
+/// of the source stayed, which, returned before the copy, means nothing was placed, as does
+/// any refusal code the put-back returns.
 #[cfg(any(unix, test))]
 pub(crate) fn move_by_copy(
     source: Spot<'_>,
@@ -953,8 +954,10 @@ fn claim_shaped(name: &OsStr) -> bool {
 /// Puts back each entry a stopped removal left claimed below `source`: only real claim-shaped
 /// folders, never through a link, each entry renamed one level up without replacing, then
 /// the emptied claim folder removed; nothing is unlinked. Input: the source. Output: Ok, also
-/// for a source missing or not a folder, else `home_move_source_left` for a taken name, any
-/// folder or entry it could not read, another open error or a walk past the copy bounds.
+/// for a source missing or not a folder; on Windows, the code of an entry its listing
+/// refuses, such as `home_cloud_not_downloaded`; else `home_move_source_left` for a taken
+/// name, any folder or entry it could not read, another open error or a walk past the copy
+/// bounds.
 pub(crate) fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
     let root = match source.open() {
         Ok(root) => root,
@@ -983,6 +986,13 @@ pub(crate) fn unclaim(source: Spot<'_>) -> Result<(), StorageError> {
             if entries > ENTRIES_MAX {
                 kept += 1;
                 break 'walk;
+            }
+            #[cfg(windows)]
+            if let Err(error) = &name
+                && let Some(code) = super::platform::refusal_code(error)
+            {
+                eprintln!("home_add_step_failed step=unclaim code={code} errno=0");
+                return Err(refused(code));
             }
             let Ok(name) = name else {
                 kept += 1;
