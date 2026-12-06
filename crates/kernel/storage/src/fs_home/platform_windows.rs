@@ -1,4 +1,4 @@
-use crazyagent_win_sandbox::private::Stat;
+use crazyagent_win_sandbox::private::{self, Kind, Stat};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -15,6 +15,13 @@ const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
 const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+const FILE_READ_DATA: u32 = 0x0000_0001;
+const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
+const FILE_TRAVERSE: u32 = 0x0000_0020;
+const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+
+/// The access a walk opens a folder with: list it, open entries under it, read its facts.
+const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
 
 /// The attributes a copy of an entry keeps, the Windows twin of the permission bits.
 const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
@@ -109,6 +116,64 @@ pub(super) fn is_swapped(error: &io::Error) -> bool {
 /// The error of a call this layer does not make yet. Output: an `Unsupported` error.
 fn unsupported() -> io::Error {
     io::ErrorKind::Unsupported.into()
+}
+
+/// Turns an open's error for an entry of the wrong kind, a file where a folder was wanted
+/// or the other way round, into [`swapped`]. Input: the error. Output: it, or [`swapped`].
+fn met_link(error: io::Error) -> io::Error {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::NotADirectory | io::ErrorKind::IsADirectory
+    ) {
+        swapped()
+    } else {
+        error
+    }
+}
+
+/// Opens the real folder `name` in an open folder as itself, refusing a reparse point.
+/// Inputs: the folder and the name. Output: the folder, or the I/O error, [`swapped`] for a
+/// reparse point or not a folder.
+fn folder_at(folder: &File, name: &OsStr) -> io::Result<File> {
+    let opened = private::open_at(folder, name, FOLDER_READ, Kind::Folder).map_err(met_link)?;
+    if Entry(private::stat(&opened)?).is_link() {
+        return Err(swapped());
+    }
+    Ok(opened)
+}
+
+/// Opens the folder `below` a tree's root one plain name at a time, each part a real
+/// folder. Inputs: the tree and the names below it (empty for the root, which gives a
+/// second handle on it). Output: the folder, or the I/O error, `InvalidInput` for a part
+/// that is not a plain name.
+fn open_below(root: &Tree, below: &Path) -> io::Result<File> {
+    let mut opened = root.folder.0.try_clone()?;
+    for part in below.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        opened = folder_at(&opened, name)?;
+    }
+    Ok(opened)
+}
+
+/// The facts of `name` in an open folder, read through a handle opened as itself, a
+/// reparse point not followed. Inputs: the folder and the name. Output: them, or the I/O
+/// error.
+fn entry_at(folder: &File, name: &OsStr) -> io::Result<Entry> {
+    let opened = private::open_at(folder, name, FILE_READ_ATTRIBUTES, Kind::Any)?;
+    Ok(Entry(private::stat(&opened)?))
+}
+
+/// Checks that an opened entry is the one its facts described, by volume and file id.
+/// Inputs: the open entry and the facts. Output: Ok, or [`swapped`].
+fn same_as(opened: &File, seen: &Entry) -> io::Result<()> {
+    let now = private::stat(opened)?;
+    if (now.volume, now.id) == (seen.0.volume, seen.0.id) {
+        Ok(())
+    } else {
+        Err(swapped())
+    }
 }
 
 /// Converts a Windows time to the Unix seconds and nanoseconds a [`Stamp`] keeps. Input:
@@ -207,17 +272,30 @@ impl std::fmt::Debug for Tree {
 }
 
 impl Tree {
-    /// Takes a folder a caller holds open, through a second handle on it. Inputs: the open
-    /// folder and its path. Output: the tree, or the I/O error.
-    pub(crate) fn held(_folder: &File, _path: &Path) -> io::Result<Self> {
-        Err(unsupported())
+    /// Takes a folder a caller holds open, through a second handle opened at its path as
+    /// itself and checked to be the held folder by volume and file id. Inputs: the open
+    /// folder and its path. Output: the tree, or the I/O error, [`swapped`] when the path
+    /// names another entry now.
+    pub(crate) fn held(folder: &File, path: &Path) -> io::Result<Self> {
+        let second = super::move_dir::platform::opened(path, FOLDER_READ, "tree")
+            .map_err(|_| io::Error::other("the held folder did not open again"))?;
+        if !private::same(folder, &second)? {
+            return Err(swapped());
+        }
+        Ok(Self {
+            folder: TargetFolder(second),
+            path: path.to_path_buf(),
+        })
     }
 
     /// Opens the real folder `name` in this one as itself, never through a reparse point.
     /// Input: the name. Output: the tree, or the I/O error, [`swapped`] for a reparse point
     /// or not a folder.
-    pub(super) fn below(&self, _name: &OsStr) -> io::Result<Self> {
-        Err(unsupported())
+    pub(super) fn below(&self, name: &OsStr) -> io::Result<Self> {
+        Ok(Self {
+            folder: TargetFolder(folder_at(&self.folder.0, name)?),
+            path: self.path.join(name),
+        })
     }
 
     /// The tree's path. Output: it.
@@ -256,25 +334,33 @@ impl SourceFolder {
     /// Inputs: the root, the plain names below it (empty for the root itself) and the
     /// folder's facts from its listing. Output: the folder, or the I/O error, also for a
     /// folder replaced since it was listed.
-    pub(super) fn open(_root: &Tree, _below: &Path, _seen: &Entry) -> io::Result<Self> {
-        Err(unsupported())
+    pub(super) fn open(root: &Tree, below: &Path, seen: &Entry) -> io::Result<Self> {
+        let folder = open_below(root, below)?;
+        same_as(&folder, seen)?;
+        Ok(Self(folder))
     }
 
     /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
     /// the I/O error.
-    pub(super) fn entry(&self, _name: &OsStr) -> io::Result<Entry> {
-        Err(unsupported())
+    pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
+        entry_at(&self.0, name)
     }
 
     /// Opens the file `name` in this folder for a check to read, only when it is the file
-    /// `seen` describes. Output: the file, or the I/O error.
-    pub(super) fn open_file(&self, _name: &OsStr, _seen: &Entry) -> io::Result<File> {
-        Err(unsupported())
+    /// `seen` describes. Output: the file, or the I/O error, [`swapped`] for another entry.
+    pub(super) fn open_file(&self, name: &OsStr, seen: &Entry) -> io::Result<File> {
+        let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
+        let file = private::open_at(&self.0, name, access, Kind::NotFolder).map_err(met_link)?;
+        same_as(&file, seen)?;
+        Ok(file)
     }
 
-    /// The names in the folder, `.` and `..` left out. Output: the names, or the I/O error.
+    /// The names in the folder, `.` and `..` left out, read whole from its handle. Output:
+    /// the names, or the I/O error.
     pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
-        Err::<std::vec::IntoIter<io::Result<OsString>>, _>(unsupported())
+        Ok(private::names(&self.0)?
+            .into_iter()
+            .map(|(name, _)| Ok(name)))
     }
 
     /// Reads the link `name` in this folder. Windows copies no reparse point, so this
@@ -313,8 +399,8 @@ impl TargetFolder {
 
     /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
     /// the I/O error.
-    pub(super) fn entry(&self, _name: &OsStr) -> io::Result<Entry> {
-        Err(unsupported())
+    pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
+        entry_at(&self.0, name)
     }
 
     /// Reads the link `name` in this folder. Windows copies no reparse point, so this
