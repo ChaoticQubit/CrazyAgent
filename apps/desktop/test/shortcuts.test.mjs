@@ -55,6 +55,7 @@ async function press(send, evaluate, key, modifiers) {
 }
 
 async function onPlatform(platform, check) {
+  served.splice(0);
   return withPage(async ({ evaluate, send }) => {
     const userAgent = await evaluate("navigator.userAgent");
     await send("Emulation.setUserAgentOverride", { userAgent, platform });
@@ -75,7 +76,7 @@ async function onPlatform(platform, check) {
   }, { url: origin });
 }
 
-/** Takes the worker requests the server answered since the last call and asserts each was the
+/** Takes the worker requests the server answered since the row's page opened and asserts each was the
  * one built keys help worker, served under the app's plugin worker policy. Input: how many
  * Ctrl/Cmd+/ steps opened the list. */
 function workerServedUnderPolicy(opened) {
