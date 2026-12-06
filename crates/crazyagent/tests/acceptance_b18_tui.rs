@@ -1,12 +1,25 @@
 #![cfg(unix)]
 
 mod e2e_support;
+#[cfg(target_os = "macos")]
+mod golden_support;
 
 use crazyagent::engine::owner::OwnerResult;
-use crazyagent::landing::{AgentKind, ChangeAgent, TurnEnd, TurnOutcome, Workspace};
+#[cfg(target_os = "macos")]
+use crazyagent::landing::ChangeState;
+#[cfg(target_os = "macos")]
+use crazyagent::protocol::CredentialRef;
 use crazyagent::protocol::ProjectId;
+#[cfg(target_os = "macos")]
+use crazyagent::team::TeamAction;
 use crazyagent::terminal::tmux::installed;
-use e2e_support::{ENGINE, Engine, Owner, TMUX, git, profile, repository, scratch, stop_tmux};
+use e2e_support::{ENGINE, Engine, Owner, TMUX, profile, scratch, stop_tmux};
+#[cfg(target_os = "macos")]
+use e2e_support::{git, repository};
+#[cfg(target_os = "macos")]
+use golden_support::{
+    Golden, TEAM_POOL, git_text, landed, owner_repo, silent_provider, team_global, wait_until,
+};
 #[cfg(target_os = "macos")]
 use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
@@ -26,6 +39,12 @@ const STEPS_MAX: usize = 12;
 const SHIFT_RIGHT: [&str; 6] = ["1b", "5b", "31", "3b", "32", "43"];
 #[cfg(target_os = "macos")]
 const RIGHT: [&str; 3] = ["1b", "5b", "43"];
+#[cfg(target_os = "macos")]
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golden/codex");
+#[cfg(target_os = "macos")]
+const OWNER_IDENTITY: [&str; 2] = ["Owner Example", "owner@example.invalid"];
+#[cfg(target_os = "macos")]
+const SET_TIME: Duration = Duration::from_secs(120);
 #[cfg(target_os = "macos")]
 const DOWN: [&str; 3] = ["1b", "5b", "42"];
 const PROJECT: &str = "Tidepool b18";
@@ -345,53 +364,54 @@ fn b18_the_team_tree_loads_a_team_with_many_long_finished_tasks() {
     engine.stop();
 }
 
-/// Build 18 item 9 (waiting change sets): a sub-agent's commit in its own clone waits in the
-/// Changes tab as ready to review, and Accept there lands it on the owner's branch under the
-/// owner's Git name.
+/// A sub-agent the engine runs for a delegated task commits in its own clone, its change set
+/// waits in the Changes tab as ready to review, and Accept there lands it on the owner's
+/// branch under the owner's Git name.
+#[cfg(target_os = "macos")]
 #[test]
 fn b18_a_waiting_agent_change_set_shows_in_changes_and_accept_lands_it() {
-    let id = "b18-changes";
-    let (mut engine, _home, disk) = engine_with_project("ca-b18-changes-", id);
-    let tmux = installed(engine.path()).expect(TMUX);
-    let repo = disk.path().join("repos").join("tide-tables");
-    repository(&repo, "README.md", "# Tide tables\n");
-    let worktree = crazyagent::projects_home::state_folder(&repo)
-        .join("worktrees")
-        .join("agent-own");
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    crazyagent::landing::add_agent_clone(&repo, &worktree).unwrap();
-    let git_dir = crazyagent::agent_git::git_dir(&worktree);
-    let db = crazyagent::landing::open(engine.path()).unwrap();
-    crazyagent::landing::record_worktree_start(&db, &repo, &worktree, &git_dir).unwrap();
-    std::fs::write(worktree.join("TIDES.md"), "High tide at 06:12.\n").unwrap();
-    git(&worktree, &["add", "TIDES.md"]);
-    git(&worktree, &["commit", "-q", "-m", "Add the tide table"]);
-    let project = ProjectId::new(id).unwrap();
-    let workspace = Workspace {
-        project: project.clone(),
-        agent: ChangeAgent {
-            kind: AgentKind::Sub,
-            id: "7".into(),
-            label: "Ada".into(),
-        },
-        repository: repo.clone(),
-        worktree: worktree.clone(),
-        git_dir,
-    };
-    let turn = TurnEnd {
-        outcome: TurnOutcome::Succeeded,
-        turn: "task-7".into(),
-        prompt_line: "Add the tide table".into(),
-    };
-    crazyagent::landing::record_turn_end(&db, &workspace, &turn)
-        .unwrap()
-        .expect("the agent's commit opens a change set");
-    let before = String::from_utf8(git(&repo, &["rev-parse", "main"]).stdout).unwrap();
+    let repos = scratch("ca-b18-repos-");
+    let repo = repos.path().join("tide-tables");
+    let before = owner_repo(&repo, Some(OWNER_IDENTITY));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (mut golden, project, label) = runtime.block_on(async {
+        let global = team_global(silent_provider());
+        let mut golden = Golden::start_team("waiting-changes", &global, Path::new(STAND_IN)).await;
+        let pool = CredentialRef::new(TEAM_POOL).unwrap();
+        let project = golden.onboard(&repo, &pool).await;
+        let generation = golden.owner.next();
+        let delegate = TeamAction::Delegate {
+            project_id: project.clone(),
+            harness: Some("codex".into()),
+            prompt: "Write golden.md with one line about apples.".into(),
+        };
+        let handed = golden
+            .owner
+            .controller
+            .team_action(delegate, generation)
+            .await;
+        assert_eq!(landed(handed.unwrap()), OwnerResult::Applied);
+        let controller = &golden.owner.controller;
+        let id = &project;
+        let pending = async || {
+            let sets = controller.change_sets(id.clone()).await.unwrap();
+            sets.into_iter()
+                .find(|set| set.state == ChangeState::Pending)
+        };
+        let set = wait_until("the agent's change set", SET_TIME, pending).await;
+        assert_eq!(set.agent.kind, crazyagent::landing::AgentKind::Sub);
+        golden.owner.controller.detach();
+        (golden, project, set.agent.label)
+    });
+    let tmux = installed(golden.engine.path()).expect(TMUX);
 
-    let pty = Pty::launch(tmux, &engine.socket());
+    let pty = Pty::launch(tmux, &golden.engine.socket());
     open_tab(&pty, "Changes");
     let screen = pty.until("Changes lists the agent's waiting change set", |screen| {
-        screen.contains("Ada") && screen.contains("Ready to review")
+        screen.contains(&label) && screen.contains("Ready to review")
     });
     assert!(screen.contains("a Accept"), "{screen}");
     pty.keys(&["a"]);
@@ -404,23 +424,22 @@ fn b18_a_waiting_agent_change_set_shows_in_changes_and_accept_lands_it() {
     });
     assert!(screen.contains("on main"), "{screen}");
 
-    let after = String::from_utf8(git(&repo, &["rev-parse", "main"]).stdout).unwrap();
+    let after = git_text(&repo, &["rev-parse", "main"]);
     assert_ne!(before, after, "Accept moved the owner's branch");
-    let landed = String::from_utf8(git(&repo, &["show", "main:TIDES.md"]).stdout).unwrap();
-    assert_eq!(landed, "High tide at 06:12.\n");
-    let author =
-        String::from_utf8(git(&repo, &["log", "-1", "--format=%an <%ae>", "main"]).stdout).unwrap();
-    assert_eq!(author.trim(), "Owner Example <owner@example.invalid>");
+    assert_eq!(
+        git_text(&repo, &["show", "main:golden.md"]),
+        "Apples are red."
+    );
+    let author = git_text(&repo, &["log", "-1", "--format=%an <%ae>", "main"]);
+    assert_eq!(author, "Owner Example <owner@example.invalid>");
+    let db = crazyagent::landing::open(golden.engine.path()).unwrap();
     let listed = crazyagent::landing::list(&db, &project).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(
-        listed[0].state,
-        crazyagent::landing::ChangeState::Accepted,
-        "{listed:?}"
-    );
+    assert_eq!(listed[0].state, ChangeState::Accepted, "{listed:?}");
     drop(pty);
     drop(db);
-    engine.stop();
+    golden.engine.stop();
+    golden.finish();
 }
 
 /// Build 18 items 10 and 11 (access levels, toolchains): in Settings the owner raises the
