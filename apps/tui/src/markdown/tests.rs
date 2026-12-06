@@ -586,10 +586,53 @@ fn no_line_of_emphasis_markers_and_letters_panics() {
                     .map(|digit| alphabet[number / alphabet.len().pow(digit) % alphabet.len()])
                     .collect();
                 println!("{text:?}");
-                render(&text, 80);
+                println!("{:?}", render(&text, 80));
             }
         }
     }
+}
+
+#[test]
+fn a_closer_that_can_also_open_raises_no_floor_for_one_that_cannot() {
+    let line = |text: &str| render(text, 80).remove(0);
+    let piece = |text: &str, role: Role| (text.to_owned(), role);
+    assert_eq!(
+        line("**a _b*c_ d*"),
+        [piece("*", Role::Plain), piece("a b*c d", Role::Italic)]
+    );
+    assert_eq!(
+        line("*****Hello*world****"),
+        [piece("**", Role::Plain), piece("Helloworld", Role::Bold)]
+    );
+    assert_eq!(
+        line("*a**b** c**"),
+        [
+            piece("a", Role::Italic),
+            piece("b", Role::Bold),
+            piece(" c", Role::Italic),
+            piece("*", Role::Plain)
+        ]
+    );
+}
+
+#[test]
+fn emphasis_flanking_reads_unicode_punctuation_but_not_symbols() {
+    let line = |text: &str| render(text, 80).remove(0);
+    let piece = |text: &str, role: Role| (text.to_owned(), role);
+    assert_eq!(
+        line("«_mot_»"),
+        [
+            piece("«", Role::Plain),
+            piece("mot", Role::Italic),
+            piece("»", Role::Plain)
+        ]
+    );
+    assert_eq!(line("a*«b»*"), [piece("a*«b»*", Role::Plain)]);
+    assert_eq!(line("*«a»*"), [piece("«a»", Role::Italic)]);
+    assert_eq!(
+        line("a*©b©*"),
+        [piece("a", Role::Plain), piece("©b©", Role::Italic)]
+    );
 }
 
 #[test]
@@ -724,6 +767,8 @@ fn a_full_size_line_of_emphasis_markers_draws_in_linear_time() {
         assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
         assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
     }
+    let text = "_a ".repeat(size / 8) + &"a*b ".repeat(size / 8);
+    assert_eq!(inline(&text, Role::Plain).len(), text.len() - size / 8);
     let drawn = inline(&"[*a*](u)".repeat(size / 8), Role::Plain);
     let unit = [
         ('a', Role::Italic),
