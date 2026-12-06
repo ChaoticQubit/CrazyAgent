@@ -1,7 +1,8 @@
 export const URL_CHARS_MAX = 2048;
 const URL_PIECE = /\[[0-9a-f:.]+\](?::\d+)?|[\p{L}\p{N}](?:(?:[^\s\p{P}\p{S}]|[.:/?#%_~+=&。-])*[\p{L}\p{N}])?/giu;
 const URL_AUTHORITY = /^(?:[a-z][a-z\d+.-]*:\/\/)?(\[[^\]]*\]|[^:/?#]*)(:\d+)?/iu;
-const SCHEME_AUTHORITY = /[a-z][a-z\d+.-]{0,31}:\/\/[^\s/\\?#]*/giu;
+const SCHEME_AUTHORITY = /(?:((?:https?|wss?|ftp):[/\\]*)|file:[/\\]{2}|(?![a-z\d+.-]{0,31}(?:https?|wss?|ftp|file):)[a-z][a-z\d+.-]{0,31}:\/\/)([^\s/\\?#]*)/giu;
+const URL_TAIL = /[^\s<>"`]*/uy;
 const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
@@ -49,11 +50,11 @@ export function pluginHref(url: string): string | null {
   }
 }
 
-/** Names the target host when a link's visible text names a host other than the target's. Each
- * scheme authority is read once: every user name before an @ and the host after the last @. Other
- * URL-shaped pieces of the NFKC text count unless they run from inside a scheme past its ://. Hosts
- * compare as the URL parser reads them, less www. and trailing dots; a refused host or more than
- * SHOWN_HOSTS_MAX names the target. Inputs: the text and the target. Output: target host or null. */
+/** Names the target host when a link's NFKC text names another host. Each scheme authority is read
+ * once, as the URL parser finds it (http, https, ws, wss, ftp anywhere, past any / or \ run; file
+ * past two): user names before an @, host after the last @. Other URL-shaped pieces count unless in
+ * a scheme or an http(s), ws(s) or ftp URL's rest. Hosts compare less www. and trailing dots; a
+ * refused host or over SHOWN_HOSTS_MAX asks. Inputs: text and target. Output: target host or null. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
@@ -72,14 +73,23 @@ export function linkTargetHost(text: string, href: string): string | null {
     return named > SHOWN_HOSTS_MAX || seen === null || bare(seen) !== bare(target);
   };
   const spans: number[] = [];
+  let tail = 0;
   for (const match of shown.matchAll(SCHEME_AUTHORITY)) {
-    let after = match.index;
-    for (const part of match[0].split("@")) {
+    let end = match.index + match[0].length;
+    let after = end - match[2].length;
+    for (const part of match[2].split("@")) {
       after += part.length;
       if (differs(part, after, true)) return target;
       after += 1;
     }
-    spans.push(match.index, match.index + match[0].indexOf("://"), match.index + match[0].length);
+    if (match[1] !== undefined) {
+      if (end > tail) {
+        URL_TAIL.lastIndex = end;
+        tail = end + URL_TAIL.exec(shown)![0].length;
+      }
+      end = tail;
+    }
+    spans.push(match.index, match.index + match[0].indexOf(":"), end);
   }
   let span = 0;
   for (const match of shown.matchAll(URL_PIECE)) {
