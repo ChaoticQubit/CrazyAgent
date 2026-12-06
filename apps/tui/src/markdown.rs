@@ -319,12 +319,14 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
 }
 
 /// A run of `*` or `_` the inline pass met: where its first piece is drawn, its marker and
-/// length, how many of its markers are still unpaired, and whether it can open or close
-/// emphasis.
+/// length, how many markers it spent closing (from its left edge) and how many are still
+/// unpaired after them (an opener spends from their right edge), and whether it can open or
+/// close emphasis.
 struct Delimiter {
     at: usize,
     marker: char,
     length: usize,
+    closed: usize,
     left: usize,
     open: bool,
     close: bool,
@@ -360,6 +362,7 @@ fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
         at,
         marker,
         length,
+        closed: 0,
         left: length,
         open,
         close,
@@ -408,14 +411,16 @@ fn emphasize(out: &mut Vec<(char, Role)>, runs: &mut [Delimiter], base: Role) {
         } else {
             1
         };
-        let from = runs[opener].at + runs[opener].left - used;
-        let to = runs[closer].at + runs[closer].length - runs[closer].left;
+        let from = runs[opener].at + runs[opener].closed + runs[opener].left - used;
+        let to = runs[closer].at + runs[closer].closed;
         for at in 0..used {
+            assert!(marks[from + at].is_none() && marks[to + at].is_none());
             marks[from + at] = Some((used == 2, 1));
             marks[to + at] = Some((used == 2, -1));
         }
         runs[opener].left -= used;
         runs[closer].left -= used;
+        runs[closer].closed += used;
         below[closer] = if runs[opener].left == 0 {
             below[opener]
         } else {
