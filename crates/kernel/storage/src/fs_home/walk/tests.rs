@@ -6,13 +6,12 @@ use super::super::platform::Tree;
 use super::super::platform::{SourceFolder, TargetFolder};
 use super::{
     AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
-    BEFORE_REMOVE_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, move_by_copy,
-    restore, verify_within,
+    BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot,
+    Verified, move_by_copy, restore, verify_within,
 };
 #[cfg(unix)]
 use super::{
-    BEFORE_REFILL_FOLDER, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, fill_tree,
-    make_writable_but, sweep, unclaim,
+    BEFORE_REFILL_FOLDER, BEFORE_WRITABLE_FOLDER, fill_tree, make_writable_but, sweep, unclaim,
 };
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
@@ -1159,4 +1158,117 @@ fn a_file_copy_that_fails_after_its_create_leaves_nothing_at_the_name() {
     );
     drop(locked);
     assert_eq!(fs::read_to_string(base.join("src/a.txt")).unwrap(), "a\n");
+}
+
+/// Gives an entry the readonly attribute, the Windows twin of taking its write bits.
+/// Input: the path. Output: none.
+#[cfg(windows)]
+fn read_only(path: &Path) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_replaced_between_listing_and_read_is_unverified_on_windows() {
+    let (_temp, base) = base();
+    twin_folders(&base, &["a.txt"]);
+    let (listed, aside) = (base.join("src/a.txt"), base.join("src/aside.txt"));
+    BEFORE_CHECK_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&listed, &aside).unwrap();
+            fs::write(&listed, "same\n").unwrap();
+        }));
+    });
+    let parent = tree(&base);
+    let checked = verify_within(
+        spot(&parent, "src"),
+        spot(&parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map(|_| ())
+    .map_err(|error| error.0);
+    assert_eq!(
+        checked,
+        Err("home_copy_unverified".to_owned()),
+        "a file replaced between its listing and its read is never taken as checked"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rollback_keeps_an_entry_added_to_a_readonly_copy_on_windows() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    fs::create_dir_all(copy.join("ro")).unwrap();
+    fs::write(copy.join("ro/kept.txt"), "kept\n").unwrap();
+    read_only(&copy.join("ro/kept.txt"));
+    read_only(&copy.join("ro"));
+    fs::create_dir(&source).unwrap();
+    let late = copy.join("late.txt");
+    let written = late.clone();
+    BEFORE_RESTORE_CLEAR.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::write(&written, "late\n").unwrap()));
+    });
+    let parent = tree(&base);
+    let restored = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    assert_eq!(
+        restored,
+        Err("home_move_partial".to_owned()),
+        "an entry added to the copy after its check is kept"
+    );
+    assert!(late.is_file(), "the late entry was removed");
+    assert!(
+        !copy.join("ro/kept.txt").exists(),
+        "the checked readonly entry is cleared from the copy"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("ro/kept.txt")).unwrap(),
+        "kept\n",
+        "the readonly entry is back in the source"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_source_name_windows_refuses_is_refused_before_any_create() {
+    use crazyagent_win_sandbox::private::{Kind, create_at};
+    let (mut made, mut refused) = (Vec::new(), Vec::new());
+    for name in ["aux", "x.", "x ", "a*b", "a\u{1}b"] {
+        let (temp, base) = base();
+        fs::create_dir(base.join("src")).unwrap();
+        let held = super::super::held::hold(&base.join("src")).unwrap();
+        match create_at(&held.handle, OsStr::new(name), Kind::NotFolder) {
+            Ok(_) => made.push((temp, base, name)),
+            Err(error) => refused.push((name, error.raw_os_error())),
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "every source name is made, refused: {refused:?}"
+    );
+    for (_temp, base, name) in made {
+        let before = names(&base.join("src"));
+        let parent = tree(&base);
+        let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+            .map_err(|error| error.0);
+        assert_eq!(
+            moved,
+            Err("home_copy_name_refused".to_owned()),
+            "a source name Windows refuses is refused: {name:?}"
+        );
+        assert_eq!(
+            names(&base),
+            ["src"],
+            "nothing is made beside the source: {name:?}"
+        );
+        assert_eq!(
+            names(&base.join("src")),
+            before,
+            "the source is untouched: {name:?}"
+        );
+    }
 }
