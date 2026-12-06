@@ -60,15 +60,16 @@ const isMark = (value: string | undefined) => value !== undefined && (PUNCTUATIO
 
 /** Reads the run of * or _ at an index as cmark-gfm does: left-flanking when not followed by
  * Unicode whitespace, and not followed by punctuation unless whitespace or punctuation comes before;
- * right-flanking the mirror; the text's ends count as whitespace. A _ run flanking both sides
- * acts only next to punctuation. Inputs: the text and the run's start. Output: the run. */
-function delimiterRun(text: string, at: number): Run {
+ * right-flanking the mirror; the text's ends count as whitespace, or a label's as the [ and ] around
+ * it. A _ run flanking both sides acts only next to punctuation. Inputs: the text, the run's start and
+ * whether the text is a link label. Output: the run. */
+function delimiterRun(text: string, at: number, label: boolean): Run {
   const marker = text[at];
   assert(marker === "*" || marker === "_", "a delimiter run starts on * or _");
   let length = 1;
   while (text[at + length] === marker) length += 1;
-  const before = text.slice(Math.max(0, at - 2), at).match(/.$/su)?.[0];
-  const after = text.slice(at + length, at + length + 2).match(/^./su)?.[0];
+  const before = at === 0 && label ? "[" : text.slice(Math.max(0, at - 2), at).match(/.$/su)?.[0];
+  const after = at + length === text.length && label ? "]" : text.slice(at + length, at + length + 2).match(/^./su)?.[0];
   const left = !isBlank(after) && (!isMark(after) || isBlank(before) || isMark(before));
   const right = !isBlank(before) && (!isMark(before) || isBlank(after) || isMark(after));
   const open = marker === "_" ? left && (!right || isMark(before)) : left;
@@ -229,7 +230,7 @@ export function parseInline(text: string, depth = 0, label = false): Inline[] {
           end = at + url.length - 1;
         }
       } else if (char === "*" || char === "_") {
-        const run = delimiterRun(text, at);
+        const run = delimiterRun(text, at, label);
         if (run.open || run.close) delimiters.push(run);
         end = at + run.length - 1;
       } else if (char === "[" && depth < INLINE_DEPTH_MAX) open.push(at);
