@@ -164,9 +164,9 @@ fn link_folder(target: &Path, at: &Path) {
             .args(["/C", "mklink", "/J"])
             .arg(at)
             .arg(target)
-            .status()
+            .output()
             .unwrap();
-        assert!(made.success(), "the junction is made");
+        assert!(made.status.success(), "the junction is made: {made:?}");
     }
 }
 
