@@ -77,3 +77,53 @@ test("a bare URL reads the whole character before it: a letter outside the BMP k
   assert.deepEqual(md.parseInline("\u{10400}https://example.test/"), [text("\u{10400}https://example.test/")]);
   assert.deepEqual(md.parseInline("x \u{10400}https://example.test/"), [text("x \u{10400}https://example.test/")]);
 });
+
+test("an autolink or bare URL past the emphasis depth cap is drawn as its source, as a label link is", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const em = (...children) => ({ kind: "em", children });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  const nest = (inner) => em(text("a "), em(text("b "), em(text("c "), em(text(`d ${inner} d`)), text(" c")), text(" b")), text(" a"));
+  assert.deepEqual(md.parseInline("*b *c *d <https://x.dev/> d* c* b*"), [em(text("b "), em(text("c "), em(text("d "), link("https://x.dev/"), text(" d")), text(" c")), text(" b"))]);
+  assert.deepEqual(md.parseInline("*a *b *c *d [x](https://x.dev/) d* c* b* a*"), [nest("[x](https://x.dev/)")]);
+  assert.deepEqual(md.parseInline("*a *b *c *d <https://x.dev/> d* c* b* a*"), [nest("<https://x.dev/>")]);
+  assert.deepEqual(md.parseInline("*a *b *c *d https://x.dev/ d* c* b* a*"), [nest("https://x.dev/")]);
+});
+
+test("a pointy link destination reads to its > before a parenthesis inside it can close the link", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href, label) => ({ kind: "link", href, children: [text(label)] });
+  assert.deepEqual(md.parseInline("[Docs](<https://docs.example/a>)"), [link("https://docs.example/a", "Docs")]);
+  assert.deepEqual(md.parseInline("[Docs](<https://docs.example/a)b>)"), [link("https://docs.example/a)b", "Docs")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a)b>) after"), [link("https://e.com/a)b", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a> \"t\") after"), [link("https://e.com/a", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a> (t) ) after"), [link("https://e.com/a", "d"), text(" after")]);
+  assert.deepEqual(md.parseInline("[](<)>>)"), [text("[](<)>>)")]);
+  assert.deepEqual(md.parseInline("[](<(>>)"), [text("[](<(>>)")]);
+  assert.deepEqual(md.parseInline("[](<)> x)"), [text("[](<)> x)")]);
+  assert.deepEqual(md.parseInline("[](<)> \"x >)"), [text("[](<)> \"x >)")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a>b) after"), [text("[d]("), link("https://e.com/a", "https://e.com/a"), text("b) after")]);
+});
+
+test("a full-size paragraph of pointy destinations with open titles parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = ["[](<a> \"", "[](<a> '", "[](<a> (", "[](<a> \"x", "[](<a> x"].map((unit) => cpuMs(() => md.parseMarkdown(fill(unit))));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `pointy destinations with open titles took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+});
+
+test("a full-size paragraph of pointy destination openers parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = [fill("[a](<"), fill("[a](<\\<"), "[a](<" + "\\<".repeat((size - 8) / 2) + ">)"].map((source) => cpuMs(() => md.parseMarkdown(source)));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `pointy opener runs, escaped < runs and one long pointy destination took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+});
+
+test("a link voids the labels around it even when its own target is refused, as cmark-gfm voids them", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  assert.deepEqual(md.parseInline("[see [details](ref) here](https://docs.example/)"), [text("[see details here]("), link("https://docs.example/"), text(")")]);
+});
