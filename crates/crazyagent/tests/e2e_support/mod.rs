@@ -323,6 +323,22 @@ impl Drop for Engine {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let evidence = std::env::var_os("E2E_EVIDENCE").map(PathBuf::from);
+        if let Some(folder) =
+            evidence.filter(|folder| std::thread::panicking() && folder.is_absolute())
+        {
+            let name = self
+                .root
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let _ = fs::write(
+                folder.join(format!("{name}-engine-stderr.txt")),
+                self.stderr_text(),
+            );
+        }
     }
 }
 
