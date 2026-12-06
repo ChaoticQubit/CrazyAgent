@@ -362,7 +362,7 @@ const LIST_MAX: usize = 1 << 20;
 /// Output: the ids, the system error, or `Other` when the list kept growing.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-fn all_pids() -> std::io::Result<Vec<libc::pid_t>> {
+pub fn all_pids() -> std::io::Result<Vec<libc::pid_t>> {
     let counted = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let counted = usize::try_from(counted).map_err(|_| std::io::Error::last_os_error())?;
     let mut room = counted + LIST_SLACK;

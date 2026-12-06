@@ -57,7 +57,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     /// The longest a row waits for a confined child to end.
-    const WAIT: Duration = Duration::from_secs(60);
+    pub(super) const WAIT: Duration = Duration::from_secs(60);
 
     /// The harness owner folders, kept out of the boundary as owner secrets.
     fn harness_folders() -> Vec<&'static str> {
@@ -286,6 +286,28 @@ mod macos {
         println!("{}", String::from_utf8_lossy(&all));
     }
 
+    /// A process killed by its number when the row ends, so a failed assert never leaves
+    /// it behind.
+    pub(super) struct Killed(pub(super) String);
+
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = Command::new("/bin/kill").args(["-KILL", &self.0]).status();
+        }
+    }
+
+    /// Whether no process has the number `pid` by `until`, probed with `kill -0`. Inputs:
+    /// the number and the deadline. Output: true once it is gone.
+    pub(super) fn gone_by(pid: &str, until: Instant) -> bool {
+        poll_until(until, || {
+            Command::new("/bin/kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| !status.success())
+        })
+    }
+
     /// Starts a launch in a new run table and waits for its child to end. Input: the
     /// launch. Output: the child's output as text.
     pub(super) fn child_output(launch: ConfinedLaunch) -> String {
@@ -400,6 +422,36 @@ fn a_folder_swapped_for_a_link_after_the_check_does_not_move_the_run() {
         output.trim(),
         want.to_str().unwrap(),
         "the run starts in the checked folder"
+    );
+}
+
+/// A confined child that forks a grandchild into a session of its own, then exits: once
+/// the run reads ended, the grandchild has ended too, though it left the run's group under
+/// the real boundary.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_confined_descendant_in_a_new_session_ends_when_the_run_ends() {
+    let boundary = macos::Boundary::new();
+    let mut perl = Command::new("/usr/bin/perl");
+    perl.args([
+        "-MPOSIX",
+        "-e",
+        "my $p = fork(); if ($p == 0) { POSIX::setsid(); sleep 300; exit 0 } print \"pids $$ $p\\n\"; exit 0",
+    ])
+    .current_dir(&boundary.project);
+    let launch = confined(&boundary.installed, &boundary.project, &perl).unwrap();
+    let output = macos::child_output(launch);
+    let pid = output
+        .lines()
+        .find_map(|line| line.strip_prefix("pids "))
+        .and_then(|pids| pids.split(' ').nth(1))
+        .unwrap_or_else(|| panic!("the confined child named no grandchild: {output}"))
+        .to_owned();
+    assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 1), "pid {pid}");
+    let _guard = macos::Killed(pid.clone());
+    assert!(
+        macos::gone_by(&pid, std::time::Instant::now() + macos::WAIT),
+        "the grandchild {pid} in its own session outlived the run"
     );
 }
 
