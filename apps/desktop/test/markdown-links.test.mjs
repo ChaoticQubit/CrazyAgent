@@ -243,16 +243,16 @@ test("host-shaped pieces in a shown URL's path, query or fragment are not hosts 
   }
 });
 
-test("link text of a full-size paragraph of @ signs and empty hosts is checked in linear time", () => {
+test("link text of a full-size paragraph of @ signs and of hosts of only dots is checked in linear time", () => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const runs = ["https://" + "@".repeat(size - 8), fill("https://. "), fill("https://.@. ")].map((text) => cpuMs(() => md.linkTargetHost(text, "https://acme.dev/")));
   const took = runs.map(({ ms }) => Math.round(ms));
   assert.ok(took.every((ms) => ms < 1500), `@ runs, empty hosts and empty user names took ${took.join(", ")} ms`);
-  assert.deepEqual(runs.map(({ result }) => result), [null, null, null]);
+  assert.deepEqual(runs.map(({ result }) => result), [null, "acme.dev", "acme.dev"]);
 });
 
-test("a URL in link text whose host is only a dot keeps its rest read, and a dotted host glued before a scheme is a host it names", () => {
+test("a URL in link text whose host is only a dot asks, and a dotted host glued before a scheme is a host it names", () => {
   const target = "https://good.example/";
   for (const text of ["https://./evil.example", "https://@./evil.example", "evil.examplehttps://good.example", "evil.examplehttps:///good.example/x"]) {
     assert.equal(md.linkTargetHost(text, target), "good.example", text);
@@ -283,4 +283,11 @@ test("link text of a full-size paragraph of slashes after a scheme or of host-sh
   const took = runs.map(({ ms }) => Math.round(ms));
   assert.ok(took.every((ms) => ms < 1500), `slash runs, path pieces and URLs with paths took ${took.join(", ")} ms`);
   assert.deepEqual(runs.map(({ result }) => result), [null, null, "good.example"]);
+});
+
+test("link text with a long run of dots in a host is checked in linear time", () => {
+  const dots = ".".repeat(100_000);
+  const runs = ["https://a" + dots + "b", "https://" + dots].map((text) => cpuMs(() => md.linkTargetHost(text, "https://acme.dev/")));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `dot runs took ${took.join(", ")} ms`);
 });
