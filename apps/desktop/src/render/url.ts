@@ -1,7 +1,8 @@
 export const URL_CHARS_MAX = 2048;
 const URL_PIECE = /\[[0-9a-f:.]+\](?::\d+)?|[\p{L}\p{N}](?:(?:[^\s\p{P}\p{S}]|[.:/?#%_~+=&。-])*[\p{L}\p{N}])?/giu;
 const URL_AUTHORITY = /^(?:[a-z][a-z\d+.-]*:\/\/)?(\[[^\]]*\]|[^:/?#]*)(:\d+)?/iu;
-const SCHEME_AUTHORITY = /[a-z][a-z\d+.-]{0,31}:\/\/[^\s/\\?#]*/giu;
+const SCHEME_AUTHORITY = /(?:[a-z\d+-]{0,31}?((?:https?|wss?|ftp):[/\\]*)|[a-z\d+-]{0,31}?(file:[/\\]{2})|(?![a-z\d+.-]{0,31}(?:https?|wss?|ftp|file):)[a-z][a-z\d+.-]{0,31}:\/\/)([^\s/\\?#]*)/giu;
+const URL_TAIL = /[^\s<>"`]*/uy;
 const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
@@ -49,15 +50,21 @@ export function pluginHref(url: string): string | null {
   }
 }
 
-/** Names the target host when a link's visible text names a host other than the target's. Each
- * scheme authority is read once: every user name before an @ and the host after the last @. Other
- * URL-shaped pieces of the NFKC text count unless they run from inside a scheme past its ://. Hosts
- * compare as the URL parser reads them, less www. and trailing dots; a refused host or more than
- * SHOWN_HOSTS_MAX names the target. Inputs: the text and the target. Output: target host or null. */
+/** Names the target host when a link's NFKC text names another: each scheme authority as the URL
+ * parser reads it (http, https, ws, wss, ftp past any / or \ run; file past two; a dotted host glued
+ * before the scheme counts too), user names before an @, the host after the last @, then URL-shaped
+ * pieces outside schemes and outside a special URL's rest when its host is the target's. A special URL
+ * whose host has no letter or digit or whose authority, less closing punctuation that ends the text,
+ * is refused, or over SHOWN_HOSTS_MAX hosts, asks. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
-  const bare = (host: string) => host.replace(/^www\./u, "").replace(/\.+$/u, "");
+  const bare = (host: string) => {
+    const plain = host.startsWith("www.") ? host.slice(4) : host;
+    let end = plain.length;
+    while (end > 0 && plain[end - 1] === ".") end -= 1;
+    return plain.slice(0, end);
+  };
   let named = 0;
   const shown = text.normalize("NFKC");
   const differs = (piece: string, after: number, scheme: boolean) => {
@@ -72,14 +79,48 @@ export function linkTargetHost(text: string, href: string): string | null {
     return named > SHOWN_HOSTS_MAX || seen === null || bare(seen) !== bare(target);
   };
   const spans: number[] = [];
+  let tail = 0;
+  let last = 0;
   for (const match of shown.matchAll(SCHEME_AUTHORITY)) {
-    let after = match.index;
-    for (const part of match[0].split("@")) {
+    const authority = match[3];
+    const scheme = match[1] ?? match[2];
+    let end = match.index + match[0].length;
+    let after = end - authority.length;
+    let start = match.index;
+    if (scheme !== undefined) {
+      const name = after - scheme.length;
+      while (start > last && /[\p{L}\p{N}.-]/u.test(shown[start - 1])) start -= 1;
+      let from = start;
+      let to = name;
+      if (!namesHost(shown.slice(start, name), false, false)) {
+        while (from < to && ".-".includes(shown[from])) from += 1;
+        while (to > from && ".-".includes(shown[to - 1])) to -= 1;
+      }
+      const host = shown.slice(from, to);
+      if (host.includes(".") && differs(host, name, false)) return target;
+    }
+    for (const part of authority.split("@")) {
       after += part.length;
       if (differs(part, after, true)) return target;
       after += 1;
     }
-    spans.push(match.index, match.index + match[0].indexOf("://"), match.index + match[0].length);
+    let read = authority.length;
+    if (isSpace(shown[match.index + match[0].length])) {
+      while (read > 0 && HOST_TAIL.test(authority[read - 1])) read -= 1;
+    }
+    const written = authority.slice(0, read);
+    const parsed = scheme === undefined ? null : urlHost(`https://${written}/`);
+    if (match[1] !== undefined && parsed === null && written.replaceAll("@", "") !== "") return target;
+    if (parsed !== null && !/[\p{L}\p{N}]/u.test(parsed)) return target;
+    if (match[1] !== undefined && parsed !== null && bare(parsed) === bare(target)) {
+      if (end > tail) {
+        URL_TAIL.lastIndex = end;
+        tail = end + URL_TAIL.exec(shown)![0].length;
+      }
+      end = tail;
+    }
+    spans.push(start, match.index + match[0].indexOf(":"), end);
+    last = match.index + match[0].length;
   }
   let span = 0;
   for (const match of shown.matchAll(URL_PIECE)) {
