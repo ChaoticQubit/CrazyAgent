@@ -196,6 +196,30 @@ fn a_path_choice_is_accepted_only_for_a_kept_candidate_of_that_harness() {
     );
 }
 
+/// On a Unix path a backslash is part of a file name, not a separator: a name holding one
+/// is not a program, matches no path spelled with `/` and does not put the path in a
+/// folder. A Windows path still splits on both.
+#[test]
+fn a_unix_backslash_is_part_of_a_file_name() {
+    let claude = harness("claude-code").unwrap();
+    assert_eq!(
+        kept(claude, &["/opt/tools\\claude", "/opt/tools/claude"], &[]).unwrap(),
+        ["/opt/tools/claude"]
+    );
+    assert_eq!(
+        chosen(claude, "/opt/tools\\claude", &["/opt/tools/claude"]).unwrap_err(),
+        PATH_NOT_PROGRAM
+    );
+    assert_eq!(
+        kept(claude, &["/opt/tools\\x/claude"], &["/opt/tools"]).unwrap(),
+        ["/opt/tools\\x/claude"]
+    );
+    assert_eq!(
+        kept(claude, &["C:\\tools/claude.exe"], &[]).unwrap(),
+        ["C:\\tools/claude.exe"]
+    );
+}
+
 /// Every refusal code and bound has its published value, so a rename the other rows
 /// follow through the constants still fails here.
 #[test]

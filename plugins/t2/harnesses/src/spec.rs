@@ -189,10 +189,13 @@ fn shape(path: &str) -> Option<Shape> {
     (drive || path.starts_with("\\\\")).then_some(Shape::Windows)
 }
 
-/// The non-empty components of a path, split on `/` and `\`. Input: the path. Output: the
-/// components, in order.
-fn components(path: &str) -> impl Iterator<Item = &str> {
-    path.split(['/', '\\']).filter(|part| !part.is_empty())
+/// The non-empty components of a path under its shape: split on `/` for Unix, where `\` is
+/// part of a name, and on `/` and `\` for Windows. Inputs: the shape and the path. Output:
+/// the components, in order.
+fn components(shape: Shape, path: &str) -> impl Iterator<Item = &str> {
+    let windows = shape == Shape::Windows;
+    path.split(move |c: char| c == '/' || (windows && c == '\\'))
+        .filter(|part| !part.is_empty())
 }
 
 /// Whether two names are the same under a path shape: exact on Unix, ASCII case-blind on
@@ -211,7 +214,7 @@ fn checked(path: &str) -> Result<Shape, &'static str> {
         return Err(PATH_TOO_LONG);
     }
     let shape = shape(path).ok_or(PATH_NOT_ABSOLUTE)?;
-    if components(path).any(|part| part == "..") {
+    if components(shape, path).any(|part| part == "..") {
         return Err(PATH_PARENT);
     }
     Ok(shape)
@@ -220,7 +223,7 @@ fn checked(path: &str) -> Result<Shape, &'static str> {
 /// Whether a path's file name is one of the harness's programs. Inputs: the harness, the
 /// path's shape and the path. Output: the answer.
 fn is_program(harness: &Harness, shape: Shape, path: &str) -> bool {
-    components(path).last().is_some_and(|name| {
+    components(shape, path).last().is_some_and(|name| {
         harness
             .programs
             .iter()
@@ -235,8 +238,8 @@ fn under(shape: Shape, path: &str, folder: &str) -> bool {
     if self::shape(folder) != Some(shape) {
         return false;
     }
-    let mut parts = components(path);
-    components(folder).all(|want| {
+    let mut parts = components(shape, path);
+    components(shape, folder).all(|want| {
         parts
             .next()
             .is_some_and(|part| same_name(shape, part, want))
@@ -249,8 +252,8 @@ fn same_path(shape: Shape, one: &str, other: &str) -> bool {
     if self::shape(other) != Some(shape) {
         return false;
     }
-    let mut others = components(other);
-    components(one).all(|part| {
+    let mut others = components(shape, other);
+    components(shape, one).all(|part| {
         others
             .next()
             .is_some_and(|theirs| same_name(shape, part, theirs))
