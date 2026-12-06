@@ -228,6 +228,61 @@ test("a full-size line of openers that never close parses inline in linear time"
   }
 });
 
+test("a full-size paragraph of [ ]( openers parses and renders in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  const plain = fill("[](", size);
+  const nested = "*a _b **c __d " + fill("[](", size - 28) + " d__ c** b_ a*";
+  const runs = [cpuMs(() => md.parseMarkdown(plain)), cpuMs(() => render(plain)), cpuMs(() => md.parseMarkdown(nested))];
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `parse, render and nested parse took ${took.join(", ")} ms`);
+  assert.ok(nested.length === size && runs[0].result.length === 1 && runs[2].result.length === 1);
+});
+
+test("a link destination closes on the parenthesis a walk from its opener finds", () => {
+  const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+  const walk = (text, open) => {
+    let depth = 0;
+    for (let index = open; index < text.length && index - open <= 2048 + 256; index += 1) {
+      const char = text[index];
+      if (char === "\n") return -1;
+      if (char === "\\" && text[index + 1] !== undefined && punctuation.includes(text[index + 1])) index += 1;
+      else if (char === "(") depth += 1;
+      else if (char === ")") {
+        depth -= 1;
+        if (depth === 0) return index;
+      }
+    }
+    return -1;
+  };
+  const strings = (units, longest) => {
+    const all = [""];
+    for (let at = 0; all[at].length < longest; at += 1) for (const unit of units) all.push(all[at] + unit);
+    return all;
+  };
+  const core = "[x](https://e.dev/";
+  const check = (before, rest) => {
+    const text = before + core + rest;
+    const end = walk(text, before.length + 3);
+    const out = md.parseInline(text);
+    assert.ok(before === "" || (out[0].kind === "text" && out[0].text.startsWith(before)), JSON.stringify(text));
+    const first = before === "" ? out[0] : out[0].text === before ? out[1] : { kind: "text", text: out[0].text.slice(before.length) };
+    if (end < 0) return assert.ok(first.kind === "text" && first.text.startsWith("[x]("), JSON.stringify(text));
+    const target = text.slice(before.length + 4, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
+      .replace(/\\(.)/gu, (escape, next) => punctuation.includes(next) ? next : escape);
+    const href = md.safeHref(target);
+    if (href) assert.deepEqual(first, { kind: "link", href, children: [{ kind: "text", text: "x" }] }, JSON.stringify(text));
+    else assert.ok(first.kind === "text" && first.text.startsWith("x"), JSON.stringify(text));
+  };
+  const units = ["(", ")", "\\", "[", "]", "\n", "a"];
+  let count = 0;
+  for (const rest of strings(units, 6)) count += (check("", rest), 1);
+  for (const before of ["(", "a)", "(\n"]) for (const rest of strings(units, 4)) count += (check(before, rest), 1);
+  for (const rest of ["a".repeat(2288) + ")", "a".repeat(2289) + ")", "a".repeat(2290) + ")", "a".repeat(2289) + "\\))",
+    "(" + "a".repeat(2287) + "))", "a".repeat(2000) + "\n)"]) count += (check("", rest), 1);
+  assert.equal(count, 137257 + 3 * 2801 + 6);
+});
+
 test("emphasis keeps its opener and closer rules", () => {
   const inline = (source) => md.parseMarkdown(source)[0].children;
   assert.deepEqual(inline("*a* b"), [{ kind: "em", children: [{ kind: "text", text: "a" }] }, { kind: "text", text: " b" }]);
