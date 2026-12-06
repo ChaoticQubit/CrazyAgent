@@ -157,3 +157,28 @@ test("a link voids the labels around it even when its own target is refused, as 
   const link = (href) => ({ kind: "link", href, children: [text(href)] });
   assert.deepEqual(md.parseInline("[see [details](ref) here](https://docs.example/)"), [text("[see details here]("), link("https://docs.example/"), text(")")]);
 });
+
+test("link text with a user name before @ asks when the user name or the host after the last @ differs from the target", () => {
+  assert.equal(md.linkTargetHost("https://github.com@evil.example", "https://evil.example/"), "evil.example");
+  assert.equal(md.linkTargetHost("https://docs.example@intranet/", "https://intranet/"), "intranet");
+  assert.equal(md.linkTargetHost("https://user@acme.dev/", "https://acme.dev/"), "acme.dev");
+  assert.equal(md.linkTargetHost("https://docs.example@intranet/", "https://docs.example/"), "docs.example");
+});
+
+test("link text whose URL host equals the target's does not ask, whatever symbols, dots or copies it holds", () => {
+  const many = (count) => Array.from({ length: count }, () => "https://acme.dev").join(" ");
+  assert.equal(md.linkTargetHost(many(md.SHOWN_HOSTS_MAX + 1), "https://acme.dev/"), "acme.dev");
+  assert.equal(md.linkTargetHost("https://a\u2603.example/", "https://a\u2603.example/"), null);
+  assert.equal(md.linkTargetHost("https://docs.example-/", "https://docs.example-/"), null);
+  assert.equal(md.linkTargetHost("https://docs.example../x", "https://docs.example../x"), null);
+  assert.equal(md.linkTargetHost(many(md.SHOWN_HOSTS_MAX / 2 + 1), "https://acme.dev/"), null);
+});
+
+test("link text of a full-size paragraph of @ signs and empty hosts is checked in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = ["https://" + "@".repeat(size - 8), fill("https://. "), fill("https://.@. ")].map((text) => cpuMs(() => md.linkTargetHost(text, "https://acme.dev/")));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `@ runs, empty hosts and empty user names took ${took.join(", ")} ms`);
+  assert.deepEqual(runs.map(({ result }) => result), [null, null, null]);
+});
