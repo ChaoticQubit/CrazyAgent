@@ -19,10 +19,10 @@ use std::cell::Cell;
 #[cfg(test)]
 use std::time::Duration;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) type TestStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_WRITABLE_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_REFILL_FOLDER: TestStep = const { std::cell::RefCell::new(None) };
@@ -62,7 +62,7 @@ fn clock() -> SystemTime {
 }
 
 /// Runs and clears the step a test set on this thread. Input: the step.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
     if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
         run();

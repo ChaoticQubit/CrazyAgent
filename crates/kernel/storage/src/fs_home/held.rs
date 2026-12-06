@@ -26,10 +26,12 @@ fn folder_id(stat: &rustix::fs::Stat) -> FolderId {
 
 /// A folder a home move holds for the whole call. Unix: opened once with no link followed
 /// in any part, so every later step works under the handle and never resolves the path
-/// again. Windows: its path, each folder move opening the home as itself.
+/// again. Windows: the handle `hold` opened on the folder as itself, and its path.
 pub struct Held {
     #[cfg(unix)]
     pub(super) fd: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    pub(super) handle: std::fs::File,
     pub(super) path: PathBuf,
 }
 
@@ -49,12 +51,16 @@ impl Held {
         }
     }
 
-    /// Whether the held folder's path still names it on Windows, where a home move holds only
-    /// the path and each folder move opens it as itself: always, so a new home swapped
-    /// between its folder moves is not seen here. Output: true.
+    /// Whether the held folder's path still names it on Windows, read by opening the path as
+    /// itself, a reparse point not followed. Output: true when the entry there has the held
+    /// handle's volume and file id.
     #[cfg(windows)]
     pub(crate) fn in_place(&self) -> bool {
-        true
+        use super::move_dir::platform::{FILE_READ_ATTRIBUTES, opened};
+        let Ok(at_path) = opened(&self.path, FILE_READ_ATTRIBUTES, "in_place") else {
+            return false;
+        };
+        crazyagent_win_sandbox::private::same(&self.handle, &at_path).unwrap_or(false)
     }
 }
 
@@ -155,6 +161,7 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
         return Err(refused("fs_owner"));
     }
     Ok(Held {
+        handle: folder,
         path: path.to_path_buf(),
     })
 }

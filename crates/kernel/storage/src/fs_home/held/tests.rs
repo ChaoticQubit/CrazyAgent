@@ -167,6 +167,25 @@ fn a_sibling_new_home_outside_the_state_root_passes_the_scope_check() {
     assert!(kept(&[&case.home, &case.next, &case.state]));
 }
 
+#[test]
+fn a_held_folder_replaced_at_its_path_is_no_longer_in_place() {
+    let case = Case::new();
+    let held = hold(&case.next).unwrap();
+    assert!(held.in_place(), "a folder just held is in place");
+    let aside = case.root.join("aside");
+    std::fs::rename(&case.next, &aside).unwrap();
+    marked(&case.next);
+    assert!(
+        !held.in_place(),
+        "a new folder at the held path is not the held folder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(aside.join("marker")).unwrap(),
+        "next"
+    );
+    assert!(kept(&[&case.home, &case.next, &case.state]));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_home_moved_into_the_old_home_after_it_was_held_is_refused_fs_scope() {
