@@ -11,7 +11,7 @@
   "crates/crazyagent/src/app_plugins/log.rs": 168,
   "crates/crazyagent/src/app_plugins/log_tests.rs": 777,
   "crates/crazyagent/src/app_plugins/switch_tests.rs": 88,
-  "crates/crazyagent/src/app_plugins/words.rs": 159,
+  "crates/crazyagent/src/app_plugins/words.rs": 75,
   "crates/crazyagent/src/app_plugins/words_tests.rs": 39,
   "crates/crazyagent/src/app_plugins/yaml.rs": 551,
   "crates/crazyagent/src/app_plugins/yaml_tests.rs": 310,
