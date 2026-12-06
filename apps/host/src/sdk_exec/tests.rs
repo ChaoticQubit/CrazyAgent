@@ -268,10 +268,14 @@ fn linked_worktree(project: &Path) -> PathBuf {
 }
 
 /// Runs git in `folder` with a fixed row identity and no commit signing, and asserts it
-/// succeeds. Inputs: the folder and the git arguments. Output: none.
+/// succeeds. git's repository variables are removed, so a caller's `GIT_DIR`, index or work
+/// tree never redirects it. Inputs: the folder and the git arguments. Output: none.
 fn git(folder: &Path, args: &[&str]) {
     let mut command = Command::new("git");
     command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
         .arg("-C")
         .arg(folder)
         .args([
@@ -391,6 +395,37 @@ fn a_folder_outside_the_worktree_is_refused() {
         assert_eq!(started.err(), Some(rejected(OUTSIDE_GRANT)), "{folder:?}");
     }
     assert_eq!(case.leaves(), (0, 0));
+}
+
+/// A launch folder that names a link inside the worktree starts the run in the folder the
+/// check resolved, even when the link is re-pointed out of the worktree after the check.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_repointed_after_the_check_does_not_move_the_run() {
+    let mut case = Case::new();
+    let sub = case.worktree.join("sub");
+    fs::create_dir(&sub).expect("the checked folder");
+    let elsewhere = case.project.parent().unwrap().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("the folder outside");
+    let link = case.worktree.join("link");
+    std::os::unix::fs::symlink(&sub, &link).expect("the link to the checked folder");
+    let (moved, outside) = (link.clone(), elsewhere.clone());
+    case.caps = case.caps.after_check(move || {
+        fs::remove_file(&moved).expect("the link goes");
+        std::os::unix::fs::symlink(&outside, &moved).expect("the link points out");
+    });
+    case.bind(A);
+    let run = case
+        .start(A, pipe("pwd", &["-P"], &link))
+        .expect("the pwd run starts");
+    let (text, code) = case.output(A, run);
+    let checked = fs::canonicalize(&sub).expect("the checked folder resolves");
+    assert_eq!(
+        text.trim_end(),
+        checked.to_str().expect("a UTF-8 fixture folder"),
+        "exit {code:?}"
+    );
+    assert_eq!(code, Some(0), "{text}");
 }
 
 /// A pipe launch runs the tool the resolver finds with the caller's allowed variable and the
