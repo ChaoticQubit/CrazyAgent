@@ -16,3 +16,7 @@ test("a page error reaches the check, thrown or rejected", async () => {
     await assert.rejects(evaluate("Promise.reject(new Error('rejected on the page'))"), /rejected on the page/);
   });
 });
+
+test("a page url the page would report in another form is refused before the page opens", async () => {
+  await assert.rejects(withPage(() => null, { url: "http://127.0.0.1:80/" }), /a page url is a loopback http root/);
+});
