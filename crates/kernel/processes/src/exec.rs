@@ -178,11 +178,14 @@ struct Queue {
 }
 
 /// What ends a run's processes: the group its leader leads on Unix, the kill-on-close job
-/// on Windows, and whether the leader was reaped, after which nothing is signalled.
+/// on Windows, whether the leader was reaped, after which nothing is signalled, and on macOS
+/// the leader's unique id, which its descendants name as their forking parent.
 struct Life {
     reaped: bool,
     #[cfg(unix)]
     group: u32,
+    #[cfg(target_os = "macos")]
+    leader: Option<u64>,
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
 }
@@ -432,11 +435,16 @@ impl Run {
 }
 
 /// Kills every process of a run's group, or ends its job, while the leader is not reaped,
-/// so a group number is never signalled once it may lead another group. Input: the run's
-/// process hold. Output: none.
+/// so a group number is never signalled once it may lead another group; on macOS it first
+/// kills the leader's descendants that left the group. Input: the run's process hold.
+/// Output: none.
 fn end_group(life: &mut Life) {
     if life.reaped {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(leader) = life.leader {
+        end_descendants(leader);
     }
     #[cfg(unix)]
     crate::run::signal_group(life.group, rustix::process::Signal::KILL);
@@ -480,6 +488,11 @@ fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>,
         reaped: false,
         #[cfg(unix)]
         group: child.id(),
+        #[cfg(target_os = "macos")]
+        leader: i32::try_from(child.id())
+            .ok()
+            .and_then(crazyagent_macos_fs::process_ids)
+            .map(|ids| ids.unique),
         #[cfg(windows)]
         tree: match crazyagent_win_sandbox::ProcessTree::hold(&child) {
             Ok(tree) => Some(tree),
@@ -537,6 +550,44 @@ fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>,
     hand.send((child, watch))
         .expect("the waiter thread takes its child");
     Ok(run)
+}
+
+/// Kills each of this user's processes whose forking-parent chain reaches the leader, a
+/// group member or one that moved to a group or session of its own; a process is killed
+/// only while its pid still names the same unique id, so a reused pid is skipped. A
+/// descendant whose middle ancestor already exited is not found. Input: the leader's unique
+/// id. Output: none.
+#[cfg(target_os = "macos")]
+fn end_descendants(leader: u64) {
+    let Ok(pids) = crazyagent_macos_fs::all_pids() else {
+        return;
+    };
+    let listed: Vec<(i32, crazyagent_macos_fs::ProcessIds)> = pids
+        .into_iter()
+        .filter_map(|pid| crazyagent_macos_fs::process_ids(pid).map(|ids| (pid, ids)))
+        .collect();
+    let mut lineage = std::collections::HashSet::from([leader]);
+    for _ in 0..=listed.len() {
+        let before = lineage.len();
+        for (_, ids) in &listed {
+            if lineage.contains(&ids.forked_from) {
+                lineage.insert(ids.unique);
+            }
+        }
+        if lineage.len() == before {
+            break;
+        }
+    }
+    assert!(lineage.len() <= listed.len() + 1);
+    for (pid, ids) in &listed {
+        if ids.unique != leader
+            && lineage.contains(&ids.unique)
+            && crazyagent_macos_fs::process_ids(*pid).is_some_and(|now| now.unique == ids.unique)
+            && let Some(pid) = rustix::process::Pid::from_raw(*pid)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
 }
 
 /// Whether the leader has already exited, read without reaping it, so its group is ended
