@@ -733,10 +733,7 @@ fn a_link_hides_its_destination_only_when_its_drawn_label_reads_the_same() {
             piece("https://x.dev/*foo*", Role::Link)
         ]
     );
-    assert_eq!(
-        line("[a\\*b](a\\*b)"),
-        [piece("a*b  ", Role::Plain), piece("a\\*b", Role::Link)]
-    );
+    assert_eq!(line("[a\\*b](a\\*b)"), [piece("a*b", Role::Plain)]);
     assert_eq!(
         line("[`a`](`a`)"),
         [
@@ -778,4 +775,91 @@ fn a_full_size_line_of_emphasis_markers_draws_in_linear_time() {
     ];
     assert_eq!(drawn.len(), size / 8 * 4);
     assert!(drawn.chunks(4).all(|piece| piece == unit));
+}
+
+#[test]
+fn link_labels_pair_their_brackets_innermost_first_and_a_link_voids_the_labels_around_it() {
+    let line = |text: &str| render(text, 80).remove(0);
+    let piece = |text: &str, role: Role| (text.to_owned(), role);
+    assert_eq!(
+        line("[API [v2]](https://x.dev/)"),
+        [
+            piece("API [v2]  ", Role::Plain),
+            piece("https://x.dev/", Role::Link)
+        ]
+    );
+    assert_eq!(
+        line("[a [b](https://x.dev/)"),
+        [
+            piece("[a b  ", Role::Plain),
+            piece("https://x.dev/", Role::Link)
+        ]
+    );
+    assert_eq!(
+        line("[[a](https://x.dev/)](https://y.dev/)"),
+        [
+            piece("[a  ", Role::Plain),
+            piece("https://x.dev/", Role::Link),
+            piece("](", Role::Plain),
+            piece("https://y.dev/", Role::Link),
+            piece(")", Role::Plain)
+        ]
+    );
+}
+
+#[test]
+fn a_link_destination_skips_escaped_and_balanced_parens_reads_a_title_and_decodes_escapes() {
+    let line = |text: &str| render(text, 80).remove(0);
+    let piece = |text: &str, role: Role| (text.to_owned(), role);
+    let linked = |url: &str| vec![piece("docs  ", Role::Plain), piece(url, Role::Link)];
+    assert_eq!(
+        line("[docs](https://example.com/a\\)b)"),
+        linked("https://example.com/a)b")
+    );
+    assert_eq!(
+        line("[docs](https://example.com/(x))"),
+        linked("https://example.com/(x)")
+    );
+    assert_eq!(
+        line("[docs](<https://example.com/a)b>)"),
+        linked("https://example.com/a)b")
+    );
+    assert_eq!(
+        line("[docs](https://example.com/ 'a)b')"),
+        linked("https://example.com/")
+    );
+    for rest in [" \"open)", " x)"] {
+        assert_eq!(
+            line(&format!("[docs](https://example.com/{rest}")),
+            [
+                piece("[docs](", Role::Plain),
+                piece("https://example.com/", Role::Link),
+                piece(rest, Role::Plain)
+            ]
+        );
+    }
+    let deep = |depth: usize| format!("b{}c{}", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(
+        line(&format!("[a]({})", deep(32))),
+        [piece("a  ", Role::Plain), piece(&deep(32), Role::Link)]
+    );
+    let over = format!("[a]({})", deep(33));
+    assert_eq!(line(&over), [piece(&over, Role::Plain)]);
+    for (length, linked) in [(2303, true), (2304, false)] {
+        let text = format!("[a]({})", "b".repeat(length));
+        let drawn = inline(&text, Role::Plain);
+        let links = drawn.iter().filter(|(_, role)| *role == Role::Link).count();
+        assert_eq!(links, if linked { length } else { 0 });
+    }
+}
+
+#[test]
+fn a_full_size_line_of_link_destinations_with_open_titles_or_deep_parens_draws_in_linear_time() {
+    let size = ui::MARKDOWN_BYTES_MAX;
+    for unit in ["[a](b \"", "[a](<b> \"", "[a](b (", "[]((((", "[a [b]"] {
+        let text = unit.repeat(size / unit.len());
+        let drawn = inline(&text, Role::Plain);
+        assert_eq!(drawn.iter().map(|(c, _)| *c).collect::<String>(), text);
+        assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
+    }
 }
