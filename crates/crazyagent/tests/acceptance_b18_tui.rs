@@ -231,7 +231,7 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
-fn reach_home(pty: &Pty) {
+fn reach_home(pty: &Pty, project: &str) {
     for step in 0..=STEPS_MAX {
         assert!(
             step < STEPS_MAX,
@@ -239,11 +239,11 @@ fn reach_home(pty: &Pty) {
             pty.screen()
         );
         let screen = pty.until("the TUI shows Home or a first-run step", |screen| {
-            at_home(screen)
+            at_home(screen, project)
                 || screen.contains("Welcome to CrazyAgent")
                 || screen.contains("c Skip for now")
         });
-        if at_home(&screen) {
+        if at_home(&screen, project) {
             return;
         }
         assert!(
@@ -255,12 +255,12 @@ fn reach_home(pty: &Pty) {
     }
 }
 
-fn at_home(screen: &str) -> bool {
-    screen.contains("New project") && screen.contains(PROJECT)
+fn at_home(screen: &str, project: &str) -> bool {
+    screen.contains("New project") && screen.contains(project)
 }
 
-fn tab_shown(screen: &str) -> Option<String> {
-    let crumb = format!("Home  /  {PROJECT}");
+fn tab_shown(screen: &str, project: &str) -> Option<String> {
+    let crumb = format!("Home  /  {project}");
     let line = screen.lines().next()?;
     let rest = &line[line.find(&crumb)? + crumb.len()..];
     Some(match rest.strip_prefix("  /  ") {
@@ -270,9 +270,9 @@ fn tab_shown(screen: &str) -> Option<String> {
 }
 
 /// Opens the project from Home and moves to one of its tabs with Shift-Right, as the owner
-/// does. Inputs: the TUI and the tab name.
-fn open_tab(pty: &Pty, tab: &str) {
-    reach_home(pty);
+/// does. Inputs: the TUI, the project's name and the tab name.
+fn open_tab(pty: &Pty, project: &str, tab: &str) {
+    reach_home(pty, project);
     for _ in 0..STEPS_MAX {
         if pty.screen().contains("Open") {
             break;
@@ -285,28 +285,32 @@ fn open_tab(pty: &Pty, tab: &str) {
     });
     pty.keys(&["Enter"]);
     pty.until("the project screen opens with its tabs", |screen| {
-        screen.contains(PROJECT) && screen.contains("Tabs")
+        screen.contains(project) && screen.contains("Tabs")
     });
     for step in 0..=STEPS_MAX {
         let screen = pty.screen();
-        let shown = tab_shown(&screen);
+        let shown = tab_shown(&screen, project);
         if shown.as_deref() == Some(tab) {
             return;
         }
         assert!(step < STEPS_MAX, "no project tab is {tab}:\n{screen}");
         pty.bytes(&SHIFT_RIGHT);
-        pty.until("the next project tab shows", |now| tab_shown(now) != shown);
+        pty.until("the next project tab shows", |now| {
+            tab_shown(now, project) != shown
+        });
     }
 }
 
-fn on_team(screen: &str) -> bool {
-    screen.contains(&format!("{PROJECT}  /  Team")) && screen.contains("Master")
+fn on_team(screen: &str, project: &str) -> bool {
+    screen.contains(&format!("{project}  /  Team")) && screen.contains("Master")
 }
 
-fn open_team(pty: &Pty) {
-    open_tab(pty, "Agents");
+fn open_team(pty: &Pty, project: &str) {
+    open_tab(pty, project, "Agents");
     pty.keys(&["t"]);
-    pty.until("t on the Agents tab opens the team tree", on_team);
+    pty.until("t on the Agents tab opens the team tree", |screen| {
+        on_team(screen, project)
+    });
 }
 
 /// Build 18 item 1 (team loads): a team whose finished tasks carry long prompts and results,
@@ -346,8 +350,10 @@ fn b18_the_team_tree_loads_a_team_with_many_long_finished_tasks() {
     );
 
     let pty = Pty::launch(tmux, &engine.socket());
-    open_team(&pty);
-    let screen = pty.until("the team tree shows the master", on_team);
+    open_team(&pty, PROJECT);
+    let screen = pty.until("the team tree shows the master", |screen| {
+        on_team(screen, PROJECT)
+    });
     assert!(!screen.contains("Failed to load the team."), "{screen}");
     assert!(!screen.contains("Not ready yet."), "{screen}");
     pty.keys(&["f"]);
@@ -371,7 +377,8 @@ fn b18_the_team_tree_loads_a_team_with_many_long_finished_tasks() {
 #[test]
 fn b18_a_waiting_agent_change_set_shows_in_changes_and_accept_lands_it() {
     let repos = scratch("ca-b18-repos-");
-    let repo = repos.path().join("tide-tables");
+    let name = "tide-tables";
+    let repo = repos.path().join(name);
     let before = owner_repo(&repo, Some(OWNER_IDENTITY));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -409,7 +416,7 @@ fn b18_a_waiting_agent_change_set_shows_in_changes_and_accept_lands_it() {
     let tmux = installed(golden.engine.path()).expect(TMUX);
 
     let pty = Pty::launch(tmux, &golden.engine.socket());
-    open_tab(&pty, "Changes");
+    open_tab(&pty, name, "Changes");
     let screen = pty.until("Changes lists the agent's waiting change set", |screen| {
         screen.contains(&label) && screen.contains("Ready to review")
     });
@@ -473,7 +480,7 @@ fn b18_the_owner_changes_agent_access_and_toolchains_in_settings() {
     );
 
     let pty = Pty::launch(tmux, &engine.socket());
-    open_tab(&pty, "Settings");
+    open_tab(&pty, PROJECT, "Settings");
     pty.until("Settings shows the agent access", |screen| {
         screen.contains("Sandboxed") && screen.contains("c Agent access")
     });
@@ -589,7 +596,7 @@ fn b18_the_owner_sees_switches_and_wakes_a_finished_agent() {
     let label = format!("Sub-agent {agent}");
 
     let pty = Pty::launch(tmux, &engine.socket());
-    open_team(&pty);
+    open_team(&pty, PROJECT);
     pty.keys(&["f"]);
     let screen = pty.until("f lists the finished agent", |screen| {
         screen.contains("Finished (1)") && screen.contains(&label)
