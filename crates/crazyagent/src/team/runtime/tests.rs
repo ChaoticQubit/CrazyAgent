@@ -29230,17 +29230,15 @@ fn reask_run(script: &str, choice: Option<bool>) -> (String, Option<String>, usi
 }
 
 /// A runtime whose usage tables cannot be made still opens and serves a turn, as the engine
-/// starts with usage not counted: an index already named `usage_turns` stops the usage turn
-/// table being made, the failure is logged by code, and the task's turns end and count on
-/// the agent while their Metrics rows are left out (AL4 close-out, rv-sec r2 F1).
+/// starts with usage not counted: the store's usage turn table is dropped and an index takes
+/// its name, so the table cannot be made again, the failure is logged by code, and the task's
+/// turns end and count on the agent while their Metrics rows are left out.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_runtime_whose_usage_tables_cannot_be_made_still_opens_and_serves_a_turn() {
     let fixture = Fixture::new(1);
-    fixture
-        .connection
-        .execute_batch("CREATE TABLE taken(name TEXT); CREATE INDEX usage_turns ON taken(name);")
-        .unwrap();
+    let taken = "DROP TABLE usage_turns; CREATE TABLE t(n); CREATE INDEX usage_turns ON t(n);";
+    fixture.connection.execute_batch(taken).unwrap();
     let opened = TeamRuntime::open(
         &fixture.base.join("engine.db"),
         &fixture.base.join("team"),
