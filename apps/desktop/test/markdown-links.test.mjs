@@ -241,6 +241,10 @@ test("host-shaped pieces in a shown URL's path, query or fragment are not hosts 
     assert.throws(() => new URL(text), TypeError, text);
     assert.equal(md.linkTargetHost(text, target), "good.example", text);
   }
+  for (const text of ["https://./evil.example", "https://@./evil.example", "evil.examplehttps://good.example", "evil.examplehttps:///good.example/x"]) {
+    assert.equal(md.linkTargetHost(text, target), "good.example", text);
+  }
+  assert.equal(md.linkTargetHost("xhttps://good.example/x,evil.example", target), null);
 });
 
 test("link text of a full-size paragraph of @ signs and empty hosts is checked in linear time", () => {
