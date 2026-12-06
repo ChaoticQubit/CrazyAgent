@@ -17,7 +17,9 @@ const RELEASE_SOURCES: [&str; 8] = [
     "apps/desktop/src-tauri/tauri.conf.json",
     "apps/desktop/src-tauri/tauri.linux.conf.json",
 ];
-const MANIFESTS_MAX: usize = 64;
+/// The most tracked manifests the release rows read: about twice the manifests the repo
+/// tracks, so a new crate fits and a runaway listing still stops the row.
+const MANIFESTS_MAX: usize = 128;
 const LISTING_BYTES_MAX: usize = 64 * 1024;
 
 fn repo() -> PathBuf {
