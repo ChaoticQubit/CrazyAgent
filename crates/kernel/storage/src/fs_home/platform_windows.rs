@@ -118,6 +118,50 @@ pub(super) fn is_swapped(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.is::<EntrySwapped>())
 }
 
+/// A refusal this layer names itself, with the `home_` code the walk reports for it, such
+/// as a name Windows would change or refuse. It rides inside an `io::Error`, the twin of
+/// [`EntrySwapped`], so the refusal keeps its own code.
+#[derive(Debug)]
+pub(super) struct Refused(&'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The error for a refusal with its own code. Input: the code, a `home_` code. Output: an
+/// `io::Error` holding [`Refused`].
+pub(super) fn refusal(code: &'static str) -> io::Error {
+    assert!(code.starts_with("home_"), "a refusal code is a home_ code");
+    io::Error::other(Refused(code))
+}
+
+/// The code a [`refusal`]'s error carries. Input: the error. Output: the code, or None for
+/// any other error.
+pub(super) fn refusal_code(error: &io::Error) -> Option<&'static str> {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Refused>())
+        .map(|refused| refused.0)
+}
+
+/// Refuses a name Windows would change or refuse as one plain name, before anything is
+/// made or renamed at it. Input: the name. Output: Ok, or the [`refusal`]
+/// `home_copy_name_refused`.
+fn plain_name(name: &OsStr) -> io::Result<()> {
+    let plain = name
+        .to_str()
+        .is_some_and(|text| !crazyagent_win_sandbox::name::refused(text));
+    if plain {
+        Ok(())
+    } else {
+        Err(refusal("home_copy_name_refused"))
+    }
+}
+
 /// The error of a call this layer does not make yet. Output: an `Unsupported` error.
 fn unsupported() -> io::Error {
     io::ErrorKind::Unsupported.into()
@@ -221,18 +265,10 @@ fn remove_at(folder: &File, name: &OsStr, folder_wanted: bool) -> io::Result<()>
 
 /// Renames the entry `from` in an open folder to `to` in the open folder `into`, through a
 /// handle opened as itself, never over an entry already at `to`. Inputs: both folders and
-/// both names. Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken,
-/// `InvalidInput` for a `to` Windows refuses as one plain name.
+/// both names. Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken, the
+/// [`refusal`] `home_copy_name_refused` for a `to` Windows refuses as one plain name.
 fn rename_at(folder: &File, from: &OsStr, into: &File, to: &OsStr) -> io::Result<()> {
-    let plain = to
-        .to_str()
-        .is_some_and(|text| !crazyagent_win_sandbox::name::refused(text));
-    if !plain {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a name Windows refuses",
-        ));
-    }
+    plain_name(to)?;
     let opened = private::open_at(folder, from, DELETE | FILE_READ_ATTRIBUTES, Kind::Any)?;
     private::rename(&opened, into, to, private::Mode::NoReplace)
 }
@@ -450,13 +486,15 @@ impl SourceFolder {
     /// the same name in `into`, never over an entry there: its bytes, then the attributes a
     /// copy keeps. A copy that fails after the create deletes its new file through its own
     /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
-    /// I/O error, `AlreadyExists` when anything holds the name in `into`.
+    /// I/O error, `AlreadyExists` when anything holds the name in `into`, the [`refusal`]
+    /// `home_copy_name_refused` for a name Windows refuses, before anything is opened.
     pub(super) fn copy_file(
         &self,
         name: &OsStr,
         seen: &Entry,
         into: &TargetFolder,
     ) -> io::Result<()> {
+        plain_name(name)?;
         let mut source = file_at(&self.0, name, seen)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
         let copied = io::copy(&mut source, &mut written)
@@ -566,8 +604,10 @@ impl TargetFolder {
 
     /// Makes the folder `name` in this folder, never over an entry there; it takes the
     /// folder's inherited access list. Input: the name. Output: Ok, or the I/O error,
-    /// `AlreadyExists` when anything holds the name.
+    /// `AlreadyExists` when anything holds the name, the [`refusal`]
+    /// `home_copy_name_refused` for a name Windows refuses.
     pub(super) fn make_folder(&self, name: &OsStr) -> io::Result<()> {
+        plain_name(name)?;
         private::create_at(&self.0, name, Kind::Folder).map(drop)
     }
 
