@@ -174,7 +174,8 @@ function bareUrl(text: string, start: number): string {
 /** Whether a bare http(s) URL starts at an index: an h or H after no letter or digit, then
  * http:// or https:// in any case. Inputs: the text and the index. Output: a boolean. */
 function bareStart(text: string, at: number): boolean {
-  return (text[at] === "h" || text[at] === "H") && !isWord(text[at - 1]) && /^https?:\/\//iu.test(text.slice(at, at + 8));
+  if (text[at] !== "h" && text[at] !== "H") return false;
+  return !isWord(text.slice(Math.max(0, at - 2), at).match(/.$/u)?.[0]) && /^https?:\/\//iu.test(text.slice(at, at + 8));
 }
 
 function assert(condition: boolean, message: string): asserts condition {
