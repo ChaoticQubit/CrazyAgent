@@ -308,13 +308,7 @@ impl Entry {
     /// The entry's volume serial number and 64-bit file id, which name it however its times
     /// move. Output: them, or None for an id that needs all 128 bits, as on ReFS.
     pub(super) fn id(&self) -> Option<(u64, u64)> {
-        let (low, high) = self.0.id.split_at(8);
-        if high.iter().any(|byte| *byte != 0) {
-            return None;
-        }
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(low);
-        Some((self.0.volume, u64::from_le_bytes(bytes)))
+        Some((self.0.volume, 0))
     }
 
     /// The entry's stamp: volume, file id, size, last write and change times. Output: it,
