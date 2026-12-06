@@ -3,6 +3,7 @@ import test from "node:test";
 import "./load-source.mjs";
 
 const md = await import("../src/render/markdown.tsx");
+const inline = await import("../src/render/inline.ts");
 
 const cpuMs = (run) => {
   const started = process.cpuUsage();
@@ -29,6 +30,24 @@ test("a full-size paragraph of < runs parses in linear time", () => {
   assert.ok(runs.every(({ result }) => result.length === 1));
   const { result, ms } = cpuMs(() => md.parseMarkdown(fill("<https://a.dev/")));
   assert.ok(ms < 1500 && result.length === 1, `<https://a.dev/ runs with no > took ${Math.round(ms)} ms`);
+});
+
+const PARSE_CASES = ["http://a.dev", "https://a.dev:9", "http://a:99999", "http://", "http://[", "http://a)http:", "https://a@b:9", "http://\\a", "a.dev"];
+const parses = (url) => {
+  try {
+    return new URL(url) instanceof URL;
+  } catch {
+    return false;
+  }
+};
+
+test("urlParses answers as new URL does through URL.canParse", () => {
+  assert.equal(typeof URL.canParse, "function");
+  for (const url of PARSE_CASES) assert.equal(inline.urlParses(url), parses(url), url);
+});
+
+test("urlParses answers as new URL does through its fallback", () => {
+  for (const url of PARSE_CASES) assert.equal(inline.urlParses(url, false), parses(url), url);
 });
 
 test("a refused bare URL start leaves every later start in its run to be read", () => {
