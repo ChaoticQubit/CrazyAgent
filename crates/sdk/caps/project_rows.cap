@@ -4,3 +4,4 @@ capability project_rows.page(after: option<text>, limit: u16) -> RowsPage
   tier: kernel
   needs: project_rows.read
   access: read
+  words: "Read the list of your projects"

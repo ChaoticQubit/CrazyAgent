@@ -240,7 +240,7 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
 /// Output: the `.cap` source.
 fn echo(tier: &str) -> String {
     format!(
-        "capability echo.ping(word: text) -> text\n  tier: {tier}\n  needs: echo.call\n  access: read\n"
+        "capability echo.ping(word: text) -> text\n  tier: {tier}\n  needs: echo.call\n  access: read words: \"w\"\n"
     )
 }
 
@@ -370,7 +370,7 @@ fn capgen_unserved() {
 
 #[test]
 fn capgen_accepts_emits_on_a_served_stem() {
-    let echo = "capability echo.ping(word: text) -> text\n  tier: t1\n  needs: echo.call\n  access: write\n  emits: EchoPinged { word: text }\n";
+    let echo = "events \"e\"\ncapability echo.ping(word: text) -> text\n  tier: t1\n  needs: echo.call\n  access: write words: \"w\"\n  emits: EchoPinged { word: text }\n";
     served(
         "emits",
         &[("echo", echo)],
@@ -411,8 +411,8 @@ fn manifest_and_capgen_refuse_id_plus_kind_over_56() {
 /// permissions mode runs first, whether a plugin claims it or not.
 #[test]
 fn a_stem_mixing_kernel_and_plugin_tiers_is_refused_claimed_or_not() {
-    let mixed = "capability mix.low(word: text) -> text\n  tier: t1\n  needs: mix.call\n  access: read\n\
-                 capability mix.core(word: text) -> text\n  tier: kernel\n  needs: mix.call\n  access: read\n";
+    let mixed = "capability mix.low(word: text) -> text\n  tier: t1\n  needs: mix.call\n  access: read words: \"w\"\n\
+                 capability mix.core(word: text) -> text\n  tier: kernel\n  needs: mix.call\n  access: read words: \"w\"\n";
     assert_eq!(
         served_code(
             "mixed-claimed",
@@ -436,15 +436,15 @@ fn a_stem_mixing_kernel_and_plugin_tiers_is_refused_claimed_or_not() {
 const WIRING_CAPS: [(&str, &str); 3] = [
     (
         "clock",
-        "capability clock.now() -> u64\n  tier: kernel\n  needs: clock.read\n  access: read\n",
+        "capability clock.now() -> u64\n  tier: kernel\n  needs: clock.read\n  access: read words: \"w\"\n",
     ),
     (
         "echo",
-        "capability echo.ping(n: u32) -> u32\n  tier: t1\n  needs: echo.call\n  access: read\n",
+        "capability echo.ping(n: u32) -> u32\n  tier: t1\n  needs: echo.call\n  access: read words: \"w\"\n",
     ),
     (
         "tick",
-        "capability tick.count() -> u32\n  tier: t1\n  needs: tick.read\n  access: read\n",
+        "capability tick.count() -> u32\n  tier: t1\n  needs: tick.read\n  access: read words: \"w\"\n",
     ),
 ];
 
@@ -663,7 +663,7 @@ fn every_engine_plugin_dependency_points_at_its_provider_folder() {
 /// Output: the `.cap` source.
 fn note_emitting(kind: &str) -> String {
     format!(
-        "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write\n  emits: {kind} {{ text: text }}\n"
+        "events \"e\"\ncapability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write words: \"w\"\n  emits: {kind} {{ text: text }}\n"
     )
 }
 
@@ -704,13 +704,13 @@ fn capgen_accepts_emits_on_a_served_stem_in_the_permissions_mode() {
 /// A stem `note` with a t3 capability that emits and a t1 one that does not. Output: the
 /// source.
 fn note_mixed() -> &'static str {
-    "capability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  access: write\n  emits: NoteWritten { text: text }\n\
-     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n  access: read\n"
+    "events \"e\"\ncapability note.write(text: text) -> unit\n  tier: t3\n  needs: note.call\n  access: write words: \"w\"\n  emits: NoteWritten { text: text }\n\
+     capability note.read(text: text) -> text\n  tier: t1\n  needs: note.read\n  access: read words: \"w\"\n"
 }
 
 #[test]
 fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_tier() {
-    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read\n";
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read words: \"w\"\n";
     let files = served(
         "events-table",
         &[("note", note_mixed()), ("quiet", quiet)],
@@ -734,7 +734,7 @@ fn an_emitting_served_stem_gets_one_events_permission_at_its_highest_emitting_ti
 
 #[test]
 fn an_events_permission_for_a_stem_without_emits_is_refused() {
-    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read\n";
+    let quiet = "capability quiet.ping(word: text) -> text\n  tier: t1\n  needs: quiet.call\n  access: read words: \"w\"\n";
     for wanted in ["[\"quiet.events\"]", "[\"ghost.events\"]"] {
         let code = served_code(
             &format!("events-{}", wanted.len()),
@@ -752,7 +752,7 @@ fn an_events_permission_for_a_stem_without_emits_is_refused() {
 /// A `.cap` source of stem `note`: one t1 capability that emits `NoteWritten`.
 /// Output: the source.
 fn note_source() -> String {
-    "capability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write\n  emits: NoteWritten { text: text }\n".to_owned()
+    "events \"e\"\ncapability note.write(text: text) -> unit\n  tier: t1\n  needs: note.call\n  access: write words: \"w\"\n  emits: NoteWritten { text: text }\n".to_owned()
 }
 
 /// A plugin.toml text of a t3 plugin holding permissions and subscribing. Inputs: the
@@ -830,4 +830,74 @@ fn a_subscription_outside_the_grants_is_refused_by_capgen() {
             "{permissions} {subscribes}"
         );
     }
+}
+
+/// The quoted texts of a generated table, in order: the text between `start` and the next
+/// `];`, each `"..."` run without its quotes. Inputs: the generated file and the table's
+/// opening words. Output: the texts.
+fn quoted_in_table<'t>(text: &'t str, start: &str) -> Vec<&'t str> {
+    let from = text
+        .find(start)
+        .unwrap_or_else(|| panic!("{start} is written"));
+    let table = &text[from..];
+    let table = &table[..table.find("];").expect("the table closes")];
+    let body = &table[table.find('=').expect("the table is assigned")..];
+    body.split('"').skip(1).step_by(2).collect()
+}
+
+/// The generated words table holds one row per capability and one per event permission,
+/// sorted by name, each with words, so no permission reaches the owner without them.
+#[test]
+fn the_words_table_has_one_row_per_permission() {
+    let loaded = caps();
+    let files = permissions(&borrowed(&loaded), &repo("plugins")).expect("the tables generate");
+    let text = &files[0].1;
+    let mut names: Vec<String> = loaded
+        .iter()
+        .flat_map(|(_, file)| file.capabilities.iter().map(|c| c.name.clone()))
+        .collect();
+    let events = quoted_in_table(text, "pub const EVENT_PERMISSIONS");
+    assert!(!events.is_empty(), "the workflow stem emits");
+    names.extend(events.chunks(2).map(|pair| pair[0].to_owned()));
+    names.sort_unstable();
+    let rows = quoted_in_table(text, "pub const WORDS");
+    assert_eq!(rows.len(), names.len() * 2, "one name and one text per row");
+    let listed: Vec<&str> = rows.chunks(2).map(|pair| pair[0]).collect();
+    assert_eq!(listed, names);
+    for pair in rows.chunks(2) {
+        assert!(!pair[1].trim().is_empty(), "{} has no words", pair[0]);
+    }
+    let flat: String = text.split_whitespace().collect();
+    assert!(flat.contains(&format!("pubconstWORDS:[(&str,&str);{}]", names.len())));
+}
+
+/// A served stem that emits has an event permission, so its `.cap` needs an `events` item
+/// for the owner's words; an `events` item on a stem with no event permission is refused.
+#[test]
+fn an_emitting_stem_without_event_words_is_refused() {
+    let saving = "capability echo.save(word: text) -> unit\n  tier: t1\n  needs: echo.call\n  \
+                  access: write\n  words: \"Save a word\"\n  emits: Saved { word: text }\n";
+    let manifests = [(
+        "t1",
+        "echo-plugin",
+        serving("echo-plugin", "t1", "[\"echo\"]"),
+    )];
+    let manifests: Vec<(&str, &str, &str)> = manifests
+        .iter()
+        .map(|(tier, folder, text)| (*tier, *folder, text.as_str()))
+        .collect();
+    let code = served_code("no-event-words", &[("echo", saving)], &manifests);
+    assert_eq!(code, "capgen_missing_event_words");
+    let worded = format!("events \"Follow the words it saves\"\n{saving}");
+    let files = served("event-words", &[("echo", worded.as_str())], &manifests)
+        .expect("the tables generate");
+    let rows = quoted_in_table(&files[0].1, "pub const WORDS");
+    assert!(
+        rows.chunks(2)
+            .any(|pair| pair == ["echo.events", "Follow the words it saves"])
+    );
+    let quiet = "events \"Follow nothing\"\ncapability echo.ping(word: text) -> text\n  tier: t1\n  \
+                 needs: echo.call\n  access: read\n  words: \"Echo a word\"\n";
+    let code = served_code("stale-event-words", &[("echo", quiet)], &manifests);
+    assert_eq!(code, "capgen_stale_event_words");
 }

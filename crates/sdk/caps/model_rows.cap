@@ -11,11 +11,14 @@ capability model_rows.accounts(after: option<u64>, limit: u16) -> AccountRowPage
   tier: kernel
   needs: model_rows.read
   access: read
+  words: "Read your saved model accounts and their limits"
 capability model_rows.choice(harness: text, project: option<text>) -> ChoiceRows
   tier: kernel
   needs: model_rows.read
   access: read
+  words: "Read the account schedule for a project's pools"
 capability model_rows.usage(account: u64, since_ms: u64) -> UsageSums
   tier: kernel
   needs: model_rows.read
   access: read
+  words: "Read the token and cost totals of one model account"

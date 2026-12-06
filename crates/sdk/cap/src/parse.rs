@@ -78,6 +78,14 @@ pub(crate) fn file<'s>(stem: &'s str, tokens: Vec<Token<'s>>) -> Result<(File, S
         if token.kind == Kind::End {
             break;
         }
+        if token.kind == Kind::Word && token.text == "events" {
+            if file.event_words.is_some() {
+                return Err(token.refuse("cap_duplicate_events"));
+            }
+            parser.next();
+            file.event_words = Some(parser.expect(Kind::Text)?.text.to_owned());
+            continue;
+        }
         if token.kind != Kind::Word
             || !matches!(token.text, "enum" | "type" | "handle" | "capability")
         {
@@ -311,8 +319,9 @@ impl<'s> Parser<'s> {
     }
 
     /// Consumes a capability after `capability`: its dotted name, inputs, output, tier,
-    /// permission, access and events. Output: the capability, or the first refusal, among
-    /// them `cap_missing_access` and `cap_unknown_access`.
+    /// permission, access, the owner's words and events. Output: the capability, or the
+    /// first refusal, among them `cap_missing_access`, `cap_unknown_access` and
+    /// `cap_missing_words`.
     fn capability(&mut self) -> Result<Capability, ParseError> {
         let name = self.declare(Shape::Dotted)?;
         self.expect(Kind::OpenParen)?;
@@ -346,6 +355,8 @@ impl<'s> Parser<'s> {
             _ => return Err(access_token.refuse("cap_unknown_access")),
         };
         self.spots.accesses.push(Spot::of(&access_token));
+        self.keyword("words", "cap_missing_words")?;
+        let words = self.expect(Kind::Text)?.text.to_owned();
         let mut emits: Vec<(Token<'s>, Event)> = Vec::new();
         while self.peek().kind == Kind::Word && self.peek().text == "emits" {
             if emits.len() == FIELDS_MAX {
@@ -376,6 +387,7 @@ impl<'s> Parser<'s> {
             tier,
             needs,
             access,
+            words,
             emits: emits.into_iter().map(|(_, event)| event).collect(),
         })
     }
