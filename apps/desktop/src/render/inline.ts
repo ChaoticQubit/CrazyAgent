@@ -15,6 +15,18 @@ const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
 
+/** Whether the URL parser accepts a URL: URL.canParse where the platform has it, else new URL
+ * with its error caught, so a refusal costs no thrown error where it can.
+ * Inputs: the URL, and whether to use URL.canParse. Output: true when the URL parses. */
+export function urlParses(url: string, native = typeof URL.canParse === "function"): boolean {
+  if (native) return URL.canParse(url);
+  try {
+    return new URL(url) instanceof URL;
+  } catch {
+    return false;
+  }
+}
+
 /** Accepts only absolute http and https links without spaces or control characters.
  * Input: a link target from untrusted Markdown. Output: the same target, or null. */
 export function safeHref(url: string): string | null {
@@ -133,6 +145,9 @@ function closingParens(text: string): Int32Array {
 
 const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX + 1}}`, "uy");
 const URL_REST = /[^\s<>"`]*/uy;
+const URL_TRIM = ".,;:!?'*_)";
+const URL_CONTROL = /[\u0000- \u007f-\u009f]/gu;
+const URL_HOST = /https?:\/\/[/\\]*[^/\\?#\s<>"`]*/iuy;
 
 /** Reads the bare URL that starts at an index: its characters up to a space, <, >, " or a
  * backtick, less trailing punctuation and unmatched closing parentheses. A run longer than
@@ -313,6 +328,28 @@ export function parseInline(text: string, depth = 0): Inline[] {
     }
     return read;
   };
+  let urlRun = { from: -1, end: -1, keep: -1 };
+  let control = { from: Infinity, found: -1 };
+  const refused = (at: number) => {
+    if (at < urlRun.from || at >= urlRun.end) {
+      URL_REST.lastIndex = at;
+      const end = at + URL_REST.exec(text)![0].length;
+      let keep = end;
+      while (keep > at && URL_TRIM.includes(text[keep - 1])) keep -= 1;
+      urlRun = { from: at, end, keep };
+    }
+    if (urlRun.end - at > URL_CHARS_MAX) return false;
+    if (text[at + (text[at + 4] === ":" ? 7 : 8)] === "/") return true;
+    if (at < control.from || (control.found >= 0 && at > control.found)) {
+      URL_CONTROL.lastIndex = at;
+      control = { from: at, found: URL_CONTROL.exec(text)?.index ?? -1 };
+    }
+    if (control.found >= 0 && control.found < urlRun.end) return true;
+    URL_HOST.lastIndex = at;
+    const host = at + URL_HOST.exec(text)![0].length;
+    if (urlRun.keep <= host) return false;
+    return !urlParses(text.slice(at, host));
+  };
   const autolink = (at: number) => {
     const close = find(">", at + 1);
     const inner = find("<", at + 1);
@@ -340,7 +377,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
         end = (close.get(at) ?? at) + run - 1;
       } else if (char === "<" && autolink(at)) end = find(">", at + 1);
       else if (open.length === 0 && bareStart(text, at)) {
-        const { url, href } = bare(at);
+        const { url, href } = refused(at) ? { url: "", href: null } : bare(at);
         if (href !== null || url.length > URL_CHARS_MAX) {
           urls.add(at);
           end = at + url.length - 1;
