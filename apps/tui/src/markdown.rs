@@ -332,11 +332,11 @@ struct Delimiter {
     close: bool,
 }
 
-/// Reads the run of `*` or `_` at an index as cmark-gfm does: left-flanking when not followed
-/// by whitespace, and not followed by punctuation unless whitespace or punctuation comes
-/// before; right-flanking the mirror; the line's ends count as whitespace. A `_` run that
-/// flanks both sides opens or closes only next to punctuation, so `_` inside a word does
-/// nothing. Inputs: the line's characters, the index and where the run is drawn. Output: the run.
+/// Reads the run of `*` or `_` at an index as cmark-gfm does: left-flanking when not followed by
+/// whitespace, and not followed by punctuation (ASCII or Unicode P) unless whitespace or
+/// punctuation comes before; right-flanking the mirror; line ends count as whitespace. A `_` run
+/// flanking both sides acts only next to punctuation, so `_` inside a word does nothing.
+/// Inputs: the line's characters, the index and where the run is drawn. Output: the run.
 fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
     let marker = characters[index];
     assert!(marker == '*' || marker == '_');
@@ -347,7 +347,7 @@ fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
     let before = index.checked_sub(1).map(|i| characters[i]);
     let after = characters.get(index + length).copied();
     let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let mark = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
+    let mark = |c: Option<char>| c.is_some_and(crate::punctuation::is_punctuation);
     let left = !space(after) && (!mark(after) || space(before) || mark(before));
     let right = !space(before) && (!mark(before) || space(after) || mark(after));
     let (open, close) = if marker == '_' {
@@ -369,23 +369,24 @@ fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
     }
 }
 
-/// Pairs a line's runs as cmark-gfm's process_emphasis does and styles the drawn pieces: each
-/// closer takes the nearest opener of its marker the rule of 3 allows, above the floor for its
-/// marker and length mod 3; a pair uses 2 markers when both hold 2, the runs between drop out,
-/// and unpaired markers stay as written. A failed search raises its floor, so the pass is linear.
+/// Pairs a line's runs as CommonMark's process_emphasis does and styles the drawn pieces: each
+/// closer takes the nearest opener of its marker the rule of 3 allows, above the floor keyed by
+/// marker, length mod 3 and whether the closer can open; a pair uses 2 markers when both hold 2,
+/// the runs between drop out, unpaired markers stay. A failed search raises its floor: linear.
 /// Inputs: the drawn pieces, the runs and the base role. Output: the pieces, styled in place.
 fn emphasize(out: &mut Vec<(char, Role)>, runs: &mut [Delimiter], base: Role) {
     let mut marks: Vec<Option<(bool, i32)>> = vec![None; out.len()];
     let mut below: Vec<Option<usize>> = (0..runs.len()).map(|at| at.checked_sub(1)).collect();
-    let mut floors: HashMap<(char, usize), usize> = HashMap::new();
+    let mut floors: HashMap<(char, usize, bool), usize> = HashMap::new();
     let mut closer = 0;
     while closer < runs.len() {
         if !runs[closer].close {
             closer += 1;
             continue;
         }
-        let (marker, length) = (runs[closer].marker, runs[closer].length);
-        let floor = floors.get(&(marker, length % 3)).copied().unwrap_or(0);
+        let marker = runs[closer].marker;
+        let key = (marker, runs[closer].length % 3, runs[closer].open);
+        let floor = floors.get(&key).copied().unwrap_or(0);
         let mut candidate = below[closer].filter(|at| *at >= floor);
         while let Some(at) = candidate {
             let (opener, shut) = (&runs[at], &runs[closer]);
@@ -398,7 +399,7 @@ fn emphasize(out: &mut Vec<(char, Role)>, runs: &mut [Delimiter], base: Role) {
             candidate = below[at].filter(|at| *at >= floor);
         }
         let Some(opener) = candidate else {
-            floors.insert((marker, length % 3), closer);
+            floors.insert(key, closer);
             if !runs[closer].open && closer + 1 < runs.len() {
                 below[closer + 1] = below[closer];
             }
