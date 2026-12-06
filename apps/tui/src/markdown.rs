@@ -1300,6 +1300,52 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_closes_and_then_opens_spends_each_marker_once() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("*a***b**"),
+            [piece("a", Role::Italic), piece("b", Role::Bold)]
+        );
+        assert_eq!(
+            line("**a***b*"),
+            [piece("a", Role::Bold), piece("b", Role::Italic)]
+        );
+        assert_eq!(
+            line("_(a)___(b)__"),
+            [piece("(a)", Role::Italic), piece("(b)", Role::Bold)]
+        );
+        assert_eq!(
+            line("*a****b***"),
+            [piece("a", Role::Italic), piece("b", Role::Bold)]
+        );
+        assert_eq!(
+            line("*a***b*"),
+            [
+                piece("a", Role::Italic),
+                piece("*", Role::Plain),
+                piece("b", Role::Italic)
+            ]
+        );
+    }
+
+    #[test]
+    fn no_line_of_emphasis_markers_and_letters_panics() {
+        for (alphabet, longest) in [(&['*', 'a', 'b'][..], 8), (&['*', '_', 'a', ' '][..], 7)] {
+            for length in 1..=longest {
+                for number in 0..alphabet.len().pow(length) {
+                    let text: String = (0..length)
+                        .rev()
+                        .map(|digit| alphabet[number / alphabet.len().pow(digit) % alphabet.len()])
+                        .collect();
+                    println!("{text:?}");
+                    render(&text, 80);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_link_label_draws_its_emphasis_and_code_spans_but_no_link() {
         let line = |text: &str| render(text, 80).remove(0);
         let piece = |text: &str, role: Role| (text.to_owned(), role);
