@@ -261,6 +261,33 @@ fn set_basic_keeps_only_the_allowed_attributes() {
 }
 
 #[test]
+fn set_basic_with_no_attributes_keeps_a_folder_a_folder() {
+    let (_temp, base) = base();
+    let root = held(&base);
+    let folder = ok(create_at(&root, "d".as_ref(), Kind::Folder));
+    let made = ok(stat(&folder));
+    ok(set_basic(
+        &folder,
+        FILE_ATTRIBUTE_READONLY,
+        made.created,
+        made.written,
+    ));
+    assert_ne!(ok(stat(&folder)).attributes & FILE_ATTRIBUTE_READONLY, 0);
+    ok(set_basic(&folder, 0, made.created, made.written));
+    let after = ok(stat(&folder));
+    assert_ne!(
+        after.attributes & FILE_ATTRIBUTE_DIRECTORY,
+        0,
+        "a folder stays a folder"
+    );
+    assert_eq!(
+        after.attributes & FILE_ATTRIBUTE_READONLY,
+        0,
+        "no attributes clears readonly"
+    );
+}
+
+#[test]
 fn a_handle_from_open_at_deletes_its_own_entry() {
     let (_temp, base) = base();
     std::fs::write(base.join("a.txt"), "a").unwrap();

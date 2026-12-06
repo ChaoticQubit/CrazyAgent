@@ -2,23 +2,24 @@ use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
 #[cfg(unix)]
 use super::super::icloud::fake;
 use super::super::platform::Tree;
-#[cfg(unix)]
+#[cfg(windows)]
+use super::super::platform::{SourceFolder, TargetFolder};
 use super::{
-    AFTER_CLAIM_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REFILL_FOLDER,
-    BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, fill_tree,
-    make_writable_but, move_by_copy, restore, sweep, unclaim,
-};
-use super::{
-    BEFORE_CHECK_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, verify_within,
+    AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
+    BEFORE_REMOVE_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, move_by_copy,
+    restore, verify_within,
 };
 #[cfg(unix)]
+use super::{
+    BEFORE_REFILL_FOLDER, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, fill_tree,
+    make_writable_but, sweep, unclaim,
+};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::rc::Rc;
 #[cfg(unix)]
 use std::time::UNIX_EPOCH;
@@ -288,7 +289,6 @@ fn a_source_entry_only_in_icloud_is_refused_and_nothing_moves() {
     assert_eq!(names(&source), ["cloud.txt"]);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_source_entry_whose_landed_copy_is_gone_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -390,7 +390,6 @@ fn a_rollback_keeps_an_entry_added_to_the_copy_after_its_check_and_reports_parti
     assert!(late.is_file(), "the late entry was removed");
 }
 
-#[cfg(unix)]
 #[test]
 fn rename_onto_an_empty_folder_is_refused_and_keeps_it() {
     let (_temp, base) = base();
@@ -408,7 +407,6 @@ fn rename_onto_an_empty_folder_is_refused_and_keeps_it() {
     assert!(names(&base.join("b")).is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_raced_in_at_the_name_is_kept_and_the_copy_reports_destination_exists() {
     let (_temp, base) = base();
@@ -655,7 +653,6 @@ fn swap_staging(base: &Path) -> String {
     name
 }
 
-#[cfg(unix)]
 #[test]
 fn an_entry_saved_over_after_its_check_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -686,7 +683,6 @@ fn an_entry_saved_over_after_its_check_is_kept_and_the_move_reports_source_left(
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_restore_keeps_a_copy_entry_saved_over_after_its_check() {
     let (_temp, base) = base();
@@ -717,7 +713,6 @@ fn a_restore_keeps_a_copy_entry_saved_over_after_its_check() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn an_entry_saved_over_before_its_claim_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -745,7 +740,6 @@ fn an_entry_saved_over_before_its_claim_is_kept_and_the_move_reports_source_left
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_put_back_refused_by_a_new_file_keeps_both_and_the_claim_folder() {
     let (_temp, base) = base();
@@ -779,7 +773,6 @@ fn a_put_back_refused_by_a_new_file_keeps_both_and_the_claim_folder() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_made_in_the_source_after_the_check_is_kept() {
     let (_temp, base) = base();
@@ -802,7 +795,6 @@ fn a_folder_made_in_the_source_after_the_check_is_kept() {
     assert!(late.is_dir(), "the folder made after the check stays");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_source_folder_whose_landed_twin_went_is_kept() {
     let (_temp, base) = base();
@@ -826,7 +818,6 @@ fn a_source_folder_whose_landed_twin_went_is_kept() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_folder_swapped_in_at_the_staging_name_is_never_published() {
     let (_temp, base) = base();
@@ -858,7 +849,6 @@ fn a_folder_swapped_in_at_the_staging_name_is_never_published() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_copy_removes_no_folder_it_did_not_make() {
     let (_temp, base) = base();
@@ -1140,4 +1130,33 @@ fn a_setuid_file_copied_without_a_clone_lands_without_setuid() {
         0o755,
         "the fallback kept the setuid bit"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_copy_that_fails_after_its_create_leaves_nothing_at_the_name() {
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let (_temp, base) = base();
+    fs::create_dir(base.join("src")).unwrap();
+    fs::create_dir(base.join("dst")).unwrap();
+    fs::write(base.join("src/a.txt"), "a\n").unwrap();
+    let locked = fs::File::open(base.join("src/a.txt")).unwrap();
+    crazyagent_win_sandbox::private::lock(&locked).unwrap();
+    let (from, into) = (tree(&base.join("src")), tree(&base.join("dst")));
+    let seen = from.folder().own().unwrap();
+    let folder = SourceFolder::open(&from, Path::new(""), &seen).unwrap();
+    let entry = folder.entry(OsStr::new("a.txt")).unwrap();
+    let target = TargetFolder::open(&into, Path::new("")).unwrap();
+    let copied = folder.copy_file(OsStr::new("a.txt"), &entry, &target);
+    assert_eq!(
+        copied.map_err(|e| e.raw_os_error()),
+        Err(Some(ERROR_LOCK_VIOLATION)),
+        "a read the lock refuses fails the copy with its own error"
+    );
+    assert!(
+        names(&base.join("dst")).is_empty(),
+        "a copy that failed after its create leaves nothing at the name"
+    );
+    drop(locked);
+    assert_eq!(fs::read_to_string(base.join("src/a.txt")).unwrap(), "a\n");
 }
