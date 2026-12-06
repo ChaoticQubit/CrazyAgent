@@ -17,8 +17,10 @@ pub(super) struct LiveTeam {
 }
 
 impl LiveTeam {
-    /// Builds both sandboxes and starts the lead's `lead` session and the teammates' `mates`
-    /// session. Takes nothing. Returns the live team, panicking when a server does not start.
+    /// Builds both sandboxes, installs the teammates' profile and then the lead's once, as
+    /// the engine does before any server starts, and starts the lead's `lead` session and
+    /// the teammates' `mates` session. Takes nothing. Returns the live team, panicking when an
+    /// install fails or a server does not start.
     pub(super) fn start() -> Self {
         let case = case();
         let tmux = crazyagent::terminal::tmux::installed(&case.project).expect("tmux is installed");
@@ -42,6 +44,10 @@ impl LiveTeam {
         .unwrap()
         .native_team(&own, &mates, &callers, &tmux, &mates_home)
         .unwrap();
+        teammates
+            .install(&case.profiles.join("teammates.sb"))
+            .unwrap();
+        lead.install(&case.profiles.join("lead.sb")).unwrap();
         let team = Self {
             case,
             tmux,
@@ -75,18 +81,25 @@ impl LiveTeam {
         )
     }
 
-    /// Runs a script the way a native lead runs, in the lead's installed profile. Takes the
-    /// script. Returns its output.
+    /// Runs a script the way a native lead runs, in the lead's profile as [`LiveTeam::start`]
+    /// installed it, never installing it again. Takes the script. Returns its output.
     pub(super) fn as_lead(&self, script: &str) -> Output {
-        run(&self.lead, &self.case.profiles.join("lead.sb"), script)
+        run_installed(
+            &self.lead,
+            &self.case.profiles.join("lead.sb"),
+            Path::new("/bin/sh"),
+            script,
+        )
     }
 
-    /// Runs a script the way a teammate pane runs, in the teammates' installed profile.
-    /// Takes the script. Returns its output.
+    /// Runs a script the way a teammate pane runs, in the teammates' profile as
+    /// [`LiveTeam::start`] installed it, never installing it again. Takes the script. Returns
+    /// its output.
     pub(super) fn teammate(&self, script: &str) -> Output {
-        run(
+        run_installed(
             &self.teammates,
             &self.case.profiles.join("teammates.sb"),
+            Path::new("/bin/sh"),
             script,
         )
     }
