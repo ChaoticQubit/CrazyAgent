@@ -17,6 +17,7 @@ members = [
     "crates/kernel/sandbox",
     "crates/kernel/plugin_host",
     "crates/kernel/exec_cap",
+    "crates/kernel/cwd_hold",
     "crates/installers",
     "crates/landing",
     "crates/sdk/plugin_check",

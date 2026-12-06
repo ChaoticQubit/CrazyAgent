@@ -168,8 +168,8 @@ pub fn confined(
     granted: &Path,
     harness: &Command,
 ) -> Result<ConfinedLaunch, &'static str> {
-    checked(installed, granted, harness)?;
-    wrapped(installed, harness)
+    let folder = checked(installed, granted, harness)?;
+    wrapped(installed, harness, &folder)
 }
 
 /// Wraps a git command as [`confined`] does, with the same checks in the same order, then
@@ -181,14 +181,14 @@ pub fn confined_git(
     granted: &Path,
     harness: &Command,
 ) -> Result<ConfinedLaunch, &'static str> {
-    checked(installed, granted, harness)?;
+    let folder = checked(installed, granted, harness)?;
     let mut git = copied(harness);
     git.envs(GIT_KIND_ENV);
     assert!(GIT_KIND_ENV.iter().all(|(name, fixed)| {
         git.get_envs()
             .any(|(set, value)| set == *name && value == Some(OsStr::new(fixed)))
     }));
-    wrapped(installed, &git)
+    wrapped(installed, &git, &folder)
 }
 
 /// Wraps a harness command as [`confined`] does, with the same checks in the same order, then
@@ -202,7 +202,7 @@ pub fn confined_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
-    checked(installed, granted, harness)?;
+    let folder = checked(installed, granted, harness)?;
     let named = harness.get_envs().any(|(name, value)| {
         value.is_some()
             && HARNESS_BASE_OWNED
@@ -223,7 +223,7 @@ pub fn confined_harness(
             .get_envs()
             .any(|(set, held)| set == *name && held == Some(value.as_os_str()))
     }));
-    wrapped(installed, &command)
+    wrapped(installed, &command, &folder)
 }
 
 /// The pairs a harness launch sets, in launch order: the git identity, then the harness's own
@@ -409,12 +409,12 @@ fn copied(harness: &Command) -> Command {
 /// The checks every launch passes before it is wrapped, in order: an unconfined boundary, a
 /// working folder outside `granted` or a `granted` outside the project, then a variable off
 /// [`ENV_ALLOWED`]. Inputs: the installed boundary, the granted folder and the command.
-/// Output: nothing, or the refusal code.
+/// Output: the working folder with every link followed, or the refusal code.
 fn checked(
     installed: &InstalledSandbox,
     granted: &Path,
     harness: &Command,
-) -> Result<(), &'static str> {
+) -> Result<PathBuf, &'static str> {
     if installed.is_unconfined() {
         return Err(UNCONFINED_REFUSED);
     }
@@ -434,16 +434,25 @@ fn checked(
     if set_off_list {
         return Err(ENV_REFUSED);
     }
-    Ok(())
+    Ok(folder)
 }
 
-/// Wraps a checked command in the boundary. Inputs: the installed boundary and the command.
-/// Output: the launch, or `WRAP_REFUSED`.
+/// Wraps a checked command in the boundary and, on Unix, makes its child start in the
+/// checked folder by an open handle, so a path swapped after the check cannot move the run.
+/// Inputs: the installed boundary, the command and its checked folder. Output: the launch,
+/// `OUTSIDE_GRANT` when the folder no longer opens as itself, or `WRAP_REFUSED`.
 fn wrapped(
     installed: &InstalledSandbox,
     harness: &Command,
+    folder: &Path,
 ) -> Result<ConfinedLaunch, &'static str> {
+    #[cfg(unix)]
+    let held = kernel_cwd_hold::hold(folder).map_err(|_| OUTSIDE_GRANT)?;
+    #[cfg(not(unix))]
+    let _ = folder;
     let command = installed.wrap(harness).map_err(|_| WRAP_REFUSED)?;
+    #[cfg(unix)]
+    let command = kernel_cwd_hold::apply(command, held);
     let launcher = installed.launcher().to_path_buf();
     assert!(launcher.is_absolute());
     assert_eq!(command.get_program(), launcher.as_os_str());
