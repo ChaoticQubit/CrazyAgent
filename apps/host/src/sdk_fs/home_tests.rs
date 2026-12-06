@@ -384,6 +384,7 @@ fn a_home_move_to_another_volume_copies_every_folder() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
 fn a_home_move_to_another_drive_copies_every_folder_on_windows() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),

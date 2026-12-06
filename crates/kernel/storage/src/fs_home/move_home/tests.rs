@@ -462,6 +462,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
 fn a_move_to_another_drive_copies_every_folder_and_leaves_no_staging() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),

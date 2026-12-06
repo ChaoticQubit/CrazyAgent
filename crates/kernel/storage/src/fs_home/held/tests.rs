@@ -260,6 +260,7 @@ fn a_new_home_the_administrators_own_is_held() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
 fn a_new_home_on_another_drive_passes_the_scope_check() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
