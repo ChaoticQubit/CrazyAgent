@@ -27,6 +27,7 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
             "agent-quit",
             "comms",
             "context",
+            "harnesses",
             "keys-help",
             "model-access",
             "near",
