@@ -450,7 +450,7 @@ async fn handle(
         } => Reply::Plugins {
             page: Box::new(AppPluginsPage {
                 listing,
-                words: crate::app_plugins::words::WORDS
+                words: kernel_plugin_host::generated::permissions::WORDS
                     .iter()
                     .map(|(name, words)| PermissionWords {
                         name: (*name).into(),

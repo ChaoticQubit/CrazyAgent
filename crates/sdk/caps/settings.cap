@@ -5,4 +5,5 @@ capability settings.save_quit(settings: QuitSettings) -> unit
   tier: kernel
   needs: settings.write
   access: write
+  words: "Save what the agents were doing when the app quits"
   emits: AgentQuitSaved { settings: QuitSettings }

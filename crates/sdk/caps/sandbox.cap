@@ -7,8 +7,10 @@ capability sandbox.save_settings(settings: SandboxSettings, version: u64) -> uni
   tier: kernel
   needs: sandbox.settings_write
   access: write
+  words: "Change the sandbox settings that limit what agents can reach"
   emits: SandboxSettingsSaved { settings: SandboxSettings }
 capability sandbox.settings() -> StoredSandboxSettings
   tier: kernel
   needs: sandbox.settings_read
   access: read
+  words: "Read the sandbox settings that limit what agents can reach"

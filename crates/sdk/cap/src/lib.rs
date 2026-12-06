@@ -12,14 +12,19 @@ pub const NAME_BYTES_MAX: usize = 64;
 pub const TYPE_DEPTH_MAX: usize = 4;
 /// The most records one chain of named types may nest, the outer record counted.
 pub const RECORD_DEPTH_MAX: usize = 8;
+/// The most bytes one quoted text may hold: a capability's `words:` line or a file's
+/// `events` item, the owner's plain words for a permission.
+pub const WORDS_BYTES_MAX: usize = 120;
 
-/// One parsed `.cap` file: its enums, types, handles and capabilities, each in source order.
+/// One parsed `.cap` file: its enums, types, handles and capabilities, each in source order,
+/// and the owner's words for its stem's event permission when the file has an `events` item.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct File {
     pub enums: Vec<Enum>,
     pub types: Vec<Type>,
     pub handles: Vec<Handle>,
     pub capabilities: Vec<Capability>,
+    pub event_words: Option<String>,
 }
 
 /// A handle: a Pascal-case name for a kernel-held value a plugin refers to by id only.
@@ -84,7 +89,8 @@ pub enum Access {
 }
 
 /// One capability: its dotted name, inputs, output (`None` for `unit`), tier, the permission
-/// a caller needs, whether a call reads or writes, and the events a call emits.
+/// a caller needs, whether a call reads or writes, the owner's plain words for it, and the
+/// events a call emits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     pub name: String,
@@ -93,6 +99,7 @@ pub struct Capability {
     pub tier: Tier,
     pub needs: String,
     pub access: Access,
+    pub words: String,
     pub emits: Vec<Event>,
 }
 

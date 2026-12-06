@@ -3,3 +3,4 @@ capability workflow_graphs.load(name: text) -> option<LoadedGraph>
   tier: kernel
   needs: workflow_graphs.read
   access: read
+  words: "Read the workflows the app ships with"

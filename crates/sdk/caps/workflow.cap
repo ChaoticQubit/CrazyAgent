@@ -1,3 +1,4 @@
+events "Follow your workflows as they run"
 enum Outcome { done, failed, refused }
 enum BlockDone { accepted, stale }
 type RunView { run: u64, project: text, workflow: text, block: option<text>, step: u32, state: bytes, paused: option<text>, gaps: u32 }
@@ -7,20 +8,24 @@ capability workflow.start(project: text, workflow: text, input: bytes) -> u64
   tier: t3
   needs: workflow.start
   access: write
+  words: "Start a workflow on one of your projects"
   emits: WorkflowRunStarted { run: u64, project: text, workflow: text }
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
 capability workflow.status(run: u64) -> RunView
   tier: t1
   needs: workflow.read
   access: read
+  words: "See where a workflow run stands"
 capability workflow.runs(after: option<u64>, limit: u16) -> RunPage
   tier: t1
   needs: workflow.read
   access: read
+  words: "List your workflow runs"
 capability workflow.block_done(run: u64, block: text, item: option<u16>, outcome: Outcome, output: bytes) -> BlockDone
   tier: t2
   needs: workflow.block
   access: write
+  words: "Report that a step of a workflow run finished"
   emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: bytes }
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
@@ -28,11 +33,13 @@ capability workflow.cancel(run: u64) -> unit
   tier: t3
   needs: workflow.cancel
   access: write
+  words: "Stop a workflow run"
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
 capability workflow.resume() -> u32
   tier: t1
   needs: workflow.resume
   access: write
+  words: "Send workflow updates that were held back"
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
   emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: bytes }
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
