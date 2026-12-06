@@ -110,22 +110,25 @@ function pushText(out: Inline[], text: string) {
 const isSpace = (value: string | undefined) => value === undefined || /\s/u.test(value);
 const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}]/u.test(value);
 
-/** Finds the parenthesis that closes the one at an index, on its line and within URL_CHARS_MAX
- * + 256 characters, passing over each backslash-escaped punctuation character.
- * Inputs: the text and the opening parenthesis. Output: the closing index, or -1. */
-function closingParen(text: string, open: number): number {
-  let depth = 0;
-  for (let index = open; index < text.length && index - open <= URL_CHARS_MAX + 256; index += 1) {
+/** Pairs every parenthesis in one pass: a stack of open ones, each backslash-escaped punctuation
+ * character passed over, a newline dropping every open one, and a pair farther apart than
+ * URL_CHARS_MAX + 256 characters left unpaired.
+ * Input: the text. Output: for each opening parenthesis its closer's index, for any other -1. */
+function closingParens(text: string): Int32Array {
+  const closes = new Int32Array(text.length).fill(-1);
+  const open: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    if (char === "\n") return -1;
-    if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
-    else if (char === "(") depth += 1;
-    else if (char === ")") {
-      depth -= 1;
-      if (depth === 0) return index;
+    if (char === "\n") open.length = 0;
+    else if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
+    else if (char === "(") open.push(index);
+    else if (char === ")" && open.length > 0) {
+      const at = open.pop()!;
+      assert(at < index && closes[at] === -1, "each opening parenthesis pairs once, before its closer");
+      if (index - at <= URL_CHARS_MAX + 256) closes[at] = index;
     }
   }
-  return -1;
+  return closes;
 }
 
 const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX + 1}}`, "uy");
@@ -233,11 +236,10 @@ export function parseInline(text: string, depth = 0): Inline[] {
     for (const at of seen) memo.set(at, found);
     return found;
   };
-  const parens = new Map<number, number>();
+  let parens: Int32Array | null = null;
   const paren = (bracket: number) => {
-    const end = parens.get(bracket) ?? closingParen(text, bracket + 1);
-    parens.set(bracket, end);
-    return end;
+    assert(text[bracket + 1] === "(", "a destination opens right after its label");
+    return (parens ??= closingParens(text))[bracket + 1];
   };
   const bares = new Map<number, { url: string; href: string | null }>();
   const bare = (at: number) => {
