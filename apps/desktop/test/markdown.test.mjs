@@ -243,19 +243,38 @@ test("a full-size paragraph of [ ]( openers parses and renders in linear time", 
 
 test("a link destination closes on the parenthesis a walk from its opener finds", () => {
   const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+  const title = (text, at) => {
+    let end = -1;
+    let [plain, escaped] = [true, false];
+    for (let index = at + 1; index < text.length && (plain || escaped) && !(text[index] === "\n" && text[index - 1] === "\n"); index += 1) {
+      const char = text[index];
+      if (plain && char === ")") end = index;
+      [plain, escaped] = [(escaped && punctuation.includes(char)) || (plain && char !== "(" && char !== ")"), plain && char === "\\"];
+    }
+    return end;
+  };
+  const after = (text, at) => {
+    if (text[at + 1] !== "(") return text[at + 1] === ")" ? at + 1 : -1;
+    let index = title(text, at + 1) + 1;
+    if (index > 0 && text[index] === "\n") index += 1;
+    return index > 0 && text[index] === ")" ? index : -1;
+  };
   const walk = (text, open) => {
     let depth = 0;
     for (let index = open; index < text.length && index - open <= 2048 + 256; index += 1) {
       const char = text[index];
-      if (char === "\n") return -1;
+      if (char === "\n") {
+        const end = after(text, index);
+        return { end: end - open <= 2048 + 256 ? end : -1, target: text.slice(open + 1, index) };
+      }
       if (char === "\\" && text[index + 1] !== undefined && punctuation.includes(text[index + 1])) index += 1;
       else if (char === "(") depth += 1;
       else if (char === ")") {
         depth -= 1;
-        if (depth === 0) return index;
+        if (depth === 0) return { end: index, target: text.slice(open + 1, index) };
       }
     }
-    return -1;
+    return { end: -1 };
   };
   const strings = (units, longest) => {
     const all = [""];
@@ -265,16 +284,18 @@ test("a link destination closes on the parenthesis a walk from its opener finds"
   const core = "[x](https://e.dev/";
   const check = (before, rest) => {
     const text = before + core + rest;
-    const end = walk(text, before.length + 3);
+    const { end, target } = walk(text, before.length + 3);
     const out = md.parseInline(text);
     assert.ok(before === "" || (out[0].kind === "text" && out[0].text.startsWith(before)), JSON.stringify(text));
     const first = before === "" ? out[0] : out[0].text === before ? out[1] : { kind: "text", text: out[0].text.slice(before.length) };
     if (end < 0) return assert.ok(first.kind === "text" && first.text.startsWith("[x]("), JSON.stringify(text));
-    const target = text.slice(before.length + 4, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
-      .replace(/\\(.)/gu, (escape, next) => punctuation.includes(next) ? next : escape);
-    const href = md.safeHref(target);
-    if (href) assert.deepEqual(first, { kind: "link", href, children: [{ kind: "text", text: "x" }] }, JSON.stringify(text));
-    else assert.ok(first.kind === "text" && first.text.startsWith("x"), JSON.stringify(text));
+    const unescape = (value) => value.replace(/\\(.)/gsu, (escape, next) => punctuation.includes(next) ? next : escape);
+    const href = md.safeHref(unescape(target));
+    if (!href) return assert.ok(first.kind === "text" && first.text.startsWith("x"), JSON.stringify(text));
+    assert.deepEqual(first, { kind: "link", href, children: [{ kind: "text", text: "x" }] }, JSON.stringify(text));
+    const tail = text.slice(end + 1);
+    const trailing = tail.includes("[") ? md.parseInline(tail) : tail === "" ? [] : [{ kind: "text", text: unescape(tail) }];
+    assert.deepEqual(out.slice(out.indexOf(first) + 1), trailing, JSON.stringify(text));
   };
   const units = ["(", ")", "\\", "[", "]", "\n", "a"];
   let count = 0;
