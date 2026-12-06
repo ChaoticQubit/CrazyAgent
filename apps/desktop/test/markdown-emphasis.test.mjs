@@ -34,7 +34,7 @@ test("emphasis runs pair as CommonMark's process_emphasis does, so strong and em
     [em(strong(text("see "), { kind: "link", href: "https://a.dev/x*y", children: [text("https://a.dev/x*y")] }))]);
   assert.deepEqual(md.parseInline("*a _b *c _d *e* d_ c* b_ a*"), [em(text("a "), em(text("b "), em(text("c "), em(text("d *e* d")), text(" c")), text(" b")), text(" a"))]);
   assert.deepEqual(md.parseInline("*a _b *c _d [x](<https://e.dev/)d_> c* b_ a*"),
-    [em(text("a "), em(text("b "), em(text("c "), em(text("d [x](<https://e.dev/)d")), text("> c")), text(" b")), text(" a"))]);
+    [em(text("a "), em(text("b "), em(text("c _d [x]("), { kind: "link", href: "https://e.dev/)d_", children: [text("https://e.dev/)d_")] }, text(" c")), text(" b")), text(" a"))]);
 });
 
 test("no inline line of markers, brackets and a link throws, at the top or past the depth cap", () => {
