@@ -200,6 +200,7 @@ fn uncrashed() -> BTreeMap<String, Vec<String>> {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
     assert_eq!(version(&db).unwrap(), latest(STEPS) + 1);
     stable_rows(&db)
 }
@@ -653,6 +654,7 @@ fn a_crash_between_steps_keeps_the_2_4_database_and_pins_the_newest_2_4_copy() {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), latest(STEPS) + 1);
     assert_eq!(stable_rows(&db), uncrashed());
@@ -720,11 +722,11 @@ fn standing_of(db: &Connection) -> Standing {
     )
 }
 
-/// v2.5 L6 P5-upgrade row: an upgrade of the 2.4.2 fixture with a worktree row of each table
-/// runs step 13 once: one verified snapshot run at one revision with its `events` row, no
-/// row changed, and replay of the log equals the live tables. Its settings, memory library
-/// and publish prompt rows add the runs of steps 14 (L10), 15 (L8) and 17 (L9), each at the
-/// next revision.
+/// An upgrade of the 2.4.2 fixture with a worktree row of each table, then the first log runs
+/// it owes the open, run step 13's first run once: one verified snapshot run at one revision
+/// with its `events` row, no row changed, and replay of the log equals the live tables. Its
+/// settings, memory library and publish prompt rows add the runs of steps 14, 15 and 17, each
+/// at the next revision.
 #[test]
 fn an_upgrade_of_the_p5_fixture_puts_its_worktree_rows_on_the_log() {
     let (root, _) = fixture();
@@ -742,6 +744,7 @@ fn an_upgrade_of_the_p5_fixture_puts_its_worktree_rows_on_the_log() {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), latest(STEPS));
     let after = standing_of(&db);

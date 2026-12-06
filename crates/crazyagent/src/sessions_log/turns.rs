@@ -397,7 +397,7 @@ pub(super) fn replace(db: &Connection, table: &str, row: Value) -> Result<(), En
 
 /// Gives `sessions_touched` the seven-table check when an older shape of it exists, every
 /// mark kept. Input: the upgrade transaction. Output: Ok, or the store's refusal.
-pub(super) fn widen_touched(db: &Connection) -> Result<(), EngineError> {
+pub(crate) fn widen_touched(db: &Connection) -> Result<(), EngineError> {
     use rusqlite::OptionalExtension;
     let found: Option<String> = db
         .query_row(

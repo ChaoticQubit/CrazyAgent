@@ -507,6 +507,7 @@ async fn every_pending_step_runs_in_order_from_any_older_version() {
     let newest = latest(STEPS);
     let probe_step = newest + 1;
     upgrade(&mut db, &root.database(), Some(&sources), &steps).unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), probe_step);
     assert_eq!(probed(&db), vec![probe_step]);

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
-mod turns;
+pub(crate) mod turns;
 #[cfg(test)]
 mod turns_tests;
 

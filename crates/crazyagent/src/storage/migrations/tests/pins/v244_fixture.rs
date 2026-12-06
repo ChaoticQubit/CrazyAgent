@@ -54,6 +54,7 @@ fn an_upgrade_of_the_2_4_4_fixture_replays_to_the_rows_it_held() {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), latest(STEPS));
     let after = rows(&db);
