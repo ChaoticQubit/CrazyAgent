@@ -29,7 +29,7 @@ pub mod platform;
 pub mod ticket;
 /// The checked copy a home move uses when a rename cannot cross: copy into staging, check,
 /// place, then clear only the source entries the check matched.
-#[cfg_attr(windows, expect(dead_code))]
+#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 pub mod walk;
 /// The live watch of the projects home's top-level folders, the kernel side of the
 /// `fs.watch` capability.
