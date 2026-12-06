@@ -319,12 +319,14 @@ fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
 }
 
 /// A run of `*` or `_` the inline pass met: where its first piece is drawn, its marker and
-/// length, how many of its markers are still unpaired, and whether it can open or close
-/// emphasis.
+/// length, how many markers it spent closing (from its left edge) and how many are still
+/// unpaired after them (an opener spends from their right edge), and whether it can open or
+/// close emphasis.
 struct Delimiter {
     at: usize,
     marker: char,
     length: usize,
+    closed: usize,
     left: usize,
     open: bool,
     close: bool,
@@ -360,6 +362,7 @@ fn delimiter(characters: &[char], index: usize, at: usize) -> Delimiter {
         at,
         marker,
         length,
+        closed: 0,
         left: length,
         open,
         close,
@@ -408,14 +411,16 @@ fn emphasize(out: &mut Vec<(char, Role)>, runs: &mut [Delimiter], base: Role) {
         } else {
             1
         };
-        let from = runs[opener].at + runs[opener].left - used;
-        let to = runs[closer].at + runs[closer].length - runs[closer].left;
+        let from = runs[opener].at + runs[opener].closed + runs[opener].left - used;
+        let to = runs[closer].at + runs[closer].closed;
         for at in 0..used {
+            assert!(marks[from + at].is_none() && marks[to + at].is_none());
             marks[from + at] = Some((used == 2, 1));
             marks[to + at] = Some((used == 2, -1));
         }
         runs[opener].left -= used;
         runs[closer].left -= used;
+        runs[closer].closed += used;
         below[closer] = if runs[opener].left == 0 {
             below[opener]
         } else {
@@ -1297,6 +1302,52 @@ mod tests {
             ]
         );
         assert_eq!(line("_foo_bar_baz_"), [piece("foo_bar_baz", Role::Italic)]);
+    }
+
+    #[test]
+    fn a_run_that_closes_and_then_opens_spends_each_marker_once() {
+        let line = |text: &str| render(text, 80).remove(0);
+        let piece = |text: &str, role: Role| (text.to_owned(), role);
+        assert_eq!(
+            line("*a***b**"),
+            [piece("a", Role::Italic), piece("b", Role::Bold)]
+        );
+        assert_eq!(
+            line("**a***b*"),
+            [piece("a", Role::Bold), piece("b", Role::Italic)]
+        );
+        assert_eq!(
+            line("_(a)___(b)__"),
+            [piece("(a)", Role::Italic), piece("(b)", Role::Bold)]
+        );
+        assert_eq!(
+            line("*a****b***"),
+            [piece("a", Role::Italic), piece("b", Role::Bold)]
+        );
+        assert_eq!(
+            line("*a***b*"),
+            [
+                piece("a", Role::Italic),
+                piece("*", Role::Plain),
+                piece("b", Role::Italic)
+            ]
+        );
+    }
+
+    #[test]
+    fn no_line_of_emphasis_markers_and_letters_panics() {
+        for (alphabet, longest) in [(&['*', 'a', 'b'][..], 8), (&['*', '_', 'a', ' '][..], 7)] {
+            for length in 1..=longest {
+                for number in 0..alphabet.len().pow(length) {
+                    let text: String = (0..length)
+                        .rev()
+                        .map(|digit| alphabet[number / alphabet.len().pow(digit) % alphabet.len()])
+                        .collect();
+                    println!("{text:?}");
+                    render(&text, 80);
+                }
+            }
+        }
     }
 
     #[test]
