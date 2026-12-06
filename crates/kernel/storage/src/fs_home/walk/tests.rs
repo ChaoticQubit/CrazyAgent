@@ -1400,7 +1400,7 @@ fn an_encrypted_file_is_refused_encrypted() {
     fs::write(&file, "e\n").unwrap();
     let cipher = std::process::Command::new("cipher")
         .arg("/e")
-        .arg(&file)
+        .arg(file.to_str().unwrap().trim_start_matches(r"\\?\"))
         .output()
         .unwrap();
     let attributes = fs::metadata(&file).unwrap().file_attributes();
