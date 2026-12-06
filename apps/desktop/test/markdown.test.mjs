@@ -218,7 +218,8 @@ test("a full-size line of openers that never close parses inline in linear time"
   let ticks = "";
   for (let run = 1500; ticks.length < size - run - 1 && run > 0; run -= 1) ticks += "`".repeat(run) + " ";
   const sources = [fill("*a "), fill("**a "), fill("_a "), fill("__a "), fill("***a "), "[".repeat(size - 1) + "]", "<".repeat(size - 1) + ">", ticks,
-    "[".repeat(size - 3000) + "](" + "x".repeat(2990), fill("http://a" + ")".repeat(2040) + " "), "[".repeat(size / 2) + "`]` ".repeat(size / 8), fill("[`")];
+    "[".repeat(size - 3000) + "](" + "x".repeat(2990), fill("http://a" + ")".repeat(2040) + " "), "[".repeat(size / 2) + "`]` ".repeat(size / 8), fill("[`"),
+    "[".repeat(size), fill("[a]")];
   for (const source of sources) {
     assert.ok(source.length <= size);
     const { result: blocks, ms } = cpuMs(() => md.parseMarkdown(source));
@@ -236,7 +237,7 @@ test("emphasis keeps its opener and closer rules", () => {
   assert.deepEqual(inline("__a__b__ c__"), [{ kind: "strong", children: [{ kind: "text", text: "a__b" }] }, { kind: "text", text: " c__" }]);
   assert.deepEqual(inline("_a_b_ c"), [{ kind: "em", children: [{ kind: "text", text: "a_b" }] }, { kind: "text", text: " c" }]);
   assert.deepEqual(inline("*a b"), [{ kind: "text", text: "*a b" }]);
-  assert.deepEqual(inline("[[x](https://a.example)"), [{ kind: "link", href: "https://a.example", children: [{ kind: "text", text: "[x" }] }]);
+  assert.deepEqual(inline("[[x](https://a.example)"), [{ kind: "text", text: "[" }, { kind: "link", href: "https://a.example", children: [{ kind: "text", text: "x" }] }]);
   assert.deepEqual(inline("``a` b``"), [{ kind: "code", text: "a` b" }]);
   assert.deepEqual(inline("see https://a.example/x_(y)). next"), [{ kind: "text", text: "see " }, { kind: "link", href: "https://a.example/x_(y)", children: [{ kind: "text", text: "https://a.example/x_(y)" }] }, { kind: "text", text: "). next" }]);
 });
@@ -257,6 +258,39 @@ test("no emphasis closes inside a link destination or a bare URL, so emphasis ar
   const { result: blocks, ms } = cpuMs(() => md.parseMarkdown(full));
   assert.ok(ms < 1500, `took ${Math.round(ms)} ms`);
   assert.equal(blocks.length, 1);
+});
+
+test("link labels pair their brackets innermost first, and a link voids the labels around it", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href, ...children) => ({ kind: "link", href, children: children.length ? children : [text(href)] });
+  assert.deepEqual(md.parseInline("[a \\] b](https://a.dev/)"), [link("https://a.dev/", text("a ] b"))]);
+  assert.deepEqual(md.parseInline("[a `]` b](https://a.dev/)"), [link("https://a.dev/", text("a "), { kind: "code", text: "]" }, text(" b"))]);
+  assert.deepEqual(md.parseInline("[API [v2]](https://a.dev/)"), [link("https://a.dev/", text("API [v2]"))]);
+  assert.deepEqual(md.parseInline("[a [b](https://b.dev/) c](https://a.dev/)"), [text("[a "), link("https://b.dev/", text("b")), text(" c]("), link("https://a.dev/"), text(")")]);
+  assert.deepEqual(md.parseInline("[a [b](https://a.dev/)"), [text("[a "), link("https://a.dev/", text("b"))]);
+  assert.deepEqual(md.parseInline("*[API [v2]](https://a.dev/x*y)*"), [{ kind: "em", children: [link("https://a.dev/x*y", text("API [v2]"))] }]);
+  assert.deepEqual(md.parseInline('*[API [v2]](https://a.dev/ "a*b")*'), [{ kind: "em", children: [link("https://a.dev/", text("API [v2]"))] }]);
+  assert.deepEqual(md.parseInline("[[[[[a]]]]](https://x.dev/)"), [link("https://x.dev/", text("[[[[a]]]]"))]);
+  assert.deepEqual(md.parseInline("[https://a.dev/x[y](https://b.dev/)"), [text("[https://a.dev/x"), link("https://b.dev/", text("y"))]);
+});
+
+test("a bare URL reads whole before any bracket in it, and links only where no bracket is open", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  assert.deepEqual(md.parseInline("https://a.dev/x[y and `code` here"), [link("https://a.dev/x[y"), text(" and "), { kind: "code", text: "code" }, text(" here")]);
+  assert.deepEqual(md.parseInline("https://a.dev/x[y *b* https://c.dev/p*q"), [link("https://a.dev/x[y"), text(" "), { kind: "em", children: [text("b")] }, text(" "), link("https://c.dev/p*q")]);
+  assert.deepEqual(md.parseInline("https://a.dev/x[y and ](see `code`)"), [link("https://a.dev/x[y"), text(" and ](see "), { kind: "code", text: "code" }, text(")")]);
+  assert.deepEqual(md.parseInline("*see https://a.dev/x[y and https://c.dev/p*q here*"),
+    [{ kind: "em", children: [text("see "), link("https://a.dev/x[y"), text(" and "), link("https://c.dev/p*q"), text(" here")] }]);
+});
+
+test("a link destination skips escaped parentheses and decodes its escapes", () => {
+  const link = (href, label) => ({ kind: "link", href, children: [{ kind: "text", text: label }] });
+  assert.deepEqual(md.parseInline("[d](https://e.com/a\\b)"), [link("https://e.com/a\\b", "d")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/a\\)b)"), [link("https://example.com/a)b", "docs")]);
+  assert.deepEqual(md.parseInline("[d](https://e.com/a\\(b)"), [link("https://e.com/a(b", "d")]);
+  assert.deepEqual(md.parseInline("[d](https://e.com/a\\\\)"), [link("https://e.com/a\\", "d")]);
+  assert.deepEqual(md.parseInline("*[d](https://e.com/a\\)*b)*"), [{ kind: "em", children: [link("https://e.com/a)*b", "d")] }]);
 });
 
 test("headings keep their closing-hash and empty-text rules", () => {
