@@ -101,3 +101,13 @@ test("emphasis flanking reads CommonMark whitespace: Zs, tab, line feed, form fe
   assert.deepEqual(md.parseInline("*\u000bx*"), [em(text("\u000bx"))]);
   assert.deepEqual(md.parseInline("*\u2028x*"), [em(text("\u2028x"))]);
 });
+
+test("a label's edge runs read the [ and ] around it, as cmark-gfm reads the source, so the rule of 3 holds there", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const em = (...children) => ({ kind: "em", children });
+  const link = (...children) => ({ kind: "link", href: "https://e.dev/", children });
+  assert.deepEqual(md.parseInline("[*.a**](https://e.dev/)"), [link(text("*.a**"))]);
+  assert.deepEqual(md.parseInline("[*a.**](https://e.dev/)"), [link(text("*a.**"))]);
+  assert.deepEqual(md.parseInline("[_.a__](https://e.dev/)"), [link(text("_.a__"))]);
+  assert.deepEqual(md.parseInline("[*a**](https://e.dev/)"), [link(em(text("a")), text("*"))]);
+});
