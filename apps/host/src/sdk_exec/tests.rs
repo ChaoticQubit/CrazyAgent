@@ -267,15 +267,18 @@ fn linked_worktree(project: &Path) -> PathBuf {
     worktree
 }
 
-/// Runs git in `folder` with a fixed row identity and no commit signing, and asserts it
-/// succeeds. git's repository variables are removed, so a caller's `GIT_DIR`, index or work
-/// tree never redirects it. Inputs: the folder and the git arguments. Output: none.
+/// Runs git in `folder` with a fixed row identity, no commit signing and no hooks, and
+/// asserts it succeeds. git's repository variables are removed and its global and system
+/// config are not read, so a caller's `GIT_DIR`, index, work tree, config or hooks never
+/// redirect or fail it. Inputs: the folder and the git arguments. Output: none.
 fn git(folder: &Path, args: &[&str]) {
     let mut command = Command::new("git");
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .arg("-C")
         .arg(folder)
         .args([
@@ -285,6 +288,7 @@ fn git(folder: &Path, args: &[&str]) {
             "user.email=row@example.invalid",
         ])
         .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .stdout(Stdio::null());
     let status = kernel_processes::spawn_gate::status(&mut command).expect("git starts");
