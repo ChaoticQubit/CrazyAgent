@@ -120,27 +120,51 @@ function pushText(out: Inline[], text: string) {
 }
 
 const isSpace = (value: string | undefined) => value === undefined || /\s/u.test(value);
+
+/** Whether a character is CommonMark's Unicode whitespace, which emphasis flanking reads: Zs, tab,
+ * line feed, form feed or carriage return, where JS \s also takes VT, U+2028, U+2029 and U+FEFF.
+ * Input: one character, or undefined at a text end. Output: true for whitespace or an end. */
+const isBlank = (value: string | undefined) => value === undefined || /[\t\n\f\r\p{Zs}]/u.test(value);
 const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}]/u.test(value);
 
 /** Pairs every parenthesis in one pass: a stack of open ones, each backslash-escaped punctuation
- * character passed over, a newline dropping every open one, and a pair farther apart than
- * URL_CHARS_MAX + 256 characters left unpaired.
+ * character passed over, a pointy destination after a ] read to its > first, a newline dropping
+ * every open one, and a pair farther apart than URL_CHARS_MAX + 256 characters left unpaired.
  * Input: the text. Output: for each opening parenthesis its closer's index, for any other -1. */
 function closingParens(text: string): Int32Array {
   const closes = new Int32Array(text.length).fill(-1);
   const open: number[] = [];
+  let label = -1;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     if (char === "\n") open.length = 0;
     else if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
-    else if (char === "(") open.push(index);
-    else if (char === ")" && open.length > 0) {
+    else if (char === "]") label = index;
+    else if (char === "(") {
+      open.push(index);
+      if (label === index - 1 && text[index + 1] === "<") index = pointyEnd(text, index + 1);
+    } else if (char === ")" && open.length > 0) {
       const at = open.pop()!;
       assert(at < index && closes[at] === -1, "each opening parenthesis pairs once, before its closer");
       if (index - at <= URL_CHARS_MAX + 256) closes[at] = index;
     }
   }
   return closes;
+}
+
+/** Where a pointy link destination opening at a < ends, as CommonMark reads <...>: its >, with
+ * backslash-escaped punctuation passed over, or the < itself when a newline, another < or the
+ * text end comes first. A scan stops at the next <, so scans never overlap and the pass stays linear.
+ * Inputs: the text and the <'s index. Output: the index of the > or of the <. */
+function pointyEnd(text: string, at: number): number {
+  assert(text[at] === "<", "a pointy destination opens on <");
+  for (let index = at + 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === ">") return index;
+    if (char === "\n" || char === "<") return at;
+    if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
+  }
+  return at;
 }
 
 const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX + 1}}`, "uy");
@@ -214,7 +238,7 @@ type Run = { at: number; marker: string; length: number; closed: number; left: n
 const isMark = (value: string | undefined) => value !== undefined && (PUNCTUATION.includes(value) || /\p{P}/u.test(value));
 
 /** Reads the run of * or _ at an index as cmark-gfm does: left-flanking when not followed by
- * whitespace, and not followed by punctuation unless whitespace or punctuation comes before;
+ * Unicode whitespace, and not followed by punctuation unless whitespace or punctuation comes before;
  * right-flanking the mirror; the text's ends count as whitespace. A _ run flanking both sides
  * acts only next to punctuation. Inputs: the text and the run's start. Output: the run. */
 function delimiterRun(text: string, at: number): Run {
@@ -222,10 +246,10 @@ function delimiterRun(text: string, at: number): Run {
   assert(marker === "*" || marker === "_", "a delimiter run starts on * or _");
   let length = 1;
   while (text[at + length] === marker) length += 1;
-  const before = text.slice(Math.max(0, at - 2), at).match(/.$/u)?.[0];
-  const after = text.slice(at + length, at + length + 2).match(/^./u)?.[0];
-  const left = !isSpace(after) && (!isMark(after) || isSpace(before) || isMark(before));
-  const right = !isSpace(before) && (!isMark(before) || isSpace(after) || isMark(after));
+  const before = text.slice(Math.max(0, at - 2), at).match(/.$/su)?.[0];
+  const after = text.slice(at + length, at + length + 2).match(/^./su)?.[0];
+  const left = !isBlank(after) && (!isMark(after) || isBlank(before) || isMark(before));
+  const right = !isBlank(before) && (!isMark(before) || isBlank(after) || isMark(after));
   const open = marker === "_" ? left && (!right || isMark(before)) : left;
   const close = marker === "_" ? right && (!left || isMark(after)) : right;
   return { at, marker, length, closed: 0, left: length, open, close };
@@ -301,10 +325,10 @@ function unlink(nodes: Inline[], out: Inline[] = []): Inline[] {
 
 /** Parses inline Markdown: code, strong, emphasis, links and bare http(s) links. One linear scan
  * skips code spans, autolinks, link destinations and bare URLs; pairs label brackets innermost
- * first, a link voiding the labels around it; takes a bare URL only where no bracket is open; and
- * pairs the * and _ runs left outside links as process_emphasis does. Inputs: the text and the
- * depth; with open emphasis it stays under INLINE_DEPTH_MAX, a link past it drawn as its source. */
-export function parseInline(text: string, depth = 0): Inline[] {
+ * first, a link voiding the labels around it; takes a bare URL only where no bracket is open, so
+ * never in a label; pairs the * and _ runs left outside links as process_emphasis does. Inputs: the
+ * text, the depth (any link past INLINE_DEPTH_MAX drawn as its source) and whether it is a label. */
+export function parseInline(text: string, depth = 0, label = false): Inline[] {
   const out: Inline[] = [];
   const searched = new Map<string, { from: number; found: number }>();
   const find = (needle: string, from: number) => {
@@ -377,7 +401,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
         if (same.next < same.starts.length) close.set(at, same.starts[same.next]);
         end = (close.get(at) ?? at) + run - 1;
       } else if (char === "<" && autolink(at)) end = find(">", at + 1);
-      else if (open.length === 0 && bareStart(text, at)) {
+      else if (open.length === 0 && !label && bareStart(text, at)) {
         const { url, href } = refused(at) ? { url: "", href: null } : bare(at);
         if (href !== null || url.length > URL_CHARS_MAX) {
           urls.add(at);
@@ -472,9 +496,9 @@ export function parseInline(text: string, depth = 0): Inline[] {
         const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
           .replace(/\\(.)/gu, (escape, next: string) => PUNCTUATION.includes(next) ? next : escape);
         const href = safeHref(target);
-        const label = unlink(parseInline(text.slice(index + 1, close), depth + drawn + 1));
-        if (href) into.push({ kind: "link", href, children: label });
-        else for (const node of label) node.kind === "text" ? pushText(into, node.text) : into.push(node);
+        const shown = unlink(parseInline(text.slice(index + 1, close), depth + drawn + 1, true));
+        if (href) into.push({ kind: "link", href, children: shown });
+        else for (const node of shown) node.kind === "text" ? pushText(into, node.text) : into.push(node);
         index = end + 1;
         continue;
       }
@@ -482,23 +506,19 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (char === "<") {
       const href = autolink(index);
       if (href) {
-        into.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
+        if (depth + drawn < INLINE_DEPTH_MAX) into.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
+        else pushText(into, text.slice(index, index + href.length + 2));
         index += href.length + 2;
         continue;
       }
     }
     if (bareStart(text, index) && (spans ??= scan()).urls.has(index)) {
       const { url, href } = bare(index);
-      if (href) {
-        into.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
-        index += url.length;
-        continue;
-      }
-      if (url.length > URL_CHARS_MAX) {
-        pushText(into, url);
-        index += url.length;
-        continue;
-      }
+      assert(href !== null || url.length > URL_CHARS_MAX, "a URL the scan took links or is over-long");
+      if (href && depth + drawn < INLINE_DEPTH_MAX) into.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
+      else pushText(into, url);
+      index += url.length;
+      continue;
     }
     pushText(into, char);
     index += 1;
