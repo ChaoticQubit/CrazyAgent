@@ -219,6 +219,22 @@ pub(super) fn replays_to_live(db: &mut Connection) {
     assert_eq!(tables(db), live, "replay equals the live tables");
 }
 
+/// The replay order check refuses a close whose configured session save comes before the
+/// save that parks the project's other session.
+#[test]
+#[should_panic(expected = "no configured session save before another save of the close")]
+fn a_configured_save_before_a_parked_one_is_refused() {
+    let saved = |session: &str, phase: &str| {
+        Event::Session(Box::new(SessionSaved {
+            project: ProjectId::new("p1").unwrap(),
+            session: SessionId::new(session).unwrap(),
+            created: 5,
+            view: view("p1", session, 5, phase),
+        }))
+    };
+    parks_first(&[saved("s1-new", "configured"), saved("s2-old", "parked")]);
+}
+
 /// A new session that parks the configured session of its project in one write, its id
 /// sorting first, logs the parked save before the configured one, so a replay never holds
 /// two configured sessions of one project and equals the live tables.
