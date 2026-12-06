@@ -1,7 +1,6 @@
 use crate::StorageError;
 
 /// The checked copy's bounds, progress and refusals, logged by step and errno, never by path.
-#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 mod copy;
 /// The folders a projects home move holds for the whole call and the scope check on them,
 /// the kernel side of the `fs.move_home` capability's guard.
@@ -22,14 +21,12 @@ pub mod pick;
 /// The open folders a checked copy reads and writes under, every entry opened through its
 /// parent with no link followed.
 #[cfg_attr(windows, path = "fs_home/platform_windows.rs")]
-#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 pub mod platform;
 /// The move tickets the kernel holds while a project move runs, the kernel side of the
 /// `fs.move_project` capability's guard.
 pub mod ticket;
 /// The checked copy a home move uses when a rename cannot cross: copy into staging, check,
 /// place, then clear only the source entries the check matched.
-#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 pub mod walk;
 /// The live watch of the projects home's top-level folders, the kernel side of the
 /// `fs.watch` capability.

@@ -309,7 +309,6 @@ fn token() -> Option<String> {
 /// spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when part
 /// of the source stayed, which, returned before the copy, means nothing was placed, as does
 /// any refusal code the put-back returns.
-#[cfg(any(unix, test))]
 pub(crate) fn move_by_copy(
     source: Spot<'_>,
     destination: Spot<'_>,
@@ -323,7 +322,6 @@ pub(crate) fn move_by_copy(
 /// folder named from `staging`, is checked and placed, and each source entry still as the
 /// check saw it is removed. Inputs: both spots and the staging prefix. Output: Ok, or the
 /// code; `home_move_source_left` only after the copy was placed.
-#[cfg(any(unix, test))]
 pub(crate) fn move_unclaimed(
     source: Spot<'_>,
     destination: Spot<'_>,
