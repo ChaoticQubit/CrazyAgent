@@ -30,3 +30,22 @@ test("a full-size paragraph of < runs parses in linear time", () => {
   const { result, ms } = cpuMs(() => md.parseMarkdown(fill("<https://a.dev/")));
   assert.ok(ms < 1500 && result.length === 1, `<https://a.dev/ runs with no > took ${Math.round(ms)} ms`);
 });
+
+test("a refused bare URL start leaves every later start in its run to be read", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  assert.deepEqual(md.parseInline("http://\u0080http://a.dev"), [text("http://\u0080"), link("http://a.dev")]);
+  assert.deepEqual(md.parseInline("http://a:99999/http://a.dev"), [text("http://a:99999/"), link("http://a.dev")]);
+  assert.deepEqual(md.parseInline("http://a:99999/http://a.dev..."), [text("http://a:99999/"), link("http://a.dev"), text("...")]);
+});
+
+test("a full-size paragraph of refused bare URL starts parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const shapes = [["http://a\u0080", 226, ""], ["http://a/", 226, "\u0080"], ["http://a:99999/", 135, ""],
+    ["http://a:99999/", 68, ".".repeat(1000)], ["http://a)", 226, ""], ["http://[", 254, ""], ["http:///", 256, ""]];
+  const runs = shapes.map(([unit, count, tail]) => cpuMs(() => md.parseMarkdown(fill(unit.repeat(count) + tail + " "))));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 300), `control mid, control at end, refused port, refused port with dots, ) runs, [ runs and empty hosts took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+});
