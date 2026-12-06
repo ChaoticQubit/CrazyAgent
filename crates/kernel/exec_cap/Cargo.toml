@@ -13,5 +13,8 @@ path = "src/lib.rs"
 crazyagent-kernel-processes = { path = "../processes" }
 crazyagent-kernel-sandbox = { path = "../sandbox" }
 
+[target.'cfg(unix)'.dependencies]
+crazyagent-kernel-cwd-hold = { path = "../cwd_hold" }
+
 [dev-dependencies]
 tempfile = "=3.27.0"

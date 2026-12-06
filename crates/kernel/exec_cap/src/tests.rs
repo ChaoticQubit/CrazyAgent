@@ -376,6 +376,33 @@ fn a_working_folder_that_links_out_of_the_grant_is_refused() {
     );
 }
 
+/// A working folder renamed and replaced by a link after the check is still the folder the
+/// run starts in: the child enters the folder that was checked, not the link the swap left
+/// at its path.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_does_not_move_the_run() {
+    let boundary = macos::Boundary::new();
+    let granted = boundary.project.join("granted");
+    let sub = granted.join("sub");
+    let held = granted.join("held");
+    let other = boundary.project.join("other");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let mut pwd = Command::new("/bin/pwd");
+    pwd.arg("-P").current_dir(&sub);
+    let launch = confined(&boundary.installed, &granted, &pwd).unwrap();
+    std::fs::rename(&sub, &held).unwrap();
+    std::os::unix::fs::symlink(&other, &sub).unwrap();
+    let output = macos::child_output(launch);
+    let want = std::fs::canonicalize(&held).unwrap();
+    assert_eq!(
+        output.trim(),
+        want.to_str().unwrap(),
+        "the run starts in the checked folder"
+    );
+}
+
 /// A variable off the allowlist is refused; one on it is passed, and a removal always is.
 #[cfg(target_os = "macos")]
 #[test]

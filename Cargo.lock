@@ -1047,9 +1047,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-kernel-cwd-hold"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "rustix 1.1.5",
+ "tempfile",
+]
+
+[[package]]
 name = "crazyagent-kernel-exec-cap"
 version = "2.4.4"
 dependencies = [
+ "crazyagent-kernel-cwd-hold",
  "crazyagent-kernel-processes",
  "crazyagent-kernel-sandbox",
  "tempfile",
