@@ -26,8 +26,10 @@ fn documented_cargo_run_selects_main_binary_with_probe_present() {
             std::fs::read(member_source.join("Cargo.toml")).unwrap()
         );
     }
-    for file in kept_files(workspace, "apps/ide-extension") {
-        copy_file(&workspace.join(&file), &root.path().join(&file));
+    for folder in ["apps/ide-extension", "plugins"] {
+        for file in kept_files(workspace, folder) {
+            copy_file(&workspace.join(&file), &root.path().join(&file));
+        }
     }
     let mut manifest = std::fs::read_to_string(source.join("Cargo.toml")).unwrap();
     manifest.push_str("\n[[bin]]\nname = 'crazyagent-boundary-child'\npath = 'src/bin/crazyagent-boundary-child.rs'\n");
@@ -77,6 +79,10 @@ fn documented_cargo_run_selects_main_binary_with_probe_present() {
     assert_eq!(report["profile_id"], "local-profile");
 }
 
+/// The most workspace members the temporary workspace copies: about twice the crates the
+/// root manifest lists, so a new crate fits and a runaway member list still stops the row.
+const MEMBERS_MAX: usize = 64;
+
 /// Reads the workspace member folders from the root manifest, so the temporary
 /// workspace holds every crate cargo must load. Input: the workspace root.
 /// Output: the member paths as the manifest lists them.
@@ -89,7 +95,7 @@ fn workspace_members(workspace: &Path) -> Vec<String> {
         .iter()
         .map(|member| member.as_str().unwrap().to_owned())
         .collect();
-    assert!(!members.is_empty() && members.len() <= 16);
+    assert!(!members.is_empty() && members.len() <= MEMBERS_MAX);
     members
 }
 
