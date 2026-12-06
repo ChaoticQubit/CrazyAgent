@@ -31,7 +31,7 @@ pub struct Held {
     #[cfg(unix)]
     pub(super) fd: std::os::fd::OwnedFd,
     #[cfg(windows)]
-    #[expect(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) handle: std::fs::File,
     pub(super) path: PathBuf,
 }

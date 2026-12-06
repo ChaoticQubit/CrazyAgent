@@ -1039,5 +1039,5 @@ fn put_back(root: &Tree, folder: &TargetFolder, below: &Path, name: &OsStr) -> u
     kept
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
