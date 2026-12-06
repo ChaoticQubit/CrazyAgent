@@ -658,6 +658,38 @@ fn a_writer_blocked_on_a_full_input_ends_when_the_run_exits() {
     gone(pid);
 }
 
+/// A leader that exits leaves a grandchild that moved to a process group of its own: once
+/// the run reads ended, the grandchild has ended too, with no kill from the row.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_escaped_descendant_ends_when_the_run_ends() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("exit");
+    std::fs::write(&exit_at, b"").unwrap();
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let (run, escaped) = escaped(&runs, owner, &exit_at);
+    let (_, last) = drained(&runs, owner, run);
+    assert!(last.ended);
+    assert_eq!(last.exit_code, Some(0));
+    gone(escaped.0);
+}
+
+/// Stopping a run while its leader still lives ends a grandchild that moved to a process
+/// group of its own, with no kill from the row.
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_ends_an_escaped_descendant_while_the_leader_lives() {
+    let folder = tempfile::tempdir().unwrap();
+    let exit_at = folder.path().join("never");
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let (run, escaped) = escaped(&runs, owner, &exit_at);
+    runs.stop(owner, run).unwrap();
+    assert_eq!(runs.read(owner, run, 0).unwrap_err(), RUN_UNKNOWN);
+    gone(escaped.0);
+}
+
 /// The child process of the exec rows: re-entered from this test binary with its mode in
 /// `CHILD`, it writes the mark, then acts out the mode and exits before the harness writes
 /// more. Modes: `say`, `flood:N`, `echo`, `hold` or `hold:LOCK`, `group:LOCK`,
