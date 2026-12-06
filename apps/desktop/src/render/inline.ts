@@ -10,6 +10,8 @@ const URL_CHARS_MAX = 2048;
 const PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 const URL_PIECE = /\[[0-9a-f:.]+\](?::\d+)?|[\p{L}\p{N}](?:(?:[^\s\p{P}\p{S}]|[.:/?#%_~+=&。-])*[\p{L}\p{N}])?/giu;
 const URL_AUTHORITY = /^(?:[a-z][a-z\d+.-]*:\/\/)?(\[[^\]]*\]|[^:/?#]*)(:\d+)?/iu;
+const SCHEME_AUTHORITY = /[a-z][a-z\d+.-]{0,31}:\/\/[^\s/\\?#@]*/giu;
+const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
 
@@ -45,21 +47,24 @@ export function pluginHref(url: string): string | null {
 }
 
 /** Names the target host when a link's visible text names any host other than the target's,
- * alone or among other words, as in [see docs.example](https://other.example). The NFKC text
- * is cut into URL-shaped pieces; a piece names a host when its host, less any trailing dots or
- * ideographic full stops, is shown by namesHost, and the URL parser then reads that host for
- * the comparison (leading www. and a trailing dot ignored). A named host the parser refuses,
- * or more than SHOWN_HOSTS_MAX of them, names the target too. Inputs: the visible text and the
- * target. Output: the target host, or null when no other host is named or the target is no URL. */
+ * alone or among other words, as in [see docs.example](https://other.example). The NFKC text is
+ * cut into URL-shaped pieces, plus each scheme's authority read whole up to a space, /, \, ?, #
+ * or @. A piece names a host when its host, less trailing dots and (unless bracketed) closing
+ * punctuation where the URL ends, is shown by namesHost; the URL parser reads it to compare (www.
+ * and a trailing dot ignored). A host the parser refuses, or over SHOWN_HOSTS_MAX, names the
+ * target. Inputs: the text and the target. Output: the target host, or null if none differs. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
   const bare = (host: string) => host.replace(/^www\./u, "").replace(/\.$/u, "");
   let named = 0;
-  for (const [piece] of text.normalize("NFKC").matchAll(URL_PIECE)) {
+  const shown = text.normalize("NFKC");
+  for (const match of [...shown.matchAll(URL_PIECE), ...shown.matchAll(SCHEME_AUTHORITY)]) {
+    const piece = match[0];
     const [whole, written, port] = URL_AUTHORITY.exec(piece) ?? ["", "", undefined];
+    const atEnd = !written.startsWith("[") && isSpace(shown[match.index + piece.length]);
     let end = written.length;
-    while (end > 0 && ".。".includes(written[end - 1])) end -= 1;
+    while (end > 0 && (".。".includes(written[end - 1]) || (atEnd && HOST_TAIL.test(written[end - 1])))) end -= 1;
     const host = written.slice(0, end);
     if (!namesHost(host, whole.includes("://"), port !== undefined)) continue;
     named += 1;
@@ -69,12 +74,13 @@ export function linkTargetHost(text: string, href: string): string | null {
   return null;
 }
 
-/** Whether a host written in link text reads as a host: any host given with a scheme (the URL
- * parser then reads it or asks), an IPv6 literal in brackets, an IPv4 address of four numbers, a
- * name given with a port whose last label is not a number (or that holds an empty label), localhost,
- * or a dotted name whose last label has two or more characters and is not a number. Inputs: the
- * host as written and whether a scheme and a port came with it. Output: true or false. */
+/** Whether a host written in link text reads as a host, never when empty: any host given with a
+ * scheme (the URL parser then reads it or asks), an IPv6 literal in brackets, an IPv4 address of
+ * four numbers, a name given with a port whose last label is not a number (or that holds an empty
+ * label), localhost, or a dotted name whose last label has two or more characters and is not a
+ * number. Inputs: the host as written and whether a scheme and a port came with it. Output: a boolean. */
 function namesHost(host: string, scheme: boolean, port: boolean): boolean {
+  if (host === "") return false;
   if (scheme || host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return true;
   const labels = host.split(/[.。]/u);
   if (port && labels.length > 1 && labels.includes("")) return true;

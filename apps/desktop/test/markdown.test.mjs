@@ -298,6 +298,26 @@ test("URL text with a scheme names its host whatever its shape, and with a port 
   assert.equal(md.linkTargetHost("docs.a", other), null, "a one-letter last label without a scheme or port names no host");
 });
 
+test("URL text with a scheme names the whole host the parser reads, and closing punctuation after the URL is no part of it", () => {
+  const other = "https://other.example/";
+  for (const text of ["https://☃.example/", "https://💩.la/", "https://©.example/", "https://(docs)/x", "https://\"docs\"/x", "see https://☃.example/ here",
+    `https://${"☃".repeat(3000)}.example/`]) {
+    assert.equal(md.linkTargetHost(text, other), "other.example", text.slice(0, 40));
+  }
+  const github = "https://github.com/";
+  for (const text of ["(https://github.com)", "“https://github.com”,", "https://github.com).", "<https://github.com>", "[https://github.com]",
+    `https://github.com${")".repeat(3000)}`]) {
+    assert.equal(md.linkTargetHost(text, github), null, text.slice(0, 40));
+  }
+  for (const text of ["the https:// prefix", "https://?q", "https://./x", "https://#x"]) {
+    assert.equal(md.linkTargetHost(text, other), null, `a scheme with no host names no host: ${text}`);
+  }
+  assert.equal(md.linkTargetHost("https://☃.example/", "https://xn--n3h.example/"), null, "hosts compare as the URL parser reads them");
+  assert.equal(md.linkTargetHost("https://github.com@evil.example", github), "github.com", "a user name before @ is not the host");
+  assert.equal(md.linkTargetHost("https://docs.example-/", "https://docs.example/"), "docs.example", "a host is read whole");
+  assert.equal(md.linkTargetHost("https://docs.example)/x", "https://docs.example/"), "docs.example", "punctuation inside a host is part of it");
+});
+
 test("link text that names a host among other words asks when any named host differs from the target", () => {
   assert.equal(md.linkTargetHost("see example.com for details", "https://other.example/"), "other.example");
   assert.equal(md.linkTargetHost("the https://github.com/login page", "https://evil.example/"), "evil.example");
@@ -386,7 +406,7 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
       const tick = () => new Promise((done) => setTimeout(done, 0));
       const link = (text) => [...document.querySelectorAll(".markdown a")].find((anchor) => anchor.textContent === text);
       const button = (label) => [...document.querySelectorAll("dialog[open] button")].find((item) => item.textContent === label);
-      Fixture.mount("[https://docs.example](https://other.example/x), [acme.dev](https://www.acme.dev/a), [the docs](https://third.example/) and [https://docs.example./x](https://fourth.example/) [https://docs.a/help](https://fifth.example/)");
+      Fixture.mount("[https://docs.example](https://other.example/x), [acme.dev](https://www.acme.dev/a), [the docs](https://third.example/) and [https://docs.example./x](https://fourth.example/) [https://docs.a/help](https://fifth.example/) [https://☃.example/](https://sixth.example/)");
       const steps = {};
       link("https://docs.example").click(); await tick();
       steps.asked = Fixture.state();
@@ -404,6 +424,9 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
       link("https://docs.a/help").click(); await tick();
       steps.onechar = Fixture.state();
       button("Cancel")?.click(); await tick();
+      link("https://☃.example/").click(); await tick();
+      steps.symbol = Fixture.state();
+      button("Cancel")?.click(); await tick();
       return steps;
     })()`);
   });
@@ -415,4 +438,6 @@ test("a click on a link whose URL text names another host asks first; Cancel ope
     body: "The link text shows https://docs.example./x, but it opens https://fourth.example/." });
   assert.deepEqual(seen.onechar, { opened: ["https://other.example/x", "https://www.acme.dev/a", "https://third.example/"], question: "Open fifth.example?",
     body: "The link text shows https://docs.a/help, but it opens https://fifth.example/." });
+  assert.deepEqual(seen.symbol, { opened: ["https://other.example/x", "https://www.acme.dev/a", "https://third.example/"], question: "Open sixth.example?",
+    body: "The link text shows https://☃.example/, but it opens https://sixth.example/." });
 });
