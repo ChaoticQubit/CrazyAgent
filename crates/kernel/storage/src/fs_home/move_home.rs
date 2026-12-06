@@ -3,11 +3,13 @@
 
 use super::held::{self, Held};
 use super::home;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use super::platform::Tree;
 use super::refused;
+#[cfg(any(unix, test))]
+use super::walk;
 #[cfg(unix)]
-use super::walk::{self, Spot};
+use super::walk::Spot;
 use crate::StorageError;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::ffi::OsStr;
@@ -16,7 +18,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 type SettleStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 thread_local! {
     static FORCE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -262,7 +264,7 @@ fn clean_up(
 /// The name prefix of a home move's copy staging folders, unique to its exchange: the add
 /// staging prefix, `h`, the exchange as 16 hex digits and `-`. Input: the exchange. Output:
 /// the prefix.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn home_staging(exchange: u64) -> String {
     let staging = format!("{}h{exchange:016x}-", super::copy::ADD_STAGING);
     assert_eq!(staging.len(), super::copy::ADD_STAGING.len() + 18);
@@ -272,7 +274,7 @@ pub(crate) fn home_staging(exchange: u64) -> String {
 /// The test for a staging folder of the exchange's move: its prefix followed by exactly the
 /// 16 lowercase hex digits a copy appends, so no claim folder or user folder matches. Input:
 /// the exchange. Output: the test.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
     let staging = home_staging(exchange);
     move |name: &str| {
@@ -287,9 +289,13 @@ fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
 
 /// Removes the copy staging folders the exchange's move left in a held home, links never
 /// followed. Inputs: the held home and the exchange. Output: how many were removed.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn sweep_target(home: &Held, exchange: u64) -> usize {
-    Tree::held(&home.fd, &home.path).map_or(0, |tree| walk::sweep(&tree, &staging_of(exchange)))
+    #[cfg(unix)]
+    let folder = &home.fd;
+    #[cfg(windows)]
+    let folder = &home.handle;
+    Tree::held(folder, &home.path).map_or(0, |tree| walk::sweep(&tree, &staging_of(exchange)))
 }
 
 /// Moves one folder between the held homes: renamed without replacing, or copied when the
