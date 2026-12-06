@@ -210,6 +210,35 @@ test("link text whose URL host equals the target's does not ask, whatever symbol
   assert.equal(md.linkTargetHost(many(md.SHOWN_HOSTS_MAX / 2 + 1), "https://acme.dev/"), null);
 });
 
+test("link text with a special scheme names the host after any run of slashes or backslashes, as the URL parser reads it", () => {
+  const target = "https://good.example/";
+  for (const form of ["https:///", "https:////", "https:\\\\", "https:/\\", "https:/", "https:", "HTTPS:///", "http:///", "ws:///", "wss:\\\\", "ftp:/"]) {
+    assert.equal(new URL(`${form}evil.example`).hostname, "evil.example", form);
+    assert.equal(md.linkTargetHost(`${form}evil.example`, target), "good.example", form);
+    assert.equal(md.linkTargetHost(`${form}good.example`, target), null, form);
+  }
+  assert.equal(md.linkTargetHost("https:\\\\evil", target), "good.example");
+  assert.equal(md.linkTargetHost("https:///good.example@evil.example", target), "good.example");
+  assert.equal(md.linkTargetHost("xhttps:///evil.example", target), "good.example");
+  assert.equal(new URL("file:\\\\evil").hostname, "evil");
+  assert.equal(md.linkTargetHost("file:\\\\evil", target), "good.example");
+  assert.equal(md.linkTargetHost("file:///evil.example", target), null);
+  assert.equal(new URL("foo:///evil.example").hostname, "");
+  assert.equal(md.linkTargetHost("foo:///evil.example", target), null);
+});
+
+test("host-shaped pieces in a shown URL's path, query or fragment are not hosts the text names, and hosts outside it still are", () => {
+  const target = "https://good.example/";
+  for (const text of ["https://good.example/x,evil.example", "https://good.example/@evil.example", "https://good.example\\evil.example",
+    "https://good.example/?u=x,evil.example", "https://good.example/#x,evil.example", "https:///good.example/x,evil.example"]) {
+    assert.equal(new URL(text).hostname, "good.example", text);
+    assert.equal(md.linkTargetHost(text, target), null, text);
+  }
+  assert.equal(md.linkTargetHost("https://good.example/x evil.example", target), "good.example");
+  assert.equal(md.linkTargetHost("https://good.example/x,https://evil.example", target), "good.example");
+  assert.equal(md.linkTargetHost("foo://good.example/x,evil.example", target), "good.example");
+});
+
 test("link text of a full-size paragraph of @ signs and empty hosts is checked in linear time", () => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
@@ -217,4 +246,14 @@ test("link text of a full-size paragraph of @ signs and empty hosts is checked i
   const took = runs.map(({ ms }) => Math.round(ms));
   assert.ok(took.every((ms) => ms < 1500), `@ runs, empty hosts and empty user names took ${took.join(", ")} ms`);
   assert.deepEqual(runs.map(({ result }) => result), [null, null, null]);
+});
+
+test("link text of a full-size paragraph of slashes after a scheme or of host-shaped path pieces is checked in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  const texts = ["https:" + fill("/\\", size - 18) + "good.example", "https://good.example/" + fill(",good.example", size - 21), fill("https://good.example/,x ", size)];
+  const runs = texts.map((text) => cpuMs(() => md.linkTargetHost(text, "https://good.example/")));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `slash runs, path pieces and URLs with paths took ${took.join(", ")} ms`);
+  assert.deepEqual(runs.map(({ result }) => result), [null, null, "good.example"]);
 });
