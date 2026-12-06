@@ -90,7 +90,37 @@ pub(crate) fn spec(root: &Path, name: &str, prompt: Option<&str>) -> AgentSpec {
     }
 }
 
-pub(crate) fn until(what: &str, mut check: impl FnMut() -> bool) {
+/// Each team agent the store holds as "id status worktree problem", so a row whose agent
+/// did not start names why. Input: the engine connection. Output: the agents led by ": "
+/// and joined by "; ".
+#[cfg(target_os = "macos")]
+pub(crate) fn agent_rows(connection: &rusqlite::Connection) -> String {
+    let mut read = connection
+        .prepare(
+            "SELECT id||' '||status||' '||ifnull(worktree,'-')||' '||ifnull(error,'-') FROM team_agents ORDER BY id",
+        )
+        .unwrap();
+    let rows: Vec<String> = read
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    format!(": {}", rows.join("; "))
+}
+
+/// What a wait is for, written with [`agent_rows`] read when the wait times out, so a wait
+/// for an agent names why none started. Fields: the awaited thing and the engine store.
+#[cfg(target_os = "macos")]
+pub(crate) struct Waiting<'a>(pub(crate) &'a str, pub(crate) &'a rusqlite::Connection);
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for Waiting<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.0, agent_rows(self.1))
+    }
+}
+
+pub(crate) fn until(what: impl std::fmt::Display, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !check() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
