@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::text::char_width;
 
@@ -610,6 +610,10 @@ fn url_kept(link: &[char]) -> usize {
     end
 }
 
+/// The label, target and source length of the link whose label opens at an index, as the
+/// desktop reads the target: the first word of the destination, less the `<` and `>` of a
+/// pointy one, with each backslash before ASCII punctuation dropped.
+/// Inputs: the line's characters, the `[` index and the line's link ends. Output: the link.
 fn link(
     characters: &[char],
     open: usize,
@@ -618,8 +622,23 @@ fn link(
     let (close, end) = *ends.get(&open)?;
     assert!(open < close && close + 1 < end && end < characters.len());
     let label: String = characters[open + 1..close].iter().collect();
-    let url: String = characters[close + 2..end].iter().collect();
-    let url = url.split_whitespace().next().unwrap_or("").to_owned();
+    let destination: String = characters[close + 2..end].iter().collect();
+    let word = destination.split_whitespace().next().unwrap_or("");
+    let word = word
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(word);
+    let mut url = String::with_capacity(word.len());
+    let mut rest = word.chars().peekable();
+    while let Some(character) = rest.next() {
+        if character == '\\'
+            && let Some(next) = rest.next_if(char::is_ascii_punctuation)
+        {
+            url.push(next);
+        } else {
+            url.push(character);
+        }
+    }
     Some((label, url, end + 1 - open))
 }
 
@@ -633,15 +652,16 @@ struct Ends {
 }
 
 /// Finds each link of a line as GFM scans it, left to right: an escape opens nothing; a code
-/// span or autolink binds first, so a bracket inside one closes nothing; a destination is read
-/// raw once its bracket closes; and a bare link outside brackets is read whole, so the
-/// backticks in any of them open nothing. Every search moves forward, so the scan is linear.
-/// Input: the line's characters. Output: the ends of its links.
+/// span or autolink binds first, so a bracket inside one closes nothing; label brackets pair
+/// innermost first, a link voiding the labels around it; `closing_parens` ends a destination;
+/// and a bare link outside brackets is read whole. Every search moves forward, so the scan is
+/// linear. Input: the line's characters. Output: the ends of its links.
 fn link_ends(characters: &[char]) -> Ends {
     let mut runs = backtick_runs(characters);
     let mut ends = Ends::default();
     let mut open = Vec::new();
-    let mut paren = 0;
+    let mut dead = 0;
+    let mut closes: Option<Vec<Option<usize>>> = None;
     let mut index = 0;
     while index < characters.len() {
         let character = characters[index];
@@ -674,24 +694,187 @@ fn link_ends(characters: &[char]) -> Ends {
         }
         if character == '[' {
             open.push(index);
-        } else if character == ']' && !open.is_empty() && characters.get(index + 1) == Some(&'(') {
-            paren = paren.max(index + 2);
-            while characters.get(paren).is_some_and(|c| *c != ')') {
-                paren += 1;
+        } else if character == ']'
+            && let Some(opener) = open.pop()
+        {
+            let live = open.len() >= dead;
+            dead = dead.min(open.len());
+            if live && characters.get(index + 1) == Some(&'(') {
+                let closes = closes.get_or_insert_with(|| closing_parens(characters));
+                if let Some(end) = closes[index + 1] {
+                    assert!(end > index + 1 && end < characters.len());
+                    ends.links.insert(opener, (index, end));
+                    dead = open.len();
+                    index = end + 1;
+                    continue;
+                }
             }
-            if paren < characters.len() {
-                ends.links
-                    .extend(open.drain(..).map(|at| (at, (index, paren))));
-                index = paren + 1;
-                continue;
-            }
-            open.clear();
-        } else if character == ']' {
-            open.clear();
         }
         index += 1;
     }
     ends
+}
+
+const LINK_PARENS_MAX: usize = 32;
+const LINK_SPAN_MAX: usize = 2048 + 256;
+
+/// Pairs each link's `(` after a `]` with the `)` closing it, as cmark-gfm reads an inline link:
+/// spaces or tabs, a pointy destination to its `>`, or a plain one up to a space, a tab or a `)`
+/// its own `(` leave unpaired, then `link_close`. A plain destination over `LINK_PARENS_MAX` `(`
+/// deep, or a pair over `LINK_SPAN_MAX` apart, gives no link. The pass skips nothing.
+/// Input: the line's characters. Output: for each link's `(` its closer's index, else none.
+fn closing_parens(characters: &[char]) -> Vec<Option<usize>> {
+    let mut closes = vec![None; characters.len()];
+    let mut open: Vec<usize> = Vec::new();
+    let mut plain = HashSet::new();
+    let mut label = None;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if is_gap(character) {
+            close_plain(characters, index, &mut closes, &mut plain);
+            open.clear();
+        } else if escaped(characters, index) {
+            index += 1;
+        } else if character == ']' {
+            label = Some(index);
+        } else if character == '(' {
+            open.push(index);
+            if open.len() > LINK_PARENS_MAX + 1 {
+                plain.remove(&open[open.len() - LINK_PARENS_MAX - 2]);
+            }
+            if label.is_some_and(|at| at + 1 == index) {
+                let mut start = index + 1;
+                while characters.get(start).copied().is_some_and(is_gap) {
+                    start += 1;
+                }
+                if start > index + 1 {
+                    close_plain(characters, index + 1, &mut closes, &mut plain);
+                    open.clear();
+                    open.push(index);
+                }
+                match characters.get(start) {
+                    Some('<') => {
+                        let end = pointy_end(characters, start);
+                        let close = if characters[end] == '>' {
+                            link_close(characters, end + 1)
+                        } else {
+                            None
+                        };
+                        pair(&mut closes, index, close);
+                    }
+                    Some(')') => pair(&mut closes, index, Some(start)),
+                    _ => {
+                        plain.insert(index);
+                    }
+                }
+                index = start - 1;
+            }
+        } else if character == ')'
+            && let Some(at) = open.pop()
+            && plain.remove(&at)
+        {
+            pair(&mut closes, at, Some(index));
+        }
+        index += 1;
+    }
+    closes
+}
+
+/// Closes every plain destination still open at a space or tab with what `link_close` reads
+/// from there, then forgets them. Inputs: the line's characters, the space or tab's index, the
+/// closers so far and the open plain destinations. Output: none; the closers gain the pairs.
+fn close_plain(
+    characters: &[char],
+    at: usize,
+    closes: &mut [Option<usize>],
+    plain: &mut HashSet<usize>,
+) {
+    if !plain.is_empty() {
+        let end = link_close(characters, at);
+        for opener in plain.drain() {
+            pair(closes, opener, end);
+        }
+    }
+}
+
+/// Records a link's `(` and the `)` closing it, unless none closes it or the two sit over
+/// `LINK_SPAN_MAX` apart. Each `(` pairs once, before its `)`.
+/// Inputs: the closers, the `(` index and the `)` index, if any. Output: none.
+fn pair(closes: &mut [Option<usize>], at: usize, end: Option<usize>) {
+    assert!(end.is_none_or(|end| end > at && closes[at].is_none()));
+    if let Some(end) = end
+        && end - at <= LINK_SPAN_MAX
+    {
+        closes[at] = Some(end);
+    }
+}
+
+/// Where a pointy link destination opening at a `<` ends, as CommonMark reads `<...>`: its `>`,
+/// with backslash-escaped punctuation passed over, or the `<` itself when another `<` or the
+/// line end comes first. A scan stops at the next `<`, so scans never overlap.
+/// Inputs: the line's characters and the `<` index. Output: the index of the `>` or the `<`.
+fn pointy_end(characters: &[char], at: usize) -> usize {
+    assert!(characters[at] == '<');
+    let mut index = at + 1;
+    while index < characters.len() {
+        match characters[index] {
+            '>' => return index,
+            '<' => return at,
+            _ if escaped(characters, index) => index += 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    at
+}
+
+/// Where a link closes once its destination ends at an index, as cmark-gfm reads the rest:
+/// spaces or tabs, a title in `""`, `''` or `()` only after at least one of them, spaces or
+/// tabs, then `)`. A title ends at its last closer before an unescaped one, a `(` in `()` or
+/// the line end, as cmark-gfm's longest match. Inputs: the line's characters and the index.
+/// Output: the `)` index, or none.
+fn link_close(characters: &[char], at: usize) -> Option<usize> {
+    let gap = |index: usize| characters.get(index).copied().is_some_and(is_gap);
+    assert!(gap(at) || characters[at - 1] == '>');
+    let mut index = at;
+    while gap(index) {
+        index += 1;
+    }
+    let shut = match characters.get(index) {
+        Some('"') if index > at => Some('"'),
+        Some('\'') if index > at => Some('\''),
+        Some('(') if index > at => Some(')'),
+        _ => None,
+    };
+    if let Some(shut) = shut {
+        let opener = index;
+        let mut end = None;
+        index += 1;
+        while index < characters.len() {
+            let character = characters[index];
+            if character == shut || (characters[opener] == '(' && character == '(') {
+                if character == shut {
+                    end = Some(index);
+                }
+                if characters[index - 1] != '\\' || index - 1 == opener {
+                    break;
+                }
+            }
+            index += 1;
+        }
+        index = end? + 1;
+        while gap(index) {
+            index += 1;
+        }
+    }
+    (characters.get(index) == Some(&')')).then_some(index)
+}
+
+/// Whether a character is a space or a tab, the gaps an inline link allows around its parts.
+/// Input: the character. Output: true for a space or a tab.
+fn is_gap(character: char) -> bool {
+    matches!(character, ' ' | '\t')
 }
 
 fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<MdLine> {
