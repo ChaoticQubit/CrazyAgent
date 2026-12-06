@@ -13,7 +13,7 @@ const OLD_SHA = "4d".repeat(32);
 const HTTPS = { kind: "http", url: "https://api.openai.com/v1/embeddings", hosts: ["api.openai.com"], local_unencrypted: false, dimensions: 256 };
 const PROBLEM = { code: "app_plugin_url_not_https", line: 7, field: "http.url", message: "The address must start with https://." };
 const WORDS = [
-  { name: "settings.save_quit", words: "Save what the agents were doing when the app quits" },
+  { name: "settings.save_quit", words: "Change what team agents do when the app quits" },
   { name: "net.request", words: "Send requests to the internet addresses it lists" },
 ];
 const plugin = (patch = {}) => ({
@@ -81,7 +81,7 @@ test("App plugins: an essential built-in code plugin has a locked switch with it
   assert.doesNotMatch(switchOf(markup, "notes"), /aria-disabled/u);
   const shown = text(markup);
   assert.ok(shown.includes("1 permission") && shown.includes("2 permissions"));
-  assert.ok(shown.includes("Save what the agents were doing when the app quits"));
+  assert.ok(shown.includes("Change what team agents do when the app quits"));
   assert.ok(shown.includes("Send requests to the internet addresses it lists"));
   assert.equal(api.permissionWords(WORDS, "service.status"), "service.status", "a name the table lacks shows itself");
 });

@@ -105,7 +105,7 @@ export const PROJECT_OVERRIDE_LINE = "A project settings file sets this, and it 
 export const REMOVE_KEY_LINE = "Removing it also deletes the key you entered for it.";
 
 /** The note under the locked switch of an essential built-in plugin. */
-export const ESSENTIAL_NOTE = "This plugin stays on. CrazyAgent needs it to save what the agents were doing when the app quits.";
+export const ESSENTIAL_NOTE = "This built-in plugin stays on. CrazyAgent needs it to work.";
 
 /** One plain line for a plugin problem: the engine's sentence, then its code and, when
  * known, the line and field. Input: the problem. Output: the line. */
