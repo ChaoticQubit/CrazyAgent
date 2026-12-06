@@ -3,16 +3,17 @@ use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
 use super::super::icloud::fake;
 use super::super::platform::Tree;
 #[cfg(windows)]
+use super::super::platform::fake as cloud_fake;
+#[cfg(windows)]
 use super::super::platform::{SourceFolder, TargetFolder};
 use super::{
     AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
-    BEFORE_REMOVE_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, move_by_copy,
-    restore, verify_within,
+    BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot,
+    Verified, move_by_copy, restore, verify_within,
 };
 #[cfg(unix)]
 use super::{
-    BEFORE_REFILL_FOLDER, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, fill_tree,
-    make_writable_but, sweep, unclaim,
+    BEFORE_REFILL_FOLDER, BEFORE_WRITABLE_FOLDER, fill_tree, make_writable_but, sweep, unclaim,
 };
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
@@ -1159,4 +1160,287 @@ fn a_file_copy_that_fails_after_its_create_leaves_nothing_at_the_name() {
     );
     drop(locked);
     assert_eq!(fs::read_to_string(base.join("src/a.txt")).unwrap(), "a\n");
+}
+
+/// Gives an entry the readonly attribute, the Windows twin of taking its write bits.
+/// Input: the path. Output: none.
+#[cfg(windows)]
+fn read_only(path: &Path) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_replaced_between_listing_and_read_is_unverified_on_windows() {
+    let (_temp, base) = base();
+    twin_folders(&base, &["a.txt"]);
+    let (listed, aside) = (base.join("src/a.txt"), base.join("src/aside.txt"));
+    BEFORE_CHECK_ENTRY.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            fs::rename(&listed, &aside).unwrap();
+            fs::write(&listed, "same\n").unwrap();
+        }));
+    });
+    let parent = tree(&base);
+    let checked = verify_within(
+        spot(&parent, "src"),
+        spot(&parent, "copy"),
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &[],
+    )
+    .map(|_| ())
+    .map_err(|error| error.0);
+    assert_eq!(
+        checked,
+        Err("home_copy_unverified".to_owned()),
+        "a file replaced between its listing and its read is never taken as checked"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rollback_keeps_an_entry_added_to_a_readonly_copy_on_windows() {
+    let (_temp, base) = base();
+    let (copy, source) = (base.join("copy"), base.join("source"));
+    fs::create_dir_all(copy.join("ro")).unwrap();
+    fs::write(copy.join("ro/kept.txt"), "kept\n").unwrap();
+    read_only(&copy.join("ro/kept.txt"));
+    read_only(&copy.join("ro"));
+    fs::create_dir(&source).unwrap();
+    let late = copy.join("late.txt");
+    let written = late.clone();
+    BEFORE_RESTORE_CLEAR.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || fs::write(&written, "late\n").unwrap()));
+    });
+    let parent = tree(&base);
+    let restored = restore(spot(&parent, "copy"), spot(&parent, "source")).map_err(|e| e.0);
+    assert_eq!(
+        restored,
+        Err("home_move_partial".to_owned()),
+        "an entry added to the copy after its check is kept"
+    );
+    assert!(late.is_file(), "the late entry was removed");
+    assert!(
+        !copy.join("ro/kept.txt").exists(),
+        "the checked readonly entry is cleared from the copy"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("ro/kept.txt")).unwrap(),
+        "kept\n",
+        "the readonly entry is back in the source"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_source_name_windows_refuses_is_refused_before_any_create() {
+    use crazyagent_win_sandbox::private::{Kind, create_at};
+    let (mut made, mut refused) = (Vec::new(), Vec::new());
+    for name in ["aux", "x.", "x "] {
+        let (temp, base) = base();
+        fs::create_dir(base.join("src")).unwrap();
+        let held = super::super::held::hold(&base.join("src")).unwrap();
+        match create_at(&held.handle, OsStr::new(name), Kind::NotFolder) {
+            Ok(_) => made.push((temp, base, name)),
+            Err(error) => refused.push((name, error.raw_os_error())),
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "every source name is made, refused: {refused:?}"
+    );
+    for (_temp, base, name) in made {
+        let before = names(&base.join("src"));
+        let parent = tree(&base);
+        let moved = move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+            .map_err(|error| error.0);
+        assert_eq!(
+            moved,
+            Err("home_copy_name_refused".to_owned()),
+            "a source name Windows refuses is refused: {name:?}"
+        );
+        assert_eq!(
+            names(&base),
+            ["src"],
+            "nothing is made beside the source: {name:?}"
+        );
+        assert_eq!(
+            names(&base.join("src")),
+            before,
+            "the source is untouched: {name:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[should_panic(expected = "a refusal code is a home_ code")]
+fn a_refusal_code_outside_home_is_refused_by_its_assert() {
+    let _ = super::super::platform::refusal("x");
+}
+
+/// Moves `src` in a folder to `dst` by copy. Input: the folder's path. Output: the move's
+/// refusal code, or Ok.
+#[cfg(windows)]
+fn move_src(base: &Path) -> Result<(), String> {
+    let parent = tree(base);
+    move_by_copy(spot(&parent, "src"), spot(&parent, "dst"), ADD_STAGING)
+        .map(drop)
+        .map_err(|error| error.0)
+}
+
+/// Runs a Windows command with its output nulled. Inputs: the program and its arguments.
+/// Output: whether it succeeded.
+#[cfg(windows)]
+fn ran(program: &str, args: &[&OsStr]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_inside_a_copied_folder_is_refused_link_point() {
+    let (_temp, base) = base();
+    fs::create_dir(base.join("outside")).unwrap();
+    fs::write(base.join("outside/o.txt"), "o\n").unwrap();
+    fs::create_dir(base.join("src")).unwrap();
+    let (junction, outside) = (base.join("src/j"), base.join("outside"));
+    let made = ran(
+        "cmd",
+        &[
+            OsStr::new("/c"),
+            OsStr::new("mklink"),
+            OsStr::new("/J"),
+            junction.as_os_str(),
+            outside.as_os_str(),
+        ],
+    );
+    assert!(made, "the junction is made");
+    let before = names(&base.join("src"));
+    assert_eq!(
+        move_src(&base),
+        Err("home_copy_link_point".to_owned()),
+        "a junction inside a copied folder is refused"
+    );
+    assert_eq!(
+        names(&base),
+        ["outside", "src"],
+        "nothing is made beside the source"
+    );
+    assert_eq!(names(&base.join("src")), before, "the source is untouched");
+    assert_eq!(
+        names(&outside),
+        ["o.txt"],
+        "the outside folder is untouched"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_with_a_named_stream_is_refused_named_stream() {
+    let (_temp, base) = base();
+    fs::create_dir(base.join("src")).unwrap();
+    fs::write(base.join("src/f.txt"), "f\n").unwrap();
+    fs::write(base.join("src/f.txt:extra"), "extra\n").unwrap();
+    assert_eq!(
+        move_src(&base),
+        Err("home_copy_named_stream".to_owned()),
+        "a file with a named stream is refused"
+    );
+    assert_eq!(names(&base), ["src"], "nothing is made beside the source");
+    assert_eq!(
+        names(&base.join("src")),
+        ["f.txt"],
+        "the source is untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("src/f.txt:extra")).unwrap(),
+        "extra\n",
+        "the source keeps its named stream"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_with_a_named_stream_is_refused_named_stream() {
+    let (_temp, base) = base();
+    fs::create_dir_all(base.join("src/sub")).unwrap();
+    let written = fs::write(base.join("src/sub:extra"), "extra\n").is_ok();
+    let read = fs::read_to_string(base.join("src/sub:extra")).ok();
+    assert_eq!(
+        (written, read.as_deref()),
+        (true, Some("extra\n")),
+        "the folder holds its named stream"
+    );
+    assert_eq!(
+        move_src(&base),
+        Err("home_copy_named_stream".to_owned()),
+        "a folder with a named stream is refused"
+    );
+    assert_eq!(names(&base), ["src"], "nothing is made beside the source");
+    assert_eq!(names(&base.join("src")), ["sub"], "the source is untouched");
+}
+
+#[cfg(windows)]
+#[test]
+fn an_encrypted_file_is_refused_encrypted() {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
+    let (_temp, base) = base();
+    fs::create_dir(base.join("src")).unwrap();
+    let file = base.join("src/e.txt");
+    fs::write(&file, "e\n").unwrap();
+    let cipher = std::process::Command::new("cipher")
+        .arg("/e")
+        .arg(file.to_str().unwrap().trim_start_matches(r"\\?\"))
+        .output()
+        .unwrap();
+    let attributes = fs::metadata(&file).unwrap().file_attributes();
+    assert!(
+        cipher.status.success() && attributes & FILE_ATTRIBUTE_ENCRYPTED != 0,
+        "the file is encrypted: cipher exit {:?}, attributes {attributes:#x}, out {:?}, err {:?}",
+        cipher.status.code(),
+        String::from_utf8_lossy(&cipher.stdout),
+        String::from_utf8_lossy(&cipher.stderr)
+    );
+    assert_eq!(
+        move_src(&base),
+        Err("home_copy_encrypted".to_owned()),
+        "an encrypted file is refused"
+    );
+    assert_eq!(names(&base), ["src"], "nothing is made beside the source");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "e\n",
+        "the source is untouched"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn an_entry_listed_as_in_the_cloud_is_refused_before_any_open() {
+    let (_temp, base) = base();
+    fs::create_dir(base.join("src")).unwrap();
+    fs::write(base.join("src/c.txt"), "c\n").unwrap();
+    cloud_fake::in_cloud("c.txt");
+    assert_eq!(
+        move_src(&base),
+        Err("home_cloud_not_downloaded".to_owned()),
+        "an entry listed as in the cloud is refused"
+    );
+    assert_eq!(cloud_fake::opens(), 0, "nothing opened the cloud entry");
+    assert_eq!(names(&base), ["src"], "nothing is made beside the source");
+    assert_eq!(
+        fs::read_to_string(base.join("src/c.txt")).unwrap(),
+        "c\n",
+        "the source is untouched"
+    );
 }
