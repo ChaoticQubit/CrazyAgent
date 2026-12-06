@@ -26,10 +26,13 @@ fn folder_id(stat: &rustix::fs::Stat) -> FolderId {
 
 /// A folder a home move holds for the whole call. Unix: opened once with no link followed
 /// in any part, so every later step works under the handle and never resolves the path
-/// again. Windows: its path, each folder move opening the home as itself.
+/// again. Windows: the handle `hold` opened on the folder as itself, and its path.
 pub struct Held {
     #[cfg(unix)]
     pub(super) fd: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    #[expect(dead_code)]
+    pub(super) handle: std::fs::File,
     pub(super) path: PathBuf,
 }
 
@@ -155,6 +158,7 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
         return Err(refused("fs_owner"));
     }
     Ok(Held {
+        handle: folder,
         path: path.to_path_buf(),
     })
 }
