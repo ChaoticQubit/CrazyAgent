@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import "./load-source.mjs";
+
+const md = await import("../src/render/markdown.tsx");
+
+const cpuMs = (run) => {
+  const started = process.cpuUsage();
+  const result = run();
+  const used = process.cpuUsage(started);
+  return { result, ms: (used.user + used.system) / 1000 };
+};
+
+test("an autolink holds no <, so only the last < before a > can open one", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  assert.deepEqual(md.parseInline("<<https://a.dev/>"), [text("<"), link("https://a.dev/")]);
+  assert.deepEqual(md.parseInline("a <b <https://c.dev/> d"), [text("a <b "), link("https://c.dev/"), text(" d")]);
+  assert.deepEqual(md.parseInline("<https://a.dev/<b>"), [text("<"), link("https://a.dev/"), text("<b>")]);
+  assert.deepEqual(md.parseInline("<https://a.dev/x<y>z>"), [text("<"), link("https://a.dev/x"), text("<y>z>")]);
+});
+
+test("a full-size paragraph of < runs parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = [fill("<".repeat(2047) + ">"), fill("<https://".repeat(227) + ">"), "<".repeat(size - 1) + ">"].map((source) => cpuMs(() => md.parseMarkdown(source)));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 300), `< runs, <https:// runs and one long < run took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+  const { result, ms } = cpuMs(() => md.parseMarkdown(fill("<https://a.dev/")));
+  assert.ok(ms < 1500 && result.length === 1, `<https://a.dev/ runs with no > took ${Math.round(ms)} ms`);
+});
