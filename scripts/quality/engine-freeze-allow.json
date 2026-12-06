@@ -7,7 +7,7 @@
   "crates/crazyagent/src/agent_home/transcript.rs": 222,
   "crates/crazyagent/src/agent_home/transcript/tests.rs": 269,
   "crates/crazyagent/src/app_plugins.rs": 521,
-  "crates/crazyagent/src/app_plugins/host_tests.rs": 358,
+  "crates/crazyagent/src/app_plugins/host_tests.rs": 349,
   "crates/crazyagent/src/app_plugins/log.rs": 168,
   "crates/crazyagent/src/app_plugins/log_tests.rs": 777,
   "crates/crazyagent/src/app_plugins/switch_tests.rs": 88,
