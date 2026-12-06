@@ -241,10 +241,6 @@ test("host-shaped pieces in a shown URL's path, query or fragment are not hosts 
     assert.throws(() => new URL(text), TypeError, text);
     assert.equal(md.linkTargetHost(text, target), "good.example", text);
   }
-  for (const text of ["https://./evil.example", "https://@./evil.example", "evil.examplehttps://good.example", "evil.examplehttps:///good.example/x"]) {
-    assert.equal(md.linkTargetHost(text, target), "good.example", text);
-  }
-  assert.equal(md.linkTargetHost("xhttps://good.example/x,evil.example", target), null);
 });
 
 test("link text of a full-size paragraph of @ signs and empty hosts is checked in linear time", () => {
@@ -254,6 +250,14 @@ test("link text of a full-size paragraph of @ signs and empty hosts is checked i
   const took = runs.map(({ ms }) => Math.round(ms));
   assert.ok(took.every((ms) => ms < 1500), `@ runs, empty hosts and empty user names took ${took.join(", ")} ms`);
   assert.deepEqual(runs.map(({ result }) => result), [null, null, null]);
+});
+
+test("a URL in link text whose host is only a dot keeps its rest read, and a dotted host glued before a scheme is a host it names", () => {
+  const target = "https://good.example/";
+  for (const text of ["https://./evil.example", "https://@./evil.example", "evil.examplehttps://good.example", "evil.examplehttps:///good.example/x"]) {
+    assert.equal(md.linkTargetHost(text, target), "good.example", text);
+  }
+  assert.equal(md.linkTargetHost("xhttps://good.example/x,evil.example", target), null);
 });
 
 test("link text of a full-size paragraph of slashes after a scheme or of host-shaped path pieces is checked in linear time", () => {
