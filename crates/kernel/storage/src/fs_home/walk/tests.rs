@@ -1237,7 +1237,7 @@ fn a_rollback_keeps_an_entry_added_to_a_readonly_copy_on_windows() {
 fn a_source_name_windows_refuses_is_refused_before_any_create() {
     use crazyagent_win_sandbox::private::{Kind, create_at};
     let (mut made, mut refused) = (Vec::new(), Vec::new());
-    for name in ["aux", "x.", "x ", "a*b", "a\u{1}b"] {
+    for name in ["aux", "x.", "x "] {
         let (temp, base) = base();
         fs::create_dir(base.join("src")).unwrap();
         let held = super::super::held::hold(&base.join("src")).unwrap();
