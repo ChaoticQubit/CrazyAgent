@@ -128,8 +128,9 @@ const isBlank = (value: string | undefined) => value === undefined || /[\t\n\f\r
 const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}]/u.test(value);
 
 /** Pairs every parenthesis in one pass: a stack of open ones, each backslash-escaped punctuation
- * character passed over, a pointy destination after a ] read to its > first, a newline dropping
- * every open one, and a pair farther apart than URL_CHARS_MAX + 256 characters left unpaired.
+ * character passed over, a pointy destination after a ] read with its title to its ) (its ( left
+ * unpaired when that fails, as cmark-gfm then makes no link), a newline dropping every open one,
+ * and a pair farther apart than URL_CHARS_MAX + 256 characters left unpaired.
  * Input: the text. Output: for each opening parenthesis its closer's index, for any other -1. */
 function closingParens(text: string): Int32Array {
   const closes = new Int32Array(text.length).fill(-1);
@@ -142,7 +143,12 @@ function closingParens(text: string): Int32Array {
     else if (char === "]") label = index;
     else if (char === "(") {
       open.push(index);
-      if (label === index - 1 && text[index + 1] === "<") index = pointyEnd(text, index + 1);
+      if (label === index - 1 && text[index + 1] === "<") {
+        const end = pointyEnd(text, index + 1);
+        const shut = text[end] === ">" ? pointyClose(text, end) : -1;
+        if (shut < 0) open.pop();
+        index = shut < 0 ? end : shut - 1;
+      }
     } else if (char === ")" && open.length > 0) {
       const at = open.pop()!;
       assert(at < index && closes[at] === -1, "each opening parenthesis pairs once, before its closer");
@@ -165,6 +171,30 @@ function pointyEnd(text: string, at: number): number {
     if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
   }
   return at;
+}
+
+const TITLE_SHUT: Record<string, string> = { "\"": "\"", "'": "'", "(": ")" };
+
+/** Where a link with a pointy destination closes, as cmark-gfm reads the rest: after its >, spaces
+ * or tabs, a title in "", '' or () only after at least one of them, spaces or tabs, then ). A title
+ * scan stops at the next character that would close it, a newline or the text end, so the scans of
+ * one pass never overlap. Inputs: the text and the >'s index. Output: the )'s index, or -1. */
+function pointyClose(text: string, at: number): number {
+  assert(text[at] === ">", "a pointy destination ends on >");
+  let index = at + 1;
+  while (text[index] === " " || text[index] === "\t") index += 1;
+  const shut = index > at + 1 ? TITLE_SHUT[text[index]] : undefined;
+  if (shut !== undefined) {
+    const opener = text[index];
+    for (index += 1; index < text.length && text[index] !== shut; index += 1) {
+      if (text[index] === "\n" || (opener === "(" && text[index] === "(")) return -1;
+      if (text[index] === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
+    }
+    if (index >= text.length) return -1;
+    index += 1;
+    while (text[index] === " " || text[index] === "\t") index += 1;
+  }
+  return text[index] === ")" ? index : -1;
 }
 
 const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX + 1}}`, "uy");
