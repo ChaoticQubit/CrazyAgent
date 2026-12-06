@@ -1,7 +1,7 @@
 export const URL_CHARS_MAX = 2048;
 const URL_PIECE = /\[[0-9a-f:.]+\](?::\d+)?|[\p{L}\p{N}](?:(?:[^\s\p{P}\p{S}]|[.:/?#%_~+=&。-])*[\p{L}\p{N}])?/giu;
 const URL_AUTHORITY = /^(?:[a-z][a-z\d+.-]*:\/\/)?(\[[^\]]*\]|[^:/?#]*)(:\d+)?/iu;
-const SCHEME_AUTHORITY = /(?:((?:https?|wss?|ftp):[/\\]*)|file:[/\\]{2}|(?![a-z\d+.-]{0,31}(?:https?|wss?|ftp|file):)[a-z][a-z\d+.-]{0,31}:\/\/)([^\s/\\?#]*)/giu;
+const SCHEME_AUTHORITY = /(?:[a-z\d+-]{0,31}?((?:https?|wss?|ftp):[/\\]*)|[a-z\d+-]{0,31}?(file:[/\\]{2})|(?![a-z\d+.-]{0,31}(?:https?|wss?|ftp|file):)[a-z][a-z\d+.-]{0,31}:\/\/)([^\s/\\?#]*)/giu;
 const URL_TAIL = /[^\s<>"`]*/uy;
 const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
@@ -50,11 +50,11 @@ export function pluginHref(url: string): string | null {
   }
 }
 
-/** Names the target host when a link's NFKC text names another host. Each scheme authority is read
- * once, as the URL parser finds it (http, https, ws, wss, ftp anywhere, past any / or \ run; file
- * past two): user names before an @, host after the last @. Other URL-shaped pieces count unless in
- * a scheme or an http(s), ws(s) or ftp URL's rest. Hosts compare less www. and trailing dots; a
- * refused host or over SHOWN_HOSTS_MAX asks. Inputs: text and target. Output: target host or null. */
+/** Names the target host when a link's NFKC text names another: each scheme authority as the URL
+ * parser reads it (http, https, ws, wss, ftp past any / or \ run; file past two; a dotted host glued
+ * before the scheme counts too), user names before an @, the host after the last @, then URL-shaped
+ * pieces outside schemes and outside an http(s), ws(s) or ftp URL's rest when its host is the target's.
+ * Hosts compare less www. and trailing dots; a refused host or over SHOWN_HOSTS_MAX asks. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
@@ -74,15 +74,25 @@ export function linkTargetHost(text: string, href: string): string | null {
   };
   const spans: number[] = [];
   let tail = 0;
+  let last = 0;
   for (const match of shown.matchAll(SCHEME_AUTHORITY)) {
+    const authority = match[3];
+    const scheme = match[1] ?? match[2];
     let end = match.index + match[0].length;
-    let after = end - match[2].length;
-    for (const part of match[2].split("@")) {
+    let after = end - authority.length;
+    if (scheme !== undefined) {
+      const name = after - scheme.length;
+      let glued = name;
+      while (glued > last && /[\p{L}\p{N}.-]/u.test(shown[glued - 1])) glued -= 1;
+      const host = shown.slice(glued, name);
+      if (host.includes(".") && differs(host, name, false)) return target;
+    }
+    for (const part of authority.split("@")) {
       after += part.length;
       if (differs(part, after, true)) return target;
       after += 1;
     }
-    if (match[1] !== undefined) {
+    if (match[1] !== undefined && bare(urlHost(`https://${authority}/`) ?? "") === bare(target)) {
       if (end > tail) {
         URL_TAIL.lastIndex = end;
         tail = end + URL_TAIL.exec(shown)![0].length;
@@ -90,6 +100,7 @@ export function linkTargetHost(text: string, href: string): string | null {
       end = tail;
     }
     spans.push(match.index, match.index + match[0].indexOf(":"), end);
+    last = match.index + match[0].length;
   }
   let span = 0;
   for (const match of shown.matchAll(URL_PIECE)) {
