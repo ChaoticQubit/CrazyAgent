@@ -233,6 +233,41 @@ pub fn git_text(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+/// The one pool [`team_global`] puts the silent provider's connection in.
+pub const TEAM_POOL: &str = "local-pool";
+
+/// The engine's settings for a team flow: one keyless OpenAI-compatible account on a port
+/// that takes connections and answers none, in [`TEAM_POOL`]. Input: that port. Output: the
+/// global.toml text.
+pub fn team_global(port: u16) -> String {
+    format!(
+        r#"version = 1
+timeout_ms = 2000
+allowed_destinations = []
+
+[model_access]
+accounts = ["local-account"]
+
+[[model_access.connections]]
+id = "local-connection"
+provider = "openai-compatible"
+harness = "rcli"
+protocol = "openai-chat"
+account_ref = "local-account"
+endpoint = {{ kind = "http", url = "http://127.0.0.1:{port}/v1" }}
+model = {{ id = "golden-model", author = "openai-compatible" }}
+auth = {{ method = "none" }}
+
+[[model_access.pools]]
+id = "{TEAM_POOL}"
+members = ["local-connection"]
+projects = []
+roles = []
+fallback_allowed = false
+"#
+    )
+}
+
 /// Opens a loopback port that takes connections and closes each unanswered, for the
 /// provider of an engine whose agents a stand-in runs: the engine's reach check finds it
 /// listening and no model is asked. Input: none. Output: the port; its thread stays blocked

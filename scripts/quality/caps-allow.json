@@ -102,7 +102,7 @@
   "crates/crazyagent/src/team/master.rs": 2535,
   "crates/crazyagent/src/team/master/tests.rs": 6843,
   "crates/crazyagent/src/team/runtime.rs": 14693,
-  "crates/crazyagent/src/team/runtime/tests.rs": 34888,
+  "crates/crazyagent/src/team/runtime/tests.rs": 34886,
   "crates/crazyagent/src/team/tests.rs": 8277,
   "crates/crazyagent/src/team/tool.rs": 2363,
   "crates/crazyagent/src/team/tool/tests.rs": 1956,
