@@ -118,6 +118,19 @@ test("only http and https links become anchors", () => {
   }
 });
 
+test("a bare URL longer than the link limit draws whole as plain text, never as a link to its start", () => {
+  const exact = "https://a.example/" + "a".repeat(2030);
+  const link = (url) => ({ kind: "link", href: url, children: [{ kind: "text", text: url }] });
+  assert.equal(exact.length, 2048);
+  assert.deepEqual(md.parseInline(exact), [link(exact)]);
+  assert.deepEqual(md.parseInline(`${exact} next`), [link(exact), { kind: "text", text: " next" }]);
+  for (const text of [`${exact}a`, `${exact}. next`, `see (${exact}${"a".repeat(1000)}) now`, `${exact}${"a".repeat(1000)}/https://evil.example/x`,
+    `<${exact}${"a".repeat(1000)}>`]) {
+    assert.deepEqual(md.parseInline(text), [{ kind: "text", text }], text.slice(-24));
+  }
+  assert.ok(!render(`${exact}a`).includes("<a "));
+});
+
 test("an XSS attempt renders as inert text", () => {
   const attack = [
     "<script>alert('x')</script>",

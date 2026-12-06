@@ -124,11 +124,20 @@ function closingParen(text: string, open: number): number {
   return -1;
 }
 
-const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX}}`, "uy");
+const URL_RUN = new RegExp(`[^\\s<>"\`]{0,${URL_CHARS_MAX + 1}}`, "uy");
+const URL_REST = /[^\s<>"`]*/uy;
 
+/** Reads the bare URL that starts at an index: its characters up to a space, <, >, " or a
+ * backtick, less trailing punctuation and unmatched closing parentheses. A run longer than
+ * URL_CHARS_MAX comes back whole and untrimmed, so the caller draws it as text, never a prefix.
+ * Inputs: the text and the URL's start. Output: the URL, or the over-long token. */
 function bareUrl(text: string, start: number): string {
   URL_RUN.lastIndex = start;
   let url = URL_RUN.exec(text)![0];
+  if (url.length > URL_CHARS_MAX) {
+    URL_REST.lastIndex = start + url.length;
+    return url + URL_REST.exec(text)![0];
+  }
   let surplus: number | null = null;
   for (;;) {
     const last = url[url.length - 1];
@@ -319,6 +328,11 @@ export function parseInline(text: string, depth = 0): Inline[] {
       const href = safeHref(url);
       if (href) {
         out.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
+        index += url.length;
+        continue;
+      }
+      if (url.length > URL_CHARS_MAX) {
+        pushText(out, url);
         index += url.length;
         continue;
       }
