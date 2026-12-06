@@ -268,10 +268,14 @@ fn linked_worktree(project: &Path) -> PathBuf {
 }
 
 /// Runs git in `folder` with a fixed row identity and no commit signing, and asserts it
-/// succeeds. Inputs: the folder and the git arguments. Output: none.
+/// succeeds. git's repository variables are removed, so a caller's `GIT_DIR`, index or work
+/// tree never redirects it. Inputs: the folder and the git arguments. Output: none.
 fn git(folder: &Path, args: &[&str]) {
     let mut command = Command::new("git");
     command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
         .arg("-C")
         .arg(folder)
         .args([
