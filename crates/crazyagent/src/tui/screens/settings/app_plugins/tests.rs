@@ -246,7 +246,7 @@ impl Fake {
             words: vec![
                 words(
                     "settings.save_quit",
-                    "Save what the agents were doing when the app quits",
+                    "Change what team agents do when the app quits",
                 ),
                 words("service.install", "Install a background service"),
                 words("service.status", "Read a background service's status"),
@@ -1061,7 +1061,7 @@ fn the_permission_words_shown_are_the_words_the_page_reply_carried() {
     assert!(shows(&mut shell, "- Install a background service"));
     assert!(shows(&mut shell, "- Read a background service's status"));
     assert!(
-        !shows(&mut shell, "- Save what the agents were doing"),
+        !shows(&mut shell, "- Change what team agents do"),
         "words show for the selected row only"
     );
     fake.words[1] = words("service.install", "Install a helper service");
