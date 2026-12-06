@@ -260,6 +260,21 @@ test("a URL in link text whose host is only a dot keeps its rest read, and a dot
   assert.equal(md.linkTargetHost("xhttps://good.example/x,evil.example", target), null);
 });
 
+test("a special-scheme URL in link text whose authority the URL parser refuses asks, whatever host its user name holds", () => {
+  const target = "https://\u2603good.example/";
+  for (const text of ["https:///\u2603good.example@", "https://\u2603good.example@", "https://good.example@"]) {
+    assert.throws(() => new URL(text), TypeError, text);
+    assert.equal(md.linkTargetHost(text, target), new URL(target).hostname, text);
+  }
+  assert.equal(md.linkTargetHost("https://@/x", target), null);
+});
+
+test("a dotted host glued before a scheme that is the target's own host is not asked about, and another one is", () => {
+  const target = "https://good.example-/";
+  assert.equal(md.linkTargetHost("good.example-https://good.example-", target), null);
+  assert.equal(md.linkTargetHost("evil.example-https://good.example-", target), "good.example-");
+});
+
 test("link text of a full-size paragraph of slashes after a scheme or of host-shaped path pieces is checked in linear time", () => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
