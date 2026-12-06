@@ -1256,6 +1256,8 @@ fn research_whose_engine_dies_leaves_nothing_its_harness_detached() {
     ) {
         let state = PathBuf::from(state);
         let database = state.parent().unwrap().join("engine.db");
+        crazyagent::app_plugins::initialize(&rusqlite::Connection::open(&database).unwrap())
+            .unwrap();
         let provider = listening_provider();
         let ran = ResearchRunner::new(
             &database,

@@ -356,6 +356,16 @@ fn a_turn_on_an_engine_key_relay_holds_the_engine_s_lifeline() {
     assert!(lifeline.is_some());
     lifeline.unwrap().sever();
     let group = group.unwrap();
+    let reaped = crate::poll_support::poll_until(Instant::now() + Duration::from_secs(5), || {
+        session
+            .running
+            .as_mut()
+            .is_some_and(|running| running.child.try_wait().unwrap().is_some())
+    });
+    assert!(
+        reaped,
+        "the turn's leader outlived the sever of its lifeline"
+    );
     let ended = gone(group);
     let pid = rustix::process::Pid::from_raw(i32::try_from(group).unwrap()).unwrap();
     let answer = rustix::process::test_kill_process_group(pid);
