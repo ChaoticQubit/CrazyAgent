@@ -119,6 +119,14 @@ fn tool_placeholders() -> Vec<(String, String)> {
     pairs
 }
 
+/// Takes the search path entries a tools-on launch has only because the host installed
+/// cargo or graphify out of each `PATH` in a record, and states beside it whether they were
+/// exactly the ones these tool homes give. Inputs: the record, the tool homes and whether
+/// tools are on. Output: the record with `tool_path` beside each `env` holding a `PATH`.
+fn tool_path_fact(record: Value, _homes: &ToolHomes, _tools: bool) -> Value {
+    record
+}
+
 /// Makes a folder only the owner can open, under the resolved real temp folder. Input: the
 /// name prefix. Output: the folder, removed when dropped.
 fn private_dir(prefix: &str) -> tempfile::TempDir {
@@ -549,6 +557,50 @@ fn launch_terminals_match_the_base_snapshot() {
     check(
         "launch-terminals",
         &every_case("launch-terminals", terminal_launch),
+    );
+}
+
+/// A tools-on search path reads the same in a snapshot whether or not the host has cargo
+/// and graphify installed, keeps every base entry in order, and states the host entries
+/// only when they are exactly the ones the host's tool homes give.
+#[test]
+fn a_snapshot_reads_the_same_with_or_without_graphify_and_cargo_installed() {
+    let base = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    let bare = private_dir("ca-parity-bare-");
+    let tooled = private_dir("ca-parity-tooled-");
+    stand_in(&tooled.path().join(".cargo/bin"), "cargo");
+    stand_in(
+        &tooled.path().join(".local/share/uv/tools/graphifyy/bin"),
+        "graphify",
+    );
+    let bare_homes = ToolHomes::at(bare.path());
+    let tooled_homes = ToolHomes::at(tooled.path());
+    let record = |homes: &ToolHomes| {
+        let path = kernel_sandbox::toolchains::agent_path(homes, base);
+        json!({ "env": { "PATH": path } })
+    };
+    let raw_tooled = record(&tooled_homes);
+    let raw_text = raw_tooled["env"]["PATH"].as_str().unwrap().to_owned();
+    assert_ne!(record(&bare_homes), raw_tooled);
+    assert!(raw_text.contains(tooled.path().join(".cargo/bin").to_str().unwrap()));
+    assert!(raw_text.ends_with("graphifyy/bin"));
+    let bare_fact = tool_path_fact(record(&bare_homes), &bare_homes, true);
+    let tooled_fact = tool_path_fact(raw_tooled.clone(), &tooled_homes, true);
+    assert_eq!(bare_fact, tooled_fact);
+    assert_eq!(tooled_fact["tool_path"], "as_the_host_has_it");
+    let kept: Vec<&str> = tooled_fact["env"]["PATH"]
+        .as_str()
+        .unwrap()
+        .split(':')
+        .filter(|entry| base.split(':').any(|listed| listed == *entry))
+        .collect();
+    assert_eq!(kept, base.split(':').collect::<Vec<_>>());
+    let misread = tool_path_fact(raw_tooled, &bare_homes, true);
+    assert_ne!(misread["tool_path"], "as_the_host_has_it");
+    let off = json!({ "env": { "PATH": "/usr/bin:/bin" } });
+    assert_eq!(
+        tool_path_fact(off, &tooled_homes, false)["tool_path"],
+        "as_the_host_has_it"
     );
 }
 
