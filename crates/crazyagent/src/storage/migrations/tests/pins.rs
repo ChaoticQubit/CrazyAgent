@@ -200,6 +200,7 @@ fn uncrashed() -> BTreeMap<String, Vec<String>> {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
     assert_eq!(version(&db).unwrap(), latest(STEPS) + 1);
     stable_rows(&db)
 }
@@ -653,6 +654,7 @@ fn a_crash_between_steps_keeps_the_2_4_database_and_pins_the_newest_2_4_copy() {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), latest(STEPS) + 1);
     assert_eq!(stable_rows(&db), uncrashed());
@@ -720,11 +722,11 @@ fn standing_of(db: &Connection) -> Standing {
     )
 }
 
-/// v2.5 L6 P5-upgrade row: an upgrade of the 2.4.2 fixture with a worktree row of each table
-/// runs step 13 once: one verified snapshot run at one revision with its `events` row, no
-/// row changed, and replay of the log equals the live tables. Its settings, memory library
-/// and publish prompt rows add the runs of steps 14 (L10), 15 (L8) and 17 (L9), each at the
-/// next revision.
+/// An upgrade of the 2.4.2 fixture with a worktree row of each table, then the first log runs
+/// it owes the open, run step 13's first run once: one verified snapshot run at one revision
+/// with its `events` row, no row changed, and replay of the log equals the live tables. Its
+/// settings, memory library and publish prompt rows add the runs of steps 14, 15 and 17, each
+/// at the next revision.
 #[test]
 fn an_upgrade_of_the_p5_fixture_puts_its_worktree_rows_on_the_log() {
     let (root, _) = fixture();
@@ -742,6 +744,7 @@ fn an_upgrade_of_the_p5_fixture_puts_its_worktree_rows_on_the_log() {
         backup,
     )
     .unwrap();
+    crate::storage::opening::run_owed_first_runs(&db).unwrap();
 
     assert_eq!(version(&db).unwrap(), latest(STEPS));
     let after = standing_of(&db);
@@ -864,4 +867,42 @@ fn a_step_that_ends_the_transaction_after_plugin_records_restores_the_p5_fixture
     assert_eq!(version(&db).unwrap(), V24_VERSION_MAX);
     assert_eq!(plugin_records(&db), None);
     assert_eq!(rows(&db), before);
+}
+
+/// A 2.4.2 store that a running engine left with a settings publication pending upgrades at
+/// the next start: the steps that put its rows on the log run, and the publication is still
+/// finished, its account in the settings and its journal gone.
+#[tokio::test]
+async fn a_2_4_store_left_mid_publication_upgrades_and_finishes_the_publication() {
+    let (root, _) = fixture();
+    let sources = sources(&root);
+    let mut config = sources.config().unwrap();
+    let mut db = root.connection();
+    db.execute_batch("UPDATE owner_meta SET runtime_state='active'")
+        .unwrap();
+    let admission = db
+        .query_row(
+            "SELECT m.db_instance, m.engine_epoch, i.owner_id, i.owner_epoch FROM owner_meta m
+             JOIN owner_identities i ON i.client_kind='tui' WHERE m.singleton=1",
+            [],
+            |row| {
+                Ok(crate::engine::owner::Admission {
+                    db_instance: row.get(0)?,
+                    engine_epoch: row.get(1)?,
+                    owner_id: row.get(2)?,
+                    owner_epoch: row.get(3)?,
+                })
+            },
+        )
+        .unwrap();
+    crate::storage::open_tests::leave_pending(&mut db, &mut config, &sources, &admission);
+    drop(db);
+    drop(sources);
+    drop(config);
+    let (storage, recovered) = crate::storage::open_tests::started(root.path())
+        .await
+        .unwrap();
+    crate::storage::open_tests::stopped(storage).await;
+    assert_eq!(version(&root.connection()).unwrap(), latest(STEPS));
+    crate::storage::open_tests::finished(&recovered, root.path());
 }

@@ -1320,7 +1320,7 @@ fn an_engine_start_forgets_the_admissions_of_projects_that_are_gone() {
         .unwrap();
 
     initialize_authority_schemas(&connection).unwrap();
-
+    super::opening::open_log_writers(&connection).unwrap();
     let left: Vec<String> = connection
         .prepare("SELECT project FROM repository_admissions ORDER BY project")
         .unwrap()

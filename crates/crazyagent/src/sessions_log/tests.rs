@@ -219,6 +219,53 @@ pub(super) fn replays_to_live(db: &mut Connection) {
     assert_eq!(tables(db), live, "replay equals the live tables");
 }
 
+/// The replay order check refuses a close whose configured session save comes before the
+/// save that parks the project's other session.
+#[test]
+#[should_panic(expected = "no configured session save before another save of the close")]
+fn a_configured_save_before_a_parked_one_is_refused() {
+    let saved = |session: &str, phase: &str| {
+        Event::Session(Box::new(SessionSaved {
+            project: ProjectId::new("p1").unwrap(),
+            session: SessionId::new(session).unwrap(),
+            created: 5,
+            view: view("p1", session, 5, phase),
+        }))
+    };
+    parks_first(&[saved("s1-new", "configured"), saved("s2-old", "parked")]);
+}
+
+/// A new session that parks the configured session of its project in one write, its id
+/// sorting first, logs the parked save before the configured one, so a replay never holds
+/// two configured sessions of one project and equals the live tables.
+#[test]
+fn a_session_switch_logs_the_parked_save_before_the_new_configured_one() {
+    let mut db = store();
+    db.execute_batch(
+        "CREATE UNIQUE INDEX master_current_project ON master_sessions(project) WHERE phase='configured'",
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    put_session(&tx, &view("p1", "s2-old", 3, "configured"), 3);
+    let mut log = crate::state_log::own(&tx, engine()).unwrap();
+    assert_eq!(close(&mut log).unwrap(), 1);
+    drop(log);
+    tx.commit().unwrap();
+    let tx = db.transaction().unwrap();
+    put_session(&tx, &view("p1", "s2-old", 5, "parked"), 3);
+    put_session(&tx, &view("p1", "s1-new", 5, "configured"), 5);
+    let mut log = crate::state_log::own(&tx, engine()).unwrap();
+    assert_eq!(close(&mut log).unwrap(), 2);
+    drop(log);
+    tx.commit().unwrap();
+    replays_to_live(&mut db);
+    let saved: Vec<serde_json::Value> = bodies(&db, KIND_SESSION)
+        .into_iter()
+        .map(|body| body["session"].clone())
+        .collect();
+    assert_eq!(saved, [json!("s2-old"), json!("s2-old"), json!("s1-new")]);
+}
+
 /// v2.5 L13 replay row: the marked writes of every table close into one event each, a
 /// second close logs the saved session again and the dropped entry and agent text as
 /// dropped events whose texts go, L12's delete of a session with no turn changes nothing,
