@@ -241,6 +241,24 @@ test("emphasis keeps its opener and closer rules", () => {
   assert.deepEqual(inline("see https://a.example/x_(y)). next"), [{ kind: "text", text: "see " }, { kind: "link", href: "https://a.example/x_(y)", children: [{ kind: "text", text: "https://a.example/x_(y)" }] }, { kind: "text", text: "). next" }]);
 });
 
+test("no emphasis closes inside a link destination or a bare URL, so emphasis around one keeps the link", () => {
+  const link = (href, text = href) => ({ kind: "link", href, children: [{ kind: "text", text }] });
+  const em = (...children) => [{ kind: "em", children }];
+  assert.deepEqual(md.parseInline("*https://a.dev/x*"), em(link("https://a.dev/x")));
+  assert.deepEqual(md.parseInline("_[a](b_c)_"), em({ kind: "text", text: "a" }));
+  assert.deepEqual(md.parseInline("*a `https://a.dev/x*y` b*"), em({ kind: "text", text: "a " }, { kind: "code", text: "https://a.dev/x*y" }, { kind: "text", text: " b" }));
+  assert.deepEqual(md.parseInline("*[see https://a.dev/x](https://b.dev/)*z*"), [...em(link("https://b.dev/", "see https://a.dev/x")), { kind: "text", text: "z*" }]);
+  assert.deepEqual(md.parseInline("*[docs](https://example.com/a*b)*"), em(link("https://example.com/a*b", "docs")));
+  assert.deepEqual(md.parseInline("*see https://a.dev/x*y here*"), em({ kind: "text", text: "see " }, link("https://a.dev/x*y"), { kind: "text", text: " here" }));
+  assert.deepEqual(md.parseInline("**[a](b**c)**"), [{ kind: "strong", children: [{ kind: "text", text: "a" }] }]);
+  const long = `https://a.example/${"a".repeat(2030)}*${"a".repeat(100)}`;
+  assert.deepEqual(md.parseInline(`*see ${long} here*`), em({ kind: "text", text: `see ${long} here` }));
+  const full = "*https://a.dev/x*y ".repeat(Math.floor(md.MARKDOWN_CHARS_MAX / 19));
+  const { result: blocks, ms } = cpuMs(() => md.parseMarkdown(full));
+  assert.ok(ms < 1500, `took ${Math.round(ms)} ms`);
+  assert.equal(blocks.length, 1);
+});
+
 test("headings keep their closing-hash and empty-text rules", () => {
   assert.deepEqual(md.parseMarkdown("# Title ##")[0].children, [{ kind: "text", text: "Title" }]);
   assert.deepEqual(md.parseMarkdown("## a ## ##  ")[0].children, [{ kind: "text", text: "a ##" }]);
