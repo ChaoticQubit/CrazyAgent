@@ -315,7 +315,9 @@ export function parseInline(text: string, depth = 0): Inline[] {
   };
   const autolink = (at: number) => {
     const close = find(">", at + 1);
-    return close > at && close - at <= URL_CHARS_MAX + 1 ? safeHref(text.slice(at + 1, close)) : null;
+    const inner = find("<", at + 1);
+    if (close <= at || close - at > URL_CHARS_MAX + 1 || (inner > at && inner < close)) return null;
+    return safeHref(text.slice(at + 1, close));
   };
   const scan = () => {
     const close = new Map<number, number>();
