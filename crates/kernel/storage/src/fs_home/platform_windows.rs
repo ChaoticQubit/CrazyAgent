@@ -650,3 +650,28 @@ impl TargetFolder {
         Ok(true)
     }
 }
+
+/// The cloud entry rows make, in a test build only: one name this thread's listings read as
+/// carrying the cloud attributes, and how many times an entry of that name was opened.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::cell::{Cell, RefCell};
+    use std::ffi::OsString;
+
+    thread_local! {
+        static CLOUD: RefCell<Option<OsString>> = const { RefCell::new(None) };
+        static OPENS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Makes this thread's listings read the entry `name` as in the cloud. Input: the name.
+    /// Output: none.
+    pub(crate) fn in_cloud(name: &str) {
+        CLOUD.with(|cloud| *cloud.borrow_mut() = Some(OsString::from(name)));
+    }
+
+    /// How many times this thread opened an entry of the name the row put in the cloud.
+    /// Output: the count.
+    pub(crate) fn opens() -> u32 {
+        OPENS.with(Cell::get)
+    }
+}
