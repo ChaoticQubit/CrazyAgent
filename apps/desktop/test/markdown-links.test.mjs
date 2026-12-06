@@ -68,3 +68,12 @@ test("a full-size paragraph of refused bare URL starts parses in linear time", (
   assert.ok(took.every((ms) => ms < 300), `control mid, control at end, refused port, refused port with dots, ) runs, [ runs and empty hosts took ${took.join(", ")} ms`);
   assert.ok(runs.every(({ result }) => result.length === 1));
 });
+
+test("a bare URL reads the whole character before it: a letter outside the BMP keeps it text, a symbol does not", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href) => ({ kind: "link", href, children: [text(href)] });
+  assert.deepEqual(md.parseInline("Ahttps://example.test/"), [text("Ahttps://example.test/")]);
+  assert.deepEqual(md.parseInline("\u{1F642}https://example.test/"), [text("\u{1F642}"), link("https://example.test/")]);
+  assert.deepEqual(md.parseInline("\u{10400}https://example.test/"), [text("\u{10400}https://example.test/")]);
+  assert.deepEqual(md.parseInline("x \u{10400}https://example.test/"), [text("x \u{10400}https://example.test/")]);
+});
