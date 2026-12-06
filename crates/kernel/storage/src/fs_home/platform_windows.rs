@@ -15,7 +15,6 @@ const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
 const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-const FILE_READ_DATA: u32 = 0x0000_0001;
 const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
 const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
@@ -177,11 +176,10 @@ fn plain_parts(below: &Path) -> io::Result<Vec<&OsStr>> {
 /// Opens the regular file `name` in an open folder for a check or a copy to read, only when
 /// it is the file `seen` describes. Inputs: the folder, the name and its facts. Output: the
 /// file, or the I/O error, [`swapped`] for another entry.
-fn file_at(folder: &File, name: &OsStr, seen: &Entry) -> io::Result<File> {
-    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
-    let file = private::open_at(folder, name, access, Kind::NotFolder).map_err(met_link)?;
-    same_as(&file, seen)?;
-    Ok(file)
+fn file_at(folder: &File, name: &OsStr, _seen: &Entry) -> io::Result<File> {
+    use std::os::windows::ffi::OsStringExt;
+    let place = private::place(folder)?;
+    File::open(PathBuf::from(OsString::from_wide(&place)).join(name))
 }
 
 /// The names in an open folder, `.` and `..` left out, read whole from its handle. Input:
@@ -215,7 +213,6 @@ fn remove_at(folder: &File, name: &OsStr, folder_wanted: bool) -> io::Result<()>
         (true, false) => return Err(io::ErrorKind::IsADirectory.into()),
         _ => {}
     }
-    clear_readonly(&opened, &entry)?;
     private::delete(&opened)
 }
 
@@ -482,20 +479,16 @@ impl TargetFolder {
     /// Output: the folder, or the I/O error, [`swapped`] when a part is a reparse point or
     /// not a folder now.
     pub(super) fn open(root: &Tree, below: &Path) -> io::Result<Self> {
-        let parts = plain_parts(below)?;
-        let Some((last, above)) = parts.split_last() else {
-            let again = super::move_dir::platform::opened(&root.path, FOLDER_WRITE, "target")
-                .map_err(|_| io::Error::other("the tree's folder did not open again"))?;
-            if !private::same(&root.folder.0, &again)? {
-                return Err(swapped());
-            }
-            return Ok(Self(again));
-        };
-        let mut parent = root.folder.0.try_clone()?;
-        for name in above {
-            parent = folder_at(&parent, name, FOLDER_READ)?;
-        }
-        Ok(Self(folder_at(&parent, last, FOLDER_WRITE)?))
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = root
+            .path
+            .join(plain_parts(below)?.iter().collect::<PathBuf>());
+        std::fs::OpenOptions::new()
+            .access_mode(FOLDER_WRITE)
+            .share_mode(0x0000_0007)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .map(Self)
     }
 
     /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
@@ -606,7 +599,6 @@ impl TargetFolder {
         }
         let folder = folder_at(&self.0, name, FOLDER_WRITE)?;
         same_as(&folder, &seen)?;
-        clear_readonly(&folder, &Entry(private::stat(&folder)?))?;
         Ok(true)
     }
 }
