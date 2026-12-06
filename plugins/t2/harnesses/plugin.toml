@@ -1,0 +1,6 @@
+plugin = "harnesses"
+tier = "t2"
+kind = "harness"
+version = 1
+permissions = []
+essential = true
