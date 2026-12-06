@@ -1,5 +1,6 @@
 use super::Scenario;
 use super::e2e_support::{Engine, Owner, profile};
+use super::keychain_support::TemporaryKeychain;
 use crazyagent::accounts::{AccountDraft, Provider, SignInMethod};
 use crazyagent::engine::owner::{AccountSecret, OwnerResult};
 use serde_json::{Value, json};
@@ -543,11 +544,16 @@ fn request_local_models_fallback(scratch: &Path) -> Result<Value, String> {
 
 /// Captures what adding an OpenAI-compatible account with a key at a loopback address
 /// stores and the request its check sends, with the key's place and scheme but never the
-/// key, against the real llama-server that requires that key. Input: the scratch folder.
-/// Output: the added account, the check and the requests.
-fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
+/// key, against the real llama-server that requires that key. The engine's HOME is a
+/// temporary keychain's home, its default keychain, kept for the whole scenario. Input:
+/// unused. Output: the added account, the check and the requests.
+fn request_check_compatible_key(_scratch: &Path) -> Result<Value, String> {
     let recorder = Recorder::proxy(LLAMA_KEYED_URL)?;
-    let engine = engine(scratch, None)?;
+    let keychain = TemporaryKeychain::create();
+    let mut engine = Engine::new("ca-snap-p2-");
+    engine.home = Some(keychain.home().to_path_buf());
+    super::hermetic(&mut engine);
+    engine.launch();
     let draft = AccountDraft {
         provider: Provider::OpenaiCompatible,
         method: SignInMethod::Url,
@@ -556,7 +562,7 @@ fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
         model: Some(MODEL.to_owned()),
     };
     let key = AccountSecret::new(DUMMY_KEY.as_bytes().to_vec()).map_err(|error| error.0)?;
-    let (added, check) = with_owner(&engine, |owner| async move {
+    let owned = with_owner(&engine, |owner| async move {
         let added = match owner.controller.add_account(draft, Some(key)).await {
             Ok(view) => view,
             Err(error) => return (owner, Err(format!("add_account: {}", error.0))),
@@ -568,6 +574,24 @@ fn request_check_compatible_key(scratch: &Path) -> Result<Value, String> {
         let added = serde_json::to_value(added).map_err(|error| error.to_string());
         let both = added.and_then(|added| Ok((added, check?)));
         (owner, both)
-    })?;
+    });
+    let (added, check) =
+        owned.map_err(|error| format!("{error}; engine: {}", codes(&engine.stop())))?;
     Ok(json!({"added": added, "check": check, "requests": recorder.requests()}))
+}
+
+/// Keeps the engine stderr lines that name a code: an owner request's end, a panic, a
+/// refusal or a store that did not open, so a failed owner step shows the engine's own
+/// reason. Input: the stderr text. Output: those lines joined by ` | `.
+fn codes(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| {
+            line.contains("owner_request")
+                || line.contains("panicked")
+                || line.contains("_refused")
+                || line.contains("_unavailable")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }

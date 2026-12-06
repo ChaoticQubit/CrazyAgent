@@ -511,6 +511,7 @@ jobs:
     timeout-minutes: 60
     env:
       FARM_JUNIT: target/nextest/farm/junit.xml
+      CRAZYAGENT_FARM_REAL_STORE: "1"
     steps:
       - name: Refuse a runner that is not GitHub-hosted
         run: |
