@@ -110,12 +110,16 @@ function pushText(out: Inline[], text: string) {
 const isSpace = (value: string | undefined) => value === undefined || /\s/u.test(value);
 const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}]/u.test(value);
 
+/** Finds the parenthesis that closes the one at an index, on its line and within URL_CHARS_MAX
+ * + 256 characters, passing over each backslash-escaped punctuation character.
+ * Inputs: the text and the opening parenthesis. Output: the closing index, or -1. */
 function closingParen(text: string, open: number): number {
   let depth = 0;
   for (let index = open; index < text.length && index - open <= URL_CHARS_MAX + 256; index += 1) {
     const char = text[index];
     if (char === "\n") return -1;
-    if (char === "(") depth += 1;
+    if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
+    else if (char === "(") depth += 1;
     else if (char === ")") {
       depth -= 1;
       if (depth === 0) return index;
@@ -193,11 +197,11 @@ function unlink(nodes: Inline[], out: Inline[] = []): Inline[] {
   return out;
 }
 
-/** Parses inline Markdown: code, strong, emphasis, links and bare http(s) links. Every close
- * search is remembered, so a line of openers that never close stays linear in its length. Code
- * spans and autolinks bind first, so no marker or bracket inside one closes anything outside it,
- * and no emphasis closes inside a link destination or a bare URL read outside brackets.
- * Inputs: the text and the nesting depth. Output: inline nodes; anything else stays text. */
+/** Parses inline Markdown: code, strong, emphasis, links and bare http(s) links. One linear scan
+ * binds code spans, autolinks, link destinations and bare URLs, so no marker inside one closes
+ * anything outside it; pairs label brackets innermost first, a link voiding the labels around it;
+ * and takes a bare URL only where no bracket is open. Close searches are remembered, so the whole
+ * parse is linear. Inputs: the text and the nesting depth. Output: inline nodes; the rest is text. */
 export function parseInline(text: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   const searched = new Map<string, { from: number; found: number }>();
@@ -251,21 +255,15 @@ export function parseInline(text: string, depth = 0): Inline[] {
   };
   const scan = () => {
     const close = new Map<number, number>();
+    const pairs = new Map<number, number>();
+    const urls = new Set<number>();
     const bound = new Uint8Array(text.length);
-    const inside = new Uint8Array(text.length);
     const runs = tickRuns(text);
-    let bracket = false;
-    let urlEnd = -1;
+    const open: number[] = [];
+    let dead = 0;
     for (let at = 0; at < text.length; at += 1) {
       const char = text[at];
       let end = at - 1;
-      if (!bracket && at > urlEnd && bareStart(text, at)) {
-        const { url, href } = bare(at);
-        if (href !== null || url.length > URL_CHARS_MAX) {
-          inside.fill(1, at, at + url.length);
-          urlEnd = at + url.length - 1;
-        }
-      }
       if (char === "\\" && text[at + 1] !== undefined && PUNCTUATION.includes(text[at + 1])) end = at + 1;
       else if (char === "`") {
         let run = 1;
@@ -275,24 +273,30 @@ export function parseInline(text: string, depth = 0): Inline[] {
         if (same.next < same.starts.length) close.set(at, same.starts[same.next]);
         end = (close.get(at) ?? at) + run - 1;
       } else if (char === "<" && autolink(at)) end = find(">", at + 1);
-      else if (char === "[") bracket ||= depth < INLINE_DEPTH_MAX;
-      else if (char === "]" && bracket) {
-        bracket = false;
-        if (text[at + 1] === "(" && paren(at) > at) {
-          inside.fill(1, at + 1, paren(at) + 1);
-          at = paren(at);
+      else if (open.length === 0 && bareStart(text, at)) {
+        const { url, href } = bare(at);
+        if (href !== null || url.length > URL_CHARS_MAX) {
+          urls.add(at);
+          end = at + url.length - 1;
+        }
+      } else if (char === "[" && depth < INLINE_DEPTH_MAX) open.push(at);
+      else if (char === "]" && open.length > 0) {
+        const opener = open.pop()!;
+        const live = open.length >= dead;
+        dead = Math.min(dead, open.length);
+        if (live && text[at + 1] === "(" && paren(at) > at) {
+          pairs.set(opener, at);
+          end = paren(at);
+          dead = open.length;
         }
       }
       bound.fill(1, at, end + 1);
       at = Math.max(at, end);
     }
-    return { close, bound, inside };
+    return { close, pairs, urls, bound };
   };
   let spans: ReturnType<typeof scan> | null = null;
-  const closable = (at: number) => {
-    const read = (spans ??= scan());
-    return !read.bound[at] && !read.inside[at];
-  };
+  const closable = (at: number) => !(spans ??= scan()).bound[at];
   let index = 0;
   while (index < text.length) {
     const char = text[index];
@@ -334,18 +338,18 @@ export function parseInline(text: string, depth = 0): Inline[] {
       }
     }
     if (char === "[" && depth < INLINE_DEPTH_MAX) {
-      const close = closer("]", index + 1, (at) => !(spans ??= scan()).bound[at], (at) => at + 1);
-      if (close > index && text[close + 1] === "(") {
+      const close = (spans ??= scan()).pairs.get(index);
+      if (close !== undefined) {
         const end = paren(close);
-        if (end > close) {
-          const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1");
-          const href = safeHref(target);
-          const label = unlink(parseInline(text.slice(index + 1, close), depth + 1));
-          if (href) out.push({ kind: "link", href, children: label });
-          else for (const node of label) node.kind === "text" ? pushText(out, node.text) : out.push(node);
-          index = end + 1;
-          continue;
-        }
+        assert(close > index && text[close + 1] === "(" && end > close, "a label pair closes before its destination");
+        const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
+          .replace(/\\(.)/gu, (escape, next: string) => PUNCTUATION.includes(next) ? next : escape);
+        const href = safeHref(target);
+        const label = unlink(parseInline(text.slice(index + 1, close), depth + 1));
+        if (href) out.push({ kind: "link", href, children: label });
+        else for (const node of label) node.kind === "text" ? pushText(out, node.text) : out.push(node);
+        index = end + 1;
+        continue;
       }
     }
     if (char === "<") {
@@ -356,7 +360,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
         continue;
       }
     }
-    if (bareStart(text, index)) {
+    if (bareStart(text, index) && (spans ??= scan()).urls.has(index)) {
       const { url, href } = bare(index);
       if (href) {
         out.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
