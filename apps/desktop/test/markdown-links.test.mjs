@@ -122,6 +122,36 @@ test("a full-size paragraph of pointy destination openers parses in linear time"
   assert.ok(runs.every(({ result }) => result.length === 1));
 });
 
+test("a plain link destination closes its link only through an optional title to ), as cmark-gfm reads it", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href, label) => ({ kind: "link", href, children: [text(label)] });
+  const url = "https://example.com/";
+  const deep = "[a](x" + "(".repeat(33) + ")".repeat(33) + ")";
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ (a\\)b))"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/(x) \"t\")"), [link("https://example.com/(x)", "docs")]);
+  assert.deepEqual(md.parseInline("[docs]( https://example.com/ )"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[docs]( <https://example.com/> )"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[a](x" + "(".repeat(32) + ")".repeat(32) + ")"), [text("a")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ \"a\\\")"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ \"see (notes\")"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ 'a)b')"), [link(url, "docs")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ x)"), [text("[docs]("), link(url, url), text(" x)")]);
+  assert.deepEqual(md.parseInline("[docs](https://example.com/ \"open)"), [text("[docs]("), link(url, url), text(" \"open)")]);
+  assert.deepEqual(md.parseInline("[docs]( <https://e.com/a)b> )"), [link("https://e.com/a)b", "docs")]);
+  assert.deepEqual(md.parseInline(deep), [text(deep)]);
+  assert.deepEqual(md.parseInline("x](<a> \"[c](https://c.dev/)\")"), [text("x](<a> \""), link("https://c.dev/", "c"), text("\")")]);
+  assert.deepEqual(md.parseInline("[d](<https://e.com/a> \"t\\\") after"), [link("https://e.com/a", "d"), text(" after")]);
+});
+
+test("a full-size paragraph of plain destinations with open titles or deep parentheses parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = ["[](a \"", "[](a '", "[](a (", "[](a \"x", "[](a x", "[](a(", "[]( a", "[](a[](<b> \""].map((unit) => cpuMs(() => md.parseMarkdown(fill(unit))));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `plain destinations with open titles or deep parentheses took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+});
+
 test("a link voids the labels around it even when its own target is refused, as cmark-gfm voids them", () => {
   const text = (value) => ({ kind: "text", text: value });
   const link = (href) => ({ kind: "link", href, children: [text(href)] });
