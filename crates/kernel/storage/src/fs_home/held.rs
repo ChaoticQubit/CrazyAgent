@@ -247,24 +247,16 @@ pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageEr
     Ok(())
 }
 
-/// Refuses a new home that is the state root or inside it, the old home, inside it or
-/// holding it, or on another drive, which Windows does not move a home to yet, every path
-/// first checked as its canonical spelling. Callers pass `std::fs::canonicalize` paths for
-/// both homes and the state root. Inputs: both held homes and the state root. Output: Ok,
-/// `fs_scope`, `fs_move_failed` or `home_move_other_drive`.
+/// Refuses a new home that is the state root or inside it, or that is the old home, inside
+/// it or holding it, every path first checked as its canonical spelling. Callers pass
+/// `std::fs::canonicalize` paths for both homes and the state root. Inputs: both held homes
+/// and the state root. Output: Ok, `fs_scope` or `fs_move_failed`.
 #[cfg(windows)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
-    /// The drive part of a path. Input: the path. Output: its first part.
-    fn drive(path: &Path) -> Option<std::path::Component<'_>> {
-        path.components().next()
-    }
     canonical(&from.path)?;
     check_target(to, state_root)?;
     if to.path.starts_with(&from.path) || from.path.starts_with(&to.path) {
         return Err(refused("fs_scope"));
-    }
-    if drive(&to.path) != drive(&from.path) {
-        return Err(refused("home_move_other_drive"));
     }
     Ok(())
 }
