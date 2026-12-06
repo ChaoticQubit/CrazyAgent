@@ -188,6 +188,89 @@ function spanText(code: string): string {
   return text.startsWith(" ") && text.endsWith(" ") && /[^ ]/u.test(text) ? text.slice(1, -1) : text;
 }
 
+type Emphasis = "em" | "strong";
+
+/** A run of * or _ as process_emphasis reads it: where it starts, its marker and length, how
+ * many markers it spent closing (from its left edge), how many are still unpaired after them (an
+ * opener spends from their right edge), and whether it can open or close emphasis. */
+type Run = { at: number; marker: string; length: number; closed: number; left: number; open: boolean; close: boolean };
+
+const isMark = (value: string | undefined) => value !== undefined && (PUNCTUATION.includes(value) || /\p{P}/u.test(value));
+
+/** Reads the run of * or _ at an index as cmark-gfm does: left-flanking when not followed by
+ * whitespace, and not followed by punctuation unless whitespace or punctuation comes before;
+ * right-flanking the mirror; the text's ends count as whitespace. A _ run flanking both sides
+ * acts only next to punctuation. Inputs: the text and the run's start. Output: the run. */
+function delimiterRun(text: string, at: number): Run {
+  const marker = text[at];
+  assert(marker === "*" || marker === "_", "a delimiter run starts on * or _");
+  let length = 1;
+  while (text[at + length] === marker) length += 1;
+  const before = text.slice(Math.max(0, at - 2), at).match(/.$/u)?.[0];
+  const after = text.slice(at + length, at + length + 2).match(/^./u)?.[0];
+  const left = !isSpace(after) && (!isMark(after) || isSpace(before) || isMark(before));
+  const right = !isSpace(before) && (!isMark(before) || isSpace(after) || isMark(after));
+  const open = marker === "_" ? left && (!right || isMark(before)) : left;
+  const close = marker === "_" ? right && (!left || isMark(after)) : right;
+  return { at, marker, length, closed: 0, left: length, open, close };
+}
+
+/** Pairs the runs as CommonMark's process_emphasis does: each closer takes the nearest opener of
+ * its marker the rule of 3 allows, above a floor keyed by marker, length mod 3 and whether the
+ * closer can open; a pair spends 2 markers when both runs hold 2, and the runs between drop out.
+ * A failed search raises its floor, so the pass is linear. Inputs: the runs in order and the text
+ * length. Output: where each pair's opening and closing markers start, with the pair's kind. */
+function pairRuns(runs: Run[], length: number): { opens: Map<number, Emphasis>; closes: Map<number, Emphasis> } {
+  const opens = new Map<number, Emphasis>();
+  const closes = new Map<number, Emphasis>();
+  const marked = new Uint8Array(length);
+  const below = runs.map((_, at) => at - 1);
+  const floors = new Map<string, number>();
+  let closer = 0;
+  while (closer < runs.length) {
+    const shut = runs[closer];
+    if (!shut.close) {
+      closer += 1;
+      continue;
+    }
+    const key = `${shut.marker}${shut.length % 3}${shut.open}`;
+    const floor = floors.get(key) ?? 0;
+    let at = below[closer];
+    for (; at >= floor; at = below[at]) {
+      const opener = runs[at];
+      const odd = (shut.open || opener.close) && shut.length % 3 !== 0 && (opener.length + shut.length) % 3 === 0;
+      if (opener.open && opener.marker === shut.marker && !odd) break;
+    }
+    if (at < floor) {
+      floors.set(key, closer);
+      if (!shut.open && closer + 1 < runs.length) below[closer + 1] = below[closer];
+      closer += 1;
+      continue;
+    }
+    const opener = runs[at];
+    assert(opener.left > 0 && shut.left > 0, "a pair spends markers both runs still hold");
+    const used = opener.left >= 2 && shut.left >= 2 ? 2 : 1;
+    const from = opener.at + opener.closed + opener.left - used;
+    const to = shut.at + shut.closed;
+    for (let step = 0; step < used; step += 1) {
+      assert(!marked[from + step] && !marked[to + step], "each marker pairs once");
+      marked[from + step] = 1;
+      marked[to + step] = 1;
+    }
+    opens.set(from, used === 2 ? "strong" : "em");
+    closes.set(to, used === 2 ? "strong" : "em");
+    opener.left -= used;
+    shut.left -= used;
+    shut.closed += used;
+    below[closer] = opener.left === 0 ? below[at] : at;
+    if (shut.left === 0) {
+      if (closer + 1 < runs.length) below[closer + 1] = below[closer];
+      closer += 1;
+    }
+  }
+  return { opens, closes };
+}
+
 /** Keeps the text of links inside a link label, since a link can't hold another link.
  * Inputs: the label nodes and the list to fill. Output: the nodes without links. */
 function unlink(nodes: Inline[], out: Inline[] = []): Inline[] {
@@ -201,10 +284,10 @@ function unlink(nodes: Inline[], out: Inline[] = []): Inline[] {
 }
 
 /** Parses inline Markdown: code, strong, emphasis, links and bare http(s) links. One linear scan
- * binds code spans, autolinks, link destinations and bare URLs, so no marker inside one closes
- * anything outside it; pairs label brackets innermost first, a link voiding the labels around it;
- * and takes a bare URL only where no bracket is open. Close searches are remembered, so the whole
- * parse is linear. Inputs: the text and the nesting depth. Output: inline nodes; the rest is text. */
+ * skips code spans, autolinks, link destinations and bare URLs; pairs label brackets innermost
+ * first, a link voiding the labels around it; takes a bare URL only where no bracket is open; and
+ * pairs the * and _ runs left outside links as process_emphasis does. Inputs: the text and the
+ * depth; with open emphasis it stays under INLINE_DEPTH_MAX, a link past it drawn as its source. */
 export function parseInline(text: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   const searched = new Map<string, { from: number; found: number }>();
@@ -213,27 +296,6 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (known && from >= known.from && (known.found < 0 || from <= known.found)) return known.found;
     const found = text.indexOf(needle, from);
     searched.set(needle, { from, found });
-    return found;
-  };
-  const chains = new Map<string, Map<number, number>>();
-  const closer = (needle: string, from: number, valid: (at: number) => boolean, step: (at: number) => number) => {
-    const memo = chains.get(needle) ?? new Map<number, number>();
-    chains.set(needle, memo);
-    const seen: number[] = [];
-    let found = -1;
-    for (let at = find(needle, from); at >= 0; at = find(needle, step(at))) {
-      const known = memo.get(at);
-      if (known !== undefined) {
-        found = known;
-        break;
-      }
-      seen.push(at);
-      if (valid(at)) {
-        found = at;
-        break;
-      }
-    }
-    for (const at of seen) memo.set(at, found);
     return found;
   };
   let parens: Int32Array | null = null;
@@ -259,7 +321,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
     const close = new Map<number, number>();
     const pairs = new Map<number, number>();
     const urls = new Set<number>();
-    const bound = new Uint8Array(text.length);
+    const delimiters: Run[] = [];
     const runs = tickRuns(text);
     const open: number[] = [];
     let dead = 0;
@@ -281,6 +343,10 @@ export function parseInline(text: string, depth = 0): Inline[] {
           urls.add(at);
           end = at + url.length - 1;
         }
+      } else if (char === "*" || char === "_") {
+        const run = delimiterRun(text, at);
+        if (run.open || run.close) delimiters.push(run);
+        end = at + run.length - 1;
       } else if (char === "[" && depth < INLINE_DEPTH_MAX) open.push(at);
       else if (char === "]" && open.length > 0) {
         const opener = open.pop()!;
@@ -290,21 +356,23 @@ export function parseInline(text: string, depth = 0): Inline[] {
           pairs.set(opener, at);
           end = paren(at);
           dead = open.length;
+          while (delimiters.length > 0 && delimiters[delimiters.length - 1].at > opener) delimiters.pop();
         }
       }
-      bound.fill(1, at, end + 1);
       at = Math.max(at, end);
     }
-    return { close, pairs, urls, bound };
+    return { close, pairs, urls, ...pairRuns(delimiters, text.length) };
   };
   let spans: ReturnType<typeof scan> | null = null;
-  const closable = (at: number) => !(spans ??= scan()).bound[at];
+  const frames: { kind: Emphasis; out: Inline[]; drawn: boolean }[] = [];
+  let into = out;
+  let drawn = 0;
   let index = 0;
   while (index < text.length) {
     const char = text[index];
     const next = text[index + 1];
     if (char === "\\" && next !== undefined && PUNCTUATION.includes(next)) {
-      pushText(out, next);
+      pushText(into, next);
       index += 2;
       continue;
     }
@@ -314,42 +382,59 @@ export function parseInline(text: string, depth = 0): Inline[] {
       const close = (spans ??= scan()).close.get(index) ?? -1;
       if (close >= 0) {
         assert(close > index, "a code span closes after its opener");
-        out.push({ kind: "code", text: spanText(text.slice(index + run, close)) });
+        into.push({ kind: "code", text: spanText(text.slice(index + run, close)) });
         index = close + run;
         continue;
       }
-      pushText(out, "`".repeat(run));
+      pushText(into, "`".repeat(run));
       index += run;
       continue;
     }
-    if (depth < INLINE_DEPTH_MAX && (char === "*" || char === "_") && next === char && !isSpace(text[index + 2])) {
-      const close = closer(char + char, index + 2, (at) => !isSpace(text[at - 1]) && !(char === "_" && isWord(text[at + 2])) && closable(at), (at) => at + 1);
-      if (close > index + 2 && !(char === "_" && isWord(text[index - 1]))) {
-        out.push({ kind: "strong", children: parseInline(text.slice(index + 2, close), depth + 1) });
-        index = close + 2;
+    if (char === "*" || char === "_") {
+      const read = (spans ??= scan());
+      const opening = read.opens.get(index);
+      const kind = opening ?? read.closes.get(index);
+      if (kind === undefined) {
+        pushText(into, char);
+        index += 1;
         continue;
       }
-    }
-    if (depth < INLINE_DEPTH_MAX && (char === "*" || char === "_") && next !== char && !isSpace(next) && !(char === "_" && isWord(text[index - 1]))) {
-      const close = closer(char, index + 1, (at) => !isSpace(text[at - 1]) && text[at + 1] !== char && !(char === "_" && isWord(text[at + 1])) && closable(at),
-        (at) => text[at + 1] === char ? at + 2 : at + 1);
-      if (close > index + 1) {
-        out.push({ kind: "em", children: parseInline(text.slice(index + 1, close), depth + 1) });
-        index = close + 1;
-        continue;
+      const size = kind === "strong" ? 2 : 1;
+      if (opening !== undefined) {
+        const frame = { kind, out: into, drawn: depth + drawn < INLINE_DEPTH_MAX };
+        frames.push(frame);
+        if (frame.drawn) {
+          const children: Inline[] = [];
+          into.push({ kind, children });
+          into = children;
+          drawn += 1;
+        } else pushText(into, text.slice(index, index + size));
+      } else {
+        const frame = frames.pop();
+        assert(frame !== undefined && frame.kind === kind, "an emphasis closer meets its own opener");
+        into = frame.out;
+        if (frame.drawn) drawn -= 1;
+        else pushText(into, text.slice(index, index + size));
       }
+      index += size;
+      continue;
     }
     if (char === "[" && depth < INLINE_DEPTH_MAX) {
       const close = (spans ??= scan()).pairs.get(index);
       if (close !== undefined) {
         const end = paren(close);
         assert(close > index && text[close + 1] === "(" && end > close, "a label pair closes before its destination");
+        if (depth + drawn >= INLINE_DEPTH_MAX) {
+          pushText(into, text.slice(index, end + 1));
+          index = end + 1;
+          continue;
+        }
         const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
           .replace(/\\(.)/gu, (escape, next: string) => PUNCTUATION.includes(next) ? next : escape);
         const href = safeHref(target);
-        const label = unlink(parseInline(text.slice(index + 1, close), depth + 1));
-        if (href) out.push({ kind: "link", href, children: label });
-        else for (const node of label) node.kind === "text" ? pushText(out, node.text) : out.push(node);
+        const label = unlink(parseInline(text.slice(index + 1, close), depth + drawn + 1));
+        if (href) into.push({ kind: "link", href, children: label });
+        else for (const node of label) node.kind === "text" ? pushText(into, node.text) : into.push(node);
         index = end + 1;
         continue;
       }
@@ -357,7 +442,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (char === "<") {
       const href = autolink(index);
       if (href) {
-        out.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
+        into.push({ kind: "link", href, children: [{ kind: "text", text: href }] });
         index += href.length + 2;
         continue;
       }
@@ -365,18 +450,19 @@ export function parseInline(text: string, depth = 0): Inline[] {
     if (bareStart(text, index) && (spans ??= scan()).urls.has(index)) {
       const { url, href } = bare(index);
       if (href) {
-        out.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
+        into.push({ kind: "link", href, children: [{ kind: "text", text: url }] });
         index += url.length;
         continue;
       }
       if (url.length > URL_CHARS_MAX) {
-        pushText(out, url);
+        pushText(into, url);
         index += url.length;
         continue;
       }
     }
-    pushText(out, char);
+    pushText(into, char);
     index += 1;
   }
+  assert(frames.length === 0, "every emphasis opener meets its closer");
   return out;
 }

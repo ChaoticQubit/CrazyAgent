@@ -219,7 +219,7 @@ test("a full-size line of openers that never close parses inline in linear time"
   for (let run = 1500; ticks.length < size - run - 1 && run > 0; run -= 1) ticks += "`".repeat(run) + " ";
   const sources = [fill("*a "), fill("**a "), fill("_a "), fill("__a "), fill("***a "), "[".repeat(size - 1) + "]", "<".repeat(size - 1) + ">", ticks,
     "[".repeat(size - 3000) + "](" + "x".repeat(2990), fill("http://a" + ")".repeat(2040) + " "), "[".repeat(size / 2) + "`]` ".repeat(size / 8), fill("[`"),
-    "[".repeat(size), fill("[a]")];
+    "[".repeat(size), fill("[a]"), "*".repeat(size), fill("***a")];
   for (const source of sources) {
     assert.ok(source.length <= size);
     const { result: blocks, ms } = cpuMs(() => md.parseMarkdown(source));
@@ -286,8 +286,8 @@ test("a link destination closes on the parenthesis a walk from its opener finds"
 test("emphasis keeps its opener and closer rules", () => {
   const inline = (source) => md.parseMarkdown(source)[0].children;
   assert.deepEqual(inline("*a* b"), [{ kind: "em", children: [{ kind: "text", text: "a" }] }, { kind: "text", text: " b" }]);
-  assert.deepEqual(inline("*a *b*"), [{ kind: "em", children: [{ kind: "text", text: "a *b" }] }]);
-  assert.deepEqual(inline("*a **b* c"), [{ kind: "em", children: [{ kind: "text", text: "a **b" }] }, { kind: "text", text: " c" }]);
+  assert.deepEqual(inline("*a *b*"), [{ kind: "text", text: "*a " }, { kind: "em", children: [{ kind: "text", text: "b" }] }]);
+  assert.deepEqual(inline("*a **b* c"), [{ kind: "text", text: "*a *" }, { kind: "em", children: [{ kind: "text", text: "b" }] }, { kind: "text", text: " c" }]);
   assert.deepEqual(inline("**a ** b**"), [{ kind: "strong", children: [{ kind: "text", text: "a ** b" }] }]);
   assert.deepEqual(inline("__a__b__ c__"), [{ kind: "strong", children: [{ kind: "text", text: "a__b" }] }, { kind: "text", text: " c__" }]);
   assert.deepEqual(inline("_a_b_ c"), [{ kind: "em", children: [{ kind: "text", text: "a_b" }] }, { kind: "text", text: " c" }]);
@@ -303,7 +303,7 @@ test("no emphasis closes inside a link destination or a bare URL, so emphasis ar
   assert.deepEqual(md.parseInline("*https://a.dev/x*"), em(link("https://a.dev/x")));
   assert.deepEqual(md.parseInline("_[a](b_c)_"), em({ kind: "text", text: "a" }));
   assert.deepEqual(md.parseInline("*a `https://a.dev/x*y` b*"), em({ kind: "text", text: "a " }, { kind: "code", text: "https://a.dev/x*y" }, { kind: "text", text: " b" }));
-  assert.deepEqual(md.parseInline("*[see https://a.dev/x](https://b.dev/)*z*"), [...em(link("https://b.dev/", "see https://a.dev/x")), { kind: "text", text: "z*" }]);
+  assert.deepEqual(md.parseInline("*[see https://a.dev/x](https://b.dev/)*z*"), [{ kind: "text", text: "*" }, link("https://b.dev/", "see https://a.dev/x"), ...em({ kind: "text", text: "z" })]);
   assert.deepEqual(md.parseInline("*[docs](https://example.com/a*b)*"), em(link("https://example.com/a*b", "docs")));
   assert.deepEqual(md.parseInline("*see https://a.dev/x*y here*"), em({ kind: "text", text: "see " }, link("https://a.dev/x*y"), { kind: "text", text: " here" }));
   assert.deepEqual(md.parseInline("**[a](b**c)**"), [{ kind: "strong", children: [{ kind: "text", text: "a" }] }]);
