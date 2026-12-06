@@ -58,3 +58,17 @@ test("no inline line of markers, brackets and a link throws, at the top or past 
   assert.equal(count, 16104);
   assert.ok(ms < 1000, `took ${Math.round(ms)} ms`);
 });
+
+test("a marker inside a paired link label never pairs with emphasis outside it", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const em = (...children) => ({ kind: "em", children });
+  const strong = (...children) => ({ kind: "strong", children });
+  const link = (...children) => ({ kind: "link", href: "https://docs.example/", children });
+  assert.deepEqual(md.parseInline("*Read [a*b](https://docs.example/) now*"), [em(text("Read "), link(text("a*b")), text(" now"))]);
+  assert.deepEqual(md.parseInline("**Read [a**b](https://docs.example/) now**"), [strong(text("Read "), link(text("a**b")), text(" now"))]);
+  assert.deepEqual(md.parseInline("_x [a_b](https://docs.example/) y_"), [em(text("x "), link(text("a_b")), text(" y"))]);
+  assert.deepEqual(md.parseInline("*a [b *c* d](https://docs.example/) e*"), [em(text("a "), link(text("b "), em(text("c")), text(" d")), text(" e"))]);
+  assert.deepEqual(md.parseInline("*Read [a*b now*"), [em(text("Read [a")), text("b now*")]);
+  assert.deepEqual(md.parseInline("*Read [a*b](no-href) now*"), [em(text("Read a*b now"))]);
+  assert.deepEqual(md.parseInline("*a [b*](https://docs.example/)*"), [em(text("a "), link(text("b*")))]);
+});
