@@ -1,7 +1,7 @@
 /// The plain words the owner reads for each permission a plugin may hold, keyed by the
 /// permission name, one row per entry of the generated permission table, sent with the
 /// plugin listing so every screen shows the same text.
-pub const WORDS: [(&str, &str); 55] = [
+pub const WORDS: [(&str, &str); 60] = [
     (
         "context.bundle",
         "Read the instructions an agent of your project is given",
@@ -27,6 +27,14 @@ pub const WORDS: [(&str, &str); 55] = [
         "Open one of your projects in the code editor",
     ),
     ("events.read", "Read its own past events"),
+    ("exec.read", "Read what the programs it runs print"),
+    ("exec.resize", "Resize the terminal of the programs it runs"),
+    (
+        "exec.start",
+        "Run programs and git in your project, inside the agent sandbox",
+    ),
+    ("exec.stop", "Stop the programs it runs"),
+    ("exec.write", "Type into the programs it runs"),
     (
         "fs.move_project",
         "Move a project into your projects folder",
