@@ -1,7 +1,7 @@
 export const URL_CHARS_MAX = 2048;
 const URL_PIECE = /\[[0-9a-f:.]+\](?::\d+)?|[\p{L}\p{N}](?:(?:[^\s\p{P}\p{S}]|[.:/?#%_~+=&。-])*[\p{L}\p{N}])?/giu;
 const URL_AUTHORITY = /^(?:[a-z][a-z\d+.-]*:\/\/)?(\[[^\]]*\]|[^:/?#]*)(:\d+)?/iu;
-const SCHEME_AUTHORITY = /[a-z][a-z\d+.-]{0,31}:\/\/[^\s/\\?#@]*/giu;
+const SCHEME_AUTHORITY = /[a-z][a-z\d+.-]{0,31}:\/\/[^\s/\\?#]*/giu;
 const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
@@ -49,30 +49,43 @@ export function pluginHref(url: string): string | null {
   }
 }
 
-/** Names the target host when a link's visible text names any host other than the target's,
- * alone or among other words, as in [see docs.example](https://other.example). The NFKC text is
- * cut into URL-shaped pieces, plus each scheme's authority read whole up to a space, /, \, ?, #
- * or @. A piece names a host when its host, less trailing dots and (unless bracketed) closing
- * punctuation where the URL ends, is shown by namesHost; the URL parser reads it to compare (www.
- * and a trailing dot ignored). A host the parser refuses, or over SHOWN_HOSTS_MAX, names the
- * target. Inputs: the text and the target. Output: the target host, or null if none differs. */
+/** Names the target host when a link's visible text names a host other than the target's. Each
+ * scheme authority is read once: every user name before an @ and the host after the last @. Other
+ * URL-shaped pieces of the NFKC text count unless they run from inside a scheme past its ://. Hosts
+ * compare as the URL parser reads them, less www. and trailing dots; a refused host or more than
+ * SHOWN_HOSTS_MAX names the target. Inputs: the text and the target. Output: target host or null. */
 export function linkTargetHost(text: string, href: string): string | null {
   const target = urlHost(href);
   if (target === null) return null;
-  const bare = (host: string) => host.replace(/^www\./u, "").replace(/\.$/u, "");
+  const bare = (host: string) => host.replace(/^www\./u, "").replace(/\.+$/u, "");
   let named = 0;
   const shown = text.normalize("NFKC");
-  for (const match of [...shown.matchAll(URL_PIECE), ...shown.matchAll(SCHEME_AUTHORITY)]) {
-    const piece = match[0];
+  const differs = (piece: string, after: number, scheme: boolean) => {
     const [whole, written, port] = URL_AUTHORITY.exec(piece) ?? ["", "", undefined];
-    const atEnd = !written.startsWith("[") && isSpace(shown[match.index + piece.length]);
+    const atEnd = !written.startsWith("[") && isSpace(shown[after]);
     let end = written.length;
     while (end > 0 && (".。".includes(written[end - 1]) || (atEnd && HOST_TAIL.test(written[end - 1])))) end -= 1;
     const host = written.slice(0, end);
-    if (!namesHost(host, whole.includes("://"), port !== undefined)) continue;
+    if (!namesHost(host, scheme || whole.includes("://"), port !== undefined)) return false;
     named += 1;
     const seen = urlHost(`https://${host}${port ?? ""}`);
-    if (named > SHOWN_HOSTS_MAX || seen === null || bare(seen) !== bare(target)) return target;
+    return named > SHOWN_HOSTS_MAX || seen === null || bare(seen) !== bare(target);
+  };
+  const spans: number[] = [];
+  for (const match of shown.matchAll(SCHEME_AUTHORITY)) {
+    let after = match.index;
+    for (const part of match[0].split("@")) {
+      after += part.length;
+      if (differs(part, after, true)) return target;
+      after += 1;
+    }
+    spans.push(match.index, match.index + match[0].indexOf("://"), match.index + match[0].length);
+  }
+  let span = 0;
+  for (const match of shown.matchAll(URL_PIECE)) {
+    while (span < spans.length && spans[span + 2] <= match.index) span += 3;
+    if (span < spans.length && spans[span] <= match.index && match.index + match[0].length > spans[span + 1]) continue;
+    if (differs(match[0], match.index + match[0].length, false)) return target;
   }
   return null;
 }
