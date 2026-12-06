@@ -61,10 +61,12 @@ fn clock() -> SystemTime {
     SystemTime::now() + CLOCK_AHEAD.with(Cell::get)
 }
 
-/// Runs and clears the step a test set on this thread. Input: the step.
+/// Runs and clears the step a test set on this thread, saying so on stderr, so a row's
+/// output shows the walk reached the step. Input: the step.
 #[cfg(test)]
 pub(super) fn run_step(step: &'static std::thread::LocalKey<TestStep>) {
     if let Some(run) = step.with(|slot| slot.borrow_mut().take()) {
+        eprintln!("walk_test_step_ran");
         run();
     }
 }

@@ -22,7 +22,7 @@ pub mod pick;
 /// The open folders a checked copy reads and writes under, every entry opened through its
 /// parent with no link followed.
 #[cfg_attr(windows, path = "fs_home/platform_windows.rs")]
-#[cfg_attr(windows, expect(dead_code))]
+#[cfg_attr(all(windows, not(test)), expect(dead_code))]
 pub mod platform;
 /// The move tickets the kernel holds while a project move runs, the kernel side of the
 /// `fs.move_project` capability's guard.
