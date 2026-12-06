@@ -503,6 +503,62 @@ fn a_move_to_another_drive_copies_every_folder_and_leaves_no_staging() {
     assert!(names(&case.home).is_empty(), "the old home is empty");
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
+fn a_move_to_another_drive_into_a_folder_others_can_open_is_refused() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted"),
+        "this row needs the hosted runner's second drive"
+    );
+    let runner_temp =
+        std::env::var_os("RUNNER_TEMP").expect("RUNNER_TEMP is set on a hosted runner");
+    let far = tempfile::tempdir_in(runner_temp).unwrap();
+    let far_root = std::fs::canonicalize(far.path()).unwrap();
+    let case = Case::new();
+    assert_ne!(
+        far_root.components().next(),
+        case.root.components().next(),
+        "the two temp folders sit on different drives"
+    );
+    let plain = far.path().join("next");
+    std::fs::create_dir(&plain).unwrap();
+    let granted = std::process::Command::new("icacls")
+        .arg(&plain)
+        .args(["/grant", "*S-1-5-11:(OI)(CI)M"])
+        .output()
+        .unwrap();
+    assert!(granted.status.success(), "the grant is made: {granted:?}");
+    let shown = std::process::Command::new("icacls")
+        .arg(&plain)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        listed.contains("Authenticated Users:(OI)(CI)(M)"),
+        "the new home hands Authenticated Users modify on what is made in it: {listed}"
+    );
+    let next = far_root.join("next");
+    let from = hold(&case.home).unwrap();
+    let to = hold(&next).unwrap();
+    let moved = move_folders(&from, &to, &Case::folders(), EXCHANGE);
+    assert_eq!(
+        moved.map_err(|error| error.0),
+        Err("home_move_shared_target".to_owned()),
+        "a new home other users can open is refused before any copy"
+    );
+    assert!(
+        names(&next).is_empty(),
+        "the new home holds no folder and no staging"
+    );
+    assert_eq!(
+        names(&case.home),
+        FOLDERS.to_vec(),
+        "the old home keeps every folder"
+    );
+}
+
 #[test]
 fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
     let case = Case::new();
