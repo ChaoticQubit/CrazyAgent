@@ -1,0 +1,408 @@
+use crazyagent_win_sandbox::private::Stat;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+/// The attributes a copy of an entry keeps, the Windows twin of the permission bits.
+const KEPT_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+/// The attributes of an entry still in the cloud, whose data an open would fetch.
+const CLOUD_ATTRIBUTES: u32 =
+    FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE;
+
+/// The 100-nanosecond ticks from 1601, where Windows counts time from, to 1970.
+const TICKS_TO_1970: i64 = 116_444_736_000_000_000;
+
+/// The 100-nanosecond ticks in one second.
+const TICKS_PER_SECOND: i64 = 10_000_000;
+
+/// What tells an entry left as it was from one changed or replaced between a move's check
+/// of its copy and the delete of its source: its volume, file id, size and last write time
+/// ([`Stamp::same_entry`]), and its change time, which alone moves for a same-size rewrite
+/// with its last write time put back or a new file given a freed id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    /// Tells whether the entry was last modified or changed less than `window` before
+    /// `now`, or after it. Such a stamp proves nothing: a file system that stamps from a
+    /// coarse clock gives a later same-size write the same times. Inputs: the time of the
+    /// check and the window. Output: the answer.
+    pub(super) fn modified_since(&self, now: std::time::SystemTime, window: Duration) -> bool {
+        const SECOND_NS: i128 = 1_000_000_000;
+        let Ok(now) = now.duration_since(std::time::UNIX_EPOCH) else {
+            return true;
+        };
+        let (now, window) = (now.as_nanos() as i128, window.as_nanos() as i128);
+        assert!(now >= 0 && window >= 0);
+        [self.modified, self.changed]
+            .iter()
+            .any(|&(seconds, nanos)| {
+                i128::from(seconds) * SECOND_NS + i128::from(nanos) + window > now
+            })
+    }
+
+    /// Tells whether this stamp names the entry `checked` stamped, with the size and last
+    /// write time it had then: every field but the change time equal. Input: the stamp the
+    /// check saw. Output: the answer.
+    pub(super) fn same_entry(&self, checked: &Self) -> bool {
+        (self.device, self.inode, self.bytes, self.modified)
+            == (
+                checked.device,
+                checked.inode,
+                checked.bytes,
+                checked.modified,
+            )
+    }
+}
+
+/// What a copy, a refill or the walk that makes a tree writable met when an entry it listed
+/// was no longer the one it opened: replaced, or swapped for a reparse point. It rides
+/// inside an `io::Error`, so the refusal can name it.
+#[derive(Debug)]
+pub(super) struct EntrySwapped;
+
+impl std::fmt::Display for EntrySwapped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an entry was replaced while the walk ran")
+    }
+}
+
+impl std::error::Error for EntrySwapped {}
+
+/// The error for an entry replaced while a walk ran. Output: an `io::Error` holding
+/// [`EntrySwapped`].
+pub(super) fn swapped() -> io::Error {
+    io::Error::other(EntrySwapped)
+}
+
+/// Whether an error is [`swapped`]'s. Input: the error. Output: the answer.
+pub(super) fn is_swapped(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<EntrySwapped>())
+}
+
+/// The error of a call this layer does not make yet. Output: an `Unsupported` error.
+fn unsupported() -> io::Error {
+    io::ErrorKind::Unsupported.into()
+}
+
+/// Converts a Windows time to the Unix seconds and nanoseconds a [`Stamp`] keeps. Input:
+/// the ticks since 1601. Output: the seconds and nanoseconds since 1970.
+fn unix_time(ticks: i64) -> (i64, i64) {
+    let since = ticks.saturating_sub(TICKS_TO_1970);
+    (
+        since.div_euclid(TICKS_PER_SECOND),
+        since.rem_euclid(TICKS_PER_SECOND) * 100,
+    )
+}
+
+/// An entry's own facts, read through a handle opened as itself under its held parent, a
+/// reparse point never followed. Windows: the sandbox's stat of that handle.
+#[derive(Clone)]
+pub(super) struct Entry(Stat);
+
+impl Entry {
+    /// Whether the entry is a folder, a reparse point never one. Output: the answer.
+    pub(super) fn is_dir(&self) -> bool {
+        self.0.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !self.is_link()
+    }
+
+    /// Whether the entry is a file, neither a folder nor a reparse point. Output: the answer.
+    pub(super) fn is_file(&self) -> bool {
+        self.0.attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && !self.is_link()
+    }
+
+    /// Whether the entry is a reparse point of any kind: a junction, a symbolic link, a
+    /// mount point or a cloud placeholder. Output: the answer.
+    pub(super) fn is_link(&self) -> bool {
+        self.0.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || self.0.reparse_tag != 0
+    }
+
+    /// The entry's size in bytes. Output: it.
+    pub(super) fn len(&self) -> u64 {
+        self.0.len
+    }
+
+    /// Whether `copy` holds the attributes a copy of this entry keeps. Input: the copy.
+    /// Output: the answer.
+    pub(super) fn copied_to(&self, copy: &Self) -> bool {
+        self.0.attributes & KEPT_ATTRIBUTES == copy.0.attributes & KEPT_ATTRIBUTES
+    }
+
+    /// Whether two entries are of one kind: both reparse points, both folders, or both
+    /// files. Input: the other. Output: the answer.
+    pub(super) fn same_kind(&self, other: &Self) -> bool {
+        (self.is_link(), self.is_dir()) == (other.is_link(), other.is_dir())
+    }
+
+    /// The entry's volume serial number and 64-bit file id, which name it however its times
+    /// move. Output: them, or None for an id that needs all 128 bits, as on ReFS.
+    pub(super) fn id(&self) -> Option<(u64, u64)> {
+        let (low, high) = self.0.id.split_at(8);
+        if high.iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(low);
+        Some((self.0.volume, u64::from_le_bytes(bytes)))
+    }
+
+    /// The entry's stamp: volume, file id, size, last write and change times. Output: it,
+    /// or None for an id that needs all 128 bits.
+    pub(super) fn stamp(&self) -> Option<Stamp> {
+        let (device, inode) = self.id()?;
+        Some(Stamp {
+            device,
+            inode,
+            bytes: self.0.len,
+            modified: unix_time(self.0.written),
+            changed: unix_time(self.0.changed),
+        })
+    }
+
+    /// Whether the entry is still in the cloud, marked recall-on-open, recall-on-data-access
+    /// or offline. Output: the answer.
+    pub(super) fn dataless(&self) -> bool {
+        self.0.attributes & CLOUD_ATTRIBUTES != 0
+    }
+}
+
+/// A folder a walk works under, opened once: every entry below it is opened through it, so
+/// a walk never finds the folder by its path again. Windows: the open folder and its path,
+/// kept for the hooks that read a tree by path.
+pub(crate) struct Tree {
+    folder: TargetFolder,
+    path: PathBuf,
+}
+
+impl std::fmt::Debug for Tree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tree")
+    }
+}
+
+impl Tree {
+    /// Takes a folder a caller holds open, through a second handle on it. Inputs: the open
+    /// folder and its path. Output: the tree, or the I/O error.
+    pub(crate) fn held(_folder: &File, _path: &Path) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    /// Opens the real folder `name` in this one as itself, never through a reparse point.
+    /// Input: the name. Output: the tree, or the I/O error, [`swapped`] for a reparse point
+    /// or not a folder.
+    pub(super) fn below(&self, _name: &OsStr) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    /// The tree's path. Output: it.
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The tree's own folder. Output: it.
+    pub(super) fn folder(&self) -> &TargetFolder {
+        &self.folder
+    }
+
+    /// Clears the readonly attribute of the tree's own folder, its other attributes kept.
+    /// Output: Ok, or the I/O error.
+    pub(super) fn writable(&self) -> io::Result<()> {
+        Err(unsupported())
+    }
+}
+
+/// What a folder of a tree being written holds at one name, a reparse point not followed:
+/// nothing, a real folder, or anything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    Nothing,
+    Folder,
+    Other,
+}
+
+/// A folder a copy or its check reads, opened from the tree's root one plain name at a time
+/// as itself and checked to be the folder its listing showed. Windows: the open folder,
+/// each entry opened relative to it.
+pub(super) struct SourceFolder(File);
+
+impl SourceFolder {
+    /// Opens the folder `below` a copy's root and checks it is the folder `seen` describes.
+    /// Inputs: the root, the plain names below it (empty for the root itself) and the
+    /// folder's facts from its listing. Output: the folder, or the I/O error, also for a
+    /// folder replaced since it was listed.
+    pub(super) fn open(_root: &Tree, _below: &Path, _seen: &Entry) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
+    /// the I/O error.
+    pub(super) fn entry(&self, _name: &OsStr) -> io::Result<Entry> {
+        Err(unsupported())
+    }
+
+    /// Opens the file `name` in this folder for a check to read, only when it is the file
+    /// `seen` describes. Output: the file, or the I/O error.
+    pub(super) fn open_file(&self, _name: &OsStr, _seen: &Entry) -> io::Result<File> {
+        Err(unsupported())
+    }
+
+    /// The names in the folder, `.` and `..` left out. Output: the names, or the I/O error.
+    pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
+        Err::<std::vec::IntoIter<io::Result<OsString>>, _>(unsupported())
+    }
+
+    /// Reads the link `name` in this folder. Windows copies no reparse point, so this
+    /// always fails. Output: the I/O error.
+    pub(super) fn read_link(&self, _name: &OsStr) -> io::Result<PathBuf> {
+        Err(unsupported())
+    }
+
+    /// Copies the file `name` in this folder, the file `seen` describes, to a new file of
+    /// the same name in `into`, never over an entry there. Inputs: the name, its facts and
+    /// the folder to write in. Output: Ok, or the I/O error, `AlreadyExists` when anything
+    /// holds the name in `into`.
+    pub(super) fn copy_file(
+        &self,
+        _name: &OsStr,
+        _seen: &Entry,
+        _into: &TargetFolder,
+    ) -> io::Result<()> {
+        Err(unsupported())
+    }
+}
+
+/// A folder a copy or a refill writes in, or the walk that makes a tree writable opens up,
+/// opened from the tree's root one plain name at a time as itself, so a folder swapped for
+/// a reparse point is refused, never written in. Windows: the open folder, each entry made
+/// or changed relative to it.
+pub(super) struct TargetFolder(File);
+
+impl TargetFolder {
+    /// Opens the folder `below` a tree's root. Inputs: the root and the plain names below it
+    /// (empty for the root itself). Output: the folder, or the I/O error, [`swapped`] when a
+    /// part is a reparse point or not a folder now.
+    pub(super) fn open(_root: &Tree, _below: &Path) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    /// The facts of `name` in this folder, a reparse point not followed. Output: them, or
+    /// the I/O error.
+    pub(super) fn entry(&self, _name: &OsStr) -> io::Result<Entry> {
+        Err(unsupported())
+    }
+
+    /// Reads the link `name` in this folder. Windows copies no reparse point, so this
+    /// always fails. Output: the I/O error.
+    pub(super) fn read_link(&self, _name: &OsStr) -> io::Result<PathBuf> {
+        Err(unsupported())
+    }
+
+    /// Opens the file `name` in this folder for a check to read, only when it is the file
+    /// `seen` describes. Output: the file, or the I/O error.
+    pub(super) fn open_file(&self, _name: &OsStr, _seen: &Entry) -> io::Result<File> {
+        Err(unsupported())
+    }
+
+    /// Removes the file `name` in this folder through a handle of its own, opened as itself.
+    /// Output: Ok, or the I/O error.
+    pub(super) fn remove_file(&self, _name: &OsStr) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Removes the empty folder `name` in this folder through a handle of its own, opened as
+    /// itself. Output: Ok, or the I/O error.
+    pub(super) fn remove_folder(&self, _name: &OsStr) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Renames `from` in this folder to `to` in it, never over an entry already at `to`.
+    /// Output: Ok, or the I/O error, `AlreadyExists` when `to` is taken.
+    pub(super) fn rename(&self, _from: &OsStr, _to: &OsStr) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Renames `from` in this folder to `to` in the folder `into`, never over an entry
+    /// already at `to`. Inputs: both names and the other folder. Output: Ok, or the I/O
+    /// error, `AlreadyExists` when `to` is taken.
+    pub(super) fn rename_to(
+        &self,
+        _from: &OsStr,
+        _into: &TargetFolder,
+        _to: &OsStr,
+    ) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// The names in the folder, `.` and `..` left out. Output: the names, or the I/O error.
+    pub(super) fn names(&self) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
+        Err::<std::vec::IntoIter<io::Result<OsString>>, _>(unsupported())
+    }
+
+    /// What holds `name` in this folder, a reparse point not followed. Input: the name.
+    /// Output: the answer, or the I/O error.
+    pub(super) fn holds(&self, _name: &OsStr) -> io::Result<Held> {
+        Err(unsupported())
+    }
+
+    /// Makes the folder `name` in this folder, never over an entry there. Input: the name.
+    /// Output: Ok, or the I/O error, `AlreadyExists` when anything holds the name.
+    pub(super) fn make_folder(&self, _name: &OsStr) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Makes `name` in this folder the same link as `_original`. Windows copies no reparse
+    /// point, so this always fails. Inputs: the name, the original and its target. Output:
+    /// the I/O error.
+    pub(super) fn make_link(
+        &self,
+        _name: &OsStr,
+        _original: &Path,
+        _target: PathBuf,
+    ) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// The folder's own facts, read through its handle. Output: them, or the I/O error.
+    pub(super) fn own(&self) -> io::Result<Entry> {
+        Err(unsupported())
+    }
+
+    /// Gives the folder itself the attributes a copy keeps from `wanted`, through its
+    /// handle. Input: the entry whose attributes it takes. Output: Ok, or the I/O error.
+    pub(super) fn set_mode(&self, _wanted: &Entry) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Clears the readonly attribute of the folder `name` in this folder, through a handle
+    /// opened as itself. Input: the name. Output: true once a folder was opened up, false
+    /// for a reparse point or anything else there now, or the I/O error.
+    pub(super) fn open_up(&self, _name: &OsStr) -> io::Result<bool> {
+        Err(unsupported())
+    }
+}
