@@ -1985,137 +1985,6 @@ fn a_teammates_profile_serves_its_tmux_socket_but_never_reaches_unlinks_or_takes
     assert!(still, "the teammates' socket was removed or replaced");
 }
 
-/// One native lead's two sandboxes from the production grant set
-/// (`ProjectSandbox::native_team`) with the lead's own tmux server and its teammates' server
-/// live, each started inside its own installed profile as the engine starts them, and the
-/// engine's caller socket path still free. Dropping it ends every tmux server at its paths
-/// and removes the temp folder.
-struct LiveTeam {
-    case: Case,
-    tmux: PathBuf,
-    own: PathBuf,
-    mates: PathBuf,
-    callers: PathBuf,
-    other: PathBuf,
-    lead: ProjectSandbox,
-    teammates: ProjectSandbox,
-}
-
-impl LiveTeam {
-    /// Builds both sandboxes and starts the lead's `lead` session and the teammates' `mates`
-    /// session. Takes nothing. Returns the live team, panicking when a server does not start.
-    fn start() -> Self {
-        let case = case();
-        let tmux = crazyagent::terminal::tmux::installed(&case.project).expect("tmux is installed");
-        let tmp = toolchains::make_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &case.home).unwrap();
-        let own = tmp.join("tmux.sock");
-        let mates = tmp.join("teammates-0123456789abcdef.sock");
-        let callers = tmp.join(crazyagent::team::caller::CALLER_SOCKET);
-        let mates_home = team_homes(&case.home);
-        let mailbox = case.tmp.join(crazyagent::team::tool::MAILBOX_FOLDER);
-        fs::create_dir(&mailbox).unwrap();
-        fs::set_permissions(&mailbox, fs::Permissions::from_mode(0o700)).unwrap();
-        let (lead, teammates) = ProjectSandbox::new(
-            &crazyagent::sandbox::PROFILE_HOOKS,
-            &case.project,
-            &case.home,
-            &case.tmp,
-            SandboxNetwork::Only(Vec::new()),
-        )
-        .unwrap()
-        .allow_scratch(&tmp)
-        .unwrap()
-        .native_team(&own, &mates, &callers, &tmux, &mates_home)
-        .unwrap();
-        let team = Self {
-            case,
-            tmux,
-            own,
-            mates,
-            callers,
-            other: tmp.join("other.sock"),
-            lead,
-            teammates,
-        };
-        for (output, server) in [
-            (team.as_lead(&team.session(&team.own, "lead")), "lead"),
-            (team.teammate(&team.session(&team.mates, "mates")), "mates"),
-        ] {
-            assert!(
-                output.status.success(),
-                "the {server} server did not start: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        team
-    }
-
-    /// The script line that starts one detached tmux session at a socket. Takes the socket
-    /// and the session name. Returns the line.
-    fn session(&self, socket: &Path, name: &str) -> String {
-        format!(
-            "{} -S {} new-session -d -s {name} 'sleep 120'",
-            quoted(&self.tmux),
-            quoted(socket)
-        )
-    }
-
-    /// Runs a script the way a native lead runs, in the lead's installed profile. Takes the
-    /// script. Returns its output.
-    fn as_lead(&self, script: &str) -> Output {
-        run(&self.lead, &self.case.profiles.join("lead.sb"), script)
-    }
-
-    /// Runs a script the way a teammate pane runs, in the teammates' installed profile.
-    /// Takes the script. Returns its output.
-    fn teammate(&self, script: &str) -> Output {
-        run(
-            &self.teammates,
-            &self.case.profiles.join("teammates.sb"),
-            script,
-        )
-    }
-
-    /// Starts a tmux server outside any sandbox at a socket, standing for a listener the
-    /// engine or another process holds there. Takes the socket and the session name.
-    fn listen(&self, socket: &Path, name: &str) {
-        let started = tmux_at(
-            &self.tmux,
-            socket,
-            &["new-session", "-d", "-s", name, "sleep 120"],
-        );
-        assert!(
-            started.status.success(),
-            "{}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-    }
-
-    /// The session names the tmux server at a socket lists, asked from outside any sandbox.
-    /// Takes the socket. Returns the listing, or the client's error text.
-    fn sessions(&self, socket: &Path) -> String {
-        let listed = tmux_at(
-            &self.tmux,
-            socket,
-            &["list-sessions", "-F", "#{session_name}"],
-        );
-        if listed.status.success() {
-            String::from_utf8_lossy(&listed.stdout).into_owned()
-        } else {
-            String::from_utf8_lossy(&listed.stderr).into_owned()
-        }
-    }
-}
-
-impl Drop for LiveTeam {
-    fn drop(&mut self) {
-        for socket in [&self.own, &self.mates, &self.callers, &self.other] {
-            let _ = tmux_at(&self.tmux, socket, &["kill-server"]);
-        }
-        let _ = toolchains::remove_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &self.case.home);
-    }
-}
-
 /// A native lead's teammate never holds a listener where the lead's team servers name their
 /// calls (rv-audit TTDL F1 (1)): with the caller socket path free, a tmux server it starts
 /// there never binds, and once a listener holds the path it can neither remove nor move the
@@ -2770,5 +2639,8 @@ fn a_confined_agent_plants_nothing_a_later_run_executes_or_a_launch_trips_on() {
     );
 }
 
+#[path = "sandbox_toolchains/live_team.rs"]
+mod live_team;
+use live_team::LiveTeam;
 #[path = "sandbox_toolchains/team_mailbox.rs"]
 mod team_mailbox;
