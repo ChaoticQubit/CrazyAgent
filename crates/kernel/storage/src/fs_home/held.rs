@@ -134,17 +134,18 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
     })
 }
 
-/// Holds a folder for a home move on Windows, every fact read from one handle opened as
-/// itself: a real folder, no reparse point, and a trusted owner. Unix accepts only a folder
-/// the engine's own user owns; Windows also accepts SYSTEM, the administrators or
-/// TrustedInstaller, who can change any folder anyway. Input: the canonical path. Output:
-/// the held folder, `fs_link`, `fs_owner`, or `fs_move_failed`.
+/// Holds a folder for a home move on Windows through one handle opened as itself with list
+/// access, the handle a move's copy then walks: a real folder, no reparse point, and a
+/// trusted owner. Unix accepts only a folder the engine's own user owns; Windows also
+/// accepts SYSTEM, the administrators or TrustedInstaller, who can change any folder anyway.
+/// Input: the canonical path. Output: the held folder, `fs_link`, `fs_owner`, or `fs_move_failed`.
 #[cfg(windows)]
 pub fn hold(path: &Path) -> Result<Held, StorageError> {
-    use super::move_dir::platform::{FILE_READ_ATTRIBUTES, READ_CONTROL, opened};
+    use super::move_dir::platform::{READ_CONTROL, opened};
+    use super::platform::FOLDER_READ;
     use crazyagent_win_sandbox::{dacl, private};
-    let folder = opened(path, READ_CONTROL | FILE_READ_ATTRIBUTES, "hold")
-        .map_err(|_| refused("fs_move_failed"))?;
+    let folder =
+        opened(path, READ_CONTROL | FOLDER_READ, "hold").map_err(|_| refused("fs_move_failed"))?;
     let facts = private::facts(&folder).map_err(|_| refused("fs_move_failed"))?;
     if facts.reparse {
         return Err(refused("fs_link"));

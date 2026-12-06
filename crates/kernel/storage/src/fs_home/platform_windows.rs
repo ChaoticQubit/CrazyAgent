@@ -24,7 +24,7 @@ const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const DELETE: u32 = 0x0001_0000;
 
 /// The access a walk opens a folder with: list it, open entries under it, read its facts.
-const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+pub(super) const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
 
 /// The access a write opens a folder with: what a walk reads, and its attributes changed.
 const FOLDER_WRITE: u32 = FOLDER_READ | FILE_WRITE_ATTRIBUTES;
@@ -400,9 +400,8 @@ impl Entry {
 }
 
 /// A folder a walk works under, opened once: every entry below it is opened through it.
-/// Windows: the open folder and its path. The path is opened again only to change the
-/// folder's own attributes, and that handle is used only once it is checked to be this
-/// folder by volume and file id.
+/// Windows: the open folder and its path. Every handle comes from the held one; the path
+/// is kept for link targets and is never opened again.
 pub(crate) struct Tree {
     folder: TargetFolder,
     path: PathBuf,
@@ -415,28 +414,22 @@ impl std::fmt::Debug for Tree {
 }
 
 impl Tree {
-    /// Takes a folder a caller holds open, through a second handle opened at its path as
-    /// itself and checked to be the held folder by volume and file id. Inputs: the open
-    /// folder and its path. Output: the tree, or the I/O error, [`swapped`] when the path
-    /// names another entry now.
+    /// Takes a folder a caller holds open, through a duplicate of its handle, so the walk
+    /// stays in the held folder even when its path names another entry now. Inputs: the
+    /// open folder and its path. Output: the tree, or the I/O error.
     pub(crate) fn held(folder: &File, path: &Path) -> io::Result<Self> {
-        let second = super::move_dir::platform::opened(path, FOLDER_READ, "tree")
-            .map_err(|_| io::Error::other("the held folder did not open again"))?;
-        if !private::same(folder, &second)? {
-            return Err(swapped());
-        }
         Ok(Self {
-            folder: TargetFolder(second),
+            folder: TargetFolder(folder.try_clone()?),
             path: path.to_path_buf(),
         })
     }
 
-    /// Opens the real folder `name` in this one as itself, never through a reparse point.
-    /// Input: the name. Output: the tree, or the I/O error, [`swapped`] for a reparse point
-    /// or not a folder.
+    /// Opens the real folder `name` in this one as itself with write-attributes access,
+    /// never through a reparse point. Input: the name. Output: the tree, or the I/O error,
+    /// [`swapped`] for a reparse point or not a folder.
     pub(super) fn below(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
-            folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_READ)?),
+            folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_WRITE)?),
             path: self.path.join(name),
         })
     }
@@ -549,19 +542,14 @@ pub(super) struct TargetFolder(File);
 
 impl TargetFolder {
     /// Opens the folder `below` a tree's root, its last part with write-attributes access;
-    /// the root itself opens again at its path and must be the tree's folder by volume and
-    /// file id. Inputs: the root and the plain names below it (empty for the root itself).
-    /// Output: the folder, or the I/O error, [`swapped`] when a part is a reparse point or
-    /// not a folder now.
+    /// the root itself is a duplicate of the tree's handle, never opened at its path.
+    /// Inputs: the root and the plain names below it (empty for the root itself). Output:
+    /// the folder, or the I/O error, [`swapped`] when a part is a reparse point or not a
+    /// folder now.
     pub(super) fn open(root: &Tree, below: &Path) -> io::Result<Self> {
         let parts = plain_parts(below)?;
         let Some((last, above)) = parts.split_last() else {
-            let again = super::move_dir::platform::opened(&root.path, FOLDER_WRITE, "target")
-                .map_err(|_| io::Error::other("the tree's folder did not open again"))?;
-            if !private::same(&root.folder.0, &again)? {
-                return Err(swapped());
-            }
-            return Ok(Self(again));
+            return Ok(Self(root.folder.0.try_clone()?));
         };
         let mut parent = root.folder.0.try_clone()?;
         for name in above {
