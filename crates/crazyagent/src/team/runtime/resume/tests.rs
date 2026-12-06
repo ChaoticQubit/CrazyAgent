@@ -601,7 +601,7 @@ done
         fn until(&self, team: &mut TeamRuntime, what: &str, done: impl Fn(&Self) -> bool) {
             let deadline = Instant::now() + WAIT;
             while !done(self) {
-                assert!(Instant::now() < deadline, "{what}: {:#?}", self.runs());
+                assert!(Instant::now() < deadline, "{what}: {}", self.state());
                 team.tick().unwrap();
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -614,6 +614,10 @@ done
             }
         }
 
+        fn state(&self) -> String {
+            let rows = crate::agents::tests::agent_rows(&self.connection);
+            format!("{:#?}{rows}", self.runs())
+        }
         fn runs(&self) -> Vec<Interrupted> {
             let listed = recovery::list(&self.base, &self.project()).unwrap();
             let mut runs = [listed.waiting, listed.settled].concat();

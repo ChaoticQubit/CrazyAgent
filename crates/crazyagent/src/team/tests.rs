@@ -2396,15 +2396,15 @@ fn warm_agents_ended(script: &[u8], held: bool) -> TeamStatus {
         assert!(std::time::Instant::now() < deadline, "{now:#?}");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(
-        released,
-        "the held second warm sub-agent ended only after the test let it go"
-    );
     for _ in 0..10 {
         team.tick().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let cold = status(&connection, &setup).unwrap();
+    assert!(
+        released,
+        "the held second warm sub-agent ended only after the test let it go: {cold:#?}"
+    );
     assert!(!cold.keep_warm);
     assert_eq!(
         cold.agents.len(),
@@ -2559,7 +2559,7 @@ fn a_master_with_tools_on_starts_with_the_engine_delegate_tool() {
     assert_eq!(
         master.worktree,
         Some(format!("worktrees/agent-{}", master.id)),
-        "the master works in its own git worktree like every agent"
+        "the master works in its own git worktree like every agent: {master:?}"
     );
     let seen = folder
         .join(master.worktree.as_deref().unwrap())
@@ -2823,7 +2823,7 @@ fn concurrent_agent_setups_create_one_project_repository() {
 #[test]
 fn every_team_agent_is_in_the_agent_register_with_the_owners_stop_and_restart() {
     use crate::agents::AgentState;
-    use crate::agents::tests::{alive, until};
+    use crate::agents::tests::{Waiting, alive, until};
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2909,8 +2909,8 @@ fn every_team_agent_is_in_the_agent_register_with_the_owners_stop_and_restart() 
             .filter_map(|a| a.process_group)
             .count()
     };
-
-    until("the warm sub-agent to start", || groups(&connection) == 1);
+    let what = Waiting("the warm sub-agent to start", &connection);
+    until(what, || groups(&connection) == 1);
     let first = status(&connection, &setup).unwrap();
     assert_eq!(first.agents.len(), 1, "{first:#?}");
     let listed = agents
@@ -3010,7 +3010,7 @@ fn every_team_agent_is_in_the_agent_register_with_the_owners_stop_and_restart() 
 #[test]
 fn the_owners_register_stop_of_a_team_agent_acts_without_waiting_for_the_next_tick() {
     use crate::agents::AgentState;
-    use crate::agents::tests::{alive, until};
+    use crate::agents::tests::{Waiting, alive, until};
     let tick = std::time::Duration::from_secs(8);
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
@@ -3099,7 +3099,7 @@ fn the_owners_register_stop_of_a_team_agent_acts_without_waiting_for_the_next_ti
             .iter()
             .find_map(|agent| agent.process_group)
     };
-    until("the warm sub-agent to start", || {
+    until(Waiting("the warm sub-agent to start", &connection), || {
         running().is_some() && group(&connection).is_some()
     });
     let id = running().unwrap().id;
@@ -3862,7 +3862,7 @@ fn ask_agent_to_update_never_rewrites_other_work_queued_for_the_agent() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_owner_shaped_codex_team_reads_the_same_in_the_status_graph_and_register_live_and_stopped() {
-    use crate::agents::tests::{alive, until};
+    use crate::agents::tests::{Waiting, alive, until};
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3948,8 +3948,8 @@ fn an_owner_shaped_codex_team_reads_the_same_in_the_status_graph_and_register_li
             .filter(|a| a.status.live() && a.process_group.is_some())
             .count()
     };
-    until("four warm codex sub-agents", || running(&connection) == 4);
-
+    let what = Waiting("four warm codex sub-agents", &connection);
+    until(what, || running(&connection) == 4);
     let live = status(&connection, &setup).unwrap();
     let ids: Vec<i64> = live.agents.iter().map(|agent| agent.id).collect();
     assert_eq!(ids.len(), 4, "{live:#?}");
