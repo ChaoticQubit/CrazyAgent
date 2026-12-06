@@ -324,7 +324,30 @@ fn heard(log: &Path, marker: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+/// The text of a wait and every team agent's id, role, status and error, read from the
+/// database only when the wait fails, so the failure names why an agent did not run.
+/// Inputs: the text and the database. Output: the text the failed wait prints.
+struct Agents<'a>(&'a str, &'a Connection);
+
+impl std::fmt::Display for Agents<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match agent_rows(self.1) {
+            Ok(rows) => write!(out, "{}: [{}]", self.0, rows.join("; ")),
+            Err(error) => write!(out, "{}: [agents unreadable: {error}]", self.0),
+        }
+    }
+}
+
+/// Reads every team agent as one `id role status error` line, in id order. Input: the
+/// database. Output: the lines, or the read error.
+fn agent_rows(database: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut query = database.prepare(
+        "SELECT id||' '||role||' '||status||' '||ifnull(error,'-') FROM team_agents ORDER BY id",
+    )?;
+    query.query_map([], |row| row.get(0))?.collect()
+}
+
+fn until(what: impl std::fmt::Display, done: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -366,7 +389,7 @@ fn an_answer_settled_before_an_engine_kill_reaches_the_live_master_once_after_th
         kernel_sandbox::confinement(),
         crazyagent::terminal::tmux::tmux_hooks(),
     );
-    until("the live master's pane runs", || {
+    until(Agents("the live master's pane runs", &database), || {
         live_agent(&database).is_some_and(|agent| {
             host.alive()
                 .is_ok_and(|alive| alive.contains(&AgentId::team(agent).unwrap()))
