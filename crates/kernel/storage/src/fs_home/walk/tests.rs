@@ -1,19 +1,28 @@
 use super::super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress, STAMP_SETTLE};
+#[cfg(unix)]
 use super::super::icloud::fake;
 use super::super::platform::Tree;
+#[cfg(unix)]
 use super::{
-    AFTER_CLAIM_ENTRY, BEFORE_CHECK_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE,
-    BEFORE_REFILL_FOLDER, BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER,
-    CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, fill_tree, make_writable_but,
-    move_by_copy, restore, sweep, unclaim, verify_within,
+    AFTER_CLAIM_ENTRY, BEFORE_CLAIM_ENTRY, BEFORE_CLEAR_SOURCE, BEFORE_PLACE, BEFORE_REFILL_FOLDER,
+    BEFORE_REMOVE_ENTRY, BEFORE_RESTORE_CLEAR, BEFORE_WRITABLE_FOLDER, fill_tree,
+    make_writable_but, move_by_copy, restore, sweep, unclaim,
 };
+use super::{
+    BEFORE_CHECK_ENTRY, CLAIM_PREFIX, CLOCK_AHEAD, ClockReset, Spot, Verified, verify_within,
+};
+#[cfg(unix)]
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 /// A fresh canonical temp folder. Output: its guard and its path.
 fn base() -> (tempfile::TempDir, PathBuf) {
@@ -24,11 +33,20 @@ fn base() -> (tempfile::TempDir, PathBuf) {
 
 /// Opens a folder as a home move holds it, then takes it as a tree through a second
 /// handle. Input: the folder. Output: the tree.
+#[cfg(unix)]
 fn tree(folder: &Path) -> Tree {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let held = rustix::fs::open(folder, flags, Mode::empty()).unwrap();
     Tree::held(&held, folder).unwrap()
+}
+
+/// Holds a folder as a home move holds it on Windows, then takes it as a tree from the held
+/// handle. Input: the folder. Output: the tree.
+#[cfg(windows)]
+fn tree(folder: &Path) -> Tree {
+    let held = super::super::held::hold(folder).unwrap();
+    Tree::held(&held.handle, &held.path).unwrap()
 }
 
 /// A named entry in an open tree. Inputs: the tree and the name. Output: the spot.
@@ -50,11 +68,13 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 /// The permission bits of an entry, a link not followed. Input: the path. Output: the bits.
+#[cfg(unix)]
 fn bits(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
 /// Gives an entry the permission bits. Inputs: the path and the bits.
+#[cfg(unix)]
 fn set_bits(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -104,6 +124,7 @@ fn twin_folders(base: &Path, files: &[&str]) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_move_by_copy_lands_an_exact_copy_and_clears_the_source() {
     let (_temp, base) = base();
@@ -134,6 +155,7 @@ fn a_move_by_copy_lands_an_exact_copy_and_clears_the_source() {
     assert_eq!(names(&base), ["dst"], "no staging folder is left");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_restore_puts_the_copy_back_over_its_source_and_removes_the_copy() {
     let (_temp, base) = base();
@@ -158,6 +180,7 @@ fn a_restore_puts_the_copy_back_over_its_source_and_removes_the_copy() {
     assert!(fs::symlink_metadata(&copy).is_err(), "the copy is removed");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_staging_sweep_removes_only_wanted_folders_and_follows_no_link() {
     let (_temp, base) = base();
@@ -186,6 +209,7 @@ fn the_staging_sweep_removes_only_wanted_folders_and_follows_no_link() {
 /// A folder swapped for a link to an owner folder after the walk that makes a tree
 /// writable listed it, and before it touched it, is never walked through: the folder the
 /// link names and the folders in it keep their modes.
+#[cfg(unix)]
 #[test]
 fn making_a_tree_writable_never_walks_through_a_folder_swapped_for_a_link() {
     let (_temp, base) = base();
@@ -215,6 +239,7 @@ fn making_a_tree_writable_never_walks_through_a_folder_swapped_for_a_link() {
 /// A refill that puts a moved folder back never writes through a folder of its target
 /// swapped for a link after the refill found it there: nothing lands behind the link, the
 /// folder the link names keeps its mode, and the refill answers `home_copy_entry_swapped`.
+#[cfg(unix)]
 #[test]
 fn a_refill_never_writes_through_a_target_folder_swapped_for_a_link() {
     let (_temp, base) = base();
@@ -246,6 +271,7 @@ fn a_refill_never_writes_through_a_target_folder_swapped_for_a_link() {
     assert_eq!(filled.unwrap_err().0, "home_copy_entry_swapped");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_source_entry_only_in_icloud_is_refused_and_nothing_moves() {
     fake::placeholders();
@@ -262,6 +288,7 @@ fn a_source_entry_only_in_icloud_is_refused_and_nothing_moves() {
     assert_eq!(names(&source), ["cloud.txt"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_source_entry_whose_landed_copy_is_gone_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -284,6 +311,7 @@ fn a_source_entry_whose_landed_copy_is_gone_is_kept_and_the_move_reports_source_
     assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "a\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_whose_target_cannot_be_read_on_either_side_is_unverified() {
     let (_temp, base) = base();
@@ -337,6 +365,7 @@ fn a_recent_entry_stays_unproven_however_long_its_check_takes() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_rollback_keeps_an_entry_added_to_the_copy_after_its_check_and_reports_partial() {
     let (_temp, base) = base();
@@ -361,6 +390,7 @@ fn a_rollback_keeps_an_entry_added_to_the_copy_after_its_check_and_reports_parti
     assert!(late.is_file(), "the late entry was removed");
 }
 
+#[cfg(unix)]
 #[test]
 fn rename_onto_an_empty_folder_is_refused_and_keeps_it() {
     let (_temp, base) = base();
@@ -378,6 +408,7 @@ fn rename_onto_an_empty_folder_is_refused_and_keeps_it() {
     assert!(names(&base.join("b")).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_raced_in_at_the_name_is_kept_and_the_copy_reports_destination_exists() {
     let (_temp, base) = base();
@@ -423,6 +454,7 @@ fn an_entry_written_now_is_unproven_and_one_an_hour_old_is_proven() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_whose_text_differs_only_by_a_trailing_slash_is_unverified() {
     let (_temp, base) = base();
@@ -446,6 +478,7 @@ fn a_link_whose_text_differs_only_by_a_trailing_slash_is_unverified() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_second_restore_after_a_late_entry_clears_the_copy() {
     let (_temp, base) = base();
@@ -483,6 +516,7 @@ fn a_second_restore_after_a_late_entry_clears_the_copy() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_entry_changed_now_is_unproven_however_old_its_modify_time() {
     use std::os::unix::fs::MetadataExt;
@@ -551,6 +585,7 @@ fn a_landed_copy_rewritten_with_its_modify_time_restored_keeps_the_source() {
     assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "aaaa\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_landed_copy_written_within_the_window_keeps_its_entry_unproven_however_settled_its_source() {
     use std::os::unix::fs::MetadataExt;
@@ -620,6 +655,7 @@ fn swap_staging(base: &Path) -> String {
     name
 }
 
+#[cfg(unix)]
 #[test]
 fn an_entry_saved_over_after_its_check_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -650,6 +686,7 @@ fn an_entry_saved_over_after_its_check_is_kept_and_the_move_reports_source_left(
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_restore_keeps_a_copy_entry_saved_over_after_its_check() {
     let (_temp, base) = base();
@@ -680,6 +717,7 @@ fn a_restore_keeps_a_copy_entry_saved_over_after_its_check() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_entry_saved_over_before_its_claim_is_kept_and_the_move_reports_source_left() {
     let (_temp, base) = base();
@@ -707,6 +745,7 @@ fn an_entry_saved_over_before_its_claim_is_kept_and_the_move_reports_source_left
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_put_back_refused_by_a_new_file_keeps_both_and_the_claim_folder() {
     let (_temp, base) = base();
@@ -740,6 +779,7 @@ fn a_put_back_refused_by_a_new_file_keeps_both_and_the_claim_folder() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_made_in_the_source_after_the_check_is_kept() {
     let (_temp, base) = base();
@@ -762,6 +802,7 @@ fn a_folder_made_in_the_source_after_the_check_is_kept() {
     assert!(late.is_dir(), "the folder made after the check stays");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_source_folder_whose_landed_twin_went_is_kept() {
     let (_temp, base) = base();
@@ -785,6 +826,7 @@ fn a_source_folder_whose_landed_twin_went_is_kept() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_swapped_in_at_the_staging_name_is_never_published() {
     let (_temp, base) = base();
@@ -816,6 +858,7 @@ fn a_folder_swapped_in_at_the_staging_name_is_never_published() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_copy_removes_no_folder_it_did_not_make() {
     let (_temp, base) = base();
@@ -845,6 +888,7 @@ fn a_failed_copy_removes_no_folder_it_did_not_make() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn unclaim_puts_each_claimed_entry_back_and_leaves_other_names() {
     let (_temp, base) = base();
@@ -891,6 +935,7 @@ fn unclaim_puts_each_claimed_entry_back_and_leaves_other_names() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_restore_puts_a_leftover_claimed_entry_back_before_it_refills() {
     let (_temp, base) = base();
@@ -920,6 +965,7 @@ fn a_restore_puts_a_leftover_claimed_entry_back_before_it_refills() {
     assert!(fs::symlink_metadata(&copy).is_err(), "the copy is removed");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_claim_folder_under_a_folder_it_cannot_read_stops_the_move_before_any_copy() {
     let (_temp, base) = base();
@@ -964,6 +1010,7 @@ fn a_claim_folder_under_a_folder_it_cannot_read_stops_the_move_before_any_copy()
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_claim_folder_in_a_folder_it_can_list_but_not_search_stops_the_move_before_any_copy() {
     let (_temp, base) = base();
@@ -1009,6 +1056,7 @@ fn a_claim_folder_in_a_folder_it_can_list_but_not_search_stops_the_move_before_a
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_setuid_or_setgid_file_lands_without_either_bit() {
     let (_temp, base) = base();
@@ -1045,6 +1093,7 @@ fn a_setuid_or_setgid_file_lands_without_either_bit() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_setgid_sticky_folder_keeps_both_bits() {
     let (_temp, base) = base();
