@@ -20,7 +20,7 @@ capability message_rows.withdraw(message: u64, now: u64) -> bool
   tier: kernel
   needs: message_rows.write
   access: write
-  words: "Take back a message it sent"
+  words: "End any open question sent to you"
 capability message_rows.pending(agent: u64, limit: u16) -> list<Message>
   tier: kernel
   needs: message_rows.read

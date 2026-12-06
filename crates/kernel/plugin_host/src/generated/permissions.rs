@@ -454,7 +454,7 @@ pub const WORDS: [(&str, &str); 60] = [
         "message_rows.unseen",
         "See which messages an agent has not looked at yet",
     ),
-    ("message_rows.withdraw", "Take back a message it sent"),
+    ("message_rows.withdraw", "End any open question sent to you"),
     (
         "model.accounts",
         "See your model accounts and whether each is at a limit",
@@ -506,7 +506,7 @@ pub const WORDS: [(&str, &str); 60] = [
     ("service.uninstall", "Remove the engine's login service"),
     (
         "settings.save_quit",
-        "Save what the agents were doing when the app quits",
+        "Change what team agents do when the app quits",
     ),
     ("storage.get", "Read the data it saved"),
     ("storage.keys", "List the data it saved"),

@@ -872,6 +872,19 @@ fn the_words_table_has_one_row_per_permission() {
     assert!(flat.contains(&format!("pubconstWORDS:[(&str,&str);{}]", names.len())));
 }
 
+/// The owner's words for withdrawing a question say what the grant can end: any open
+/// question sent to the owner, by id, whoever asked it.
+#[test]
+fn the_withdraw_words_state_every_open_owner_question_it_can_end() {
+    let loaded = caps();
+    let files = permissions(&borrowed(&loaded), &repo("plugins")).expect("the tables generate");
+    let rows = quoted_in_table(&files[0].1, "pub const WORDS");
+    assert!(
+        rows.chunks(2)
+            .any(|pair| pair == ["message_rows.withdraw", "End any open question sent to you"])
+    );
+}
+
 /// A served stem that emits has an event permission, so its `.cap` needs an `events` item
 /// for the owner's words; an `events` item on a stem with no event permission is refused.
 #[test]
