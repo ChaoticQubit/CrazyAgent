@@ -1398,9 +1398,19 @@ fn an_encrypted_file_is_refused_encrypted() {
     fs::create_dir(base.join("src")).unwrap();
     let file = base.join("src/e.txt");
     fs::write(&file, "e\n").unwrap();
-    let encrypted = ran("cipher", &[OsStr::new("/e"), file.as_os_str()])
-        && fs::metadata(&file).unwrap().file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0;
-    assert!(encrypted, "the file is encrypted");
+    let cipher = std::process::Command::new("cipher")
+        .arg("/e")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let attributes = fs::metadata(&file).unwrap().file_attributes();
+    assert!(
+        cipher.status.success() && attributes & FILE_ATTRIBUTE_ENCRYPTED != 0,
+        "the file is encrypted: cipher exit {:?}, attributes {attributes:#x}, out {:?}, err {:?}",
+        cipher.status.code(),
+        String::from_utf8_lossy(&cipher.stdout),
+        String::from_utf8_lossy(&cipher.stderr)
+    );
     assert_eq!(
         move_src(&base),
         Err("home_copy_encrypted".to_owned()),
