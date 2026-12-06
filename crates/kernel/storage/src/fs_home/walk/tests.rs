@@ -1272,3 +1272,10 @@ fn a_source_name_windows_refuses_is_refused_before_any_create() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+#[should_panic(expected = "a refusal code is a home_ code")]
+fn a_refusal_code_outside_home_is_refused_by_its_assert() {
+    let _ = super::super::platform::refusal("x");
+}

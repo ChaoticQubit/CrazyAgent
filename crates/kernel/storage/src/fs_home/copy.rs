@@ -75,11 +75,17 @@ pub(super) fn failed_step(step: &str, error: &std::io::Error, other: &'static st
 /// `home_copy_entry_swapped` for an entry replaced or swapped for a link while the walk ran,
 /// and for anything a refill met where nothing was; `home_copy_names_fold` for a copy that
 /// met a name its target holds already, a second source name the target folds into one by
-/// case or normalization; else [`failed_step`]'s code. Inputs: the step, the error and
-/// whether a name held already is a fold. Output: the refusal.
+/// case or normalization; on Windows, the code a platform refusal carries; else
+/// [`failed_step`]'s code. Inputs: the step, the error and whether a name held already is
+/// a fold. Output: the refusal.
 pub(super) fn copy_failed(step: &str, error: &std::io::Error, fold: bool) -> StorageError {
     assert!(!step.is_empty());
     let errno = error.raw_os_error().unwrap_or(0);
+    #[cfg(windows)]
+    if let Some(code) = super::platform::refusal_code(error) {
+        eprintln!("home_add_step_failed step={step} code={code} errno={errno}");
+        return refused(code);
+    }
     let held = error.kind() == std::io::ErrorKind::AlreadyExists;
     if is_swapped(error) || (held && !fold) {
         eprintln!("home_add_step_failed step={step} code=home_copy_entry_swapped errno={errno}");
