@@ -11,3 +11,4 @@ capability net.request(request: Request) -> Reply
   tier: kernel
   needs: net.request
   access: write
+  words: "Send requests to the internet addresses it lists"

@@ -60,11 +60,13 @@ fn settings_cap_parses_to_its_ast() {
                 tier: Tier::Kernel,
                 needs: "settings.write".to_owned(),
                 access: Access::Write,
+                words: "Save what the agents were doing when the app quits".to_owned(),
                 emits: vec![Event {
                     kind: "AgentQuitSaved".to_owned(),
                     fields: vec![quit()],
                 }],
             }],
+            event_words: None,
         }
     );
 }
@@ -78,7 +80,7 @@ fn an_empty_source_is_an_empty_file() {
 #[test]
 fn a_typed_output_parses_to_some() {
     let file = parse(
-        "type R { n: u64, ok: bool, }\ncapability a.b(x: u32) -> R\n  tier: kernel\n  needs: a.read\n  access: read\n",
+        "type R { n: u64, ok: bool, }\ncapability a.b(x: u32) -> R\n  tier: kernel\n  needs: a.read\n  access: read words: \"w\"\n",
     )
     .expect("parses");
     let capability = &file.capabilities[0];
@@ -100,7 +102,8 @@ fn every_tier_word_parses() {
         ("t2", Tier::T2),
         ("t3", Tier::T3),
     ] {
-        let source = format!("capability a.b() -> unit tier: {word} needs: a.c access: read");
+        let source =
+            format!("capability a.b() -> unit tier: {word} needs: a.c access: read words: \"w\"");
         assert_eq!(parse(&source).expect("parses").capabilities[0].tier, tier);
     }
 }
@@ -123,7 +126,7 @@ fn a_lower_case_enum_name_is_refused() {
 #[test]
 fn an_undotted_capability_name_is_refused() {
     assert_eq!(
-        refused("capability save() -> unit tier: t1 needs: a.b access: read"),
+        refused("capability save() -> unit tier: t1 needs: a.b access: read words: \"w\""),
         at("cap_name_invalid", 1, 12)
     );
 }
@@ -191,7 +194,7 @@ fn a_type_cycle_is_refused_where_it_closes() {
 #[test]
 fn a_capability_without_its_tier_is_refused() {
     assert_eq!(
-        refused("capability s.c() -> unit\n  needs: s.w\n  access: read"),
+        refused("capability s.c() -> unit\n  needs: s.w\n  access: read words: \"w\""),
         at("cap_missing_tier", 2, 3)
     );
 }
@@ -207,7 +210,7 @@ fn a_capability_without_its_permission_is_refused() {
 #[test]
 fn an_unknown_tier_is_refused() {
     assert_eq!(
-        refused("capability s.c() -> unit\n  tier: t9\n  needs: s.w\n  access: read"),
+        refused("capability s.c() -> unit\n  tier: t9\n  needs: s.w\n  access: read words: \"w\""),
         at("cap_unknown_tier", 2, 9)
     );
 }
@@ -240,19 +243,19 @@ fn an_unknown_access_word_is_refused() {
 fn a_read_capability_that_emits_is_refused() {
     assert_eq!(
         refused(
-            "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: read\n  emits: Saved { n: u16 }"
+            "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: read words: \"w\"\n  emits: Saved { n: u16 }"
         ),
         at("cap_read_emits", 4, 11)
     );
     assert_eq!(
         refused(
-            "capability a.b() -> unit tier: t1 needs: a.c access: write emits: Done { n: u16 }\n\
-             capability a.d() -> unit tier: t1 needs: a.c access: read emits: Seen { n: u16 }"
+            "capability a.b() -> unit tier: t1 needs: a.c access: write words: \"w\" emits: Done { n: u16 }\n\
+             capability a.d() -> unit tier: t1 needs: a.c access: read words: \"w\" emits: Seen { n: u16 }"
         ),
         at("cap_read_emits", 2, 54)
     );
     let file = parse(
-        "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: write\n  emits: Saved { n: u16 }",
+        "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: write words: \"w\"\n  emits: Saved { n: u16 }",
     )
     .expect("a write capability may emit");
     assert_eq!(file.capabilities[0].access, Access::Write);
@@ -262,7 +265,8 @@ fn a_read_capability_that_emits_is_refused() {
 #[test]
 fn the_access_line_is_parsed_as_read_or_write() {
     for (word, access) in [("read", Access::Read), ("write", Access::Write)] {
-        let source = format!("capability a.b() -> unit tier: t1 needs: a.c access: {word}");
+        let source =
+            format!("capability a.b() -> unit tier: t1 needs: a.c access: {word} words: \"w\"");
         assert_eq!(
             parse(&source).expect("parses").capabilities[0].access,
             access
@@ -326,14 +330,14 @@ fn a_token_out_of_place_is_refused() {
 #[test]
 fn an_undeclared_output_type_is_refused() {
     assert_eq!(
-        refused("capability a.b() -> Missing tier: t1 needs: a.c access: read"),
+        refused("capability a.b() -> Missing tier: t1 needs: a.c access: read words: \"w\""),
         at("cap_unknown_type", 1, 21)
     );
 }
 
 #[test]
 fn a_capability_declared_twice_is_refused_at_the_second() {
-    let one = "capability a.b() -> unit tier: t1 needs: a.c access: read";
+    let one = "capability a.b() -> unit tier: t1 needs: a.c access: read words: \"w\"";
     assert_eq!(
         refused(&format!("{one}\n{one}")),
         at("cap_duplicate_name", 2, 12)
@@ -344,9 +348,9 @@ fn a_capability_declared_twice_is_refused_at_the_second() {
 fn an_event_kind_emitted_twice_is_refused_at_the_second() {
     assert_eq!(
         refused(
-            "capability a.b() -> unit tier: t1 needs: a.c access: write emits: E { x: u16 } emits: E { y: u16 }"
+            "capability a.b() -> unit tier: t1 needs: a.c access: write words: \"w\" emits: E { x: u16 } emits: E { y: u16 }"
         ),
-        at("cap_duplicate_name", 1, 87)
+        at("cap_duplicate_name", 1, 98)
     );
 }
 
@@ -355,8 +359,9 @@ fn emits_over_the_bound_are_refused_at_the_first_too_many() {
     let emits: String = (0..=FIELDS_MAX)
         .map(|index| format!("  emits: E{index} {{ x: u16 }}\n"))
         .collect();
-    let source =
-        format!("capability a.b() -> unit\n  tier: t1\n  needs: a.c\n  access: write\n{emits}");
+    let source = format!(
+        "capability a.b() -> unit\n  tier: t1\n  needs: a.c\n  access: write words: \"w\"\n{emits}"
+    );
     assert_eq!(
         refused(&source),
         at(
@@ -411,14 +416,15 @@ fn an_option_parses_with_its_inner_type() {
 #[test]
 fn a_wrapped_output_parses_to_some() {
     let file =
-        parse("capability a.b() -> option<text> tier: t1 needs: a.c access: read").expect("parses");
+        parse("capability a.b() -> option<text> tier: t1 needs: a.c access: read words: \"w\"")
+            .expect("parses");
     assert_eq!(file.capabilities[0].output, Some(option(TypeRef::Text)));
 }
 
 #[test]
 fn a_handle_parses_and_types_may_name_it() {
     let file = parse(
-        "handle Secret\ntype A { s: Secret }\ncapability a.b(s: Secret) -> Secret tier: kernel needs: a.c access: read",
+        "handle Secret\ntype A { s: Secret }\ncapability a.b(s: Secret) -> Secret tier: kernel needs: a.c access: read words: \"w\"",
     )
     .expect("parses");
     assert_eq!(
@@ -481,7 +487,7 @@ fn a_type_nested_past_the_depth_bound_is_refused_at_the_first_too_deep() {
     assert!(parse("type A { l: list<list<list<list<u16>>>> }").is_ok());
     assert_eq!(
         refused(
-            "capability a.b() -> list<list<list<list<list<u16>>>>> tier: t1 needs: a.c access: read"
+            "capability a.b() -> list<list<list<list<list<u16>>>>> tier: t1 needs: a.c access: read words: \"w\""
         ),
         at("cap_type_too_deep", 1, 41)
     );
@@ -494,7 +500,9 @@ fn an_undeclared_type_inside_a_wrapper_is_refused() {
         at("cap_unknown_type", 1, 18)
     );
     assert_eq!(
-        refused("capability a.b() -> option<Missing> tier: t1 needs: a.c access: read"),
+        refused(
+            "capability a.b() -> option<Missing> tier: t1 needs: a.c access: read words: \"w\""
+        ),
         at("cap_unknown_type", 1, 28)
     );
 }
@@ -519,9 +527,9 @@ fn a_wrapper_without_its_item_type_is_refused() {
 fn a_handle_in_an_event_body_is_refused() {
     assert_eq!(
         refused(
-            "handle S\ncapability a.b() -> unit tier: t1 needs: a.c access: write emits: E { s: S }"
+            "handle S\ncapability a.b() -> unit tier: t1 needs: a.c access: write words: \"w\" emits: E { s: S }"
         ),
-        at("cap_handle_in_event", 2, 74)
+        at("cap_handle_in_event", 2, 85)
     );
 }
 
@@ -529,9 +537,9 @@ fn a_handle_in_an_event_body_is_refused() {
 fn a_handle_nested_in_an_emitted_type_is_refused() {
     assert_eq!(
         refused(
-            "handle S\ntype W { s: option<S> }\ncapability a.b() -> unit tier: t1 needs: a.c access: write emits: E { w: list<W> }"
+            "handle S\ntype W { s: option<S> }\ncapability a.b() -> unit tier: t1 needs: a.c access: write words: \"w\" emits: E { w: list<W> }"
         ),
-        at("cap_handle_in_event", 3, 79)
+        at("cap_handle_in_event", 3, 90)
     );
 }
 
@@ -548,7 +556,7 @@ fn foreign(stem: &str, name: &str) -> TypeRef {
 fn a_foreign_typeref_parses() {
     let file = parse_as(
         "net",
-        "type A { s: secrets.Secret, o: option<secrets.Secret>, l: list<secrets.Mode> }\ncapability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send access: write emits: Sent { m: secrets.Mode }",
+        "type A { s: secrets.Secret, o: option<secrets.Secret>, l: list<secrets.Mode> }\ncapability net.send(s: secrets.Secret) -> option<secrets.Secret> tier: t1 needs: net.send access: write words: \"w\" emits: Sent { m: secrets.Mode }",
     )
     .expect("parses");
     assert_eq!(
@@ -582,7 +590,7 @@ fn a_self_qualified_typeref_is_refused() {
     assert_eq!(
         parse_as(
             "net",
-            "capability net.b() -> net.S tier: t1 needs: net.c access: read"
+            "capability net.b() -> net.S tier: t1 needs: net.c access: read words: \"w\""
         ),
         Err(at("cap_self_qualified", 1, 23))
     );
@@ -675,15 +683,63 @@ fn a_record_chain_deeper_than_the_bound_is_refused() {
 fn an_event_kind_named_like_an_item_is_refused() {
     for item in ["type Saved { a: u16 }", "enum Saved { a }", "handle Saved"] {
         let source = format!(
-            "{item}\ncapability s.go() -> unit tier: t1 needs: s.x access: write emits: Saved {{ b: u16 }}"
+            "{item}\ncapability s.go() -> unit tier: t1 needs: s.x access: write words: \"w\" emits: Saved {{ b: u16 }}"
         );
         assert_eq!(
             refused(&source),
-            at("cap_duplicate_name", 2, 68),
+            at("cap_duplicate_name", 2, 79),
             "{source}"
         );
     }
-    let twice = "capability s.a() -> unit tier: t1 needs: s.x access: write emits: Saved { b: u16 }\n\
-                 capability s.b() -> unit tier: t1 needs: s.x access: write emits: Saved { b: u16 }";
+    let twice = "capability s.a() -> unit tier: t1 needs: s.x access: write words: \"w\" emits: Saved { b: u16 }\n\
+                 capability s.b() -> unit tier: t1 needs: s.x access: write words: \"w\" emits: Saved { b: u16 }";
     assert!(parse(twice).is_ok());
+}
+
+/// A capability's `words:` line holds the owner's text for its permission: it is required
+/// after `access:`, read between quotes on one line up to `WORDS_BYTES_MAX` bytes, and
+/// refused when unterminated, holding a backslash or a control character, empty, or longer.
+#[test]
+fn a_capability_without_words_is_refused() {
+    let head = "capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: read\n";
+    assert_eq!(refused(head).code, "cap_missing_words");
+    let file = parse(&format!("{head}  words: \"Read your saved things\"\n"))
+        .expect("a quoted words line parses");
+    assert_eq!(file.capabilities[0].words, "Read your saved things");
+    let longest = "a".repeat(WORDS_BYTES_MAX);
+    let file = parse(&format!("{head}  words: \"{longest}\"\n")).expect("the bound parses");
+    assert_eq!(file.capabilities[0].words, longest);
+    let writing = head.replace("access: read", "access: write");
+    let emitting = parse(&format!(
+        "{writing}  words: \"Save your things\"\n  emits: Saved {{ n: u16 }}\n"
+    ))
+    .expect("words come before emits");
+    assert_eq!(emitting.capabilities[0].emits.len(), 1);
+    let over = format!("\"{}\"", "a".repeat(WORDS_BYTES_MAX + 1));
+    let cases: [(&str, &str); 6] = [
+        ("\"Read your", "cap_unterminated_text"),
+        ("\"Read\nyour\"", "cap_unterminated_text"),
+        ("\"Read \\ your\"", "cap_unterminated_text"),
+        ("\"Read\tyour\"", "cap_unterminated_text"),
+        ("\"\"", "cap_empty_text"),
+        (over.as_str(), "cap_text_too_long"),
+    ];
+    for (text, code) in cases {
+        let source = format!("{head}  words: {text}\n");
+        assert_eq!(refused(&source).code, code, "{text:?}");
+    }
+}
+
+/// A file's top-level `events` item holds the owner's words for its stem's event
+/// permission: one is read into the file, none leaves it empty, and a second is refused.
+#[test]
+fn an_events_item_is_parsed_once() {
+    let file = parse("events \"Follow your runs as they go\"\n").expect("an events item parses");
+    assert_eq!(
+        file.event_words.as_deref(),
+        Some("Follow your runs as they go")
+    );
+    assert_eq!(parse("").expect("an empty source parses").event_words, None);
+    let twice = "events \"One\"\nevents \"Two\"\n";
+    assert_eq!(refused(twice).code, "cap_duplicate_events");
 }

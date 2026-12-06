@@ -4,3 +4,4 @@ capability projects.list(after: option<text>, limit: u16) -> ProjectPage
   tier: t1
   needs: projects.read
   access: read
+  words: "See the list of your projects"

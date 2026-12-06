@@ -14,7 +14,7 @@ type QuitSettings { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
 capability settings.save_quit(settings: QuitSettings) -> unit
   tier: kernel
   needs: settings.write
-  access: write
+  access: write words: \"w\"
   emits: AgentQuitSaved { settings: QuitSettings }
 ";
 
@@ -291,25 +291,25 @@ fn ts_a_foreign_ref_imports_its_stem_as_types() {
 fn ts_a_codec_name_taken_by_a_capability_is_refused() {
     for name in ["encode_blob", "decode_blob"] {
         let source = format!(
-            "type Blob {{ size: u64 }}\ncapability x.{name}(blob: Blob) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n"
+            "type Blob {{ size: u64 }}\ncapability x.{name}(blob: Blob) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n"
         );
         let error = refused(&[("x", &source)]);
         assert_eq!(error.code, "capgen_name_collision", "{name}: {error:?}");
         assert_eq!(error.file, "x.cap");
     }
-    let unmapped = "type Blob { size: u16 }\ncapability x.encode_blob(blob: Blob) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n";
+    let unmapped = "type Blob { size: u16 }\ncapability x.encode_blob(blob: Blob) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n";
     assert!(ts(&parsed(&[("x", unmapped)])).is_ok());
     let alias = refused(&[
         ("secrets", "handle Secret"),
         (
             "net",
-            "capability net.secrets(key: secrets.Secret) -> unit\n  tier: t1\n  needs: net.y\n  access: read\n",
+            "capability net.secrets(key: secrets.Secret) -> unit\n  tier: t1\n  needs: net.y\n  access: read words: \"w\"\n",
         ),
     ]);
     assert_eq!(alias.code, "capgen_name_collision", "{alias:?}");
     let twice = refused(&[(
         "x",
-        "capability x.a_1(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\ncapability x.a1(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n",
+        "capability x.a_1(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\ncapability x.a1(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n",
     )]);
     assert_eq!(twice.code, "capgen_name_collision", "{twice:?}");
     let index = refused(&[("index", "type A { a: u16 }")]);
@@ -322,12 +322,12 @@ fn ts_a_reserved_name_is_refused() {
     for (stem, source, name) in [
         (
             "x",
-            "capability x.delete(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n",
+            "capability x.delete(a: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n",
             "delete",
         ),
         (
             "x",
-            "capability x.go(new: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read\n",
+            "capability x.go(new: u16) -> unit\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n",
             "new",
         ),
         ("x", "type Wire { a: u16 }", "Wire"),
@@ -459,7 +459,7 @@ fn ts_only_name_lines_pass_100_columns() {
     let source = format!(
         "enum E {{ {variant}, {other} }}\nhandle {handle}\n\
          type {pascal} {{ {snake}: list<option<u64>>, {other}: E, h: {handle} }}\n\
-         capability x.go({snake}: {pascal}, {other}: list<bytes>) -> {pascal}\n  tier: t1\n  needs: x.y\n  access: read\n"
+         capability x.go({snake}: {pascal}, {other}: list<bytes>) -> {pascal}\n  tier: t1\n  needs: x.y\n  access: read words: \"w\"\n"
     );
     let files = ts(&parsed(&[("x", &source)])).expect("generates");
     for (path, text) in &files {
@@ -498,7 +498,7 @@ fn ts_imports_name_only_what_the_file_uses() {
         ("secrets", "handle Secret"),
         (
             "net",
-            "capability net.open(key: secrets.Secret) -> unit\n  tier: t1\n  needs: net.y\n  access: read\n",
+            "capability net.open(key: secrets.Secret) -> unit\n  tier: t1\n  needs: net.y\n  access: read words: \"w\"\n",
         ),
     ]))
     .expect("generates");

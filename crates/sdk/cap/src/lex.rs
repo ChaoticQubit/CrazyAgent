@@ -1,10 +1,12 @@
-use crate::{ParseError, SOURCE_BYTES_MAX};
+use crate::{ParseError, SOURCE_BYTES_MAX, WORDS_BYTES_MAX};
 
 /// The kinds of token the grammar has: a word (name, keyword or scalar, dots kept inside),
-/// the seven punctuation marks, the arrow, and the end of the source.
+/// a quoted text (its token text without the quotes), the seven punctuation marks, the
+/// arrow, and the end of the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Word,
+    Text,
     OpenBrace,
     CloseBrace,
     OpenParen,
@@ -38,9 +40,10 @@ impl Token<'_> {
     }
 }
 
-/// Splits a source into tokens, ending with one `End` token. Only ASCII words, the
-/// punctuation of the grammar and whitespace are accepted. Input: the source.
-/// Output: the tokens, `cap_source_too_large` or `cap_unexpected_token`.
+/// Splits a source into tokens, ending with one `End` token. Only ASCII words, quoted texts,
+/// the punctuation of the grammar and whitespace are accepted. Input: the source.
+/// Output: the tokens, `cap_source_too_large`, `cap_unexpected_token` or a text refusal
+/// ([`quoted`]).
 pub(crate) fn lex(source: &str) -> Result<Vec<Token<'_>>, ParseError> {
     if source.len() > SOURCE_BYTES_MAX {
         return Err(ParseError {
@@ -75,6 +78,18 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token<'_>>, ParseError> {
             b'>' => Kind::CloseAngle,
             b',' => Kind::Comma,
             b':' => Kind::Colon,
+            b'"' => {
+                let len = quoted(bytes, index).map_err(|code| ParseError { line, column, code })?;
+                tokens.push(Token {
+                    kind: Kind::Text,
+                    text: &source[index + 1..index + 1 + len],
+                    line,
+                    column,
+                });
+                index += len + 2;
+                column += u32::try_from(len + 2).expect("a text fits the source bound");
+                continue;
+            }
             b'-' if bytes.get(index + 1) == Some(&b'>') => {
                 index += 1;
                 Kind::Arrow
@@ -110,6 +125,27 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token<'_>>, ParseError> {
     });
     assert!(tokens.len() <= source.len() + 1);
     Ok(tokens)
+}
+
+/// Measures the quoted text that opens at `open`: the bytes up to the closing quote on the
+/// same line, none of them a backslash or a control character, at least one and at most
+/// `WORDS_BYTES_MAX`. Inputs: the source bytes and the opening quote's index. Output: the
+/// text's length, or `cap_unterminated_text`, `cap_empty_text` or `cap_text_too_long`.
+fn quoted(bytes: &[u8], open: usize) -> Result<usize, &'static str> {
+    assert_eq!(bytes[open], b'"');
+    let start = open + 1;
+    let len = bytes[start..]
+        .iter()
+        .position(|&byte| byte == b'"' || byte == b'\\' || byte < 0x20 || byte == 0x7F)
+        .filter(|&at| bytes[start + at] == b'"')
+        .ok_or("cap_unterminated_text")?;
+    if len == 0 {
+        return Err("cap_empty_text");
+    }
+    if len > WORDS_BYTES_MAX {
+        return Err("cap_text_too_long");
+    }
+    Ok(len)
 }
 
 /// Whether a byte may continue a word: ASCII letters, digits, `_` and `.`.

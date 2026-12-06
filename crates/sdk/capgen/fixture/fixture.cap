@@ -10,24 +10,30 @@ capability fixture.send(request: Request) -> Reply
   tier: t2
   needs: fixture.net
   access: write
+  words: "Use the fixture"
   emits: FixtureSent { status: u16, url: text }
 capability fixture.reveal(secret: Secret) -> option<text>
   tier: t1
   needs: fixture.secret
   access: read
+  words: "Use the fixture"
 capability fixture.pair(pair: Pair, keyed: Keyed) -> unit
   tier: t1
   needs: fixture.secret
   access: write
+  words: "Use the fixture"
 capability fixture.count(flags: list<bool>) -> u32
   tier: t1
   needs: fixture.count
   access: read
+  words: "Use the fixture"
 capability fixture.wrap(envelope: Envelope) -> unit
   tier: t1
   needs: fixture.count
   access: write
+  words: "Use the fixture"
 capability fixture.shadow(fits_reply: Reply, fits_header: list<Header>) -> unit
   tier: t1
   needs: fixture.count
   access: write
+  words: "Use the fixture"
