@@ -9,7 +9,7 @@ use kernel_processes::exec::{
 use kernel_processes::finding::{self, Places};
 use kernel_sandbox::lines::{MODEL_LOOPBACK_UNAVAILABLE_WINDOWS, refusal_code};
 use kernel_sandbox::net::SandboxNetwork;
-use kernel_sandbox::paths::windows_plain;
+use kernel_sandbox::paths::{canonical, windows_plain};
 use kernel_sandbox::profile::consts::{
     LINUX_HIDDEN_MOUNTED_AGAIN, LINUX_HIDDEN_MOUNTS_NOT_PRIVATE, LINUX_HIDDEN_NEEDS_NAMESPACES,
     LINUX_NOT_FULL,
@@ -112,6 +112,8 @@ pub struct ExecCaps {
     held: Mutex<Held>,
     #[cfg(test)]
     unconfined: bool,
+    #[cfg(test)]
+    after_check: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// What the provider keeps between calls: each plugin's binding and run owner, the last
@@ -191,6 +193,8 @@ impl ExecCaps {
             held: Mutex::new(Held::default()),
             #[cfg(test)]
             unconfined: false,
+            #[cfg(test)]
+            after_check: None,
         }
     }
 
@@ -213,6 +217,15 @@ impl ExecCaps {
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn unconfined(mut self) -> Self {
         self.unconfined = true;
+        self
+    }
+
+    /// The provider with a step run after the launch folder is checked and before the run
+    /// starts, for the rows that change the folder between the two. Input: the step.
+    /// Output: the provider.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn after_check(mut self, step: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_check = Some(Box::new(step));
         self
     }
 
@@ -321,23 +334,22 @@ impl ExecCaps {
         Ok(installed)
     }
 
-    /// Wraps the launch in the run's installed sandbox and starts it in the run table.
-    /// Inputs: the binding, the launch, its program and first words, and the live run.
-    /// Output: the run id, or the refusal code.
+    /// Wraps the launch in the run's installed sandbox and starts it in the run table, in the
+    /// working folder the check resolved. Inputs: the resolved binding, the launch, its
+    /// resolved folder, its program and first words, and the live run. Output: the run id, or
+    /// the refusal code.
     fn spawned(
         &self,
         binding: &RunBinding,
         launch: &Launch,
+        folder: &Path,
         words: &(OsString, Vec<OsString>),
         live: &Live,
     ) -> Result<RunId, &'static str> {
         let (program, first) = words;
         let installed = &live.installed;
         let mut command = Command::new(program);
-        command
-            .args(first)
-            .args(&launch.args)
-            .current_dir(&launch.folder);
+        command.args(first).args(&launch.args).current_dir(folder);
         for var in &launch.env {
             command.env(&var.name, &var.value);
         }
@@ -395,7 +407,12 @@ impl exec::Provide for ExecCaps {
             LaunchKind::Git => None,
         };
         allowed_env(&launch.env).map_err(refusal)?;
-        inside(&launch.folder, &binding.worktree).map_err(refusal)?;
+        let binding = resolved(&binding).map_err(refusal)?;
+        let folder = inside(&launch.folder, &binding.worktree).map_err(refusal)?;
+        #[cfg(test)]
+        if let Some(step) = &self.after_check {
+            step();
+        }
         #[cfg(unix)]
         if !self.agent_git_ready() {
             return Err(refusal(AGENT_GIT_NEEDS_TOOLS));
@@ -418,7 +435,7 @@ impl exec::Provide for ExecCaps {
             }
         };
         let live = Live { leaves, installed };
-        match self.spawned(&binding, &launch, &words, &live) {
+        match self.spawned(&binding, &launch, &folder, &words, &live) {
             Ok(id) => {
                 held_once(&mut held.runs, id.0, live);
                 self.evicted(&mut held, owner);
@@ -579,19 +596,32 @@ fn allowed_env(env: &[EnvVar]) -> Result<(), &'static str> {
 }
 
 /// Refuses, before any build, a working folder that is not absolute or, with every link
-/// followed, not inside the bound worktree. Inputs: the folder and the worktree.
-/// Output: done, or `OUTSIDE_GRANT`.
-fn inside(folder: &str, worktree: &Path) -> Result<(), &'static str> {
+/// followed, not inside the bound worktree, already canonical. Inputs: the folder and the
+/// worktree. Output: the folder with every link followed, which the run starts in, so a link
+/// re-pointed after this check cannot move the run, or `OUTSIDE_GRANT`.
+fn inside(folder: &str, worktree: &Path) -> Result<PathBuf, &'static str> {
     let folder = Path::new(folder);
     if !folder.is_absolute() {
         return Err(OUTSIDE_GRANT);
     }
-    let real = fs::canonicalize(folder).map_err(|_| OUTSIDE_GRANT)?;
-    let granted = fs::canonicalize(worktree).map_err(|_| OUTSIDE_GRANT)?;
-    if !real.starts_with(&granted) {
+    let real = canonical(folder).map_err(|_| OUTSIDE_GRANT)?;
+    if !real.starts_with(worktree) {
         return Err(OUTSIDE_GRANT);
     }
-    Ok(())
+    assert!(real.is_absolute());
+    Ok(real)
+}
+
+/// The binding with its project and worktree in canonical form, so the boundary's roots and
+/// the run's working folder are spelled the same way. Input: the binding. Output: the
+/// resolved binding, or `OUTSIDE_GRANT` for a folder that does not resolve.
+fn resolved(binding: &RunBinding) -> Result<RunBinding, &'static str> {
+    let project_root = canonical(&binding.project_root).map_err(|_| OUTSIDE_GRANT)?;
+    let worktree = canonical(&binding.worktree).map_err(|_| OUTSIDE_GRANT)?;
+    Ok(RunBinding {
+        project_root,
+        worktree,
+    })
 }
 
 /// Removes a live run's files, then lets its installed sandbox go. Input: the run.
