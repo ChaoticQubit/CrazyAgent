@@ -830,15 +830,13 @@ impl Storage {
                 let recovered = if readonly {
                     Ok(())
                 } else {
-                    settings::recover(&mut connection, &mut config, sources.as_ref()).and_then(
-                        |()| {
-                            trash::sweep_at_start(
-                                &connection,
-                                config.settings.model_access.as_ref(),
-                            )
-                        },
-                    )
-                    .and_then(|()| store_config(&connection, &config))
+                    settings::recover(&mut connection, &mut config, sources.as_ref())
+                        .and_then(|()| opening::open_log_writers(&connection))
+                        .and_then(|()| {
+                            let access = config.settings.model_access.as_ref();
+                            trash::sweep_at_start(&connection, access)
+                        })
+                        .and_then(|()| store_config(&connection, &config))
                 };
                 let opened = recovered.and_then(|()| {
                     if readonly {
@@ -1766,6 +1764,9 @@ fn error(value: impl std::fmt::Display) -> EngineError {
 #[cfg(all(test, unix))]
 fn open_database(path: &Path, readonly: bool) -> Result<(Connection, EngineLock), EngineError> {
     let opened = open_actor_database(path, readonly, None)?;
+    if !readonly {
+        opening::open_log_writers(&opened.connection)?;
+    }
     Ok((opened.connection, opened.lock))
 }
 
@@ -1953,9 +1954,7 @@ pub(crate) fn initialize_authority_schemas(connection: &Connection) -> Result<()
     crate::verification::initialize(connection)?;
     crate::worktrees::initialize(connection)?;
     crate::project_setup::removed::initialize(connection)?;
-    let opened = opening::Opening::now();
-    crate::worktrees::log::sweep(connection, opened.clone())?;
-    crate::memory::log::sweep(connection, opened)?;
+    crate::memory::log::initialize(connection)?;
     worker_dispatch::initialize(connection)?;
     model_gateway::initialize(connection)?;
     master_session::initialize(connection)?;

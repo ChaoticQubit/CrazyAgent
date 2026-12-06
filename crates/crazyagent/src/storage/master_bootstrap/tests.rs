@@ -159,6 +159,7 @@ impl Case {
             lock,
             mut custody,
         } = storage::open_actor_database(&path, false, None).unwrap();
+        storage::opening::open_log_writers(&connection).unwrap();
         let started = storage::owner_start(&mut connection).unwrap();
         let hosted = Hosted::start(&started);
         let session = open(
@@ -235,6 +236,7 @@ impl Case {
             lock,
             custody,
         } = storage::open_actor_database(&root.path().join("engine.db"), false, None).unwrap();
+        storage::opening::open_log_writers(&connection).unwrap();
         let restarted = storage::owner_start(&mut connection).unwrap();
         assert_ne!(restarted.host.engine_epoch, started.host.engine_epoch);
         Self {

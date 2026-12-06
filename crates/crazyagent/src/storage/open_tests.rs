@@ -325,3 +325,18 @@ async fn a_journal_in_the_2_4_layout_is_finished_at_the_next_start() {
     stopped(storage).await;
     finished(&config, root.path());
 }
+
+/// The open's log writers never start while a settings publication is pending, since a
+/// write they append would move the revision the publication waits on.
+#[test]
+#[should_panic(expected = "no settings publication is pending when an open-time log writer starts")]
+fn the_open_log_writers_refuse_to_start_under_a_pending_publication() {
+    let mut case = Journaled::new();
+    leave_pending(
+        &mut case.db,
+        &mut case.config,
+        &case.sources,
+        &case.admission,
+    );
+    opening::open_log_writers(&case.db).unwrap();
+}
