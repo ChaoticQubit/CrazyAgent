@@ -118,3 +118,12 @@ test("on macOS, Cmd opens Go to and the shortcuts list, Ctrl doesn't, and the li
   });
   workerServedUnderPolicy(1);
 });
+
+test("a row's policy check reads only the worker requests of its own pages", { timeout: ROW_MS }, async () => {
+  const leftover = { path: "/left-by-an-earlier-row", csp: null };
+  served.push(leftover);
+  await onPlatform("Linux x86_64", async () => null);
+  const dropped = !served.includes(leftover);
+  served.splice(0);
+  assert.ok(dropped, "a row's page drops the requests an earlier failed row left");
+});
