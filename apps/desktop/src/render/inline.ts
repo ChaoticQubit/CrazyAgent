@@ -1,4 +1,4 @@
-import { assert, bareStart, bareUrl, closingParens, PUNCTUATION, URL_REST } from "./extent";
+import { assert, bareStart, bareUrl, closingParens, linkTarget, PUNCTUATION, URL_REST } from "./extent";
 import { safeHref, URL_CHARS_MAX, urlParses } from "./url";
 export { linkTargetHost, pluginHref, safeHref, SHOWN_HOSTS_MAX, urlParses } from "./url";
 
@@ -315,8 +315,7 @@ export function parseInline(text: string, depth = 0, label = false): Inline[] {
           index = end + 1;
           continue;
         }
-        const target = text.slice(close + 2, end).trim().split(/\s+/u)[0].replace(/^<(.*)>$/u, "$1")
-          .replace(/\\(.)/gu, (escape, next: string) => PUNCTUATION.includes(next) ? next : escape);
+        const target = linkTarget(text, close + 1, end).replace(/\\(.)/gu, (escape, next: string) => PUNCTUATION.includes(next) ? next : escape);
         const href = safeHref(target);
         const shown = unlink(parseInline(text.slice(index + 1, close), depth + drawn + 1, true));
         if (href) into.push({ kind: "link", href, children: shown });

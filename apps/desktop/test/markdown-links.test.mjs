@@ -143,6 +143,42 @@ test("a plain link destination closes its link only through an optional title to
   assert.deepEqual(md.parseInline("[d](<https://e.com/a> \"t\\\") after"), [link("https://e.com/a", "d"), text(" after")]);
 });
 
+test("a link's parts may each sit after one line ending, and spacechars sit between them, as cmark-gfm reads an inline link", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href, label) => ({ kind: "link", href, children: [text(label)] });
+  const url = "https://e.dev/";
+  const bare = (rest) => [text("[x]("), link(url, url), text(rest)];
+  assert.deepEqual(md.parseInline("[x](https://e.dev/\n\"t\")"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/\n)"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](\nhttps://e.dev/)"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/ \"t\nu\"\n)"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](<https://e.dev/>\n(t))"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/(\n)"), [link("https://e.dev/(", "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/ \v\"t\"\f)"), [link(url, "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/\n\n)"), bare("\n\n)"));
+  assert.deepEqual(md.parseInline("[x](https://e.dev/\n \n\"t\")"), bare("\n \n\"t\")"));
+  assert.deepEqual(md.parseInline("[x](https://e.dev/ \"t\n\nu\")"), bare(" \"t\n\nu\")"));
+});
+
+test("a plain link destination ends only at a space, a tab or a line ending, as cmark-gfm's does, so safeHref sees the rest", () => {
+  const text = (value) => ({ kind: "text", text: value });
+  const link = (href, label) => ({ kind: "link", href, children: [text(label)] });
+  assert.deepEqual(md.parseInline("[x](https://e.dev/a\u00a0b)"), [link("https://e.dev/a\u00a0b", "x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/a\u2028b \"t\")"), [link("https://e.dev/a\u2028b", "x")]);
+  assert.deepEqual(md.parseInline("[x](\u00a0https://e.dev/)"), [text("x")]);
+  assert.deepEqual(md.parseInline("[x](https://e.dev/\vb)"), [text("x")]);
+  assert.deepEqual(md.parseInline("[x](<https://e.dev/a\u00a0b>)"), [link("https://e.dev/a\u00a0b", "x")]);
+});
+
+test("a full-size paragraph of links split across lines parses in linear time", () => {
+  const size = md.MARKDOWN_CHARS_MAX;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const runs = ["[](a\n\"", "[](a\n'", "[](a\n(", "[](a \"x\n", "[](a\n", "[](\n", "[](<a>\n\""].map((unit) => cpuMs(() => md.parseMarkdown(fill(unit))));
+  const took = runs.map(({ ms }) => Math.round(ms));
+  assert.ok(took.every((ms) => ms < 1500), `links split across lines took ${took.join(", ")} ms`);
+  assert.ok(runs.every(({ result }) => result.length === 1));
+});
+
 test("a full-size paragraph of plain destinations with open titles or deep parentheses parses in linear time", () => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);

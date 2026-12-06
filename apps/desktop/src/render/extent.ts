@@ -2,14 +2,16 @@ import { URL_CHARS_MAX } from "./url";
 
 const LINK_PARENS_MAX = 32;
 export const PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-const isGap = (value: string | undefined) => value === " " || value === "\t";
+const isSpace = (value: string | undefined) => value === " " || value === "\t" || value === "\v" || value === "\f" || value === "\r";
+const isEnd = (value: string | undefined) => value === " " || value === "\t" || value === "\r" || value === "\n";
 const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}]/u.test(value);
 
-/** Pairs each link's ( after a ] with the ) closing it, as cmark-gfm reads an inline link: spaces
- * or tabs, a pointy destination to its >, or a plain one up to a space, a tab or a ) its own ( leave
- * unpaired, then linkClose. A newline, a plain destination over LINK_PARENS_MAX ( deep, or a pair
- * over URL_CHARS_MAX + 256 apart gives no link. The pass skips nothing, so no link hides another.
- * Input: the text. Output: for each link's ( its closer's index, for any other index -1. */
+/** Pairs each link's ( after a ] with the ) closing it, as cmark-gfm reads an inline link: a gap,
+ * a pointy destination to its >, or a plain one up to a space, a tab, a line ending or a ) its own (
+ * leave unpaired, then linkClose. A second line ending in a gap, a plain destination over
+ * LINK_PARENS_MAX ( deep, or a pair over URL_CHARS_MAX + 256 apart gives no link. The pass skips
+ * nothing, so no link hides another. Input: the text. Output: for each link's ( its closer's index,
+ * for any other index -1. */
 export function closingParens(text: string): Int32Array {
   const closes = new Int32Array(text.length).fill(-1);
   const open: number[] = [];
@@ -29,27 +31,25 @@ export function closingParens(text: string): Int32Array {
   let label = -1;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    if (char === "\n") {
-      open.length = 0;
-      plain.clear();
-    } else if (isGap(char)) gap(index);
+    if (isEnd(char)) gap(index);
     else if (char === "\\" && text[index + 1] !== undefined && PUNCTUATION.includes(text[index + 1])) index += 1;
     else if (char === "]") label = index;
     else if (char === "(") {
       open.push(index);
       if (open.length > LINK_PARENS_MAX + 1) plain.delete(open[open.length - LINK_PARENS_MAX - 2]);
       if (label === index - 1) {
-        let start = index + 1;
-        while (isGap(text[start])) start += 1;
-        if (start > index + 1) {
-          gap(index + 1);
+        const start = skipGap(text, index + 1);
+        let cut = index + 1;
+        while (cut < start && !isEnd(text[cut])) cut += 1;
+        if (cut < start) {
+          gap(cut);
           open.push(index);
         }
         if (text[start] === "<") {
           const end = pointyEnd(text, start);
           close(index, text[end] === ">" ? linkClose(text, end + 1) : -1);
         } else if (text[start] === ")") close(index, start);
-        else plain.add(index);
+        else if (text[start] !== "\n") plain.add(index);
         index = start - 1;
       }
     } else if (char === ")" && open.length > 0) {
@@ -75,28 +75,53 @@ function pointyEnd(text: string, at: number): number {
   return at;
 }
 
+/** Skips a gap between a link's parts as cmark-gfm's spacechars does, VT, FF and CR included,
+ * but with at most one line ending, since two end the paragraph cmark-gfm would read.
+ * Inputs: the text and the gap's start. Output: the index of the first character past the gap. */
+function skipGap(text: string, at: number): number {
+  let index = at;
+  while (isSpace(text[index])) index += 1;
+  if (text[index] !== "\n") return index;
+  index += 1;
+  while (isSpace(text[index])) index += 1;
+  return index;
+}
+
+/** The destination of the link whose ( and ) sit at two indexes, read as closingParens reads it:
+ * past a gap, a pointy one's inside, or a plain one up to a space, a tab, a line ending or the ).
+ * Inputs: the text, the ('s index and the )'s. Output: the destination, escapes still in it. */
+export function linkTarget(text: string, at: number, end: number): string {
+  assert(text[at] === "(" && text[end] === ")" && end > at, "a link's destination sits between its ( and )");
+  const start = skipGap(text, at + 1);
+  if (text[start] !== "<") return text.slice(start, end).split(/[ \t\r\n]/u)[0];
+  const shut = pointyEnd(text, start);
+  assert(text[shut] === ">" && shut < end, "a paired pointy destination ends at its > before the )");
+  return text.slice(start + 1, shut);
+}
+
 const TITLE_SHUT: Record<string, string> = { "\"": "\"", "'": "'", "(": ")" };
 
-/** Where a link closes once its destination ends at an index, as cmark-gfm reads the rest: spaces
- * or tabs, a title in "", '' or () only after at least one of them, spaces or tabs, then ). A title
- * ends at its last closer before an unescaped one, a ( in (), a newline or the text end, as
- * cmark-gfm's longest match. Inputs: the text and the index. Output: the )'s index, or -1. */
+/** Where a link closes once its destination ends at an index, as cmark-gfm reads the rest: a gap,
+ * a title in "", '' or () only after a gap, a gap, then ). A title ends at its last closer before an
+ * unescaped one, a ( in (), an empty line or the text end, as cmark-gfm's longest match.
+ * Inputs: the text and the index. Output: the )'s index, or -1. */
 function linkClose(text: string, at: number): number {
-  assert(text[at - 1] === ">" || isGap(text[at]), "a link's rest starts after a pointy > or on a space or tab");
-  let index = at;
-  while (isGap(text[index])) index += 1;
+  assert(text[at - 1] === ">" || isEnd(text[at]), "a link's rest starts after a pointy > or on a destination end");
+  let index = skipGap(text, at);
   const shut = index > at ? TITLE_SHUT[text[index]] : undefined;
   if (shut !== undefined) {
     const opener = index;
     let end = -1;
-    for (index += 1; index < text.length && text[index] !== "\n"; index += 1) {
-      if (text[index] !== shut && !(text[opener] === "(" && text[index] === "(")) continue;
-      if (text[index] === shut) end = index;
+    let blank = false;
+    for (index += 1; index < text.length && !(blank && text[index] === "\n"); index += 1) {
+      const char = text[index];
+      blank = char === "\n" || (blank && (char === " " || char === "\t"));
+      if (char !== shut && !(text[opener] === "(" && char === "(")) continue;
+      if (char === shut) end = index;
       if (text[index - 1] !== "\\" || index - 1 === opener) break;
     }
     if (end < 0) return -1;
-    index = end + 1;
-    while (isGap(text[index])) index += 1;
+    index = skipGap(text, end + 1);
   }
   return text[index] === ")" ? index : -1;
 }
