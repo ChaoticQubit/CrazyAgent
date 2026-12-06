@@ -355,7 +355,18 @@ fn a_turn_on_an_engine_key_relay_holds_the_engine_s_lifeline() {
         .and_then(|running| running.lifeline.as_mut());
     assert!(lifeline.is_some());
     lifeline.unwrap().sever();
-    assert!(gone(group.unwrap()));
+    let group = group.unwrap();
+    let ended = gone(group);
+    let pid = rustix::process::Pid::from_raw(i32::try_from(group).unwrap()).unwrap();
+    let answer = rustix::process::test_kill_process_group(pid);
+    let leader = session
+        .running
+        .as_mut()
+        .map(|running| running.child.try_wait());
+    assert!(
+        ended,
+        "group {group} after the sever: {answer:?}, leader {leader:?}"
+    );
 }
 
 /// DEC-180 Task 11, macOS only: until the tasks that hand them over land, an account that

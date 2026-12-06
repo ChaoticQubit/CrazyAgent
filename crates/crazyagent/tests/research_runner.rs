@@ -1268,9 +1268,8 @@ fn research_whose_engine_dies_leaves_nothing_its_harness_detached() {
             id: "project-a",
             root: Path::new(&project),
             account: Some(endpoint(provider.local_addr().unwrap().port())),
-        })
-        .is_ok();
-        panic!("the engine under test was not killed, run ok: {ran}");
+        });
+        panic!("the engine under test was not killed, run: {ran:?}");
     }
     let case = case("A plain project.");
     let folder = harness_folder();
