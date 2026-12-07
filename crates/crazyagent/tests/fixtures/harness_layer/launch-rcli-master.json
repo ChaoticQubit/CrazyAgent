@@ -1,0 +1,54 @@
+{
+  "instructions": {
+    "args": [
+      "--session-id",
+      "session-parity",
+      "--instance-id",
+      "instance-parity",
+      "--home-dir",
+      "<HOME>",
+      "--cwd",
+      "<WORK>",
+      "--instructions-file",
+      "<BIN>/instructions.md"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "HOME": "<HOME>"
+    },
+    "program": "<BIN>/rcli"
+  },
+  "plain": {
+    "args": [
+      "--session-id",
+      "session-parity",
+      "--instance-id",
+      "instance-parity",
+      "--home-dir",
+      "<HOME>",
+      "--cwd",
+      "<WORK>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "HOME": "<HOME>"
+    },
+    "program": "<BIN>/rcli"
+  },
+  "written": {
+    "home": {
+      ".backboard/": {
+        "mode": "755"
+      },
+      ".backboard/config.json": {
+        "mode": "600",
+        "text": "{\"memory\":\"off\",\"model\":{\"model\":\"unit-model\",\"provider\":\"local-parity\"},\"providers\":[{\"auth\":{\"type\":\"none\"},\"baseUrl\":\"http://127.0.0.1:11434/v1\",\"id\":\"local-parity\",\"models\":[{\"id\":\"unit-model\"}],\"name\":\"Parity local endpoint\",\"protocol\":\"openai-chat\"}]}"
+      }
+    },
+    "work": {
+      ".git/": {
+        "mode": "755"
+      }
+    }
+  }
+}
