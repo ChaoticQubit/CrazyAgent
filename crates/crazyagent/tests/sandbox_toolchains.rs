@@ -207,21 +207,19 @@ fn a_sandboxed_agent_cannot_read_a_credential_planted_inside_a_granted_tool_root
     let case = case();
     let homes = fake_tool_homes(&case.tools);
     let registry = case.tools.join(".cargo/registry");
-    let planted = [
-        registry.join("credentials.toml"),
-        registry.join("deep/.npmrc"),
-        registry.join("deep/.pypirc"),
-        registry.join("deep/.netrc"),
-        registry.join("deep/.git-credentials"),
-        registry.join("deep/.ssh/id_ed25519"),
-        registry.join("deep/.aws/config"),
-        registry.join("deep/.config/gcloud/credentials.db"),
-        registry.join("deep/.docker/config.json"),
-        registry.join("deep/.kube/config"),
-        registry.join("deep/pip.conf"),
-        registry.join("deep/.yarnrc.yml"),
-        case.tools.join(".nvm/versions/node/v1/etc/npmrc"),
-    ];
+    let names = "credentials.toml deep/.npmrc deep/.pypirc deep/.netrc deep/.git-credentials \
+        deep/.ssh/id_ed25519 deep/.aws/config deep/.config/gcloud/credentials.db \
+        deep/.docker/config.json deep/.kube/config deep/pip.conf deep/.yarnrc.yml \
+        deep/.gnupg/secring.gpg deep/etc/npmrc";
+    let planted: Vec<PathBuf> = names
+        .split(' ')
+        .map(|name| registry.join(name))
+        .chain([
+            case.tools.join(".cargo/bin/.npmrc"),
+            case.tools.join(".nvm/versions/node/v1/etc/npmrc"),
+        ])
+        .collect();
+    assert_eq!(planted.len(), 16);
     for (index, path) in planted.iter().enumerate() {
         write(path, &format!("FIXTURE-PLANTED-SECRET-{index}\n"));
     }
@@ -244,8 +242,9 @@ fn a_sandboxed_agent_cannot_read_a_credential_planted_inside_a_granted_tool_root
     let profile = case.profiles.join("tools.sb");
 
     let allowed = format!(
-        "cat {} {} {} {} {} {}",
+        "cat {} {} {} {} {} {} {}",
         quoted(&registry.join("index.txt")),
+        quoted(&case.tools.join(".cargo/bin/cargo")),
         quoted(&case.tools.join(".rustup/settings.toml")),
         quoted(&case.tools.join(".rustup/toolchains/stable-x/bin/rustc")),
         quoted(&case.tools.join(".nvm/versions/node/v1/bin/node")),
@@ -261,6 +260,7 @@ fn a_sandboxed_agent_cannot_read_a_credential_planted_inside_a_granted_tool_root
     );
     for fixture in [
         "registry fixture",
+        "proxy fixture",
         "default_toolchain",
         "toolchain fixture",
         "node fixture",

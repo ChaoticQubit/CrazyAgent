@@ -673,8 +673,16 @@ fn a_snapshot_reads_the_same_with_or_without_graphify_and_cargo_installed() {
         .filter(|entry| base.split(':').any(|listed| listed == *entry))
         .collect();
     assert_eq!(kept, base.split(':').collect::<Vec<_>>());
-    let misread = tool_path_fact(raw_tooled, &bare_homes, true);
+    let misread = tool_path_fact(raw_tooled.clone(), &bare_homes, true);
     assert_ne!(misread["tool_path"], "as_the_host_has_it");
+    let pairs = |env: &Value| json!({ "env": [["LANG", "C"], ["PATH", env["env"]["PATH"]]] });
+    let bare_pairs = tool_path_fact(pairs(&record(&bare_homes)), &bare_homes, true);
+    let tooled_pairs = tool_path_fact(pairs(&raw_tooled), &tooled_homes, true);
+    assert_eq!(bare_pairs, tooled_pairs);
+    assert_eq!(tooled_pairs["env"], pairs(&tooled_fact)["env"]);
+    assert_eq!(tooled_pairs["tool_path"], "as_the_host_has_it");
+    let misread_pairs = tool_path_fact(pairs(&raw_tooled), &bare_homes, true);
+    assert_ne!(misread_pairs["tool_path"], "as_the_host_has_it");
     let off = json!({ "env": { "PATH": "/usr/bin:/bin" } });
     assert_eq!(
         tool_path_fact(off, &tooled_homes, false)["tool_path"],
