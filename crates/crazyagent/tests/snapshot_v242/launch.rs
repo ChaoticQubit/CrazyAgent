@@ -188,6 +188,10 @@ const CARGO_SHARED: [&str; 2] = ["registry", "git"];
 /// The rule kinds that name one path on a line of their own in a Seatbelt profile.
 const PATH_RULES: [&str; 3] = ["subpath", "literal", "path-ancestors"];
 
+/// The 14 credential names a deny below a toolchain folder holds, in order, spelled as the
+/// engine's Seatbelt patterns spell them; written out here, so a name the engine drops shows.
+const DENIED_NAMES: &str = r"\.npmrc|etc/npmrc|\.pypirc|\.netrc|\.git-credentials|credentials\.toml|\.ssh|\.aws|\.gnupg|\.config/gcloud|\.docker|\.kube|pip\.conf|\.yarnrc\.yml";
+
 /// The harness stand-in, written once per harness name: it answers that harness's version
 /// probe, and on a launch records its arguments (NUL separated) and its variable names,
 /// never their values, in [`RECORD`] beside its home, moved into place whole, then reads
@@ -1018,6 +1022,53 @@ fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional
         "{kept}"
     );
     assert_eq!(facts["credentials_denied"], json!(false));
+}
+
+/// A credential deny below a machine folder counts only when it holds every name: with one
+/// missing, in any of the three spellings or in either half of the pair, the line stays in
+/// the profile and the fact turns.
+#[test]
+fn a_credential_deny_missing_one_name_stays_and_turns_the_fact() {
+    let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
+    let head = "(regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?";
+    let spelled = |at: &str, below: &str| {
+        [
+            format!("{head}({at})(/.*)?$\")"),
+            format!("{head}({at})(/|$)\")"),
+            format!("{head}({at})$\") {head}({below})/\")"),
+        ]
+    };
+    let judged = |deny: &str| {
+        let profile = format!(
+            "(allow file-read*\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  {deny})\n"
+        );
+        let (kept, facts) = without_machine_reads(&profile, std::slice::from_ref(&developer));
+        (kept.contains(deny), facts["credentials_denied"].clone())
+    };
+    for deny in spelled(DENIED_NAMES, DENIED_NAMES) {
+        assert_eq!(judged(&deny), (false, json!(true)), "{deny}");
+    }
+    let names: Vec<&str> = DENIED_NAMES.split('|').collect();
+    assert_eq!(names.len(), 14);
+    let mut taken_out = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let short = [&names[..index], &names[index + 1..]].concat().join("|");
+        let [_, _, at_only] = spelled(DENIED_NAMES, &short);
+        let [_, _, below_only] = spelled(&short, DENIED_NAMES);
+        let denies = spelled(&short, &short)
+            .into_iter()
+            .chain([at_only, below_only]);
+        for (spelling, deny) in denies.enumerate() {
+            if judged(&deny) != (true, json!(false)) {
+                taken_out.push((*name, spelling));
+            }
+        }
+    }
+    assert!(
+        taken_out.is_empty(),
+        "{} denies missing a name count: {taken_out:?}",
+        taken_out.len()
+    );
 }
 
 #[test]
