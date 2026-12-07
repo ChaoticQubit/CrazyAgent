@@ -920,6 +920,7 @@ fn each_exec_code_has_one_class() {
         super::RUN_UNBOUND,
         super::SANDBOX_REFUSED,
         super::TERMINAL_UNSERVED,
+        "exec_git_unavailable_windows",
         kernel_exec_cap::ENV_REFUSED,
         kernel_exec_cap::OUTSIDE_GRANT,
         kernel_exec_cap::UNCONFINED_REFUSED,
@@ -994,38 +995,63 @@ fn a_found_program_takes_the_plain_spelling_the_boundary_starts() {
     assert_eq!(plain_program(unnamed, true), None);
 }
 
-/// On Windows a git launch starts the git the finder found in its plain drive spelling, so
-/// the boundary takes it instead of refusing `exec_wrap_refused`; the row names the result
-/// it got, and fails when the case's places hold no git, naming the folders and the
-/// finder's miss.
+/// On Windows a git launch is refused `exec_git_unavailable_windows` before any run key,
+/// leaf or build, since git cannot start inside the Windows boundary; the row fails when the
+/// case's places hold no git, naming the folders and the finder's miss.
 #[cfg(windows)]
 #[test]
-fn a_windows_git_launch_is_not_refused_at_the_wrap() {
+fn a_windows_git_launch_is_refused_before_any_spawn() {
     let case = Case::new();
     case.bind(A);
     assert!(
         case.caps.git.is_some(),
-        "the case's places hold no git, so this row cannot reach the wrap: folders {:?}, miss {:?}",
+        "the case's places hold no git, so this row cannot reach the gate: folders {:?}, miss {:?}",
         system_folders(),
         super::resolve_program("git", &case.caps.places).err()
     );
     let mut launch = pipe("", &["--version"], &case.worktree);
     launch.kind = LaunchKind::Git;
+    assert_eq!(
+        refusal_after_drain(&case, launch),
+        Some(failed("exec_git_unavailable_windows"))
+    );
+    assert_eq!(case.leaves(), (0, 0));
+}
+
+/// On Windows a pipe launch whose found program is git is refused the same way, matched on
+/// the found file name in any letter case, so a spelling the finder resolves to git's
+/// program is refused too; no run key, leaf or build is left.
+#[cfg(windows)]
+#[test]
+fn a_windows_pipe_of_git_is_refused_before_any_spawn() {
+    let case = Case::new();
+    case.bind(A);
+    assert!(
+        case.caps.git.is_some(),
+        "the case's places hold no git: folders {:?}",
+        system_folders()
+    );
+    for name in ["git", "git.exe", "GIT.EXE", "Git"] {
+        let launch = pipe(name, &["--version"], &case.worktree);
+        assert_eq!(
+            refusal_after_drain(&case, launch),
+            Some(failed("exec_git_unavailable_windows")),
+            "{name}"
+        );
+        assert_eq!(case.leaves(), (0, 0), "{name}");
+    }
+}
+
+/// Starts a launch as plugin A and, when it starts, reads it to its end so no run is left.
+/// Inputs: the case and the launch. Output: the refusal, or none when it started.
+#[cfg(windows)]
+fn refusal_after_drain(case: &Case, launch: Launch) -> Option<Refusal> {
     let started = case.start(A, launch);
-    let refused = started.as_ref().err();
-    eprintln!(
-        "windows git launch started={} refusal={refused:?}",
-        started.is_ok()
-    );
-    assert_ne!(
-        refused,
-        Some(&failed(kernel_exec_cap::WRAP_REFUSED)),
-        "{refused:?}"
-    );
+    let refused = started.as_ref().err().cloned();
     if let Ok(run) = started {
         case.output(A, run);
     }
-    assert_eq!(case.leaves(), (0, 0));
+    refused
 }
 
 /// A run key at the last sequence number panics instead of wrapping onto a used key.
