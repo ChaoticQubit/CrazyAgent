@@ -185,8 +185,16 @@ const SDKROOT: &str = "SDKROOT";
 /// (toolchains.rs `CARGO_SHARED`, made by `prepare_cargo_home`).
 const CARGO_SHARED: [&str; 2] = ["registry", "git"];
 
+/// The folder uv keeps its Python installs in, below the owner's home, which the Python grant
+/// reads only when it exists.
+const UV_PYTHON: &str = ".local/share/uv/python";
+
 /// The rule kinds that name one path on a line of their own in a Seatbelt profile.
 const PATH_RULES: [&str; 3] = ["subpath", "literal", "path-ancestors"];
+
+/// The 14 credential names a deny below a toolchain folder holds, in order, spelled as the
+/// engine's Seatbelt patterns spell them; written out here, so a name the engine drops shows.
+const DENIED_NAMES: &str = r"\.npmrc|etc/npmrc|\.pypirc|\.netrc|\.git-credentials|credentials\.toml|\.ssh|\.aws|\.gnupg|\.config/gcloud|\.docker|\.kube|pip\.conf|\.yarnrc\.yml";
 
 /// The harness stand-in, written once per harness name: it answers that harness's version
 /// probe, and on a launch records its arguments (NUL separated) and its variable names,
@@ -713,17 +721,26 @@ fn bounded(file: &Path) -> Result<String, String> {
 }
 
 /// The folders the engine grants every agent read access to only because this Mac has
-/// them installed: the Xcode app's developer folder `xcode-select` names and graphify's
-/// uv tool with its Python, as the engine's own `ToolHomes::owner` and
-/// `kernel_sandbox::toolchains::graphify` find them. Output: the canonical folders, none on a Mac with
-/// neither.
+/// them installed: the Xcode app's developer folder `xcode-select` names, graphify's uv tool
+/// with its Python, the owner's cargo proxies and shared caches, and uv's Python installs,
+/// which the Rust and Python grants keep only when they exist, as the engine's own
+/// `ToolHomes::owner`, `toolchains::graphify` and `toolchains::existing` find them. Output:
+/// the canonical folders, none on a Mac with none.
 fn machine_folders() -> Result<Vec<String>, String> {
     let homes = ToolHomes::owner().map_err(|error| format!("{error:?}"))?;
+    let granted: Vec<PathBuf> = std::iter::once("bin")
+        .chain(CARGO_SHARED)
+        .map(|name| homes.cargo().join(name))
+        .chain([homes.home().join(UV_PYTHON)])
+        .filter_map(|folder| kernel_sandbox::toolchains::existing(&folder, true))
+        .collect();
+    assert!(granted.len() <= 2 + CARGO_SHARED.len());
     homes
         .xcode()
         .map(Path::to_path_buf)
         .into_iter()
         .chain(kernel_sandbox::toolchains::graphify(&homes))
+        .chain(granted)
         .map(|folder| {
             folder
                 .to_str()
@@ -820,23 +837,19 @@ fn one_line_rule<'a>(body: &'a str, folders: &'a [String]) -> Option<(&'a str, &
 }
 
 /// Tells whether one profile line, its closing parentheses taken off, is the credential deny
-/// the engine writes below a toolchain folder, anchored at one machine folder: the 2.4.2
-/// optional `(/.*)?$` tail, the 2.4.3 `(/|$)` tail, or the 2.5 pair of an exact `$` regex
-/// and a `/` regex naming the same files. Inputs: the line so trimmed and the folders.
-/// Output: the folder, or none.
+/// the engine writes below a toolchain folder, anchored at one machine folder and holding
+/// exactly [`DENIED_NAMES`]: the 2.4.2 optional `(/.*)?$` tail, the 2.4.3 `(/|$)` tail, or
+/// the 2.5 pair of an exact `$` regex and a `/` regex. Inputs: the line so trimmed and the
+/// folders. Output: the folder, or none.
 fn credential_deny<'a>(open: &str, folders: &'a [String]) -> Option<&'a str> {
     folders
         .iter()
         .find(|folder| {
-            let head = format!("(regex #\"^{}/(.*/)?(", seatbelt_escape(folder));
-            let Some(names) = open.strip_prefix(&head) else {
-                return false;
-            };
-            names.ends_with(")(/.*)?$\"")
-                || names.ends_with(")(/|$)\"")
-                || names
-                    .split_once(")$\") ")
-                    .is_some_and(|(files, below)| below == format!("{head}{files})/\""))
+            let escaped = seatbelt_escape(folder);
+            let names = format!("(regex #\"^{escaped}/(.*/)?({DENIED_NAMES})");
+            open == format!("{names}(/.*)?$\"")
+                || open == format!("{names}(/|$)\"")
+                || open == format!("{names}$\") {names}/\"")
         })
         .map(String::as_str)
 }
@@ -950,7 +963,7 @@ fn machine_read_facts_read_the_same_on_a_mac_with_no_machine_folders() {
     assert_eq!(kept, profile);
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
     let with_xcode = format!(
-        "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)(/.*)?$\"))\n(allow file-read* (literal \"{developer}\"))\n"
+        "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})(/.*)?$\"))\n(allow file-read* (literal \"{developer}\"))\n"
     );
     let (kept_there, facts_there) = without_machine_reads(&with_xcode, &[developer]);
     assert_eq!(kept_there, kept);
@@ -964,7 +977,7 @@ fn machine_read_facts_read_the_same_on_a_mac_with_no_machine_folders() {
 #[test]
 fn a_credential_deny_in_the_pair_spelling_is_taken_out_like_the_optional_tail_one() {
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
-    let below = "^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)";
+    let below = format!("^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})");
     let base = "(allow file-read*\n  (subpath \"/opt/x\"))\n(deny file-read* file-write*\n  (subpath \"/s\"))\n";
     let profile = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{below}$\") (regex #\"{below}/\"))\n"
@@ -991,7 +1004,7 @@ fn a_credential_deny_in_the_pair_spelling_is_taken_out_like_the_optional_tail_on
 #[test]
 fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional_tail_one() {
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
-    let below = "^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)";
+    let below = format!("^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})");
     let base = "(allow file-read*\n  (subpath \"/opt/x\"))\n(deny file-read* file-write*\n  (subpath \"/s\"))\n";
     let profile = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{below}(/|$)\"))\n"
@@ -1002,7 +1015,7 @@ fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional
         facts,
         json!({"read_only": true, "named_elsewhere": false, "credentials_denied": true})
     );
-    let other = "^/opt/x/(.*/)?(\\.netrc|\\.npmrc)";
+    let other = format!("^/opt/x/(.*/)?({DENIED_NAMES})");
     let unrelated = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{other}(/|$)\"))\n"
     );
@@ -1012,6 +1025,53 @@ fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional
         "{kept}"
     );
     assert_eq!(facts["credentials_denied"], json!(false));
+}
+
+/// A credential deny below a machine folder counts only when it holds every name: with one
+/// missing, in any of the three spellings or in either half of the pair, the line stays in
+/// the profile and the fact turns.
+#[test]
+fn a_credential_deny_missing_one_name_stays_and_turns_the_fact() {
+    let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
+    let head = "(regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?";
+    let spelled = |at: &str, below: &str| {
+        [
+            format!("{head}({at})(/.*)?$\")"),
+            format!("{head}({at})(/|$)\")"),
+            format!("{head}({at})$\") {head}({below})/\")"),
+        ]
+    };
+    let judged = |deny: &str| {
+        let profile = format!(
+            "(allow file-read*\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  {deny})\n"
+        );
+        let (kept, facts) = without_machine_reads(&profile, std::slice::from_ref(&developer));
+        (kept.contains(deny), facts["credentials_denied"].clone())
+    };
+    for deny in spelled(DENIED_NAMES, DENIED_NAMES) {
+        assert_eq!(judged(&deny), (false, json!(true)), "{deny}");
+    }
+    let names: Vec<&str> = DENIED_NAMES.split('|').collect();
+    assert_eq!(names.len(), 14);
+    let mut taken_out = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let short = [&names[..index], &names[index + 1..]].concat().join("|");
+        let [_, _, at_only] = spelled(DENIED_NAMES, &short);
+        let [_, _, below_only] = spelled(&short, DENIED_NAMES);
+        let denies = spelled(&short, &short)
+            .into_iter()
+            .chain([at_only, below_only]);
+        for (spelling, deny) in denies.enumerate() {
+            if judged(&deny) != (true, json!(false)) {
+                taken_out.push((*name, spelling));
+            }
+        }
+    }
+    assert!(
+        taken_out.is_empty(),
+        "{} denies missing a name count: {taken_out:?}",
+        taken_out.len()
+    );
 }
 
 #[test]
