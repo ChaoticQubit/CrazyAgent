@@ -503,10 +503,21 @@ fn a_move_to_another_drive_copies_every_folder_and_leaves_no_staging() {
     assert!(names(&case.home).is_empty(), "the old home is empty");
 }
 
+/// A folder's or file's access list, read through a handle closed on return, each entry's
+/// inherited mark cleared. Input: the path. Output: the list.
+#[cfg(windows)]
+fn access_list(path: &Path) -> Vec<u8> {
+    use super::super::move_dir::platform::{FILE_READ_ATTRIBUTES, READ_CONTROL, opened};
+    use crazyagent_win_sandbox::private;
+    let entry = opened(path, READ_CONTROL | FILE_READ_ATTRIBUTES, "row").unwrap();
+    let list = private::facts(&entry).unwrap().list;
+    private::uninherited(&list.expect("the entry has an access list")).unwrap()
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
-fn a_move_to_another_drive_into_a_folder_others_can_open_is_refused() {
+fn a_move_to_another_drive_keeps_the_source_folders_access_list() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
         Ok("github-hosted"),
@@ -540,23 +551,34 @@ fn a_move_to_another_drive_into_a_folder_others_can_open_is_refused() {
         "the new home hands Authenticated Users modify on what is made in it: {listed}"
     );
     let next = far_root.join("next");
+    let lists = |home: &Path| {
+        FOLDERS.map(|name| {
+            let folder = home.join(name);
+            (access_list(&folder), access_list(&folder.join("marker")))
+        })
+    };
+    let before = lists(&case.home);
     let from = hold(&case.home).unwrap();
     let to = hold(&next).unwrap();
     let moved = move_folders(&from, &to, &Case::folders(), EXCHANGE);
     assert_eq!(
         moved.map_err(|error| error.0),
-        Err("home_move_shared_target".to_owned()),
-        "a new home other users can open is refused before any copy"
+        Ok(()),
+        "every folder lands in a new home other users can open"
     );
-    assert!(
-        names(&next).is_empty(),
-        "the new home holds no folder and no staging"
-    );
+    let after = lists(&next);
     assert_eq!(
-        names(&case.home),
-        FOLDERS.to_vec(),
-        "the old home keeps every folder"
+        after, before,
+        "each copied folder and the file in it keep the access list they had"
     );
+    let user = crazyagent_win_sandbox::private::user_sid().unwrap();
+    for (folder, _) in &after {
+        assert_eq!(
+            crazyagent_win_sandbox::dacl::inherited_grantee(folder, &user),
+            Ok(None),
+            "a copied folder hands no other account access to what is made in it"
+        );
+    }
 }
 
 #[test]

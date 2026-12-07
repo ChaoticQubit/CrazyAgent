@@ -5,7 +5,7 @@ use std::ops::Range;
 /// `C:\Windows` and `C:\Program Files` grant it read and run, so every container reads them.
 pub const ALL_APPLICATION_PACKAGES: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
 
-const ACL_HEADER_BYTES: usize = 8;
+pub(crate) const ACL_HEADER_BYTES: usize = 8;
 const ACE_HEADER_BYTES: usize = 8;
 const ACL_REVISION: u8 = 2;
 const ACCESS_ALLOWED: u8 = 0;
@@ -19,7 +19,7 @@ const OBJECT_INHERIT: u8 = 0x01;
 const CONTAINER_INHERIT: u8 = 0x02;
 const NO_PROPAGATE: u8 = 0x04;
 const INHERIT_ONLY: u8 = 0x08;
-const INHERITED: u8 = 0x10;
+pub(crate) const INHERITED: u8 = 0x10;
 /// The most bytes a SID takes: its header and fifteen sub-authorities.
 pub const SID_BYTES_MAX: usize = 68;
 
@@ -44,14 +44,14 @@ pub fn entries(acl: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
 
 /// The bytes one entry takes in an access list, and the allow or deny entry they hold (None
 /// for other types).
-struct Span<'a> {
-    range: Range<usize>,
+pub(crate) struct Span<'a> {
+    pub(crate) range: Range<usize>,
     entry: Option<Entry<'a>>,
 }
 
 /// Splits an access list into its entries' spans, checking every size against the bytes
 /// present.
-fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
+pub(crate) fn spans(acl: &[u8]) -> Result<Vec<Span<'_>>, &'static str> {
     if acl.len() < ACL_HEADER_BYTES {
         return Err("the access list is shorter than its header");
     }
@@ -700,7 +700,7 @@ fn ace_bytes(kind: u8, flags: u8, mask: u32, sid: &[u8]) -> Vec<u8> {
 /// An access list holding `aces` in order, with the revision and reserved bytes of `header`.
 /// Inputs: the old list's header and the entries. Output: the list, or the refusal when it
 /// would not fit an access list's size field.
-fn list_from(header: &[u8], aces: &[Vec<u8>]) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn list_from(header: &[u8], aces: &[Vec<u8>]) -> Result<Vec<u8>, &'static str> {
     assert_eq!(header.len(), ACL_HEADER_BYTES);
     const TOO_BIG: &str = "the access list would grow past its limit";
     let body: usize = aces.iter().map(Vec::len).sum();
