@@ -32,6 +32,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// search path, so a child's `git` by name would reach a git outside the sandbox.
 pub(crate) const AGENT_GIT_NEEDS_TOOLS: &str = "agent_git_needs_tools";
 
+/// A start refused because it would run git on Windows, where this version gives agents no
+/// git.
+pub(crate) const GIT_UNAVAILABLE_WINDOWS: &str = "exec_git_unavailable_windows";
+
 /// A start refused because the run's profile file or agent folder name already exists.
 pub(crate) const LAUNCH_TAKEN: &str = "exec_launch_taken";
 
@@ -66,7 +70,7 @@ const REJECTED: [&str; 11] = [
 ];
 
 /// The codes the host met while serving a well-formed call.
-const FAILED: [&str; 15] = [
+const FAILED: [&str; 16] = [
     RUN_UNBOUND,
     PROGRAM_MISSING,
     RUNS_FULL,
@@ -74,6 +78,7 @@ const FAILED: [&str; 15] = [
     UNCONFINED_REFUSED,
     SANDBOX_REFUSED,
     AGENT_GIT_NEEDS_TOOLS,
+    GIT_UNAVAILABLE_WINDOWS,
     SPAWN_FAILED,
     WRAP_REFUSED,
     NOT_CONFINED,
@@ -417,6 +422,10 @@ impl exec::Provide for ExecCaps {
         if !self.agent_git_ready() {
             return Err(refusal(AGENT_GIT_NEEDS_TOOLS));
         }
+        #[cfg(windows)]
+        if starts_git(piped.as_ref()) {
+            return Err(refusal(GIT_UNAVAILABLE_WINDOWS));
+        }
         let words = match piped {
             Some(words) => words,
             None => {
@@ -566,6 +575,19 @@ fn plain_program(program: OsString, windows: bool) -> Option<OsString> {
         return Some(program);
     }
     program.to_str().and_then(windows_plain).map(OsString::from)
+}
+
+/// Whether a launch starts git: a git launch, or a pipe launch whose program as found, the
+/// file Windows starts, is `git.exe` in any letter case. A program that starts git itself is
+/// not seen here. Input: the pipe launch's program and first words, none for a git launch.
+/// Output: the answer.
+#[cfg(windows)]
+fn starts_git(piped: Option<&(OsString, Vec<OsString>)>) -> bool {
+    piped.is_none_or(|(program, _)| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("git.exe"))
+    })
 }
 
 /// The key of a run's files: the host's process id and the run's sequence number, which
