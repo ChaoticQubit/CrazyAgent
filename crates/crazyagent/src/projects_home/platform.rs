@@ -623,13 +623,13 @@ pub(super) enum Held {
 /// so a folder swapped for a link is refused, never written or walked through (DS-INTAKE).
 /// Unix: the open folder, each entry made or changed relative to it.
 #[cfg(unix)]
-pub(super) struct TargetFolder(fs::File);
+pub(super) struct TargetFolder(pub(super) fs::File);
 
 /// A folder a copy or a refill writes in, or the walk that makes a tree writable opens up.
 /// Windows: its path, checked to be a real folder when opened, each entry made or changed
 /// by path as before. Written, not tested.
 #[cfg(target_os = "windows")]
-pub(super) struct TargetFolder(PathBuf);
+pub(super) struct TargetFolder(pub(super) PathBuf);
 
 #[cfg(unix)]
 impl TargetFolder {

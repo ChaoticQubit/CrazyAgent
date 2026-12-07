@@ -234,11 +234,11 @@ fn count(db: &Connection, table: &str) -> Result<i64, StorageError> {
     Ok(rows)
 }
 
-/// How a flush in [`mark_checked`] or [`mark_kept`] reaches disk. `Full` drains the drive's
+/// How a flush reaches disk. `Full` drains the drive's
 /// cache (`F_FULLFSYNC` on Apple, through `sync_all`); `Ordered` is a plain fsync on Apple,
 /// whose bytes a later `Full` flush on the same device persists first, and `Full` elsewhere.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Flush {
+pub(crate) enum Flush {
     Full,
     #[cfg(unix)]
     Ordered,
@@ -288,7 +288,7 @@ fn mark(folder: &Path, target: &Path, flush: Flush) -> Result<(), StorageError> 
 
 /// Flushes an open file or folder the way `flush` names. Inputs: the handle and the kind.
 /// Output: the flush's result.
-fn flushed(handle: &std::fs::File, flush: Flush) -> std::io::Result<()> {
+pub(crate) fn flushed(handle: &std::fs::File, flush: Flush) -> std::io::Result<()> {
     #[cfg(target_vendor = "apple")]
     if flush == Flush::Ordered {
         return rustix::fs::fsync(handle).map_err(std::io::Error::from);
