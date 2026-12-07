@@ -331,11 +331,15 @@ impl Session {
     /// fixture listing. Output: the session.
     fn start() -> Self {
         let mut child = std::process::Command::new("/usr/bin/perl");
-        child.args(["-e", "use POSIX; setsid(); exec '/bin/sleep', '600'"]);
+        child.args([
+            "-e",
+            "use POSIX; setsid(); syswrite STDOUT, '.'; exec '/bin/sleep', '600'",
+        ]);
         child.stdin(std::process::Stdio::null());
-        child.stdout(std::process::Stdio::null());
+        child.stdout(std::process::Stdio::piped());
         child.stderr(std::process::Stdio::null());
-        let child = kernel_processes::spawn_gate::spawn(&mut child).unwrap();
+        let mut child = kernel_processes::spawn_gate::spawn(&mut child).unwrap();
+        let mut led = child.stdout.take().unwrap();
         let pid = child.id();
         let raw = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -347,14 +351,8 @@ impl Session {
             fixture,
             _folder: folder,
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while rustix::process::getsid(Some(raw)).ok() != Some(raw) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the child never led a session"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        std::io::Read::read_exact(&mut led, &mut [0]).expect("the child ended early");
+        assert_eq!(rustix::process::getsid(Some(raw)), Ok(raw));
         let mut ps = std::process::Command::new("/bin/ps");
         ps.args([
             "-ww",
