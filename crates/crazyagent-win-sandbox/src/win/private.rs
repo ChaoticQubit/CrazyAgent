@@ -4,7 +4,7 @@ use super::{Words, final_name, last_error};
 use crate::dacl::{inherited_label, label, trusted_owner};
 use crate::private::{
     Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list,
-    secret_file_label,
+    secret_file_label, uninherited,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -135,7 +135,7 @@ fn made_dir(path: &Path, store: Option<Store>, fresh: bool, extra: u32) -> io::R
     assert!(extra == 0 || (extra == DELETE && fresh));
     let user = user_sid()?;
     let name = wide_path(path)?;
-    let mut planned = Planned::new(&user, true, store.map(label_list))?;
+    let mut planned = Planned::new(&user, &list(&user, true), store.map(label_list))?;
     let attributes = planned.attributes();
     if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
         let error = last_error();
@@ -317,7 +317,7 @@ fn private_file(path: &Path, create: bool, extra: u32) -> io::Result<File> {
     let user = user_sid()?;
     let name = wide_path(path)?;
     let mut planned = if create {
-        Some(Planned::new(&user, false, None)?)
+        Some(Planned::new(&user, &list(&user, false), None)?)
     } else {
         None
     };
@@ -356,7 +356,7 @@ fn secret_made(path: &Path, extra: u32) -> io::Result<File> {
     assert!(extra == 0 || extra == DELETE);
     let user = user_sid()?;
     let name = wide_path(path)?;
-    let mut planned = Planned::new(&user, false, Some(secret_file_label()))?;
+    let mut planned = Planned::new(&user, &list(&user, false), Some(secret_file_label()))?;
     let opened = open(
         &name,
         GENERIC_READ | GENERIC_WRITE | READ_CONTROL | extra,
@@ -637,16 +637,17 @@ fn segment(name: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 /// Opens or creates the entry named by `units` relative to the held folder through
-/// `NtCreateFile`, opening a reparse point as itself. A file opens with no recall; a folder
-/// has no data to recall and Windows refuses that flag for it, so a folder still in the cloud
-/// is refused right after its open instead. Inputs: the folder, the checked name, the access,
-/// the disposition and the [`Kind`]. Output: the handle, or the error.
+/// `NtCreateFile`, opening a reparse point as itself. A file opens with no recall, a flag
+/// Windows refuses for a folder, so a folder still in the cloud is refused after its open.
+/// Inputs: the folder, the checked name, the access, the disposition, the [`Kind`] and the
+/// descriptor a create gives, if any. Output: the handle, or the error.
 fn nt_open(
     folder: &File,
     units: &[u16],
     access: u32,
     disposition: u32,
     kind: Kind,
+    planned: Option<&Planned>,
 ) -> io::Result<File> {
     let length = u16::try_from(size_of_val(units)).expect("a checked name fits");
     let name = UNICODE_STRING {
@@ -659,7 +660,9 @@ fn nt_open(
         RootDirectory: folder.as_raw_handle(),
         ObjectName: &raw const name,
         Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: std::ptr::null(),
+        SecurityDescriptor: planned.map_or(std::ptr::null(), |planned| {
+            (&raw const planned.descriptor).cast()
+        }),
         SecurityQualityOfService: std::ptr::null(),
     };
     let (shape, recall, read) = match kind {
@@ -709,7 +712,7 @@ fn nt_open(
 /// not one plain segment, `PermissionDenied` for a folder still in the cloud, or the error.
 pub fn open_at(folder: &File, name: &OsStr, access: u32, kind: Kind) -> io::Result<File> {
     let units = segment(name)?;
-    nt_open(folder, &units, access, FILE_OPEN, kind)
+    nt_open(folder, &units, access, FILE_OPEN, kind, None)
 }
 
 /// Creates the new entry `name` in the held folder `folder`, never over an existing name and
@@ -729,7 +732,31 @@ pub fn create_at(folder: &File, name: &OsStr, kind: Kind) -> io::Result<File> {
         }
     };
     let access = content | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | READ_CONTROL | DELETE;
-    nt_open(folder, &units, access, FILE_CREATE, kind)
+    nt_open(folder, &units, access, FILE_CREATE, kind, None)
+}
+
+/// Creates the new folder `name` in the held folder `folder`, never over an existing name,
+/// with the user as owner and `wanted` as its own protected list from its first moment.
+/// Inputs: the folder, one plain name and the list. Output: the handle, open to list it and
+/// set its attributes, `InvalidInput`, `AlreadyExists`, `PermissionDenied` for a malformed
+/// list, or the error.
+pub fn create_folder_at(folder: &File, name: &OsStr, wanted: &[u8]) -> io::Result<File> {
+    let units = segment(name)?;
+    let own = uninherited(wanted).map_err(refused)?;
+    let planned = Planned::new(&user_sid()?, &own, None)?;
+    let access = FILE_LIST_DIRECTORY
+        | FILE_TRAVERSE
+        | FILE_READ_ATTRIBUTES
+        | FILE_WRITE_ATTRIBUTES
+        | READ_CONTROL;
+    nt_open(
+        folder,
+        &units,
+        access,
+        FILE_CREATE,
+        Kind::Folder,
+        Some(&planned),
+    )
 }
 
 /// Reads one fixed-size information class of an open entry through its handle. Relies on
@@ -1241,10 +1268,10 @@ fn open_sharing(
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// The security descriptor a private folder or file is created with: the user as owner, the
-/// protected list of [`list`] and, when one is named, a label in an unprotected system list,
-/// as a protected one needs SeSecurityPrivilege (error 1314). The buffers do not move when
-/// this value does, so the descriptor's pointers stay valid.
+/// The security descriptor a folder or file is created with: the user as owner, a protected
+/// access list and, when one is named, a label in an unprotected system list, as a protected
+/// one needs SeSecurityPrivilege (error 1314). The buffers do not move when this value does,
+/// so the descriptor's pointers stay valid.
 struct Planned {
     owner: Words,
     list: Words,
@@ -1253,13 +1280,14 @@ struct Planned {
 }
 
 impl Planned {
-    /// Builds the descriptor. Inputs: the user's SID, whether it is for a folder and the
-    /// system list holding its label, if any. Output: the descriptor, or the Windows error.
-    fn new(user: &[u8], folder: bool, label: Option<Vec<u8>>) -> io::Result<Self> {
+    /// Builds the descriptor. Inputs: the user's SID, the access list and the system list
+    /// holding its label, if any. Output: the descriptor, or the Windows error.
+    fn new(user: &[u8], list: &[u8], label: Option<Vec<u8>>) -> io::Result<Self> {
+        assert!(list.len() >= 8);
         assert!(label.as_ref().is_none_or(|sacl| sacl.len() > 8));
         let mut planned = Self {
             owner: Words::from_bytes(user),
-            list: Words::from_bytes(&list(user, folder)),
+            list: Words::from_bytes(list),
             label: label.map(|sacl| Words::from_bytes(&sacl)),
             descriptor: SECURITY_DESCRIPTOR::default(),
         };

@@ -2,7 +2,7 @@
 
 use crazyagent_win_sandbox::dacl;
 use crazyagent_win_sandbox::private::{
-    self, Kind, create_at, has_named_stream, names, open_at, set_basic, stat,
+    self, Kind, create_at, create_folder_at, has_named_stream, names, open_at, set_basic, stat,
 };
 use std::ffi::OsString;
 use std::fs::File;
@@ -184,6 +184,84 @@ fn create_at_takes_the_folder_acl_not_a_source_acl() {
     };
     assert!(grants_users(&source));
     assert!(!grants_users(&made));
+}
+
+#[test]
+fn create_folder_at_makes_a_folder_with_only_the_list_it_is_given() {
+    const AUTHENTICATED_USERS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 11, 0, 0, 0];
+    const USERS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
+    const FULL: u32 = 0x001f_01ff;
+    const INHERITABLE: u8 = 0x03;
+    const INHERITED: u8 = 0x10;
+    let (_temp, base) = base();
+    let icacls = |folder: &Path, args: [&str; 2]| {
+        let ran = std::process::Command::new("icacls")
+            .arg(folder)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(ran.success());
+    };
+    icacls(&base, ["/grant", "*S-1-5-11:(OI)(CI)M"]);
+    let root = held(&base);
+    let list = |opened: &File| {
+        let facts = private::facts(opened).unwrap();
+        facts.list.expect("the entry has an access list")
+    };
+    let grants_others = |acl: &[u8]| {
+        dacl::entries(acl)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.sid == AUTHENTICATED_USERS)
+    };
+    let plain = ok(create_at(&root, "plain".as_ref(), Kind::Folder));
+    assert!(
+        grants_others(&list(&plain)),
+        "the parent hands others access to what is made in it"
+    );
+    let user = private::user_sid().unwrap();
+    let sids = [&user[..], &dacl::SYSTEM[..], &USERS[..]];
+    let given = dacl::allowing(&sids, INHERITABLE | INHERITED, FULL);
+    let own = dacl::allowing(&sids, INHERITABLE, FULL);
+    let made = ok(create_folder_at(&root, "made".as_ref(), &given));
+    assert_eq!(
+        dacl::entries(&list(&made)).unwrap(),
+        dacl::entries(&own).unwrap(),
+        "the folder has the given entries as its own and no other"
+    );
+    let holders = |opened: &File| {
+        dacl::entries(&list(opened))
+            .unwrap()
+            .iter()
+            .map(|entry| entry.sid.to_vec())
+            .collect::<Vec<_>>()
+    };
+    let sub = ok(create_at(&made, "sub".as_ref(), Kind::Folder));
+    for folder in [&made, &sub] {
+        let file = ok(create_at(folder, "f.txt".as_ref(), Kind::NotFolder));
+        assert!(!grants_others(&list(&file)));
+        assert_eq!(holders(&file), sids);
+    }
+    drop((made, sub));
+    icacls(&base.join("made"), ["/remove:g", "*S-1-5-32-545"]);
+    let seen = READ_CONTROL | FILE_READ_ATTRIBUTES;
+    let entered = seen | FILE_LIST_DIRECTORY | FILE_TRAVERSE;
+    let made = ok(open_at(&root, "made".as_ref(), entered, Kind::Folder));
+    let sub = ok(open_at(&made, "sub".as_ref(), entered, Kind::Folder));
+    for folder in [&made, &sub] {
+        let file = ok(open_at(folder, "f.txt".as_ref(), seen, Kind::NotFolder));
+        assert_eq!(
+            holders(&file),
+            sids[..2],
+            "an account taken off the folder is off the files already in it"
+        );
+    }
+    assert_eq!(
+        kind(create_folder_at(&root, "made".as_ref(), &given)),
+        Some(io::ErrorKind::AlreadyExists)
+    );
 }
 
 #[test]

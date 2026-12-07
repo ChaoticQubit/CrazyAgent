@@ -134,17 +134,18 @@ pub fn hold(path: &Path) -> Result<Held, StorageError> {
     })
 }
 
-/// Holds a folder for a home move on Windows, every fact read from one handle opened as
-/// itself: a real folder, no reparse point, and a trusted owner. Unix accepts only a folder
-/// the engine's own user owns; Windows also accepts SYSTEM, the administrators or
-/// TrustedInstaller, who can change any folder anyway. Input: the canonical path. Output:
-/// the held folder, `fs_link`, `fs_owner`, or `fs_move_failed`.
+/// Holds a folder for a home move on Windows through one handle opened as itself with list
+/// access, the handle a move's copy then walks: a real folder, no reparse point, and a
+/// trusted owner. Unix accepts only a folder the engine's own user owns; Windows also
+/// accepts SYSTEM, the administrators or TrustedInstaller, who can change any folder anyway.
+/// Input: the canonical path. Output: the held folder, `fs_link`, `fs_owner`, or `fs_move_failed`.
 #[cfg(windows)]
 pub fn hold(path: &Path) -> Result<Held, StorageError> {
-    use super::move_dir::platform::{FILE_READ_ATTRIBUTES, READ_CONTROL, opened};
+    use super::move_dir::platform::{READ_CONTROL, opened};
+    use super::platform::FOLDER_READ;
     use crazyagent_win_sandbox::{dacl, private};
-    let folder = opened(path, READ_CONTROL | FILE_READ_ATTRIBUTES, "hold")
-        .map_err(|_| refused("fs_move_failed"))?;
+    let folder =
+        opened(path, READ_CONTROL | FOLDER_READ, "hold").map_err(|_| refused("fs_move_failed"))?;
     let facts = private::facts(&folder).map_err(|_| refused("fs_move_failed"))?;
     if facts.reparse {
         return Err(refused("fs_link"));
@@ -247,24 +248,16 @@ pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageEr
     Ok(())
 }
 
-/// Refuses a new home that is the state root or inside it, the old home, inside it or
-/// holding it, or on another drive, which Windows does not move a home to yet, every path
-/// first checked as its canonical spelling. Callers pass `std::fs::canonicalize` paths for
-/// both homes and the state root. Inputs: both held homes and the state root. Output: Ok,
-/// `fs_scope`, `fs_move_failed` or `home_move_other_drive`.
+/// Refuses a new home that is the state root or inside it, or that is the old home, inside
+/// it or holding it, every path first checked as its canonical spelling. Callers pass
+/// `std::fs::canonicalize` paths for both homes and the state root. Inputs: both held homes
+/// and the state root. Output: Ok, `fs_scope` or `fs_move_failed`.
 #[cfg(windows)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
-    /// The drive part of a path. Input: the path. Output: its first part.
-    fn drive(path: &Path) -> Option<std::path::Component<'_>> {
-        path.components().next()
-    }
     canonical(&from.path)?;
     check_target(to, state_root)?;
     if to.path.starts_with(&from.path) || from.path.starts_with(&to.path) {
         return Err(refused("fs_scope"));
-    }
-    if drive(&to.path) != drive(&from.path) {
-        return Err(refused("home_move_other_drive"));
     }
     Ok(())
 }

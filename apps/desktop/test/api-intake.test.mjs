@@ -140,6 +140,22 @@ test("a home move refused for a link, another user's folder, a folder in scope, 
   }
 });
 
+test("a Windows copy refusal for a name, a link, a cloud file, hidden data or an encrypted file reads as its own sentence and reaches the window by name", () => {
+  const words = {
+    home_copy_name_refused: "A file or folder in it has a name Windows can't keep, such as one ending in a dot or a space, or a reserved name like CON. Rename it, then try again. The original is untouched.",
+    home_copy_link_point: "The folder holds a link or junction to another place, which can't be copied. Remove it or use the folder where it is. The original is untouched.",
+    home_cloud_not_downloaded: "Some files are still only in the cloud, so the folder wasn't added. Nothing was removed. Download them and try again.",
+    home_copy_named_stream: "A file or folder in it holds extra hidden data that a copy would lose. Use the folder where it is, or remove that data and try again. The original is untouched.",
+    home_copy_encrypted: "The folder holds an encrypted file, which can't be copied. Decrypt it or use the folder where it is. The original is untouched.",
+  };
+  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake/intake_codes.rs", import.meta.url), "utf8");
+  const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
+  for (const [code, sentence] of Object.entries(words)) {
+    assert.equal(api.intakeCopy(code), sentence, code);
+    assert.ok(listed.includes(`"${code}",`), `${code} reaches the window by name, never as setup_failed`);
+  }
+});
+
 test("every refusal code the native bridge can return has a plain sentence", () => {
   const bridge = ["intake.rs", "intake/github_codes.rs", "intake/intake_codes.rs"].map((path) => readFileSync(new URL(`../src-tauri/src/bridge/${path}`, import.meta.url), "utf8")).join("\n");
   const codes = new Set();

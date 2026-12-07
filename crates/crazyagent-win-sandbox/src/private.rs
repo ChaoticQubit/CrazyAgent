@@ -1,14 +1,16 @@
 use crate::dacl::{
-    ADMINISTRATORS, FILE_CHANGES, SYSTEM, TRUSTED_INSTALLER, allowing, held_only_by,
-    inherited_grantee, inherited_label, label, labelled, other_writer, trusted_owner,
+    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, TRUSTED_INSTALLER, allowing,
+    held_only_by, inherited_grantee, inherited_label, label, labelled, list_from, other_writer,
+    spans, trusted_owner,
 };
 
 #[cfg(windows)]
 pub use crate::win::private::{
-    Kind, Mode, Stat, check, clear_read_only, create_at, delete, dir, dir_deletable, facts, file,
-    file_deletable, free, has_named_stream, identity, lock, names, new_dir, open_at, open_dir,
-    place, read_only, read_only_replaceable, read_secret, remove, rename, repair, same,
-    secret_file, secret_file_deletable, set_basic, stat, store_dir, sync_folder, unlock, user_sid,
+    Kind, Mode, Stat, check, clear_read_only, create_at, create_folder_at, delete, dir,
+    dir_deletable, facts, file, file_deletable, free, has_named_stream, identity, lock, names,
+    new_dir, open_at, open_dir, place, read_only, read_only_replaceable, read_secret, remove,
+    rename, repair, same, secret_file, secret_file_deletable, set_basic, stat, store_dir,
+    sync_folder, unlock, user_sid,
 };
 
 const FULL_ACCESS: u32 = 0x001f_01ff;
@@ -159,6 +161,24 @@ pub fn list(user: &[u8], folder: bool) -> Vec<u8> {
     );
     assert!(planned.len() > 8);
     planned
+}
+
+/// An access list with every entry kept in order and its inherited mark cleared, so it grants
+/// the same as an object's own list once inheritance from above is cut. Unused room at the
+/// end is dropped. Input: the list. Output: the list, or the reason it is malformed.
+pub fn uninherited(acl: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let aces: Vec<Vec<u8>> = spans(acl)?
+        .into_iter()
+        .map(|span| {
+            let mut ace = acl[span.range].to_vec();
+            ace[1] &= !INHERITED;
+            ace
+        })
+        .collect();
+    let list = list_from(&acl[..ACL_HEADER_BYTES], &aces)?;
+    assert_eq!(list[4..6], acl[4..6], "every entry is kept");
+    assert!(list.len() <= acl.len());
+    Ok(list)
 }
 
 /// The engine stores that carry the full medium label (#524 r3, V244-WIN-STORE-LABEL-NX): a

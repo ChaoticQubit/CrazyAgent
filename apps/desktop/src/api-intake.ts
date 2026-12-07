@@ -1,6 +1,6 @@
 import { classifyFailure, namedFailure, nextGeneration, plainError, type Result } from "./api";
 import { failureCopy } from "./api-projects";
-import { HOME_PICK_COPY, permissionRefusal } from "./api-intake-words";
+import { HOME_PICK_COPY, permissionRefusal, WINDOWS_COPY_COPY } from "./api-intake-words";
 import { isMac, signInStore, thisComputer } from "./ui/keys";
 import { githubPublishPrompt, githubPublishPromptSet, type GitHubPromptAnswer } from "./engine-client";
 import {
@@ -49,7 +49,7 @@ const COPY: Record<string, string> = {
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
   home_move_source_left: "The folder was added, but part of the original couldn't be removed. What's left there may be newer than the copy, so check it before you delete anything.",
   home_move_same: "This is already your projects folder.",
-  ...HOME_PICK_COPY,
+  ...HOME_PICK_COPY, ...WINDOWS_COPY_COPY,
   home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
   home_move_worktrees: "This folder has git worktrees linked to it, so moving it would break them. Use it where it is or copy it.",
   home_move_project: "This folder holds or sits inside a project you already added. Use it where it is or copy it.",
