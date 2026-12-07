@@ -233,7 +233,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 235,
+    "at": 231,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -248,7 +248,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 242,
+    "at": 238,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -263,7 +263,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 274,
+    "at": 270,
     "commit": "48a6ac9a1",
     "reason": "2.4.3 denies the engine backups folder to every agent",
     "security": true,
@@ -276,7 +276,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 285,
+    "at": 281,
     "commit": "a81f40e4d6",
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
@@ -290,7 +290,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 286,
+    "at": 282,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
     "security": true,
@@ -303,7 +303,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 287,
+    "at": 283,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -311,20 +311,16 @@
     "owner_signed": true,
     "golden": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
     ],
     "capture": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
     ]
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 305,
+    "at": 299,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -353,7 +349,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 340,
+    "at": 334,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -368,7 +364,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 344,
+    "at": 338,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -395,7 +391,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 352,
+    "at": 346,
     "commit": "07b039da3",
     "reason": "2.4.3 splits each optional (/.*)? inside a fold group into an X$ and an X/ regex pair",
     "security": true,
@@ -417,7 +413,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 356,
+    "at": 350,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -432,7 +428,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 398,
+    "at": 392,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -461,7 +457,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 441,
+    "at": 435,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -490,7 +486,7 @@
   },
   {
     "scenario": "role/policy-master-live",
-    "at": 453,
+    "at": 447,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -561,7 +557,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 235,
+    "at": 231,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -576,7 +572,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 242,
+    "at": 238,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -591,7 +587,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 274,
+    "at": 270,
     "commit": "48a6ac9a1",
     "reason": "2.4.3 denies the engine backups folder to every agent",
     "security": true,
@@ -604,7 +600,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 285,
+    "at": 281,
     "commit": "a81f40e4d6",
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
@@ -618,7 +614,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 286,
+    "at": 282,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
     "security": true,
@@ -631,7 +627,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 287,
+    "at": 283,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -639,20 +635,16 @@
     "owner_signed": true,
     "golden": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
     ],
     "capture": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
     ]
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 305,
+    "at": 299,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -681,7 +673,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 340,
+    "at": 334,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -696,7 +688,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 344,
+    "at": 338,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -723,7 +715,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 352,
+    "at": 346,
     "commit": "07b039da3",
     "reason": "2.4.3 splits each optional (/.*)? inside a fold group into an X$ and an X/ regex pair",
     "security": true,
@@ -745,7 +737,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 356,
+    "at": 350,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -760,7 +752,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 398,
+    "at": 392,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -789,7 +781,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 441,
+    "at": 435,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -818,7 +810,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
-    "at": 453,
+    "at": 447,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -889,7 +881,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 235,
+    "at": 231,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -904,7 +896,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 242,
+    "at": 238,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -919,7 +911,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 274,
+    "at": 270,
     "commit": "48a6ac9a1",
     "reason": "2.4.3 denies the engine backups folder to every agent",
     "security": true,
@@ -932,7 +924,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 285,
+    "at": 281,
     "commit": "a81f40e4d6",
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
@@ -946,7 +938,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 286,
+    "at": 282,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
     "security": true,
@@ -959,7 +951,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 287,
+    "at": 283,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -967,20 +959,16 @@
     "owner_signed": true,
     "golden": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
     ],
     "capture": [
       "      \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/bin/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "      \"  (regex #\\\"^<owner-home>/\\\\.cargo/registry/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
       "      \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
     ]
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 305,
+    "at": 299,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1009,7 +997,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 340,
+    "at": 334,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1024,7 +1012,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 344,
+    "at": 338,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1051,7 +1039,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 352,
+    "at": 346,
     "commit": "07b039da3",
     "reason": "2.4.3 splits each optional (/.*)? inside a fold group into an X$ and an X/ regex pair",
     "security": true,
@@ -1073,7 +1061,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 356,
+    "at": 350,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1088,7 +1076,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 398,
+    "at": 392,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1117,7 +1105,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 441,
+    "at": 435,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1146,7 +1134,7 @@
   },
   {
     "scenario": "role/policy-sub-agent-depth-1",
-    "at": 453,
+    "at": 447,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,

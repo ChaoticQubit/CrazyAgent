@@ -713,17 +713,23 @@ fn bounded(file: &Path) -> Result<String, String> {
 }
 
 /// The folders the engine grants every agent read access to only because this Mac has
-/// them installed: the Xcode app's developer folder `xcode-select` names and graphify's
-/// uv tool with its Python, as the engine's own `ToolHomes::owner` and
-/// `kernel_sandbox::toolchains::graphify` find them. Output: the canonical folders, none on a Mac with
-/// neither.
+/// them installed: the Xcode app's developer folder `xcode-select` names, graphify's uv tool
+/// with its Python, and the owner's cargo proxies and shared caches the Rust grant keeps only
+/// when they exist, as the engine's own `ToolHomes::owner`, `toolchains::graphify` and
+/// `toolchains::existing` find them. Output: the canonical folders, none on a Mac with none.
 fn machine_folders() -> Result<Vec<String>, String> {
     let homes = ToolHomes::owner().map_err(|error| format!("{error:?}"))?;
+    let cargo: Vec<PathBuf> = std::iter::once("bin")
+        .chain(CARGO_SHARED)
+        .filter_map(|name| kernel_sandbox::toolchains::existing(&homes.cargo().join(name), true))
+        .collect();
+    assert!(cargo.len() <= 1 + CARGO_SHARED.len());
     homes
         .xcode()
         .map(Path::to_path_buf)
         .into_iter()
         .chain(kernel_sandbox::toolchains::graphify(&homes))
+        .chain(cargo)
         .map(|folder| {
             folder
                 .to_str()
