@@ -12,7 +12,7 @@ const MAGIC: &[u8] = b"crazyagent places-last-good 1\n";
 /// A repository the rows register under an install root, where a failed read with no last
 /// good read trusts every path as installed. It need not exist: the read keeps the folder as
 /// recorded.
-const REPO: &str = "/usr/local/src/ca-last-good-row";
+const REPO: &str = "/usr/src/ca-last-good-row";
 
 /// A tool inside [`REPO`]. Output: its path.
 fn tool() -> PathBuf {
@@ -116,7 +116,7 @@ fn a_registered_repository_under_an_install_root_stays_refused_after_a_restart()
 /// write during a failed read, and a tool elsewhere gets the same answer as with no file.
 #[test]
 fn a_planted_side_file_refuses_only_under_the_folders_it_names() {
-    let other = Path::new("/usr/local/src/ca-last-good-other/bin/tool");
+    let other = Path::new("/usr/src/ca-last-good-other/bin/tool");
     let (_bare_folder, bare) = data_folder();
     let (_planted_folder, planted) = data_folder();
     for root in [&bare, &planted] {
