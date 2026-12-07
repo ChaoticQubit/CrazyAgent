@@ -1,3 +1,4 @@
+use crate::migrations::{Flush, flushed};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -249,6 +250,29 @@ impl Tree {
         &self.folder
     }
 
+    /// Puts on disk everything the tree's drive still holds in memory, so the flushes of
+    /// single entries after it find little left to write. Output: Ok, or the I/O error.
+    #[cfg(target_os = "linux")]
+    pub(super) fn flush_drive(&self) -> std::io::Result<()> {
+        rustix::fs::syncfs(&self.folder.0)?;
+        Ok(())
+    }
+
+    /// Puts the tree's own folder on disk and drains the drive's cache, which completes the
+    /// flushes of entries before it; a drive with no such drain, as a network drive on
+    /// Apple, gets a plain fsync. Output: Ok, or the I/O error.
+    #[cfg(unix)]
+    pub(super) fn flush_last(&self) -> std::io::Result<()> {
+        match flushed_folder(&self.folder.0, Flush::Full) {
+            Err(error)
+                if error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) =>
+            {
+                flushed(&self.folder.0, Flush::Ordered)
+            }
+            done => done,
+        }
+    }
+
     /// Adds owner read, write and search to the tree's own folder, its other bits kept.
     /// Output: Ok, or the I/O error.
     #[cfg(unix)]
@@ -424,6 +448,20 @@ impl TargetFolder {
         file_at(&self.0, name, seen)
     }
 
+    /// Puts the file or folder `name` in this folder on disk, as far as [`Tree::flush_last`]
+    /// then completes it. A link is kept by the flush of its folder. Inputs: the name and its
+    /// stat. Output: Ok, or the I/O error, also for an entry of another kind.
+    pub(super) fn flush(&self, name: &std::ffi::OsStr, seen: &Entry) -> std::io::Result<()> {
+        if seen.is_link() {
+            return Ok(());
+        }
+        let opened = file_at(&self.0, name, seen)?;
+        if seen.is_dir() {
+            return flushed_folder(&opened, Flush::Ordered);
+        }
+        flushed(&opened, Flush::Ordered)
+    }
+
     /// Removes the file or link `name` in this folder. Output: Ok, or the I/O error.
     pub(super) fn remove_file(&self, name: &std::ffi::OsStr) -> std::io::Result<()> {
         rustix::fs::unlinkat(&self.0, name, rustix::fs::AtFlags::empty())?;
@@ -524,6 +562,20 @@ impl TargetFolder {
     pub(super) fn set_mode(&self, wanted: &Entry) -> std::io::Result<()> {
         rustix::fs::fchmod(&self.0, wanted.mode())?;
         Ok(())
+    }
+}
+
+/// Flushes an open folder. A Linux file system with no flush for a folder answers EINVAL,
+/// which is no failure, since [`Tree::flush_drive`] has put its names on disk already.
+/// Inputs: the folder and the kind of flush. Output: Ok, or the I/O error.
+#[cfg(unix)]
+fn flushed_folder(folder: &fs::File, flush: Flush) -> std::io::Result<()> {
+    match flushed(folder, flush) {
+        #[cfg(target_os = "linux")]
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => {
+            Ok(())
+        }
+        done => done,
     }
 }
 

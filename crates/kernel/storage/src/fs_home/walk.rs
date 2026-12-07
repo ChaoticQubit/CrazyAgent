@@ -631,11 +631,11 @@ pub(super) fn same_bytes(mut a: fs::File, mut b: fs::File) -> Result<bool, Stora
     }
 }
 
-/// Clears a moved source after its check: each matched entry is renamed into a claim folder
-/// inside its own folder, checked there and unlinked only on a match, else renamed back or,
-/// with its name taken, left claimed; each folder still the one checked, with its copy, then
-/// goes once empty. Inputs: the source, its copy, the checked entries, the bounds and the
-/// left-out folders. Output: Ok once all went, else `home_move_source_left`.
+/// Clears a moved source once its checked copy is flushed: each matched entry is renamed into
+/// a claim folder in its own folder, checked there and unlinked only on a match, else renamed
+/// back or, with its name taken, left claimed; each folder still the one checked, with its
+/// copy, then goes once empty. Inputs: the source, its copy, the checked entries, the bounds
+/// and the left-out folders. Output: Ok once all went, else `home_move_source_left`.
 pub(super) fn remove_verified(
     source: Spot<'_>,
     landed: Spot<'_>,
@@ -644,6 +644,7 @@ pub(super) fn remove_verified(
     left: &[PathBuf],
 ) -> Result<(), StorageError> {
     let root = source.open().map_err(|_| source_left(1))?;
+    super::flush::flush(landed, bounds).map_err(|_| source_left(1))?;
     let copy = landed.open().ok();
     let claim_name = OsString::from(format!(
         "{CLAIM_PREFIX}{}",
