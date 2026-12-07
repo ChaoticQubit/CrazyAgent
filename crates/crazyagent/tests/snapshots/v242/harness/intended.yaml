@@ -147,6 +147,20 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-full-access",
+    "at": 239,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-claude-code-sub-full-access",
     "at": 240,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
@@ -411,6 +425,20 @@
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/backups\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-claude-code-sub-own-branch",
+    "at": 256,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
     ]
   },
   {
@@ -681,6 +709,20 @@
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/backups\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-claude-code-sub-sandboxed",
+    "at": 278,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
     ]
   },
   {
@@ -969,6 +1011,20 @@
   },
   {
     "scenario": "harness/engine-codex-sub-full-access",
+    "at": 245,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-codex-sub-full-access",
     "at": 246,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
@@ -1249,6 +1305,20 @@
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/backups\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-codex-sub-own-branch",
+    "at": 262,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
     ]
   },
   {
@@ -1535,6 +1605,20 @@
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/backups\\\")\","
+    ]
+  },
+  {
+    "scenario": "harness/engine-codex-sub-sandboxed",
+    "at": 284,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "    \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
     ]
   },
   {

@@ -5,10 +5,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The one file that may lay out a 37-byte owner packet, as `owner_packet` and its buffer. */
-export const HELPER = "crates/crazyagent/src/engine/secret_frame.rs";
+export const HELPER = "apps/host/src/owner_auth/packet.rs";
 
-/** The tracked Rust files the check reads: the crate's sources and its integration tests. */
-export const SCOPE = /^crates\/crazyagent\/(src|tests)\/.+\.rs$/;
+/**
+ * The tracked Rust files the check reads: the engine crate's sources and integration tests,
+ * and the host's sources.
+ */
+export const SCOPE = /^(crates\/crazyagent\/(src|tests)|apps\/host\/src)\/.+\.rs$/;
+
+/** The host's owner auth module, where an owner token is compared only in constant time. */
+export const COMPARE_SCOPE = /^apps\/host\/src\/owner_auth(\.rs|\/.+\.rs)$/;
 
 /**
  * A zeroed 37-byte array, the shape of a hand-built owner packet: `0`, `0u8` or `0_u8`, by
@@ -23,6 +29,13 @@ export const PACKET = /\[\s*0(?:_?u8)?\s*;\s*(?:37|(?:\w+::)*OWNER_PACKET_BYTES)
  */
 export const TOKEN =
   /\b(?:token|observed|actual|spent)\b\s*(?::\s*(?:Option<\s*)?\[\s*u8\s*;\s*(?:32|(?:\w+::)*TOKEN_BYTES)\s*\]|[:=]\s*\[\s*0(?:_?u8)?\s*;\s*(?:32|(?:\w+::)*TOKEN_BYTES)\s*\])/g;
+
+/**
+ * An owner token, observed, actual or spent value on either side of `==` or `!=`, a compare
+ * that can stop at the first differing byte, in place of subtle's `ct_eq`.
+ */
+export const COMPARE =
+  /\b(?:token|observed|actual|spent)\b(?:\[[^\]\n]*\]|\))*\s*[!=]=|[!=]=\s*[*&]*(?:\w+\.)*(?:token|observed|actual|spent)\b/g;
 
 /** The largest `git ls-files` listing read, far above the repository's size. */
 const LISTING_BYTES_MAX = 64 * 1024 * 1024;
@@ -57,21 +70,28 @@ function matchLines(text, pattern) {
 }
 
 /**
- * Checks the files' texts: a packet literal or a plain token anywhere but the helper file
- * is a problem.
- * Input: a map of repository path to text. Output: one problem line per literal.
+ * Checks the files' texts: a packet literal or a plain token anywhere but the helper file,
+ * and a plain token compare in the owner auth module, is a problem.
+ * Input: a map of repository path to text. Output: one problem line per finding.
  */
 export function check(files) {
   const problems = [];
   for (const [file, text] of files) {
-    if (file === HELPER || !SCOPE.test(file)) {
+    if (!SCOPE.test(file)) {
       continue;
     }
-    for (const line of packetLines(text)) {
-      problems.push(`${file}:${line}: build the owner packet with secret_frame::owner_packet`);
+    if (file !== HELPER) {
+      for (const line of packetLines(text)) {
+        problems.push(`${file}:${line}: build the owner packet with secret_frame::owner_packet`);
+      }
+      for (const line of tokenLines(text)) {
+        problems.push(`${file}:${line}: hold the owner token in secret_frame::OwnerToken`);
+      }
     }
-    for (const line of tokenLines(text)) {
-      problems.push(`${file}:${line}: hold the owner token in secret_frame::OwnerToken`);
+    if (COMPARE_SCOPE.test(file)) {
+      for (const line of matchLines(text, COMPARE)) {
+        problems.push(`${file}:${line}: compare the owner token with subtle's ct_eq`);
+      }
     }
   }
   return problems;

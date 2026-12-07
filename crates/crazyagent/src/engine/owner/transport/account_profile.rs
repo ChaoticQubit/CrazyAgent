@@ -443,20 +443,19 @@ impl OwnerRuntimeHandle {
         let admission = {
             let slots = self
                 .authority
-                .slots
-                .lock()
+                .registrations()
                 .map_err(|_| failure("owner_runtime_stale"))?;
             slots
                 .iter()
                 .find(|slot| {
-                    let admission = &slot.registration.admission;
-                    slot.registration.active
+                    let admission = &slot.admission;
+                    slot.active
                         && admission.db_instance == identity.db_instance
                         && admission.engine_epoch == identity.engine_epoch
                         && admission.owner_id == owner.owner_id
                         && admission.owner_epoch == owner.resulting_epoch
                 })
-                .map(|slot| slot.registration.admission.clone())
+                .map(|slot| slot.admission.clone())
         }
         .ok_or_else(|| failure("master_runtime_scope_revoked"))?;
         let binding = prepared.profile.binding();
@@ -503,10 +502,10 @@ impl OwnerRuntimeHandle {
                 }
             };
             let (work, succeeded) = writer::run(&runtime, work).await?;
-            let admitted = runtime.authority.slots.lock().is_ok_and(|slots| {
-                slots.iter().any(|slot| {
-                    slot.registration.active && slot.registration.admission == admission
-                })
+            let admitted = runtime.authority.registrations().is_ok_and(|slots| {
+                slots
+                    .iter()
+                    .any(|slot| slot.active && slot.admission == admission)
             });
             if !admitted {
                 return Err(failure("master_runtime_scope_revoked"));

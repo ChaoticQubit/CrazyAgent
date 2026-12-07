@@ -105,6 +105,17 @@ pub struct Admission {
     pub(crate) owner_epoch: i64,
 }
 
+impl host::owner_auth::Admitted for Admission {
+    fn same_owner(&self, other: &Self) -> bool {
+        (&self.db_instance, &self.engine_epoch, &self.owner_id)
+            == (&other.db_instance, &other.engine_epoch, &other.owner_id)
+    }
+
+    fn epoch(&self) -> i64 {
+        self.owner_epoch
+    }
+}
+
 #[derive(Clone)]
 pub struct HostStamp {
     pub(crate) db_instance: String,

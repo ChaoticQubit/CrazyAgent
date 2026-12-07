@@ -615,12 +615,11 @@ impl Run {
     fn admission(&self) -> Admission {
         self.handle
             .authority
-            .slots
-            .lock()
+            .registrations()
             .unwrap()
             .iter()
-            .find(|slot| slot.registration.active)
-            .map(|slot| slot.registration.admission.clone())
+            .find(|slot| slot.active)
+            .map(|slot| slot.admission.clone())
             .expect("an active owner registration")
     }
 
@@ -1789,14 +1788,7 @@ async fn reproving_clears_when_reproof_ends() {
 
         let (service, handle, stop) = restart.ready().await;
         let flag = handle.reproving();
-        let registrations: Vec<Registration> = handle
-            .authority
-            .slots
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|slot| slot.registration.clone())
-            .collect();
+        let registrations = handle.authority.registrations().unwrap();
         for registration in registrations {
             handle
                 .authority
@@ -1812,11 +1804,10 @@ async fn reproving_clears_when_reproof_ends() {
         assert!(
             handle
                 .authority
-                .slots
-                .lock()
+                .registrations()
                 .unwrap()
                 .iter()
-                .all(|slot| !slot.registration.active)
+                .all(|slot| !slot.active)
         );
         assert!(flag.load(SeqCst));
         let run = Run::spawn(service, handle, stop);

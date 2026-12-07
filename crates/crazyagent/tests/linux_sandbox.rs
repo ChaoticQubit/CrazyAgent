@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+
+mod linux_sandbox_support;
 use kernel_sandbox::linux::helper::egress::{
     NETWORK_SHARED, SETUP_NOT_CHILD, SETUP_NOT_NEST, SETUP_UNPIPED, SLIRP_PATHS,
 };
@@ -37,7 +39,7 @@ use std::sync::Arc;
 
 use std::time::{Duration, Instant};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_crazyagent-landlock");
+use linux_sandbox_support::{Case, HELPER, case, pinned, policy, quoted, run};
 
 /// The helper as a row starts it: with this test's environment, less every variable the
 /// helper refuses ([`loader_variable`]), such as the `LD_LIBRARY_PATH` cargo sets for
@@ -63,87 +65,6 @@ fn without_loader(mut command: Command) -> Command {
             .any(|(set, value)| set == name.as_os_str() && value.is_none())
     }));
     command
-}
-
-struct Case {
-    _temp: tempfile::TempDir,
-    project: PathBuf,
-    home: PathBuf,
-    tmp: PathBuf,
-    outside: PathBuf,
-}
-
-fn case() -> Case {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let project = root.join("project");
-    let home = root.join("agent").join("home");
-    let tmp = root.join("agent").join("tmp");
-    let outside = root.join("outside");
-    let git = project.join(".git");
-    for directory in [
-        &project,
-        &home,
-        &tmp,
-        &outside,
-        &project.join("context"),
-        &project.join("worktrees"),
-        &git.join("hooks"),
-        &git.join("objects"),
-        &git.join("modules"),
-    ] {
-        fs::create_dir_all(directory).unwrap();
-    }
-    fs::write(project.join("context").join("brief.md"), "brief\n").unwrap();
-    fs::write(git.join("config"), "[core]\n").unwrap();
-    fs::write(outside.join("fixture.txt"), "outside fixture\n").unwrap();
-    std::os::unix::fs::symlink(&outside, project.join("link")).unwrap();
-    Case {
-        _temp: temp,
-        project,
-        home,
-        tmp,
-        outside,
-    }
-}
-
-fn policy(case: &Case, network: SandboxNetwork) -> ProjectSandbox {
-    ProjectSandbox::new(
-        &crazyagent::sandbox::PROFILE_HOOKS,
-        &case.project,
-        &case.home,
-        &case.tmp,
-        network,
-    )
-    .unwrap()
-}
-
-/// The plain Landlock backend for a policy: detection with no bubblewrap to look for, so a
-/// row about that backend holds on a machine that would otherwise nest the agent. Input:
-/// the policy. Output: the sandbox, which each row then asserts is Landlock.
-fn pinned(sandbox: ProjectSandbox) -> LinuxSandbox {
-    LinuxSandbox::detect_among(sandbox, Path::new(HELPER), &[]).unwrap()
-}
-
-fn quoted(path: &Path) -> String {
-    format!("'{}'", path.display())
-}
-
-fn run(sandbox: &dyn Sandbox, case: &Case, script: &str) -> Output {
-    let mut harness = Command::new("/bin/sh");
-    harness
-        .arg("-c")
-        .arg(script)
-        .current_dir(case.project.join("worktrees"));
-    kernel_processes::spawn_gate::output(
-        sandbox
-            .wrap(&harness)
-            .unwrap()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )
-    .unwrap()
 }
 
 fn boundary_script(case: &Case) -> String {

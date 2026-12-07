@@ -276,6 +276,20 @@
   },
   {
     "scenario": "role/policy-master-live",
+    "at": 285,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "      \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "      \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
+    ]
+  },
+  {
+    "scenario": "role/policy-master-live",
     "at": 286,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
@@ -590,6 +604,20 @@
   },
   {
     "scenario": "role/policy-sub-agent-default-depth",
+    "at": 285,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "      \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "      \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
+    ]
+  },
+  {
+    "scenario": "role/policy-sub-agent-default-depth",
     "at": 286,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
@@ -900,6 +928,20 @@
     "golden": [],
     "capture": [
       "      \"  (subpath \\\"<path-1>/backups\\\")\","
+    ]
+  },
+  {
+    "scenario": "role/policy-sub-agent-depth-1",
+    "at": 285,
+    "commit": "a81f40e4d6",
+    "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
+    "security": true,
+    "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
+    "owner_signed": true,
+    "golden": [],
+    "capture": [
+      "      \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
+      "      \"  (subpath \\\"<path-1>/owner-tui.cap\\\")\","
     ]
   },
   {

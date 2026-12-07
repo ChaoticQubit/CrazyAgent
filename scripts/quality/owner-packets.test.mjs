@@ -105,6 +105,36 @@ test("the helper file itself may lay out the packet", () => {
   assert.deepEqual(check(new Map([[HELPER, HAND_BUILT]])), []);
 });
 
+test("a hand-built packet in the host's sources fails", () => {
+  assert.deepEqual(check(new Map([["apps/host/src/owner_auth/hello.rs", HAND_BUILT]])), [
+    "apps/host/src/owner_auth/hello.rs:1: build the owner packet with secret_frame::owner_packet",
+  ]);
+});
+
+test("an owner token compared with == or != in the owner auth module fails", () => {
+  const problems = check(
+    new Map([
+      ["apps/host/src/owner_auth.rs", "if slot.token == observed {"],
+      ["apps/host/src/owner_auth/key_root.rs", "let same = *token != packet[5..];"],
+    ]),
+  );
+  assert.deepEqual(problems, [
+    "apps/host/src/owner_auth.rs:1: compare the owner token with subtle's ct_eq",
+    "apps/host/src/owner_auth/key_root.rs:1: compare the owner token with subtle's ct_eq",
+  ]);
+});
+
+test("a ct_eq compare in the owner auth module and a token compare outside it pass", () => {
+  const problems = check(
+    new Map([
+      ["apps/host/src/owner_auth.rs", "if !bool::from(slot.token.ct_eq(&**observed)) {"],
+      ["apps/host/src/owner_auth/tests.rs", "assert_eq!(keys.authenticate(&root, &good, unchanged).unwrap(), owner(1));"],
+      ["apps/host/src/sdk_fs.rs", "if token == other {"],
+    ]),
+  );
+  assert.deepEqual(problems, []);
+});
+
 test("the script exits 1 on a tracked hand-built packet and 0 once it uses the helper", () => {
   const dirty = repository({ "crates/crazyagent/src/a.rs": `\n${HAND_BUILT}\n` });
   const clean = repository({ "crates/crazyagent/src/a.rs": CLEAN, [HELPER]: HAND_BUILT });

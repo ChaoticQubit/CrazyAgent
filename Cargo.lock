@@ -1024,8 +1024,11 @@ dependencies = [
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
  "rusqlite",
  "rustix 1.1.5",
+ "subtle",
  "tempfile",
 ]
 
