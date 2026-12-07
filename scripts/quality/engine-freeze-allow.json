@@ -81,7 +81,7 @@
   "crates/crazyagent/src/projects_home/reinstall/tests.rs": 310,
   "crates/crazyagent/src/projects_home/setup_mark.rs": 125,
   "crates/crazyagent/src/projects_home/spelling_tests.rs": 21,
-  "crates/crazyagent/src/projects_home/walk.rs": 698,
+  "crates/crazyagent/src/projects_home/walk.rs": 696,
   "crates/crazyagent/src/projects_home/watch.rs": 31,
   "crates/crazyagent/src/provider_retry.rs": 183,
   "crates/crazyagent/src/provider_retry/retry_perf_tests.rs": 74,
