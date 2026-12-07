@@ -157,6 +157,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -217,7 +218,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -348,6 +349,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -519,6 +521,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -574,7 +577,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -697,6 +700,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -869,6 +873,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -938,7 +943,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -1033,6 +1038,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -1203,6 +1209,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -1265,7 +1272,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -1360,6 +1367,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,

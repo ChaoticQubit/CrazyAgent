@@ -670,7 +670,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 224,
+    "at": 222,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -685,7 +685,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 231,
+    "at": 229,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -700,7 +700,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 263,
+    "at": 261,
     "commit": "48a6ac9a1",
     "reason": "2.4.3 denies the engine backups folder to every agent",
     "security": true,
@@ -713,7 +713,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 274,
+    "at": 272,
     "commit": "a81f40e4d6",
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
@@ -727,7 +727,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 275,
+    "at": 273,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
     "security": true,
@@ -740,24 +740,22 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 276,
+    "at": 274,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
     "change": "same: the regex tail changes spelling, not the paths it matches",
     "owner_signed": true,
     "golden": [
-      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "    \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
+      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
     ],
     "capture": [
-      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "    \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
+      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
     ]
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 292,
+    "at": 289,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -786,7 +784,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 327,
+    "at": 324,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -801,7 +799,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 331,
+    "at": 328,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -828,7 +826,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 339,
+    "at": 336,
     "commit": "07b039da3",
     "reason": "2.4.3 splits each optional (/.*)? inside a fold group into an X$ and an X/ regex pair",
     "security": true,
@@ -850,7 +848,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 343,
+    "at": 340,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -865,7 +863,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 379,
+    "at": 376,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -894,7 +892,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 422,
+    "at": 419,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -923,7 +921,7 @@
   },
   {
     "scenario": "harness/engine-claude-code-sub-sandboxed",
-    "at": 434,
+    "at": 431,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1562,7 +1560,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 230,
+    "at": 228,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1577,7 +1575,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 237,
+    "at": 235,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1592,7 +1590,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 269,
+    "at": 267,
     "commit": "48a6ac9a1",
     "reason": "2.4.3 denies the engine backups folder to every agent",
     "security": true,
@@ -1605,7 +1603,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 280,
+    "at": 278,
     "commit": "a81f40e4d6",
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
@@ -1619,7 +1617,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 281,
+    "at": 279,
     "commit": "89fe5a576",
     "reason": "2.4.3 denies the engine's plugin-keys folder to every agent",
     "security": true,
@@ -1632,24 +1630,22 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 282,
+    "at": 280,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
     "change": "same: the regex tail changes spelling, not the paths it matches",
     "owner_signed": true,
     "golden": [
-      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\")\",",
-      "    \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
+      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/.*)?$\\\"))\","
     ],
     "capture": [
-      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\")\",",
-      "    \"  (regex #\\\"^<owner-home>/\\\\.local/share/uv/python/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
+      "    \"  (regex #\\\"^<owner-home>/\\\\.rustup/toolchains/(.*/)?(\\\\.npmrc|etc/npmrc|\\\\.pypirc|\\\\.netrc|\\\\.git-credentials|credentials\\\\.toml|\\\\.ssh|\\\\.aws|\\\\.gnupg|\\\\.config/gcloud|\\\\.docker|\\\\.kube|pip\\\\.conf|\\\\.yarnrc\\\\.yml)(/|$)\\\"))\","
     ]
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 298,
+    "at": 295,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1678,7 +1674,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 333,
+    "at": 330,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1693,7 +1689,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 337,
+    "at": 334,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1720,7 +1716,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 345,
+    "at": 342,
     "commit": "07b039da3",
     "reason": "2.4.3 splits each optional (/.*)? inside a fold group into an X$ and an X/ regex pair",
     "security": true,
@@ -1742,7 +1738,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 349,
+    "at": 346,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1757,7 +1753,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 391,
+    "at": 388,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1786,7 +1782,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 434,
+    "at": 431,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,
@@ -1815,7 +1811,7 @@
   },
   {
     "scenario": "harness/engine-codex-sub-sandboxed",
-    "at": 446,
+    "at": 443,
     "commit": "992947bb6",
     "reason": "2.4.3 spells an at-or-below rule as one ^X(/|$) regex instead of ^X(/.*)?$",
     "security": true,

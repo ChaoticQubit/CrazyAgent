@@ -185,6 +185,10 @@ const SDKROOT: &str = "SDKROOT";
 /// (toolchains.rs `CARGO_SHARED`, made by `prepare_cargo_home`).
 const CARGO_SHARED: [&str; 2] = ["registry", "git"];
 
+/// The folder uv keeps its Python installs in, below the owner's home, which the Python grant
+/// reads only when it exists.
+const UV_PYTHON: &str = ".local/share/uv/python";
+
 /// The rule kinds that name one path on a line of their own in a Seatbelt profile.
 const PATH_RULES: [&str; 3] = ["subpath", "literal", "path-ancestors"];
 
@@ -718,22 +722,25 @@ fn bounded(file: &Path) -> Result<String, String> {
 
 /// The folders the engine grants every agent read access to only because this Mac has
 /// them installed: the Xcode app's developer folder `xcode-select` names, graphify's uv tool
-/// with its Python, and the owner's cargo proxies and shared caches the Rust grant keeps only
-/// when they exist, as the engine's own `ToolHomes::owner`, `toolchains::graphify` and
-/// `toolchains::existing` find them. Output: the canonical folders, none on a Mac with none.
+/// with its Python, the owner's cargo proxies and shared caches, and uv's Python installs,
+/// which the Rust and Python grants keep only when they exist, as the engine's own
+/// `ToolHomes::owner`, `toolchains::graphify` and `toolchains::existing` find them. Output:
+/// the canonical folders, none on a Mac with none.
 fn machine_folders() -> Result<Vec<String>, String> {
     let homes = ToolHomes::owner().map_err(|error| format!("{error:?}"))?;
-    let cargo: Vec<PathBuf> = std::iter::once("bin")
+    let granted: Vec<PathBuf> = std::iter::once("bin")
         .chain(CARGO_SHARED)
-        .filter_map(|name| kernel_sandbox::toolchains::existing(&homes.cargo().join(name), true))
+        .map(|name| homes.cargo().join(name))
+        .chain([homes.home().join(UV_PYTHON)])
+        .filter_map(|folder| kernel_sandbox::toolchains::existing(&folder, true))
         .collect();
-    assert!(cargo.len() <= 1 + CARGO_SHARED.len());
+    assert!(granted.len() <= 2 + CARGO_SHARED.len());
     homes
         .xcode()
         .map(Path::to_path_buf)
         .into_iter()
         .chain(kernel_sandbox::toolchains::graphify(&homes))
-        .chain(cargo)
+        .chain(granted)
         .map(|folder| {
             folder
                 .to_str()
@@ -830,23 +837,19 @@ fn one_line_rule<'a>(body: &'a str, folders: &'a [String]) -> Option<(&'a str, &
 }
 
 /// Tells whether one profile line, its closing parentheses taken off, is the credential deny
-/// the engine writes below a toolchain folder, anchored at one machine folder: the 2.4.2
-/// optional `(/.*)?$` tail, the 2.4.3 `(/|$)` tail, or the 2.5 pair of an exact `$` regex
-/// and a `/` regex naming the same files. Inputs: the line so trimmed and the folders.
-/// Output: the folder, or none.
+/// the engine writes below a toolchain folder, anchored at one machine folder and holding
+/// exactly [`DENIED_NAMES`]: the 2.4.2 optional `(/.*)?$` tail, the 2.4.3 `(/|$)` tail, or
+/// the 2.5 pair of an exact `$` regex and a `/` regex. Inputs: the line so trimmed and the
+/// folders. Output: the folder, or none.
 fn credential_deny<'a>(open: &str, folders: &'a [String]) -> Option<&'a str> {
     folders
         .iter()
         .find(|folder| {
-            let head = format!("(regex #\"^{}/(.*/)?(", seatbelt_escape(folder));
-            let Some(names) = open.strip_prefix(&head) else {
-                return false;
-            };
-            names.ends_with(")(/.*)?$\"")
-                || names.ends_with(")(/|$)\"")
-                || names
-                    .split_once(")$\") ")
-                    .is_some_and(|(files, below)| below == format!("{head}{files})/\""))
+            let escaped = seatbelt_escape(folder);
+            let names = format!("(regex #\"^{escaped}/(.*/)?({DENIED_NAMES})");
+            open == format!("{names}(/.*)?$\"")
+                || open == format!("{names}(/|$)\"")
+                || open == format!("{names}$\") {names}/\"")
         })
         .map(String::as_str)
 }
@@ -960,7 +963,7 @@ fn machine_read_facts_read_the_same_on_a_mac_with_no_machine_folders() {
     assert_eq!(kept, profile);
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
     let with_xcode = format!(
-        "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)(/.*)?$\"))\n(allow file-read* (literal \"{developer}\"))\n"
+        "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})(/.*)?$\"))\n(allow file-read* (literal \"{developer}\"))\n"
     );
     let (kept_there, facts_there) = without_machine_reads(&with_xcode, &[developer]);
     assert_eq!(kept_there, kept);
@@ -974,7 +977,7 @@ fn machine_read_facts_read_the_same_on_a_mac_with_no_machine_folders() {
 #[test]
 fn a_credential_deny_in_the_pair_spelling_is_taken_out_like_the_optional_tail_one() {
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
-    let below = "^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)";
+    let below = format!("^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})");
     let base = "(allow file-read*\n  (subpath \"/opt/x\"))\n(deny file-read* file-write*\n  (subpath \"/s\"))\n";
     let profile = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{below}$\") (regex #\"{below}/\"))\n"
@@ -1001,7 +1004,7 @@ fn a_credential_deny_in_the_pair_spelling_is_taken_out_like_the_optional_tail_on
 #[test]
 fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional_tail_one() {
     let developer = "/Applications/Xcode.app/Contents/Developer".to_owned();
-    let below = "^/Applications/Xcode\\.app/Contents/Developer/(.*/)?(\\.netrc|\\.npmrc)";
+    let below = format!("^/Applications/Xcode\\.app/Contents/Developer/(.*/)?({DENIED_NAMES})");
     let base = "(allow file-read*\n  (subpath \"/opt/x\"))\n(deny file-read* file-write*\n  (subpath \"/s\"))\n";
     let profile = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{below}(/|$)\"))\n"
@@ -1012,7 +1015,7 @@ fn a_credential_deny_in_the_slash_or_end_spelling_is_taken_out_like_the_optional
         facts,
         json!({"read_only": true, "named_elsewhere": false, "credentials_denied": true})
     );
-    let other = "^/opt/x/(.*/)?(\\.netrc|\\.npmrc)";
+    let other = format!("^/opt/x/(.*/)?({DENIED_NAMES})");
     let unrelated = format!(
         "(allow file-read*\n  (subpath \"/opt/x\")\n  (subpath \"{developer}\"))\n(deny file-read* file-write*\n  (subpath \"/s\")\n  (regex #\"{other}(/|$)\"))\n"
     );
