@@ -1,4 +1,5 @@
 import { type Channel, type InvokeArgs } from "@tauri-apps/api/core";
+import { AGENT_GIT_COPY } from "./agent-git-copy";
 import { bridgeCall, errorMessage, STORAGE_COPY, withCode } from "./engine-client";
 import { GRANT_COPY } from "./grant-copy";
 import { RESTORE_COPY } from "./restore-copy";
@@ -186,11 +187,10 @@ const COPY: Record<string, string> = {
   agent_project_unreadable: "CrazyAgent couldn't read the project folder to check the agent's toolchains, so the agent was stopped. Try again.",
   agent_folder_hidden: "A folder was hidden from this project's agents, so the agent was stopped. Its next start cannot see it.",
   agent_folder_hidden_held: "A folder was hidden from agents after this agent started, so the agent was stopped; Restart them starts it again without access to it.",
-  agent_git_needs_tools: "Agent git needs the Command Line Tools: run xcode-select --install.",
   project_network_unreadable: "CrazyAgent couldn't read this project's network choice, so the check was refused. Try again.",
   temp_folder_shared: "Your temp folder is shared with other users on this computer, so it is never given to agents.",
   temp_folder_needs_macos: "Your temp folder can be given to agents only on macOS in this version.",
-  ...GRANT_COPY,
+  ...AGENT_GIT_COPY, ...GRANT_COPY,
   harness_launch_updating: "This harness is updating. Try again when it's done.",
 };
 

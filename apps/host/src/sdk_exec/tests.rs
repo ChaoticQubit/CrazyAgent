@@ -920,7 +920,7 @@ fn each_exec_code_has_one_class() {
         super::RUN_UNBOUND,
         super::SANDBOX_REFUSED,
         super::TERMINAL_UNSERVED,
-        "exec_git_unavailable_windows",
+        super::GIT_UNAVAILABLE_WINDOWS,
         kernel_exec_cap::ENV_REFUSED,
         kernel_exec_cap::OUTSIDE_GRANT,
         kernel_exec_cap::UNCONFINED_REFUSED,
