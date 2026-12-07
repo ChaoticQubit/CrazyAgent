@@ -12,6 +12,35 @@ const cpuMs = (run) => {
   return { result, ms: (used.user + used.system) / 1000 };
 };
 
+const TIMED_PARSES = 3;
+const ANGLE_RATIO_MAX = 5;
+const BARE_URL_RATIO_MAX = 3.5;
+
+/** Times a source's parse so that the warm-up and one slow parse do not count.
+ * Input: the Markdown. Output: how many blocks it parses to, and the least CPU ms of
+ * TIMED_PARSES parses, the first of them the warm-up. */
+const leastMs = (source) => {
+  const runs = Array.from({ length: TIMED_PARSES }, () => cpuMs(() => md.parseMarkdown(source).length));
+  return { blocks: runs[0].result, ms: Math.min(...runs.map(({ ms }) => ms)) };
+};
+
+/** Holds each shape's parse under a multiple of its baseline's: a text of the same size that never
+ * runs the code the row guards, so the machine's speed drops out. Inputs: the test context, the
+ * shapes' names, the shapes, one baseline for each shape or one for them all, and the multiple. */
+const assertNearBaseline = (t, names, shapes, baselines, bound) => {
+  let base = NaN;
+  const runs = shapes.map((source, at) => {
+    const { blocks, ms } = leastMs(source);
+    if (at < baselines.length) base = leastMs(baselines[at]).ms;
+    return { blocks, ms, base, ratio: ms / base };
+  });
+  const took = runs.map(({ ms, base, ratio }) => `${Math.round(ms)}/${Math.round(base)}=${ratio.toFixed(2)}`);
+  const message = `${names} took ${took.join(", ")} (shape ms/baseline ms=ratio), bound ${bound}`;
+  t.diagnostic(message);
+  assert.ok(runs.every(({ ratio }) => ratio < bound), message);
+  assert.ok(runs.every(({ blocks }) => blocks === 1));
+};
+
 test("an autolink holds no <, so only the last < before a > can open one", () => {
   const text = (value) => ({ kind: "text", text: value });
   const link = (href) => ({ kind: "link", href, children: [text(href)] });
@@ -21,13 +50,11 @@ test("an autolink holds no <, so only the last < before a > can open one", () =>
   assert.deepEqual(md.parseInline("<https://a.dev/x<y>z>"), [text("<"), link("https://a.dev/x"), text("<y>z>")]);
 });
 
-test("a full-size paragraph of < runs parses in linear time", () => {
+test("a full-size paragraph of < runs parses in linear time", (t) => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-  const runs = [fill("<".repeat(2047) + ">"), fill("<https://".repeat(227) + ">"), "<".repeat(size - 1) + ">"].map((source) => cpuMs(() => md.parseMarkdown(source)));
-  const took = runs.map(({ ms }) => Math.round(ms));
-  assert.ok(took.every((ms) => ms < 300), `< runs, <https:// runs and one long < run took ${took.join(", ")} ms`);
-  assert.ok(runs.every(({ result }) => result.length === 1));
+  const shapes = [fill("<".repeat(2047) + ">"), fill("<https://".repeat(227) + ">"), "<".repeat(size - 1) + ">"];
+  assertNearBaseline(t, "< runs, <https:// runs and one long < run", shapes, shapes.map((source) => source.replaceAll("<", "\"")), ANGLE_RATIO_MAX);
   const { result, ms } = cpuMs(() => md.parseMarkdown(fill("<https://a.dev/")));
   assert.ok(ms < 1500 && result.length === 1, `<https://a.dev/ runs with no > took ${Math.round(ms)} ms`);
 });
@@ -58,15 +85,13 @@ test("a refused bare URL start leaves every later start in its run to be read", 
   assert.deepEqual(md.parseInline("http://a:99999/http://a.dev..."), [text("http://a:99999/"), link("http://a.dev"), text("...")]);
 });
 
-test("a full-size paragraph of refused bare URL starts parses in linear time", () => {
+test("a full-size paragraph of refused bare URL starts parses in linear time", (t) => {
   const size = md.MARKDOWN_CHARS_MAX;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const shapes = [["http://a\u0080", 226, ""], ["http://a/", 226, "\u0080"], ["http://a:99999/", 135, ""],
     ["http://a:99999/", 68, ".".repeat(1000)], ["http://a)", 226, ""], ["http://[", 254, ""], ["http:///", 256, ""]];
-  const runs = shapes.map(([unit, count, tail]) => cpuMs(() => md.parseMarkdown(fill(unit.repeat(count) + tail + " "))));
-  const took = runs.map(({ ms }) => Math.round(ms));
-  assert.ok(took.every((ms) => ms < 300), `control mid, control at end, refused port, refused port with dots, ) runs, [ runs and empty hosts took ${took.join(", ")} ms`);
-  assert.ok(runs.every(({ result }) => result.length === 1));
+  const sources = shapes.map(([unit, count, tail]) => fill(unit.repeat(count) + tail + " "));
+  assertNearBaseline(t, "control mid, control at end, refused port, refused port with dots, ) runs, [ runs and empty hosts", sources, [("[" + sources[0]).slice(0, size)], BARE_URL_RATIO_MAX);
 });
 
 test("a bare URL reads the whole character before it: a letter outside the BMP keeps it text, a symbol does not", () => {
