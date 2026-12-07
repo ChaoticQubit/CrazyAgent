@@ -331,11 +331,11 @@ impl Authority {
     /// owner's standing grant an engine-started account check runs under. Input: none.
     /// Output: that admission, or none when no owner is registered.
     fn standing_admission(&self) -> Option<Admission> {
-        let slots = self.slots.lock().ok()?;
+        let slots = self.registrations().ok()?;
         slots
             .iter()
-            .find(|slot| slot.registration.active)
-            .map(|slot| slot.registration.admission.clone())
+            .find(|slot| slot.active)
+            .map(|slot| slot.admission.clone())
     }
 
     /// Records the connections this run's engine-start re-proof will still check, once it

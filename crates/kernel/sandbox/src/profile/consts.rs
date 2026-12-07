@@ -219,6 +219,8 @@ pub const ENGINE_SECRET_FILES: &[&str] = &[
     "owner.sock",
     "github.json",
     "github.toml",
+    "owner-tui.cap",
+    "owner-desktop.cap",
 ];
 
 pub const RUNTIME_ENTRIES_MAX: usize = 1024;

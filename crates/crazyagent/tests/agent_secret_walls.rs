@@ -1219,3 +1219,40 @@ fn every_agent_process_reads_no_global_git_config_and_no_python_user_site() {
         }
     }
 }
+
+/// A master agent's profile, guarded around its owner generation, keeps both owner
+/// capability files of that generation unreadable to a confined child, and refuses a read
+/// root over the generation, which holds named engine secrets.
+#[test]
+fn a_confined_child_cannot_read_an_owner_capability_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = case();
+    let secret_text = format!("cap{}", random_hex(18));
+    let engine = case.runtime.parent().unwrap().join("engine");
+    let generation = engine.join("o0123abcd");
+    fs::create_dir_all(&generation).unwrap();
+    for folder in [&engine, &generation] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for key in ["owner-tui.cap", "owner-desktop.cap"] {
+        let cap = generation.join(key);
+        fs::write(&cap, &secret_text).unwrap();
+        fs::set_permissions(&cap, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let root = kernel_sandbox::engine_root::fixture_root(&engine).unwrap();
+    let master = || sandbox(&case).guard_engine_around(&root, &generation);
+    walled(master().unwrap().allow_read(&generation));
+    let sandbox = master().unwrap();
+    let profile = case.profiles.join("owner-caps.sb");
+    for key in ["owner-tui.cap", "owner-desktop.cap"] {
+        let cap = generation.join(key);
+        let output = shell(&sandbox, &profile, &format!("cat {}", quoted(&cap)));
+        assert!(!output.status.success(), "{key}");
+        assert!(!holds(&output.stdout, &secret_text), "{key}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"),
+            "{key}"
+        );
+        assert_eq!(fs::read_to_string(&cap).unwrap(), secret_text, "{key}");
+    }
+}

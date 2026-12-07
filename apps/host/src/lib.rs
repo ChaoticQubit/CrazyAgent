@@ -11,6 +11,9 @@ pub mod generated_served {
 }
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
+/// The owner capability files the host keeps for its owner clients, and the check that
+/// admits an owner client by them.
+pub mod owner_auth;
 #[cfg(test)]
 #[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;

@@ -428,3 +428,32 @@ fn both_guards_refuse_an_engine_root_swapped_after_it_was_named() {
         "{around:?}"
     );
 }
+
+/// The owner capability files an owner generation holds, one per owner client kind.
+const OWNER_KEYS: [&str; 2] = ["owner-tui.cap", "owner-desktop.cap"];
+
+/// A master agent's profile, guarded around its owner generation, names both owner capability
+/// files of that generation as engine secrets, so a root granted over the generation still
+/// denies them by name and not only by the profile's default.
+#[test]
+fn a_master_agent_profile_denies_the_owner_capability_files_by_name() {
+    let (_scratch, root) = engine_root();
+    let (home, tmp) = agent_folders(&root);
+    let lease = folder_of(folder_of(root.join("worktrees"), 0o700).join(LEASE), 0o700);
+    let generation = folder_of(root.join("o0123abcd"), 0o700);
+    for key in OWNER_KEYS {
+        fs::write(generation.join(key), "").unwrap();
+    }
+    let engine = crate::engine_root::EngineRoot::of_database(&root.join("engine.db")).unwrap();
+    let network = super::SandboxNetwork::Only(Vec::new());
+    let master = super::ProjectSandbox::new(&STAND_IN, &lease, &home, &tmp, network)
+        .and_then(|sandbox| sandbox.guard_engine_around(&engine, &generation))
+        .unwrap();
+    let secrets = master.secret_paths();
+    for key in OWNER_KEYS {
+        assert!(
+            secrets.contains(&generation.join(key)),
+            "owner capability {key} named: {secrets:?}"
+        );
+    }
+}
