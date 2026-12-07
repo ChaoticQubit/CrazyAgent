@@ -10,7 +10,7 @@
         "--setting-sources",
         "",
         "--settings",
-        "{\"apiKeyHelper\":\"/bin/cat '<HOME>/.crazyagent-key'\",\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
+        "{\"apiKeyHelper\":\"/bin/cat '<HOME>/.crazyagent-key'\",\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"autoMemoryEnabled\":false,\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
         "--session-id",
         "00000000-0000-4000-8000-000000000001",
         "--system-prompt-snapshot",
@@ -65,7 +65,15 @@
           "1"
         ],
         [
-          "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+          "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+          "1"
+        ],
+        [
+          "CLAUDE_CODE_SCROLL_SPEED",
+          "3"
+        ],
+        [
+          "CLAUDE_CODE_NO_FLICKER",
           "1"
         ],
         [
@@ -149,6 +157,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -182,7 +191,7 @@
         "--setting-sources",
         "",
         "--settings",
-        "{\"apiKeyHelper\":\"/bin/cat '<HOME>/.crazyagent-key'\",\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
+        "{\"apiKeyHelper\":\"/bin/cat '<HOME>/.crazyagent-key'\",\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"autoMemoryEnabled\":false,\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
         "--session-id",
         "00000000-0000-4000-8000-000000000001",
         "--system-prompt-snapshot",
@@ -209,7 +218,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -240,7 +249,15 @@
           "1"
         ],
         [
-          "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+          "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+          "1"
+        ],
+        [
+          "CLAUDE_CODE_SCROLL_SPEED",
+          "3"
+        ],
+        [
+          "CLAUDE_CODE_NO_FLICKER",
           "1"
         ],
         [
@@ -332,6 +349,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -365,7 +383,7 @@
         "--setting-sources",
         "",
         "--settings",
-        "{\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
+        "{\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"autoMemoryEnabled\":false,\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
         "--session-id",
         "00000000-0000-4000-8000-000000000001",
         "--system-prompt-snapshot",
@@ -419,7 +437,15 @@
           "1"
         ],
         [
-          "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+          "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+          "1"
+        ],
+        [
+          "CLAUDE_CODE_SCROLL_SPEED",
+          "3"
+        ],
+        [
+          "CLAUDE_CODE_NO_FLICKER",
           "1"
         ],
         [
@@ -495,6 +521,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -524,7 +551,7 @@
         "--setting-sources",
         "",
         "--settings",
-        "{\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
+        "{\"attribution\":{\"commit\":\"\",\"pr\":\"\"},\"autoMemoryEnabled\":false,\"disableAllHooks\":true,\"includeCoAuthoredBy\":false,\"skipDangerousModePermissionPrompt\":true}",
         "--session-id",
         "00000000-0000-4000-8000-000000000001",
         "--system-prompt-snapshot",
@@ -550,7 +577,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -581,7 +608,15 @@
           "1"
         ],
         [
-          "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+          "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+          "1"
+        ],
+        [
+          "CLAUDE_CODE_SCROLL_SPEED",
+          "3"
+        ],
+        [
+          "CLAUDE_CODE_NO_FLICKER",
           "1"
         ],
         [
@@ -665,6 +700,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "ClaudeSession { file: \"<HOME>/projects/<WORK_AS_CLAUDE_PROJECT>/00000000-0000-4000-8000-000000000001.jsonl\" }"
     },
     "prepare_refused": null,
@@ -732,7 +768,7 @@
         "-c",
         "projects={\"<WORK>\"={trust_level=\"trusted\"}}",
         "-c",
-        "tui.alternate_screen=\"never\""
+        "tui.alternate_screen=\"always\""
       ],
       "cwd": "<WORK>",
       "env": [
@@ -837,6 +873,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -896,7 +933,7 @@
         "-c",
         "projects={\"<WORK>\"={trust_level=\"trusted\"}}",
         "-c",
-        "tui.alternate_screen=\"never\""
+        "tui.alternate_screen=\"always\""
       ],
       "cwd": "<WORK>",
       "env": [
@@ -906,7 +943,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -1001,6 +1038,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -1066,7 +1104,7 @@
         "-c",
         "projects={\"<WORK>\"={trust_level=\"trusted\"}}",
         "-c",
-        "tui.alternate_screen=\"never\""
+        "tui.alternate_screen=\"always\""
       ],
       "cwd": "<WORK>",
       "env": [
@@ -1171,6 +1209,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,
@@ -1223,7 +1262,7 @@
         "-c",
         "projects={\"<WORK>\"={trust_level=\"trusted\"}}",
         "-c",
-        "tui.alternate_screen=\"never\""
+        "tui.alternate_screen=\"always\""
       ],
       "cwd": "<WORK>",
       "env": [
@@ -1233,7 +1272,7 @@
         ],
         [
           "PATH",
-          "<RUSTUP_BIN>:/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:<GRAPHIFY_TOOL>/bin"
+          "/opt/homebrew/bin:/usr/local/bin:<DEVELOPER_TOOLS>/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         ],
         [
           "LANG",
@@ -1328,6 +1367,7 @@
           "/dev/null"
         ]
       ],
+      "tool_path": "as_the_host_has_it",
       "transcript": "CodexRollouts { sessions: \"<HOME>/sessions\" }"
     },
     "prepare_refused": null,

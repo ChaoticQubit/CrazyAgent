@@ -78,7 +78,7 @@ impl Roots {
         {
             pairs.push((owner, OWNER_HOME.to_owned()));
         }
-        pairs.extend(tool_placeholders());
+        pairs.extend(tool_placeholders(&ToolHomes::owner().unwrap()));
         pairs.sort_by(|left, right| right.0.len().cmp(&left.0.len()).then(left.0.cmp(&right.0)));
         pairs.dedup();
         pairs
@@ -87,9 +87,9 @@ impl Roots {
 
 /// The owner's home and tool folders a tools-on launch names, each with the fixed name a
 /// snapshot holds instead, so no snapshot holds the owner's home or what this machine has
-/// installed. Takes nothing. Output: the pairs of path and placeholder, the home last.
-fn tool_placeholders() -> Vec<(String, String)> {
-    let homes = ToolHomes::owner().unwrap();
+/// installed. Input: the tool homes. Output: the pairs of path and placeholder, the home
+/// last.
+fn tool_placeholders(homes: &ToolHomes) -> Vec<(String, String)> {
     let mut folders: Vec<(PathBuf, &str)> = vec![
         (homes.rustup().to_path_buf(), "<OWNER_RUSTUP>"),
         (homes.cargo().to_path_buf(), "<OWNER_CARGO>"),
@@ -102,7 +102,7 @@ fn tool_placeholders() -> Vec<(String, String)> {
             .map(|xcode| (xcode.to_path_buf(), "<XCODE_DEVELOPER>")),
     );
     folders.extend(
-        kernel_sandbox::toolchains::graphify(&homes)
+        kernel_sandbox::toolchains::graphify(homes)
             .into_iter()
             .zip(["<GRAPHIFY_TOOL>", "<GRAPHIFY_PYTHON>"]),
     );
@@ -117,6 +117,102 @@ fn tool_placeholders() -> Vec<(String, String)> {
             .all(|(path, _)| path.len() > 1 && path.starts_with('/'))
     );
     pairs
+}
+
+/// Finds the search path among a launch's variables, held as a map by a piped launch and as
+/// a list of pairs by a terminal launch. Input: the variables. Output: the `PATH` text, or
+/// none.
+fn search_path(env: &mut Value) -> Option<&mut String> {
+    let found = match env {
+        Value::Object(named) => named.get_mut("PATH"),
+        Value::Array(pairs) => {
+            pairs
+                .iter_mut()
+                .find_map(|pair| match pair.as_array_mut()?.as_mut_slice() {
+                    [name, path] if *name == "PATH" => Some(path),
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
+    match found {
+        Some(Value::String(path)) => Some(path),
+        _ => None,
+    }
+}
+
+/// Takes the search path entries a tools-on launch has only because the host installed
+/// cargo or graphify out of each `PATH` in a record, and states beside it whether they were
+/// exactly the ones these tool homes give. Inputs: the record, the tool homes and whether
+/// tools are on. Output: the record with `tool_path` beside each `env` holding a `PATH`.
+fn tool_path_fact(record: Value, homes: &ToolHomes, tools: bool) -> Value {
+    match record {
+        Value::Object(mut fields) => {
+            let path = fields.get_mut("env").and_then(search_path);
+            if let Some(path) = path {
+                let (base, fact) = without_tool_entries(path, homes, tools);
+                *path = base;
+                fields.insert("tool_path".to_owned(), Value::String(fact.to_owned()));
+            }
+            Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, item)| (key, tool_path_fact(item, homes, tools)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| tool_path_fact(item, homes, tools))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Splits a search path into its base and the host tool entries around it: the leading
+/// cargo and rustup proxy folders and the trailing graphify program folder, the shapes
+/// `agent_path` adds. Inputs: the path, the tool homes and whether tools are on. Output: the
+/// base, and `as_the_host_has_it` when the entries taken out are exactly the ones
+/// `agent_path` adds for these homes, `the_host_entries_differ` otherwise.
+fn without_tool_entries(path: &str, homes: &ToolHomes, tools: bool) -> (String, &'static str) {
+    const BASE: &str = "<base>";
+    let added = kernel_sandbox::toolchains::agent_path(homes, BASE);
+    let (before, after) = added.split_once(BASE).unwrap();
+    let listed = |text: &str| -> Vec<String> {
+        text.split(':')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (want_before, want_after) = match tools {
+        true => (listed(before), listed(after)),
+        false => (Vec::new(), Vec::new()),
+    };
+    let host = |entry: &str| {
+        entry.ends_with("/.cargo/bin")
+            || RUSTUP_BINS.contains(&entry)
+            || entry.ends_with("/graphifyy/bin")
+            || want_before
+                .iter()
+                .chain(&want_after)
+                .any(|want| want == entry)
+    };
+    let mut entries: Vec<&str> = path.split(':').collect();
+    let leading = entries.iter().take_while(|entry| host(entry)).count();
+    let found_before: Vec<String> = entries.drain(..leading).map(str::to_owned).collect();
+    let trailing = entries.iter().rev().take_while(|entry| host(entry)).count();
+    let found_after: Vec<String> = entries
+        .drain(entries.len() - trailing..)
+        .map(str::to_owned)
+        .collect();
+    assert!(entries.iter().all(|entry| !entry.is_empty()));
+    let fact = match found_before == want_before && found_after == want_after {
+        true => "as_the_host_has_it",
+        false => "the_host_entries_differ",
+    };
+    (entries.join(":"), fact)
 }
 
 /// Makes a folder only the owner can open, under the resolved real temp folder. Input: the
@@ -310,7 +406,11 @@ fn assert_portable(name: &str, record: &Value) {
     {
         leftovers.push(owner);
     }
-    leftovers.extend(tool_placeholders().into_iter().map(|(path, _)| path));
+    leftovers.extend(
+        tool_placeholders(&ToolHomes::owner().unwrap())
+            .into_iter()
+            .map(|(path, _)| path),
+    );
     for leftover in leftovers {
         assert!(
             !text.contains(&leftover),
@@ -406,7 +506,11 @@ fn agent_launch(
         Ok(built) => piped_record(&built),
         Err(refused) => json!({ "refused": refused.0 }),
     };
-    let record = json!({ "launch": launch, "written": written(roots) });
+    let record = tool_path_fact(
+        json!({ "launch": launch, "written": written(roots) }),
+        &ToolHomes::owner().unwrap(),
+        tools,
+    );
     drop(relay_kept);
     (record, extra)
 }
@@ -460,8 +564,11 @@ fn terminal_launch(
         }),
         Err(refused) => json!({ "refused": refused.0 }),
     };
-    let record =
-        json!({ "prepare_refused": prepared, "launch": launch, "written": written(roots) });
+    let record = tool_path_fact(
+        json!({ "prepare_refused": prepared, "launch": launch, "written": written(roots) }),
+        &ToolHomes::owner().unwrap(),
+        tools,
+    );
     drop(relay_kept);
     (record, extra)
 }
@@ -549,6 +656,58 @@ fn launch_terminals_match_the_base_snapshot() {
     check(
         "launch-terminals",
         &every_case("launch-terminals", terminal_launch),
+    );
+}
+
+/// A tools-on search path reads the same in a snapshot whether or not the host has cargo
+/// and graphify installed, keeps every base entry in order, and states the host entries
+/// only when they are exactly the ones the host's tool homes give.
+#[test]
+fn a_snapshot_reads_the_same_with_or_without_graphify_and_cargo_installed() {
+    let base = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    let bare = private_dir("ca-parity-bare-");
+    let tooled = private_dir("ca-parity-tooled-");
+    stand_in(&tooled.path().join(".cargo/bin"), "cargo");
+    stand_in(
+        &tooled.path().join(".local/share/uv/tools/graphifyy/bin"),
+        "graphify",
+    );
+    let bare_homes = ToolHomes::at(bare.path());
+    let tooled_homes = ToolHomes::at(tooled.path());
+    let record = |homes: &ToolHomes| {
+        let path = kernel_sandbox::toolchains::agent_path(homes, base);
+        json!({ "env": { "PATH": path } })
+    };
+    let raw_tooled = record(&tooled_homes);
+    let raw_text = raw_tooled["env"]["PATH"].as_str().unwrap().to_owned();
+    assert_ne!(record(&bare_homes), raw_tooled);
+    assert!(raw_text.contains(tooled.path().join(".cargo/bin").to_str().unwrap()));
+    assert!(raw_text.ends_with("graphifyy/bin"));
+    let bare_fact = tool_path_fact(record(&bare_homes), &bare_homes, true);
+    let tooled_fact = tool_path_fact(raw_tooled.clone(), &tooled_homes, true);
+    assert_eq!(bare_fact, tooled_fact);
+    assert_eq!(tooled_fact["tool_path"], "as_the_host_has_it");
+    let kept: Vec<&str> = tooled_fact["env"]["PATH"]
+        .as_str()
+        .unwrap()
+        .split(':')
+        .filter(|entry| base.split(':').any(|listed| listed == *entry))
+        .collect();
+    assert_eq!(kept, base.split(':').collect::<Vec<_>>());
+    let misread = tool_path_fact(raw_tooled.clone(), &bare_homes, true);
+    assert_ne!(misread["tool_path"], "as_the_host_has_it");
+    let pairs = |env: &Value| json!({ "env": [["LANG", "C"], ["PATH", env["env"]["PATH"]]] });
+    let bare_pairs = tool_path_fact(pairs(&record(&bare_homes)), &bare_homes, true);
+    let tooled_pairs = tool_path_fact(pairs(&raw_tooled), &tooled_homes, true);
+    assert_eq!(bare_pairs, tooled_pairs);
+    assert_eq!(tooled_pairs["env"], pairs(&tooled_fact)["env"]);
+    assert_eq!(tooled_pairs["tool_path"], "as_the_host_has_it");
+    let misread_pairs = tool_path_fact(pairs(&raw_tooled), &bare_homes, true);
+    assert_ne!(misread_pairs["tool_path"], "as_the_host_has_it");
+    let off = json!({ "env": { "PATH": "/usr/bin:/bin" } });
+    assert_eq!(
+        tool_path_fact(off, &tooled_homes, false)["tool_path"],
+        "as_the_host_has_it"
     );
 }
 
@@ -685,6 +844,25 @@ fn catalog_support_matches_the_task0_snapshot() {
 }
 
 const SOURCE_FILES_MAX: usize = 4096;
+
+/// The engine source files that hold only test code under a name the scan does not skip.
+/// Each entry: the file, the file that declares it, the declaring line, and the test gate on
+/// the line above it, or empty when the declaring file is itself a test file the scan skips.
+/// The scan asserts each entry still holds before it leaves the file out.
+const TEST_ONLY: [(&str, &str, &str, &str); 2] = [
+    (
+        "tui/test_home.rs",
+        "tui/mod.rs",
+        "pub(in crate::tui) mod test_home;",
+        "#[cfg(all(test, unix))]",
+    ),
+    (
+        "storage/master_session/rcli_configured_rows.rs",
+        "storage/master_session/rcli_configured_tests.rs",
+        "include!(\"rcli_configured_rows.rs\");",
+        "",
+    ),
+];
 const SOURCE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const NAMES_COUNT: usize = 24;
 
@@ -713,7 +891,7 @@ const NATIVE_PLACES: [&str; 15] = [
 /// Every other engine source file that still compares a harness id to a literal, with how
 /// many lines do and why. The task named moves the lines to the registry; a change in any
 /// count fails the row, so a new comparison is seen and a moved one leaves this list.
-const LISTED: [(&str, usize, &str); 22] = [
+const LISTED: [(&str, usize, &str); 20] = [
     (
         "accounts.rs",
         2,
@@ -748,11 +926,6 @@ const LISTED: [(&str, usize, &str); 22] = [
         "closed sign-in list: a managed Codex or Claude sign-in through the gateway",
     ),
     (
-        "pools.rs",
-        2,
-        "closed sign-in list: a managed sign-in's account kind (Task 17)",
-    ),
-    (
         "project_setup.rs",
         3,
         "native masters a new project's lead can be, Codex by default (Task 20)",
@@ -766,11 +939,6 @@ const LISTED: [(&str, usize, &str); 22] = [
         "team/runtime/managed_agent.rs",
         2,
         "closed sign-in list: the account shape of a managed Codex or Claude sign-in",
-    ),
-    (
-        "tools.rs",
-        2,
-        "install hints for the Codex and Claude programs the managed sign-in needs (Task 18)",
     ),
     (
         "tui/model_access.rs",
@@ -980,6 +1148,17 @@ fn comparisons(text: &str, names: &[String]) -> Vec<(usize, String)> {
 /// `*_tests.rs` and nothing in a `tests` folder. Input: the `src` folder. Output: the paths
 /// in order.
 fn engine_sources(root: &Path) -> Vec<String> {
+    for (file, declaring, line, gate) in TEST_ONLY {
+        assert!(root.join(file).is_file(), "{file} is gone");
+        let text = std::fs::read_to_string(root.join(declaring)).unwrap();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let at: Vec<usize> = (0..lines.len()).filter(|at| lines[*at] == line).collect();
+        assert_eq!(at.len(), 1, "{declaring} declares {file} once");
+        match gate.is_empty() {
+            true => assert!(declaring.ends_with("_tests.rs")),
+            false => assert!(at[0] > 0 && lines[at[0] - 1] == gate),
+        }
+    }
     let mut pending = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(folder) = pending.pop() {
@@ -1006,6 +1185,9 @@ fn engine_sources(root: &Path) -> Vec<String> {
         name != "tests.rs"
             && !name.ends_with("_tests.rs")
             && !folders.split('/').any(|folder| folder == "tests")
+            && !TEST_ONLY
+                .iter()
+                .any(|(test_file, ..)| *test_file == file.as_str())
     });
     files.sort();
     files
