@@ -1,4 +1,4 @@
-pub const INTAKE_CODES: [&str; 126] = [
+pub const INTAKE_CODES: [&str; 131] = [
     "projects_home_unset",
     "projects_home_path_invalid",
     "projects_home_missing",
@@ -21,6 +21,11 @@ pub const INTAKE_CODES: [&str; 126] = [
     "home_copy_names_fold",
     "home_copy_entry_swapped",
     "home_copy_linked_checkout",
+    "home_copy_name_refused",
+    "home_copy_link_point",
+    "home_cloud_not_downloaded",
+    "home_copy_named_stream",
+    "home_copy_encrypted",
     "home_move_failed",
     "fs_link",
     "fs_owner",

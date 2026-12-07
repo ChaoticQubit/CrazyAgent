@@ -188,3 +188,7 @@ runs:
         path: target/nextest/farm/junit.xml
         if-no-files-found: error
         retention-days: 14
+    - name: Run the rows that need the hosted runner's second drive
+      if: always() && inputs.os == 'windows' && inputs.part == '1'
+      shell: bash
+      run: bash scripts/ci/farm-windows-ignored-rows.sh "$RUNNER_TEMP/archive/farm-windows.tar.zst"

@@ -384,7 +384,8 @@ fn a_home_move_to_another_volume_copies_every_folder() {
 
 #[cfg(windows)]
 #[test]
-fn a_home_move_to_another_drive_is_refused_on_windows_with_nothing_moved() {
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
+fn a_home_move_to_another_drive_copies_every_folder_on_windows() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
         Ok("github-hosted"),
@@ -402,19 +403,25 @@ fn a_home_move_to_another_drive_is_refused_on_windows_with_nothing_moved() {
     );
     let far_home = far_root.join("home");
     fill(&far_home);
-    case.home = far_home;
+    case.home = far_home.clone();
     let next = case.next.clone();
     case.record(&next);
     let picks = Picks::new();
     let held = mint(&picks, &next);
-    let moved = case.call(&picks, held.id());
     assert_eq!(
-        moved,
-        Err(rejected("home_move_other_drive")),
-        "a new home on another drive is refused"
+        case.call(&picks, held.id()),
+        Ok(fs::HomeMoved { folders: 2 }),
+        "every folder lands on the other drive by copy"
     );
-    assert!(case.untouched());
-    assert!(names(&next).is_empty());
+    assert_eq!(names(&next), FOLDERS.to_vec());
+    for name in FOLDERS {
+        assert_eq!(
+            disk::read_to_string(next.join(name).join("marker")).unwrap(),
+            name
+        );
+    }
+    assert!(names(&far_home).is_empty(), "the old home is empty");
+    assert_eq!(case.saved(), Some(next));
     assert_eq!(case.pending_exchange(), None);
 }
 

@@ -228,11 +228,11 @@ impl Verified {
     }
 }
 
-/// Copies `source` into a staging folder beside `destination`, named `staging` plus a random
-/// token and held open from its making, checks it, then names it `destination` only if that
-/// name then holds the same folder; a failed step removes only the folder it made. Inputs:
-/// both spots, the staging prefix, how, the bounds, the tally, the skip test and its record
-/// of left-out folders. Output: what was copied, or the code.
+/// Copies `source` into a held staging folder beside `destination`, `staging` plus a random
+/// token, on Windows with the source's access list, checks it, then names it `destination`
+/// only if that name then holds the same folder; a failed step removes only the folder it
+/// made. Inputs: both spots, the staging prefix, how, the bounds, the tally, the skip test
+/// and its record of left-out folders. Output: what was copied, or the code.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn copy_into(
     source: Spot<'_>,
@@ -252,7 +252,10 @@ pub(super) fn copy_into(
         name: &staging,
     };
     let into = destination.folder.folder();
+    #[cfg(unix)]
     let made = make_copy_root(source, stage, tally)?;
+    #[cfg(windows)]
+    let made = make_copy_like(source, stage, tally)?;
     let ours = || made.2.folder().own().ok().and_then(|own| own.id());
     let result = copy_made(&made, skip, bounds, tally)
         .and_then(|()| match how {
@@ -309,7 +312,6 @@ fn token() -> Option<String> {
 /// spots and the staging prefix. Output: Ok, or the code; `home_move_source_left` when part
 /// of the source stayed, which, returned before the copy, means nothing was placed, as does
 /// any refusal code the put-back returns.
-#[cfg(any(unix, test))]
 pub(crate) fn move_by_copy(
     source: Spot<'_>,
     destination: Spot<'_>,
@@ -323,7 +325,6 @@ pub(crate) fn move_by_copy(
 /// folder named from `staging`, is checked and placed, and each source entry still as the
 /// check saw it is removed. Inputs: both spots and the staging prefix. Output: Ok, or the
 /// code; `home_move_source_left` only after the copy was placed.
-#[cfg(any(unix, test))]
 pub(crate) fn move_unclaimed(
     source: Spot<'_>,
     destination: Spot<'_>,
@@ -364,14 +365,9 @@ pub(super) fn copy_entries(
     copy_made(&make_copy_root(source, target, tally)?, skip, bounds, tally)
 }
 
-/// Makes the new folder `target` for a copy of the folder `source` and opens both. Inputs:
-/// both spots and the tally. Output: the source's stat, the open source and the open new
-/// folder, or the code.
-fn make_copy_root(
-    source: Spot<'_>,
-    target: Spot<'_>,
-    tally: &CopyProgress,
-) -> Result<(Entry, Tree, Tree), StorageError> {
+/// Opens the folder `source` for a copy. Inputs: the spot and the tally. Output: its stat
+/// and the open folder, or the code.
+fn open_copy_source(source: Spot<'_>, tally: &CopyProgress) -> Result<(Entry, Tree), StorageError> {
     let failed = |e: std::io::Error| copy_failed("copy", &e, true);
     let root = source.entry().map_err(failed)?;
     if !root.is_dir() {
@@ -382,6 +378,36 @@ fn make_copy_root(
     }
     tally.go_on()?;
     let from = source.open().map_err(failed)?;
+    Ok((root, from))
+}
+
+/// Makes the new folder `target` with the access list of the folder `source` for a copy of
+/// it and opens both. Inputs: both spots and the tally. Output: the source's stat, the open
+/// source and the open new folder, or the code.
+#[cfg(windows)]
+fn make_copy_like(
+    source: Spot<'_>,
+    target: Spot<'_>,
+    tally: &CopyProgress,
+) -> Result<(Entry, Tree, Tree), StorageError> {
+    let (root, from) = open_copy_source(source, tally)?;
+    let landed = target
+        .folder
+        .make_like(target.name, source, &from)
+        .map_err(|e| copy_failed("copy", &e, true))?;
+    Ok((root, from, landed))
+}
+
+/// Makes the new folder `target` for a copy of the folder `source` and opens both. Inputs:
+/// both spots and the tally. Output: the source's stat, the open source and the open new
+/// folder, or the code.
+fn make_copy_root(
+    source: Spot<'_>,
+    target: Spot<'_>,
+    tally: &CopyProgress,
+) -> Result<(Entry, Tree, Tree), StorageError> {
+    let failed = |e: std::io::Error| copy_failed("copy", &e, true);
+    let (root, from) = open_copy_source(source, tally)?;
     target
         .folder
         .folder()
@@ -472,10 +498,10 @@ pub(super) fn verify_within(
 }
 
 /// Checks each entry of `source` against its counterpart in `copy`, every entry read under
-/// its open parent: the same kinds, link targets and bytes, and the permissions a copy
-/// takes. Inputs: both spots, the bounds, the tally, the source paths a copy left out and
-/// whether `copy` must hold nothing more. Output: the checked entries, or
-/// `home_copy_unverified`.
+/// its open parent: the same kinds, link targets and bytes, the permissions a copy takes,
+/// and on Windows no named stream in either file. Inputs: both spots, the bounds, the
+/// tally, the source paths a copy left out and whether `copy` must hold nothing more.
+/// Output: the checked entries, or `home_copy_unverified`.
 fn check_within(
     source: Spot<'_>,
     copy: Spot<'_>,
@@ -558,6 +584,10 @@ fn check_within(
             }
             let first = left.open_file(&name, &a).map_err(|_| differs())?;
             let second = right.open_file(&name, &b).map_err(|_| differs())?;
+            #[cfg(windows)]
+            for file in [&first, &second] {
+                super::platform::no_named_stream(file).map_err(|_| differs())?;
+            }
             if !same_bytes(first, second)? {
                 return Err(differs());
             }

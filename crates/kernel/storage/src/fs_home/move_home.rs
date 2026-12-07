@@ -3,10 +3,8 @@
 
 use super::held::{self, Held};
 use super::home;
-#[cfg(unix)]
 use super::platform::Tree;
 use super::refused;
-#[cfg(unix)]
 use super::walk::{self, Spot};
 use crate::StorageError;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -16,7 +14,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 type SettleStep = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 thread_local! {
     static FORCE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -40,12 +38,11 @@ pub struct Settled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Went {
     Renamed,
-    #[cfg(unix)]
     Copied,
 }
 
 /// Moves each named folder from the held old home into the held new home: a rename on one
-/// volume, else on Unix a checked copy whose source is cleared only after its check, putting
+/// volume, else a checked copy whose source is cleared only after its check, putting
 /// every moved folder back when one fails or when the new home's path no longer names the
 /// held folder. Callers pass `std::fs::canonicalize` paths. Inputs: both held homes, the
 /// names and the exchange. Output: Ok, `home_folder_name_invalid` before any disk work for a
@@ -59,18 +56,11 @@ pub fn move_folders(
     if !folders.iter().all(|name| super::watch::plain_name(name)) {
         return Err(refused("home_folder_name_invalid"));
     }
-    #[cfg(unix)]
     let staging = home_staging(exchange);
-    #[cfg(windows)]
-    let _ = exchange;
     let mut moved: Vec<(&str, Went)> = Vec::with_capacity(folders.len());
     let mut failure = None;
     for name in folders {
-        #[cfg(unix)]
-        let went = move_one(from, to, name, &staging);
-        #[cfg(windows)]
-        let went = move_one(from, to, name);
-        match went {
+        match move_one(from, to, name, &staging) {
             Ok(went) => moved.push((name, went)),
             Err(error) => {
                 failure = Some(error);
@@ -84,11 +74,7 @@ pub fn move_folders(
         return Ok(());
     };
     for (back, went) in moved.into_iter().rev() {
-        #[cfg(unix)]
-        let back = put_back(from, to, back, went, &staging);
-        #[cfg(windows)]
-        let back = put_back(from, to, back, went);
-        if back.is_err() {
+        if put_back(from, to, back, went, &staging).is_err() {
             return Err(refused("home_move_partial"));
         }
     }
@@ -153,7 +139,6 @@ pub fn settle(
     if let Some(step) = BETWEEN_SETTLE_TXS.with(|step| step.borrow_mut().take()) {
         step();
     }
-    #[cfg(unix)]
     clean_up(&pending, &names, &arrived, held);
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
     home::clear_pending(&tx, pending.exchange)?;
@@ -211,7 +196,6 @@ fn arrived<'a>(origin: &Path, target: &Path, folders: &'a [String]) -> Vec<&'a O
 /// in both homes, then sweeps the move's staging from both, logged by count and side, never
 /// by path. Inputs: the pending move, its names that are one plain path part each, the names
 /// that arrived and the held homes, None at start, when each home is held again by its path.
-#[cfg(unix)]
 fn clean_up(
     pending: &home::PendingHome,
     names: &[String],
@@ -237,7 +221,7 @@ fn clean_up(
     let mut swept = 0usize;
     for (side, home) in ["old", "new"].into_iter().zip(homes) {
         let Some((home, tree)) =
-            home.and_then(|home| Some((home, Tree::held(&home.fd, &home.path).ok()?)))
+            home.and_then(|home| Some((home, Tree::held(handle(home), &home.path).ok()?)))
         else {
             eprintln!("home_move_settle_cleanup_skipped side={side}");
             continue;
@@ -262,7 +246,6 @@ fn clean_up(
 /// The name prefix of a home move's copy staging folders, unique to its exchange: the add
 /// staging prefix, `h`, the exchange as 16 hex digits and `-`. Input: the exchange. Output:
 /// the prefix.
-#[cfg(unix)]
 pub(crate) fn home_staging(exchange: u64) -> String {
     let staging = format!("{}h{exchange:016x}-", super::copy::ADD_STAGING);
     assert_eq!(staging.len(), super::copy::ADD_STAGING.len() + 18);
@@ -272,7 +255,6 @@ pub(crate) fn home_staging(exchange: u64) -> String {
 /// The test for a staging folder of the exchange's move: its prefix followed by exactly the
 /// 16 lowercase hex digits a copy appends, so no claim folder or user folder matches. Input:
 /// the exchange. Output: the test.
-#[cfg(unix)]
 fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
     let staging = home_staging(exchange);
     move |name: &str| {
@@ -287,9 +269,22 @@ fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
 
 /// Removes the copy staging folders the exchange's move left in a held home, links never
 /// followed. Inputs: the held home and the exchange. Output: how many were removed.
-#[cfg(unix)]
 pub(crate) fn sweep_target(home: &Held, exchange: u64) -> usize {
-    Tree::held(&home.fd, &home.path).map_or(0, |tree| walk::sweep(&tree, &staging_of(exchange)))
+    Tree::held(handle(home), &home.path).map_or(0, |tree| walk::sweep(&tree, &staging_of(exchange)))
+}
+
+/// The open folder a held home keeps, as [`Tree::held`] takes it. Input: the held home.
+/// Output: its descriptor.
+#[cfg(unix)]
+fn handle(home: &Held) -> &std::os::fd::OwnedFd {
+    &home.fd
+}
+
+/// The open folder a held home keeps, as [`Tree::held`] takes it. Input: the held home.
+/// Output: its handle.
+#[cfg(windows)]
+fn handle(home: &Held) -> &std::fs::File {
+    &home.handle
 }
 
 /// Moves one folder between the held homes: renamed without replacing, or copied when the
@@ -316,27 +311,35 @@ fn move_one(from: &Held, to: &Held, name: &str, staging: &str) -> Result<Went, S
     }
 }
 
-/// Moves one folder between the homes on Windows, one checked rename on one drive. Inputs:
-/// both homes and the name. Output: how it went, or the code.
+/// Moves one folder between the homes on Windows: one checked rename on one drive, or a
+/// checked copy when the rename cannot cross drives. Inputs: both homes, the name and the
+/// staging prefix. Output: how it went, or the code.
 #[cfg(windows)]
-fn move_one(from: &Held, to: &Held, name: &str) -> Result<Went, StorageError> {
-    checked_move(&to.path, &from.path.join(name), name).map(|()| Went::Renamed)
+fn move_one(from: &Held, to: &Held, name: &str, staging: &str) -> Result<Went, StorageError> {
+    use super::move_dir::{MoveRefusal, move_into};
+    #[cfg(test)]
+    if FORCE_COPY.with(std::cell::Cell::get) {
+        return copy_one(from, to, name, staging).map(|()| Went::Copied);
+    }
+    match move_into(&to.path, &from.path.join(name), name) {
+        Ok(()) => Ok(Went::Renamed),
+        Err(MoveRefusal::CrossVolume) => copy_one(from, to, name, staging).map(|()| Went::Copied),
+        Err(refusal) => Err(move_refused(&refusal)),
+    }
 }
 
-/// Moves a folder into a home through the project move, its refusals read as a home move's
-/// codes. Inputs: the home, the folder and its name there. Output: Ok, or the code.
+/// A project move's refusal read as a home move's code; one between drives reads
+/// `home_move_failed`, since [`move_one`] copies such a folder rather than refusing it.
+/// Input: the refusal. Output: the code.
 #[cfg(windows)]
-fn checked_move(home: &Path, folder: &Path, name: &str) -> Result<(), StorageError> {
-    use super::move_dir::{MoveRefusal, move_into};
-    move_into(home, folder, name).map_err(|refusal| {
-        refused(match refusal {
-            MoveRefusal::Scope => "fs_scope",
-            MoveRefusal::Link => "fs_link",
-            MoveRefusal::Owner => "fs_owner",
-            MoveRefusal::Exists => "home_destination_exists",
-            MoveRefusal::CrossVolume => "home_move_other_drive",
-            MoveRefusal::Failed(_) => "home_move_failed",
-        })
+fn move_refused(refusal: &super::move_dir::MoveRefusal) -> StorageError {
+    use super::move_dir::MoveRefusal;
+    refused(match refusal {
+        MoveRefusal::Scope => "fs_scope",
+        MoveRefusal::Link => "fs_link",
+        MoveRefusal::Owner => "fs_owner",
+        MoveRefusal::Exists => "home_destination_exists",
+        MoveRefusal::CrossVolume | MoveRefusal::Failed(_) => "home_move_failed",
     })
 }
 
@@ -353,10 +356,9 @@ fn rename_between(
 
 /// Both held homes as open trees. Inputs: both homes. Output: the trees, or
 /// `home_move_failed`.
-#[cfg(unix)]
 fn trees(from: &Held, to: &Held) -> Result<(Tree, Tree), StorageError> {
     let tree =
-        |held: &Held| Tree::held(&held.fd, &held.path).map_err(|_| refused("home_move_failed"));
+        |held: &Held| Tree::held(handle(held), &held.path).map_err(|_| refused("home_move_failed"));
     Ok((tree(from)?, tree(to)?))
 }
 
@@ -364,7 +366,6 @@ fn trees(from: &Held, to: &Held) -> Result<(Tree, Tree), StorageError> {
 /// so a later `home_move_source_left` always follows a placed copy, which is then restored
 /// over the source. Inputs: both homes, the name and the staging prefix. Output: Ok, or the
 /// code: `home_move_failed` when the copy was taken back, `home_move_partial` when not.
-#[cfg(unix)]
 fn copy_one(from: &Held, to: &Held, name: &str, staging: &str) -> Result<(), StorageError> {
     let (home, next) = trees(from, to)?;
     let name = OsStr::new(name);
@@ -393,7 +394,6 @@ fn copy_one(from: &Held, to: &Held, name: &str, staging: &str) -> Result<(), Sto
 
 /// Puts one moved folder back into the old home: renamed back, or copied back. Inputs: both
 /// homes, the name, how it went and the staging prefix. Output: Ok, or the code.
-#[cfg(unix)]
 fn put_back(
     from: &Held,
     to: &Held,
@@ -402,9 +402,7 @@ fn put_back(
     staging: &str,
 ) -> Result<(), StorageError> {
     match went {
-        Went::Renamed => {
-            rename_between(&to.fd, &from.fd, name).map_err(|_| refused("home_move_partial"))
-        }
+        Went::Renamed => rename_back(from, to, name),
         Went::Copied => {
             let (home, next) = trees(from, to)?;
             let name = OsStr::new(name);
@@ -423,12 +421,19 @@ fn put_back(
     }
 }
 
-/// Puts one moved folder back into the old home on Windows, one checked rename. Inputs: both
-/// homes, the name and how it went. Output: Ok, or the code.
+/// Renames one moved folder back from the new home into the old one, never replacing.
+/// Inputs: both homes and the name. Output: Ok, or `home_move_partial`.
+#[cfg(unix)]
+fn rename_back(from: &Held, to: &Held, name: &str) -> Result<(), StorageError> {
+    rename_between(&to.fd, &from.fd, name).map_err(|_| refused("home_move_partial"))
+}
+
+/// Renames one moved folder back from the new home into the old one on Windows, one checked
+/// rename. Inputs: both homes and the name. Output: Ok, or the code.
 #[cfg(windows)]
-fn put_back(from: &Held, to: &Held, name: &str, went: Went) -> Result<(), StorageError> {
-    assert_eq!(went, Went::Renamed);
-    checked_move(&from.path, &to.path.join(name), name)
+fn rename_back(from: &Held, to: &Held, name: &str) -> Result<(), StorageError> {
+    super::move_dir::move_into(&from.path, &to.path.join(name), name)
+        .map_err(|refusal| move_refused(&refusal))
 }
 
 #[cfg(test)]

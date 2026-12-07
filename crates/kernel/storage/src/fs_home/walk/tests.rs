@@ -1444,3 +1444,6 @@ fn an_entry_listed_as_in_the_cloud_is_refused_before_any_open() {
         "the source is untouched"
     );
 }
+
+#[cfg(windows)]
+mod windows;

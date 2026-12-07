@@ -260,8 +260,8 @@ fn a_new_home_the_administrators_own_is_held() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "needs a second drive; the hosted windows runner has C: and D:"]
-fn a_new_home_on_another_drive_is_refused_home_move_other_drive() {
+#[ignore = "needs the hosted runner's second drive; hosted windows runs it"]
+fn a_new_home_on_another_drive_passes_the_scope_check() {
     assert_eq!(
         std::env::var("RUNNER_ENVIRONMENT").as_deref(),
         Ok("github-hosted"),
@@ -286,7 +286,8 @@ fn a_new_home_on_another_drive_is_refused_home_move_other_drive() {
     }
     assert_eq!(
         scope(&home, &next, &state),
-        Err("home_move_other_drive".to_owned())
+        Ok(()),
+        "a new home on another drive passes the scope check"
     );
     assert!(kept(&[&home, &next, &state]));
 }

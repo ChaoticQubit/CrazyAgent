@@ -1,3 +1,4 @@
+use super::walk::Spot;
 use crazyagent_win_sandbox::private::{self, Kind, Stat};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -22,9 +23,10 @@ const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const DELETE: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
 
 /// The access a walk opens a folder with: list it, open entries under it, read its facts.
-const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+pub(super) const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
 
 /// The access a write opens a folder with: what a walk reads, and its attributes changed.
 const FOLDER_WRITE: u32 = FOLDER_READ | FILE_WRITE_ATTRIBUTES;
@@ -165,7 +167,7 @@ fn plain_name(name: &OsStr) -> io::Result<()> {
 
 /// Refuses an open file or folder that holds a named stream, data a copy would drop.
 /// Input: the handle. Output: Ok, or the [`refusal`] `home_copy_named_stream`.
-fn no_named_stream(opened: &File) -> io::Result<()> {
+pub(super) fn no_named_stream(opened: &File) -> io::Result<()> {
     if private::has_named_stream(opened)? {
         Err(refusal("home_copy_named_stream"))
     } else {
@@ -400,9 +402,8 @@ impl Entry {
 }
 
 /// A folder a walk works under, opened once: every entry below it is opened through it.
-/// Windows: the open folder and its path. The path is opened again only to change the
-/// folder's own attributes, and that handle is used only once it is checked to be this
-/// folder by volume and file id.
+/// Windows: the open folder and its path. Every handle comes from the held one; the path
+/// is kept for link targets and is never opened again.
 pub(crate) struct Tree {
     folder: TargetFolder,
     path: PathBuf,
@@ -415,28 +416,49 @@ impl std::fmt::Debug for Tree {
 }
 
 impl Tree {
-    /// Takes a folder a caller holds open, through a second handle opened at its path as
-    /// itself and checked to be the held folder by volume and file id. Inputs: the open
-    /// folder and its path. Output: the tree, or the I/O error, [`swapped`] when the path
-    /// names another entry now.
+    /// Takes a folder a caller holds open, through a duplicate of its handle, so the walk
+    /// stays in the held folder even when its path names another entry now. Inputs: the
+    /// open folder and its path. Output: the tree, or the I/O error.
     pub(crate) fn held(folder: &File, path: &Path) -> io::Result<Self> {
-        let second = super::move_dir::platform::opened(path, FOLDER_READ, "tree")
-            .map_err(|_| io::Error::other("the held folder did not open again"))?;
-        if !private::same(folder, &second)? {
-            return Err(swapped());
-        }
         Ok(Self {
-            folder: TargetFolder(second),
+            folder: TargetFolder(folder.try_clone()?),
             path: path.to_path_buf(),
         })
     }
 
-    /// Opens the real folder `name` in this one as itself, never through a reparse point.
-    /// Input: the name. Output: the tree, or the I/O error, [`swapped`] for a reparse point
-    /// or not a folder.
+    /// Opens the real folder `name` in this one as itself with write-attributes access,
+    /// never through a reparse point. Input: the name. Output: the tree, or the I/O error,
+    /// [`swapped`] for a reparse point or not a folder.
     pub(super) fn below(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
-            folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_READ)?),
+            folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_WRITE)?),
+            path: self.path.join(name),
+        })
+    }
+
+    /// Makes the new folder `name` in this one with the access list of the folder at `source`
+    /// as its own, read before anything is made; the tree holds the folder it made, never
+    /// opened by its name. Inputs: the name, the spot and the open folder it must still hold.
+    /// Output: the tree, or the I/O error, also for a source with no list, [`swapped`] for
+    /// another folder at the spot.
+    pub(super) fn make_like(
+        &self,
+        name: &OsStr,
+        source: Spot<'_>,
+        from: &Self,
+    ) -> io::Result<Self> {
+        plain_name(name)?;
+        let access = READ_CONTROL | FOLDER_READ;
+        let top = folder_at(&source.folder.folder.0, source.name, access)?;
+        if !private::same(&top, &from.folder.0)? {
+            return Err(swapped());
+        }
+        let list = private::facts(&top)?
+            .list
+            .ok_or_else(|| io::Error::other("a copied folder has no access list"))?;
+        let made = private::create_folder_at(&self.folder.0, name, &list)?;
+        Ok(Self {
+            folder: TargetFolder(made),
             path: self.path.join(name),
         })
     }
@@ -516,8 +538,8 @@ impl SourceFolder {
     /// handle. Inputs: the name, its facts and the folder to write in. Output: Ok, or the
     /// I/O error, `AlreadyExists` when anything holds the name in `into`, or a [`refusal`]
     /// before anything is made: `home_copy_name_refused` for a name Windows refuses,
-    /// `home_copy_encrypted` for an encrypted file, `home_copy_named_stream` for a file
-    /// with a named stream.
+    /// `home_copy_encrypted` for a file its listing or its open handle shows encrypted,
+    /// `home_copy_named_stream` for a file with a named stream.
     pub(super) fn copy_file(
         &self,
         name: &OsStr,
@@ -529,6 +551,9 @@ impl SourceFolder {
             return Err(refusal("home_copy_encrypted"));
         }
         let mut source = file_at(&self.0, name, seen)?;
+        if private::stat(&source)?.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+            return Err(refusal("home_copy_encrypted"));
+        }
         no_named_stream(&source)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
         let copied = io::copy(&mut source, &mut written)
@@ -549,19 +574,14 @@ pub(super) struct TargetFolder(File);
 
 impl TargetFolder {
     /// Opens the folder `below` a tree's root, its last part with write-attributes access;
-    /// the root itself opens again at its path and must be the tree's folder by volume and
-    /// file id. Inputs: the root and the plain names below it (empty for the root itself).
-    /// Output: the folder, or the I/O error, [`swapped`] when a part is a reparse point or
-    /// not a folder now.
+    /// the root itself is a duplicate of the tree's handle, never opened at its path.
+    /// Inputs: the root and the plain names below it (empty for the root itself). Output:
+    /// the folder, or the I/O error, [`swapped`] when a part is a reparse point or not a
+    /// folder now.
     pub(super) fn open(root: &Tree, below: &Path) -> io::Result<Self> {
         let parts = plain_parts(below)?;
         let Some((last, above)) = parts.split_last() else {
-            let again = super::move_dir::platform::opened(&root.path, FOLDER_WRITE, "target")
-                .map_err(|_| io::Error::other("the tree's folder did not open again"))?;
-            if !private::same(&root.folder.0, &again)? {
-                return Err(swapped());
-            }
-            return Ok(Self(again));
+            return Ok(Self(root.folder.0.try_clone()?));
         };
         let mut parent = root.folder.0.try_clone()?;
         for name in above {
