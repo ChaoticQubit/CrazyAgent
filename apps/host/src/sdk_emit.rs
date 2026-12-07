@@ -1,11 +1,24 @@
 use crate::sdk_storage::HostLog;
-use bus_gateway::Emits;
+use bus_gateway::{EMIT_BATCH_MAX, Emits};
 use kernel_storage::StorageError;
+use kernel_storage::namespace::PLUGINS;
+use kernel_storage::plugin_emits::{self, Admitted, EMIT_PASS};
+use kernel_storage::state_log::{Appender, Draft};
 use rusqlite::Transaction;
 use sdk::Refusal;
 
 #[cfg(test)]
 mod tests;
+
+/// The refusal of a batch past its plugin's budget, the one store refusal a plugin sees by
+/// its own code.
+const BUDGET: &str = "capability_emit_budget";
+
+/// The refusal a plugin sees for every other store or log failure.
+const LOG: &str = "capability_emit_log";
+
+/// The schema every plugin event is stored under.
+const PLUGIN_EVENT_SCHEMA: u16 = 1;
 
 /// The prune floor an emit pass stops under: the seq before the oldest record an active
 /// subscription has not yet received, none when nothing is pending. Input: the request's
@@ -27,13 +40,69 @@ impl<'l, 'a, 'c> HostEmits<'l, 'a, 'c> {
     pub fn new(log: &'l HostLog<'a, 'c>, at_ms: u64, floor: Floor<'l>) -> Self {
         Self { log, at_ms, floor }
     }
+
+    /// Counts a batch against its plugin's budget and appends it, then, on the plugin's first
+    /// emit of a minute, runs one pass that tombstones plugin events past the keep days.
+    /// Inputs: the open appender, the plugin id and the events. Output: Ok, or the budget's
+    /// or the store's refusal, after which the log undoes all of it.
+    fn append(
+        &self,
+        appender: &mut Appender<'a, 'c>,
+        provider: &'static str,
+        events: &[(&'static str, &[u8])],
+    ) -> Result<(), StorageError> {
+        let tx = self.log.tx();
+        let count = u64::try_from(events.len()).expect("a batch length fits u64");
+        let admitted = plugin_emits::admit(tx, provider, self.at_ms, count)?;
+        if admitted == Admitted::Refused {
+            return Err(StorageError(BUDGET.to_owned()));
+        }
+        for (kind, body) in events {
+            appender.append_plugin(
+                provider,
+                &Draft {
+                    aggregate: PLUGINS,
+                    kind,
+                    schema: PLUGIN_EVENT_SCHEMA,
+                    at_ms: self.at_ms,
+                    body,
+                },
+            )?;
+        }
+        if admitted == Admitted::FirstOfMinute {
+            let days = plugin_emits::keep_days(tx)?;
+            let floor = (self.floor)(tx)?;
+            plugin_emits::prune(tx, self.at_ms, days, floor, EMIT_PASS)?;
+        }
+        Ok(())
+    }
+}
+
+/// Maps a refusal of the log to the plugin's: the budget keeps its code, and any other is
+/// `capability_emit_log`, so no store text reaches a plugin. Input: the refusal. Output: the
+/// SDK refusal.
+fn refusal(error: StorageError) -> Refusal {
+    let code = match error.0.as_str() {
+        BUDGET => BUDGET,
+        _ => LOG,
+    };
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
 }
 
 impl Emits for HostEmits<'_, '_, '_> {
-    fn emitted(&self, _: &'static str, _: &[(&'static str, &[u8])]) -> Result<(), Refusal> {
-        let _ = (self.log, self.at_ms, self.floor);
-        Err(Refusal::Failed {
-            code: "host_emit_unbuilt".to_owned(),
-        })
+    fn emitted(
+        &self,
+        provider: &'static str,
+        events: &[(&'static str, &[u8])],
+    ) -> Result<(), Refusal> {
+        assert!(
+            !events.is_empty() && events.len() <= EMIT_BATCH_MAX,
+            "the gateway bounds a batch"
+        );
+        self.log
+            .with(|appender| self.append(appender, provider, events))
+            .map_err(refusal)
     }
 }
