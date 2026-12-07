@@ -1,3 +1,4 @@
+use super::walk::Spot;
 use crazyagent_win_sandbox::private::{self, Kind, Stat};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -22,6 +23,7 @@ const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const DELETE: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
 
 /// The access a walk opens a folder with: list it, open entries under it, read its facts.
 pub(super) const FOLDER_READ: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
@@ -430,6 +432,33 @@ impl Tree {
     pub(super) fn below(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self {
             folder: TargetFolder(folder_at(&self.folder.0, name, FOLDER_WRITE)?),
+            path: self.path.join(name),
+        })
+    }
+
+    /// Makes the new folder `name` in this one with the access list of the folder at `source`
+    /// as its own, read before anything is made; the tree holds the folder it made, never
+    /// opened by its name. Inputs: the name, the spot and the open folder it must still hold.
+    /// Output: the tree, or the I/O error, also for a source with no list, [`swapped`] for
+    /// another folder at the spot.
+    pub(super) fn make_like(
+        &self,
+        name: &OsStr,
+        source: Spot<'_>,
+        from: &Self,
+    ) -> io::Result<Self> {
+        plain_name(name)?;
+        let access = READ_CONTROL | FOLDER_READ;
+        let top = folder_at(&source.folder.folder.0, source.name, access)?;
+        if !private::same(&top, &from.folder.0)? {
+            return Err(swapped());
+        }
+        let list = private::facts(&top)?
+            .list
+            .ok_or_else(|| io::Error::other("a copied folder has no access list"))?;
+        let made = private::create_folder_at(&self.folder.0, name, &list)?;
+        Ok(Self {
+            folder: TargetFolder(made),
             path: self.path.join(name),
         })
     }
