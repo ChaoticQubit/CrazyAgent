@@ -19,6 +19,7 @@ const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 const FILE_READ_DATA: u32 = 0x0000_0001;
 const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
+const FILE_ADD_FILE: u32 = 0x0000_0002;
 const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
@@ -402,8 +403,8 @@ impl Entry {
 }
 
 /// A folder a walk works under, opened once: every entry below it is opened through it.
-/// Windows: the open folder and its path. Every handle comes from the held one; the path
-/// is kept for link targets and is never opened again.
+/// Windows: the open folder and its path. Every handle a walk reads, writes or removes
+/// through comes from the held one; the path is opened again only by [`Tree::flush_last`].
 pub(crate) struct Tree {
     folder: TargetFolder,
     path: PathBuf,
@@ -471,6 +472,13 @@ impl Tree {
     /// The tree's own folder. Output: it.
     pub(super) fn folder(&self) -> &TargetFolder {
         &self.folder
+    }
+
+    /// Puts the tree's own folder on disk. A flush needs write access, which the held handle
+    /// lacks, so the folder is opened at its path for this alone. Output: Ok, or the I/O
+    /// error.
+    pub(super) fn flush_last(&self) -> io::Result<()> {
+        private::sync_folder(&self.path)
     }
 
     /// Clears the readonly attribute of the tree's own folder, its other attributes kept.
@@ -557,7 +565,8 @@ impl SourceFolder {
         no_named_stream(&source)?;
         let mut written = private::create_at(&into.0, name, Kind::NotFolder)?;
         let copied = io::copy(&mut source, &mut written)
-            .and_then(|_| private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0));
+            .and_then(|_| private::set_basic(&written, seen.0.attributes & KEPT_ATTRIBUTES, 0, 0))
+            .and_then(|()| written.sync_all());
         if let Err(error) = copied {
             let _ = private::delete(&written);
             return Err(error);
@@ -606,6 +615,18 @@ impl TargetFolder {
     /// `seen` describes. Output: the file, or the I/O error, [`swapped`] for another entry.
     pub(super) fn open_file(&self, name: &OsStr, seen: &Entry) -> io::Result<File> {
         file_at(&self.0, name, seen)
+    }
+
+    /// Puts the folder `name` in this folder on disk. A file was put there as the copy wrote
+    /// it, since a flush needs the handle that wrote it. Inputs: the name and its facts.
+    /// Output: Ok, or the I/O error, [`swapped`] for another folder there.
+    pub(super) fn flush(&self, name: &OsStr, seen: &Entry) -> io::Result<()> {
+        if !seen.is_dir() {
+            return Ok(());
+        }
+        let folder = folder_at(&self.0, name, FOLDER_READ | FILE_ADD_FILE)?;
+        same_as(&folder, seen)?;
+        folder.sync_all()
     }
 
     /// Removes the file or reparse point `name` in this folder through a handle of its own,

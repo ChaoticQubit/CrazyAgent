@@ -5,6 +5,7 @@ use super::intake::{
 use super::platform::{Entry, Held, SourceFolder, Stamp, TargetFolder, Tree, swapped};
 use super::refused;
 use crate::engine::EngineError;
+use kernel_storage::fs_home::flush::flush_copy;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -49,6 +50,13 @@ impl Spot<'_> {
     /// tree, or the I/O error, [`swapped`] for a link or not a folder.
     fn open(&self) -> std::io::Result<Tree> {
         self.folder.below(self.name)
+    }
+
+    /// Puts the tree here and the folder holding it on disk. Input: the bounds. Output: Ok, or
+    /// the I/O error; then what it was copied from must stay.
+    fn flush(&self, bounds: CopyBounds) -> std::io::Result<()> {
+        let limits = (bounds.entries, bounds.depth);
+        flush_copy(&self.folder.folder().0, self.name, limits)
     }
 }
 
@@ -163,8 +171,10 @@ pub(super) fn copy_into(
     let into = destination.folder.folder();
     #[cfg(all(test, unix))]
     let seam = super::copy_at::SEAM.with(std::cell::Cell::get);
+    #[cfg(all(test, unix))]
+    let stopped = seam == Some(super::copy_at::Seam::StopBeforePlace);
     #[cfg(not(all(test, unix)))]
-    let seam: Option<()> = None;
+    let stopped = false;
     let result = copy_entries(source, stage, skip, bounds, tally)
         .and_then(|()| match how {
             #[cfg(all(test, unix))]
@@ -176,7 +186,7 @@ pub(super) fn copy_into(
         })
         .and_then(|verified| {
             #[cfg(all(test, unix))]
-            if seam == Some(super::copy_at::Seam::StopBeforePlace) {
+            if stopped {
                 return Err(refused("home_copy_failed"));
             }
             if matches!(into.holds(destination.name), Ok(Held::Folder | Held::Other)) {
@@ -189,26 +199,10 @@ pub(super) fn copy_into(
                 })
                 .map_err(|e| failed_step("place", &e, "home_copy_failed"))
         });
-    let stopped = result.is_err() && stopped_before_place(seam);
     if result.is_err() && !stopped && into.holds(&staging).is_ok_and(|held| held == Held::Folder) {
         let _ = remove_tree(destination.folder, &staging);
     }
     result
-}
-
-/// Whether a test stopped this copy before its place, leaving its staging folder for a
-/// sweep. Input: the seam read when the copy began. Output: the answer, false outside
-/// tests.
-#[cfg(all(test, unix))]
-fn stopped_before_place(seam: Option<super::copy_at::Seam>) -> bool {
-    seam == Some(super::copy_at::Seam::StopBeforePlace)
-}
-
-/// Whether a test stopped this copy before its place: never outside tests. Input: no
-/// seam. Output: false.
-#[cfg(not(all(test, unix)))]
-fn stopped_before_place(seam: Option<()>) -> bool {
-    seam.is_some()
 }
 
 /// Moves `source` to `destination` by a checked copy: the copy lands beside the new name
@@ -449,6 +443,7 @@ pub(super) fn remove_verified(
     left: &[PathBuf],
 ) -> Result<(), EngineError> {
     let root = source.open().map_err(|_| source_left(1))?;
+    landed.flush(bounds).map_err(|_| source_left(1))?;
     let copy = landed.open().ok();
     let mut folders = vec![PathBuf::new()];
     let mut stack = vec![(PathBuf::new(), 0usize)];
@@ -528,7 +523,10 @@ pub(super) fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), EngineErro
         &Tally::default(),
         &[],
     )?;
-    remove_tree(copy.folder, copy.name).map_err(|_| refused("home_move_partial"))
+    source
+        .flush(super::intake::COPY_BOUNDS)
+        .and_then(|()| remove_tree(copy.folder, copy.name))
+        .map_err(|_| refused("home_move_partial"))
 }
 
 /// Copies into `target` each entry of `copy` it lacks, every entry under its open parent,
