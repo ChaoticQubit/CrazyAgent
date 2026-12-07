@@ -119,6 +119,28 @@ fn tool_placeholders(homes: &ToolHomes) -> Vec<(String, String)> {
     pairs
 }
 
+/// Finds the search path among a launch's variables, held as a map by a piped launch and as
+/// a list of pairs by a terminal launch. Input: the variables. Output: the `PATH` text, or
+/// none.
+fn search_path(env: &mut Value) -> Option<&mut String> {
+    let found = match env {
+        Value::Object(named) => named.get_mut("PATH"),
+        Value::Array(pairs) => {
+            pairs
+                .iter_mut()
+                .find_map(|pair| match pair.as_array_mut()?.as_mut_slice() {
+                    [name, path] if *name == "PATH" => Some(path),
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
+    match found {
+        Some(Value::String(path)) => Some(path),
+        _ => None,
+    }
+}
+
 /// Takes the search path entries a tools-on launch has only because the host installed
 /// cargo or graphify out of each `PATH` in a record, and states beside it whether they were
 /// exactly the ones these tool homes give. Inputs: the record, the tool homes and whether
@@ -126,14 +148,10 @@ fn tool_placeholders(homes: &ToolHomes) -> Vec<(String, String)> {
 fn tool_path_fact(record: Value, homes: &ToolHomes, tools: bool) -> Value {
     match record {
         Value::Object(mut fields) => {
-            let path = fields
-                .get("env")
-                .and_then(|env| env.get("PATH"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let path = fields.get_mut("env").and_then(search_path);
             if let Some(path) = path {
-                let (base, fact) = without_tool_entries(&path, homes, tools);
-                fields["env"]["PATH"] = Value::String(base);
+                let (base, fact) = without_tool_entries(path, homes, tools);
+                *path = base;
                 fields.insert("tool_path".to_owned(), Value::String(fact.to_owned()));
             }
             Value::Object(
@@ -546,8 +564,11 @@ fn terminal_launch(
         }),
         Err(refused) => json!({ "refused": refused.0 }),
     };
-    let record =
-        json!({ "prepare_refused": prepared, "launch": launch, "written": written(roots) });
+    let record = tool_path_fact(
+        json!({ "prepare_refused": prepared, "launch": launch, "written": written(roots) }),
+        &ToolHomes::owner().unwrap(),
+        tools,
+    );
     drop(relay_kept);
     (record, extra)
 }
