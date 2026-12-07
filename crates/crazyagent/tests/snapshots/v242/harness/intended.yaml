@@ -152,7 +152,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
@@ -434,7 +434,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
@@ -718,7 +718,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
@@ -1016,7 +1016,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
@@ -1314,7 +1314,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
@@ -1614,7 +1614,7 @@
     "reason": "2.5 names both owner capability files as engine secrets, so every agent profile denies them by name",
     "security": true,
     "change": "narrows: agents can no longer read <path-1>/owner-desktop.cap or <path-1>/owner-tui.cap",
-    "owner_signed": false,
+    "owner_signed": true,
     "golden": [],
     "capture": [
       "    \"  (subpath \\\"<path-1>/owner-desktop.cap\\\")\",",
