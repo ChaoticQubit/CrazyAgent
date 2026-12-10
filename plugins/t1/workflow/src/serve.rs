@@ -564,6 +564,7 @@ impl workflow::Serve for Workflow {
         &self,
         host: &dyn sdk::Host,
         run: u64,
+        _step: u32,
         block: String,
         item: Option<u16>,
         outcome: Outcome,

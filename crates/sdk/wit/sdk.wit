@@ -815,6 +815,7 @@ interface workflow {
 
   block-done: func(
     run: u64,
+    step: u32,
     block: string,
     item: option<u16>,
     outcome: outcome,
