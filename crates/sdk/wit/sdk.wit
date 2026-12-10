@@ -793,7 +793,7 @@ interface workflow-types {
     block: string,
     outcome: outcome,
     item: option<u16>,
-    delta: list<u8>,
+    delta: string,
   }
 
   record workflow-run-ended {
