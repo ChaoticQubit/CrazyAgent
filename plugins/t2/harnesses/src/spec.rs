@@ -170,7 +170,7 @@ pub fn compare(installed: &Version, given: &Version) -> Order {
 /// How an absolute path is spelled: Unix, with a leading `/`, or Windows, with a drive or
 /// `\\`, whose components and names compare without ASCII case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(crate) enum Shape {
     Unix,
     Windows,
 }
@@ -192,7 +192,7 @@ fn shape(path: &str) -> Option<Shape> {
 /// The non-empty components of a path under its shape: split on `/` for Unix, where `\` is
 /// part of a name, and on `/` and `\` for Windows. Inputs: the shape and the path. Output:
 /// the components, in order.
-fn components(shape: Shape, path: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn components(shape: Shape, path: &str) -> impl Iterator<Item = &str> {
     let windows = shape == Shape::Windows;
     path.split(move |c: char| c == '/' || (windows && c == '\\'))
         .filter(|part| !part.is_empty())
@@ -209,7 +209,7 @@ fn same_name(shape: Shape, one: &str, other: &str) -> bool {
 
 /// Checks a path's bound, that it is absolute and that it has no `..` component. Input:
 /// the path. Output: its shape, or `PATH_TOO_LONG`, `PATH_NOT_ABSOLUTE` or `PATH_PARENT`.
-fn checked(path: &str) -> Result<Shape, &'static str> {
+pub(crate) fn checked(path: &str) -> Result<Shape, &'static str> {
     if path.len() > PATH_BYTES_MAX {
         return Err(PATH_TOO_LONG);
     }
@@ -234,7 +234,7 @@ fn is_program(harness: &Harness, shape: Shape, path: &str) -> bool {
 /// Whether a path lies in a folder: the folder has the path's shape and its components
 /// begin the path's, name by name. Inputs: the path's shape, the path and the folder.
 /// Output: the answer.
-fn under(shape: Shape, path: &str, folder: &str) -> bool {
+pub(crate) fn under(shape: Shape, path: &str, folder: &str) -> bool {
     if self::shape(folder) != Some(shape) {
         return false;
     }
@@ -248,7 +248,7 @@ fn under(shape: Shape, path: &str, folder: &str) -> bool {
 
 /// Whether two paths of one shape name the same file, component by component. Inputs:
 /// the shape and the paths. Output: the answer.
-fn same_path(shape: Shape, one: &str, other: &str) -> bool {
+pub(crate) fn same_path(shape: Shape, one: &str, other: &str) -> bool {
     if self::shape(other) != Some(shape) {
         return false;
     }
