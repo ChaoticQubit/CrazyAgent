@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+/// The host daemon: the start sequence `crazyagent-host` runs, from its arguments through the
+/// instance lock and the start sweep to the accept loop on its endpoint.
+pub mod daemon;
 /// The gateway set-up the bundled plugins run under: their grant table and the one
 /// process-wide refusal sink every refused call reports to.
 pub mod gateway;
