@@ -4,8 +4,9 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use bus_gateway::{AllOn, Gateway, Grants};
 use crazyagent_plugin_workflow::{
     ASK_OPTION_BYTES_MAX, Answer, Block, BlockKind, Caller, DELTA_BYTES_MAX, Delta, END, Edge,
-    Event, FieldSpec, Graph, Head, Kind, Merge, NAME_BYTES_MAX, NOT_LIVE, Outcome, START,
-    STEPS_DEFAULT, Value, When, decode_delta, encode_answer, encode_delta, finish, start, validate,
+    Event, FAN_OUT_ITEM_BYTES_MAX, FieldSpec, Graph, Head, Kind, LIST_ITEMS_MAX, Merge,
+    NAME_BYTES_MAX, NOT_LIVE, Outcome, START, STATE_BYTES_MAX, STEPS_DEFAULT, Value, When,
+    decode_delta, encode_answer, encode_delta, finish, start, validate,
 };
 use crazyagent_plugin_workflow::{encode_graph, serve};
 use kernel_common::names::ENGINE_DATABASE;
@@ -53,6 +54,17 @@ const GATEWAY_AT: u64 = 1_000 * 60_000;
 const STEPPED_STORED: &str = "plugin.workflow.WorkflowStepped";
 /// The graph hash every row's head carries.
 const HASH: [u8; 32] = [9; 32];
+/// The List field the fan-out block of the fan-out graph runs over.
+const SPAWNS: u8 = 0;
+/// The fan-out block of the fan-out graph.
+const SPREAD: u8 = 0;
+/// The block the fan-out announces once per item.
+const LEAD: u8 = 1;
+/// The kind the log stores a workflow announce under.
+const BLOCK_STARTED_STORED: &str = "plugin.workflow.WorkflowBlockStarted";
+/// The encoded bytes of a start input holding the widest fan-out list: the set count, the
+/// field index, the value tag, the item count and 64 items of 200 bytes with their lengths.
+const WIDEST_LIST_BYTES: usize = 13_066;
 
 /// A graph that announces implement, then check, then implement again while the check has
 /// not passed, so one block is the live block at two different steps.
@@ -296,12 +308,18 @@ fn ask_graph() -> Graph {
     }
 }
 
+/// A delta setting the note field to a text of a length. Input: the length. Output: the
+/// delta, encoding to that length plus the delta header.
+fn note_delta(bytes: usize) -> Delta {
+    Delta {
+        sets: vec![(NOTE_TEXT, Value::Text("x".repeat(bytes)))],
+    }
+}
+
 /// An encoded delta setting the note field to a text of a length. Input: the length.
 /// Output: the bytes, that length plus the delta header.
 fn note_of(bytes: usize) -> Vec<u8> {
-    encode_delta(&Delta {
-        sets: vec![(NOTE_TEXT, Value::Text("x".repeat(bytes)))],
-    })
+    encode_delta(&note_delta(bytes))
 }
 
 #[test]
@@ -513,5 +531,161 @@ fn the_largest_accepted_delta_emits_its_checkpoint_through_the_gateway() {
     assert_eq!(
         sdk::wire::decode_bytes(&stored.delta).expect("the stored delta is base64"),
         output
+    );
+}
+
+/// The `Rejected` refusal of a code. Input: the code. Output: the refusal.
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected {
+        code: code.to_owned(),
+    }
+}
+
+/// A graph whose start edge reaches a fan-out over its one List field, so a start input
+/// alone announces one block per item. Output: the graph.
+fn fan_out_graph() -> Graph {
+    Graph {
+        name: "fan".into(),
+        steps: STEPS_DEFAULT,
+        fields: vec![FieldSpec {
+            name: "spawns".into(),
+            kind: Kind::List,
+            merge: Merge::Replace,
+        }],
+        blocks: vec![
+            Block {
+                name: "spread".into(),
+                kind: BlockKind::FanOut {
+                    over: SPAWNS,
+                    block: LEAD,
+                },
+            },
+            Block {
+                name: "lead".into(),
+                kind: BlockKind::Agent {
+                    role: "lead".into(),
+                },
+            },
+        ],
+        edges: vec![
+            Edge {
+                from: START,
+                to: SPREAD,
+                when: When::Always,
+            },
+            Edge {
+                from: SPREAD,
+                to: END,
+                when: When::Always,
+            },
+        ],
+    }
+}
+
+/// A delta setting the fan-out list to the most items of the widest item size. Output: it.
+fn widest_list() -> Delta {
+    Delta {
+        sets: vec![(
+            SPAWNS,
+            Value::List(vec!["i".repeat(FAN_OUT_ITEM_BYTES_MAX); LIST_ITEMS_MAX]),
+        )],
+    }
+}
+
+#[test]
+fn a_start_input_above_the_delta_bound_starts_the_run() {
+    let graph = fan_out_graph();
+    assert_eq!(validate(&graph), Ok(()));
+    let input = widest_list();
+    let encoded = encode_delta(&input);
+    assert_eq!(encoded.len(), WIDEST_LIST_BYTES);
+    assert!(
+        encoded.len() > DELTA_BYTES_MAX,
+        "the widest fan-out list is over the checkpoint delta bound"
+    );
+    let (head, events) = start(&graph, HASH, "proj".into(), &input).expect("the run starts");
+    let announced = events
+        .iter()
+        .filter(|event| matches!(event, Event::BlockStarted { .. }))
+        .count();
+    assert_eq!(announced, LIST_ITEMS_MAX, "one announce per fan-out item");
+    assert_eq!(events.len(), 1 + LIST_ITEMS_MAX);
+    assert_eq!(
+        head.expect("the run waits on its fan-out")
+            .join
+            .expect("the fan-out joins its items")
+            .items,
+        64
+    );
+    let (_temp, mut db) = gateway_store();
+    request(&mut db, &graph, &workflow::START, |host| {
+        serve::start(host, "proj".to_owned(), graph.name.clone(), encoded)
+    })
+    .expect("the gateway takes the start input");
+    let stored = logged(&db)
+        .into_iter()
+        .filter(|(kind, _)| kind == BLOCK_STARTED_STORED)
+        .count();
+    assert_eq!(stored, LIST_ITEMS_MAX, "every announce is stored");
+}
+
+#[test]
+fn a_start_input_over_the_state_bound_is_refused() {
+    let graph = note_graph();
+    assert_eq!(validate(&graph), Ok(()));
+    let at_bound = note_delta(STATE_BYTES_MAX - DELTA_TEXT_HEADER);
+    assert_eq!(encode_delta(&at_bound).len(), STATE_BYTES_MAX);
+    let over = note_delta(STATE_BYTES_MAX - DELTA_TEXT_HEADER + 1);
+    assert_eq!(encode_delta(&over).len(), STATE_BYTES_MAX + 1);
+    let head = start(&graph, HASH, "proj".into(), &at_bound)
+        .expect("a start input at the state bound starts the run")
+        .0
+        .expect("the run waits on its one block");
+    assert_eq!(head.live, Some(WRITE));
+    assert_eq!(
+        start(&graph, HASH, "proj".into(), &over).err(),
+        Some("workflow_delta_too_large")
+    );
+    let (_temp, mut db) = gateway_store();
+    let run = request(&mut db, &graph, &workflow::START, |host| {
+        serve::start(
+            host,
+            "proj".to_owned(),
+            graph.name.clone(),
+            encode_delta(&at_bound),
+        )
+    })
+    .expect("the gateway takes a start input at the state bound");
+    assert_eq!(run, 1);
+    let step = request(&mut db, &graph, &workflow::STATUS, |host| {
+        serve::status(host, run)
+    })
+    .expect("the run's status reads")
+    .step;
+    let answer = request(&mut db, &graph, &workflow::BLOCK_DONE, |host| {
+        serve::block_done(
+            host,
+            run,
+            step,
+            "write".to_owned(),
+            None,
+            SteppedOutcome::Done,
+            nothing(),
+            Caller::Plugin,
+        )
+    })
+    .expect("a run started at the state bound steps on");
+    assert_eq!(answer, BlockDone::Accepted);
+    assert_eq!(
+        request(&mut db, &graph, &workflow::START, |host| {
+            serve::start(
+                host,
+                "proj".to_owned(),
+                graph.name.clone(),
+                encode_delta(&over),
+            )
+        })
+        .err(),
+        Some(rejected("workflow_codec_bounds"))
     );
 }
