@@ -1,4 +1,5 @@
-use crate::codec::{decode_delta, decode_graph, encode_state};
+use crate::STATE_BYTES_MAX;
+use crate::codec::{decode_graph, decode_within, encode_state};
 use crate::graph::Graph;
 use crate::head::{
     EndReason, Head, PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity,
@@ -193,7 +194,8 @@ fn budget_refused(refusal: &Refusal) -> bool {
 
 /// Starts a run of a named workflow for a project: checks the project and the live-run
 /// count, loads the graph, merges the input, puts the head and announces the first block,
-/// all or nothing. Inputs: the host bound to the workflow plugin, the project, the
+/// all or nothing. No event carries the input, so it is bounded by the run state, not by
+/// the checkpoint delta. Inputs: the host bound to the workflow plugin, the project, the
 /// workflow name and the encoded input delta. Output: the run id, or
 /// `workflow_head_bounds`, `workflow_runs_full`, `workflow_unknown`, a codec or merge
 /// refusal, or the bus refusal, the emit budget's included.
@@ -214,7 +216,7 @@ pub fn start(
     let Some(loaded) = load(host, &workflow)? else {
         return Err(rejected("workflow_unknown"));
     };
-    let delta = decode_delta(&loaded.graph, &input).map_err(rejected)?;
+    let delta = decode_within(&loaded.graph, &input, STATE_BYTES_MAX).map_err(rejected)?;
     let (head, events) =
         transit::start(&loaded.graph, loaded.hash, project.clone(), &delta).map_err(rejected)?;
     let run = read_counter(host, NEXT_KEY)?.max(1);

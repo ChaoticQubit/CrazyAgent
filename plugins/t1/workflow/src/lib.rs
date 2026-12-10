@@ -35,7 +35,8 @@ pub const VALUE_BYTES_MAX: usize = 32_768;
 pub const NAME_BYTES_MAX: usize = 64;
 /// The bytes a run's head record keeps for everything but its state.
 pub const HEAD_HEADER_BYTES_MAX: usize = 512;
-/// The most bytes a run's encoded state may take, so the head record always fits.
+/// The most bytes a run's encoded state may take, so the head record always fits. It also
+/// bounds a run's start input, which no event carries.
 pub const STATE_BYTES_MAX: usize = VALUE_BYTES_MAX - HEAD_HEADER_BYTES_MAX;
 /// The most state fields one graph declares.
 pub const FIELDS_MAX: usize = 64;
@@ -45,8 +46,9 @@ pub const BLOCKS_MAX: usize = 64;
 pub const EDGES_MAX: usize = 128;
 /// The deepest a sub-workflow may nest below its top run.
 pub const SUB_DEPTH_MAX: u8 = 4;
-/// The most bytes one encoded delta may take, so a step's checkpoint event fits its body
-/// with the delta written as base64 text.
+/// The most bytes one encoded delta a step's checkpoint carries may take, so that event
+/// fits its body with the delta written as base64 text. It bounds a block's output and an
+/// owner's answer, not a run's start input, which no event carries.
 pub const DELTA_BYTES_MAX: usize = 5_376;
 /// The bytes a step's checkpoint event body keeps for everything but its delta.
 pub const CHECKPOINT_ENVELOPE_BYTES_MAX: usize = 1_024;

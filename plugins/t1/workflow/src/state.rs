@@ -39,18 +39,32 @@ pub struct Delta {
     pub sets: Vec<(u8, Value)>,
 }
 
-/// Joins a block's delta into a run's state by each field's merge rule, all or nothing.
+/// Joins a block's delta into a run's state by each field's merge rule, all or nothing,
+/// the delta bounded by [`DELTA_BYTES_MAX`] so the step's checkpoint fits its event body.
 /// Inputs: the validated graph, the state of that graph and the delta. Output: Ok with the
 /// state changed, or `workflow_delta_too_large`, `workflow_delta_field`,
 /// `workflow_list_full`, `workflow_sum_overflow`, `workflow_merge_kind` or
 /// `workflow_state_too_large` with the state unchanged.
 pub fn merge(graph: &Graph, state: &mut State, delta: &Delta) -> Result<(), &'static str> {
+    merge_within(graph, state, delta, DELTA_BYTES_MAX)
+}
+
+/// Joins a delta into a run's state as [`merge`] does, under a caller's own bound on the
+/// delta, so a delta no event carries is bounded by the state alone. Inputs: the validated
+/// graph, the state of that graph, the delta and the most bytes the delta may encode to.
+/// Output: [`merge`]'s.
+pub(crate) fn merge_within(
+    graph: &Graph,
+    state: &mut State,
+    delta: &Delta,
+    max: usize,
+) -> Result<(), &'static str> {
     assert_eq!(
         state.values.len(),
         graph.fields.len(),
         "a state has one value per field of its graph"
     );
-    if delta_len(delta) > DELTA_BYTES_MAX {
+    if delta_len(delta) > max {
         return Err("workflow_delta_too_large");
     }
     let mut staged: Vec<(usize, Value)> = Vec::with_capacity(delta.sets.len());

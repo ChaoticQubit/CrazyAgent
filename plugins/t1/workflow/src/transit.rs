@@ -1,9 +1,9 @@
 use crate::codec::{Reader, decode_delta, encode_delta, put_text};
 use crate::graph::{BlockKind, Graph, is_fan_out_child};
 use crate::head::{HEAD_WORKFLOW_BYTES_MAX, Head, Join, PROJECT_BYTES_MAX};
-use crate::state::{Delta, State, Value, answer_delta, merge};
+use crate::state::{Delta, State, Value, answer_delta, merge, merge_within};
 use crate::step::{Next, Run, step};
-use crate::{DELTA_BYTES_MAX, LIST_ITEMS_MAX, START};
+use crate::{DELTA_BYTES_MAX, LIST_ITEMS_MAX, START, STATE_BYTES_MAX};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -109,7 +109,8 @@ pub fn decode_answer(bytes: &[u8]) -> Result<Answer, &'static str> {
 }
 
 /// Starts a run: merges the input into an empty state and announces the first block the
-/// start edges reach. Inputs: the validated graph, its hash, the project and the input.
+/// start edges reach. No event carries the input, so it is bounded by the run state, not by
+/// the checkpoint delta. Inputs: the validated graph, its hash, the project and the input.
 /// Output: the head, none when the start edges ended the run at once, and the events, or
 /// `workflow_head_bounds`, a merge refusal or `workflow_item_too_large`.
 pub fn start(
@@ -124,7 +125,7 @@ pub fn start(
     let mut state = State {
         values: vec![None; graph.fields.len()],
     };
-    merge(graph, &mut state, input)?;
+    merge_within(graph, &mut state, input, STATE_BYTES_MAX)?;
     let mut head = Head {
         project,
         workflow: graph.name.clone(),
