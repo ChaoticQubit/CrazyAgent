@@ -439,8 +439,17 @@ test("a Makefile whose capgen-check make cannot print is refused", () => {
   }
 });
 
+const VARS = "CAPGEN := capgen\nSDK := crates/sdk\n";
+const INCLUDED = "an include directive reads makefile text this guard does not, whose recipe lines can ignore a failure";
+const EVALLED = "$(eval) adds makefile text after this guard has read the file, and that text can ignore a failure";
+const DEFINED = "a define body holds recipe text whose - prefix this guard does not read";
+const INLINE = "a recipe written after ; on its rule line is a recipe line whose - prefix this guard does not read";
+const SHELLED = "a SHELL or .SHELLFLAGS assignment chooses the program that reports a command's failure";
+const PREFIXED = ".RECIPEPREFIX replaces the tab this guard reads a recipe line by";
+const EXTRA = { "extra.mk": MAKEFILE.replace("\t$(CAPGEN)", "\t-$(CAPGEN)") };
+
 test("a makefile form that makes make ignore a failed command refuses the mark", () => {
-  for (const [text, reason] of [
+  for (const [text, reason, files = {}] of [
     [`.IGNORE: capgen-check\n${MAKEFILE}`, ".IGNORE makes make ignore a failed command"],
     [`MAKEFLAGS += -i\n${MAKEFILE}`, "a MAKEFLAGS assignment can hold -i, which makes make ignore a failed command"],
     [`export GNUMAKEFLAGS += -i\n${MAKEFILE}`, "a MAKEFLAGS assignment can hold -i, which makes make ignore a failed command"],
@@ -452,8 +461,22 @@ test("a makefile form that makes make ignore a failed command refuses the mark",
     [MAKEFILE.replace("\t$(CAPGEN)", "\t-$(CAPGEN)"), "a recipe line that starts with - makes make ignore its failure"],
     [MAKEFILE.replace("\t$(CAPGEN)", "\t @ -$(CAPGEN)"), "a recipe line that starts with - makes make ignore its failure"],
     [MAKEFILE.replace("\t$(CAPGEN)", "\t+$(CAPGEN)"), "a recipe line that starts with + runs the command even in a dry run"],
+    ["include extra.mk\n", INCLUDED, EXTRA],
+    ["-include extra.mk\n", INCLUDED, EXTRA],
+    ["sinclude extra.mk\n", INCLUDED, EXTRA],
+    [`${VARS}\tinclude extra.mk\n`, INCLUDED, EXTRA],
+    [`${VARS}include\\\n extra.mk\n`, INCLUDED, EXTRA],
+    [`${MAKEFILE}D := .\n$(eval $(D)IGNORE: capgen-check)\n`, EVALLED],
+    [`${VARS}\ndefine body\n-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\nendef\n\ncapgen-check:\n\t$(body)\n`, DEFINED],
+    [`${VARS}\noverride define body\n-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\nendef\n\ncapgen-check:\n\t$(body)\n`, DEFINED],
+    [`${VARS}\ncapgen-check: ; -$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\n`, INLINE],
+    [`${MAKEFILE}SHELL := /usr/bin/true\n`, SHELLED],
+    [`${MAKEFILE}SHELL ::= /usr/bin/true\n`, SHELLED],
+    [`${MAKEFILE}.SHELLFLAGS := -c true\n`, SHELLED],
+    [`${VARS}\nexport define body\n-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\nendef\n\ncapgen-check:\n\t$(body)\n`, DEFINED],
+    [`${VARS}.RECIPEPREFIX := >\n\ncapgen-check:\n>-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\n`, PREFIXED],
   ]) {
-    const root = repository({ ...MARKED, Makefile: text });
+    const root = repository({ ...MARKED, Makefile: text, ...files });
     try {
       assert.deepEqual(
         run(root),
