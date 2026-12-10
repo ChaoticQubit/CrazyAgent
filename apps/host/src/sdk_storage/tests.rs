@@ -277,6 +277,7 @@ impl workflow::Serve for ServedPut {
         &self,
         _: &dyn sdk::Host,
         _: u64,
+        _: u32,
         _: String,
         _: Option<u16>,
         _: workflow::Outcome,

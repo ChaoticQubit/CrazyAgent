@@ -154,6 +154,7 @@ impl workflow::Serve for Unserved {
         &self,
         _host: &dyn sdk::Host,
         _run: u64,
+        _step: u32,
         _block: alloc::string::String,
         _item: core::option::Option<u16>,
         _outcome: sdk::generated::workflow::Outcome,
@@ -1293,6 +1294,7 @@ impl sdk::Host for Bound<'_, '_> {
     fn workflow_block_done(
         &self,
         run: u64,
+        step: u32,
         block: alloc::string::String,
         item: core::option::Option<u16>,
         outcome: sdk::generated::workflow::Outcome,
@@ -1300,11 +1302,11 @@ impl sdk::Host for Bound<'_, '_> {
     ) -> Result<sdk::generated::workflow::BlockDone, Refusal> {
         self.caller.serve(
             &workflow::BLOCK_DONE,
-            (run, block, item, outcome, output),
-            |(run, block, item, outcome, output)| {
-                workflow::check_block_done_input(run, block, item, outcome, output)
+            (run, step, block, item, outcome, output),
+            |(run, step, block, item, outcome, output)| {
+                workflow::check_block_done_input(run, step, block, item, outcome, output)
             },
-            |provider, (run, block, item, outcome, output)| {
+            |provider, (run, step, block, item, outcome, output)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -1312,7 +1314,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .workflow
-                    .block_done(&host, run, block, item, outcome, output)
+                    .block_done(&host, run, step, block, item, outcome, output)
             },
             workflow::check_block_done_output,
         )

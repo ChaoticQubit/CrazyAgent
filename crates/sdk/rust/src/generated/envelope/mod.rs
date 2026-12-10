@@ -370,10 +370,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.workflow_runs(p0, p1).map(workflow::RunsOutput::from))
         }
         "workflow.block_done" => {
-            let (p0, p1, p2, p3, p4) =
+            let (p0, p1, p2, p3, p4, p5) =
                 crate::wire::call_input::<workflow::BlockDoneInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.workflow_block_done(p0, p1, p2, p3, p4)
+                host.workflow_block_done(p0, p1, p2, p3, p4, p5)
                     .map(workflow::BlockDoneOutput::from),
             )
         }
