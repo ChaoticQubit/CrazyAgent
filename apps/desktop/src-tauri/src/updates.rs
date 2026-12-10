@@ -1,5 +1,6 @@
 use crate::bridge::BridgeError;
 use crazyagent::service::StartWait;
+use kernel_processes::host_root;
 use kernel_processes::update::{self, Channel, UpdateError};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -95,7 +96,13 @@ pub fn hold(state: &UpdateState) -> Result<MutexGuard<'_, Option<Update>>, Bridg
 }
 
 fn root() -> Result<PathBuf, BridgeError> {
-    update::data_root().ok_or_else(|| refused("update_no_data_root"))
+    root_from(|name| std::env::var_os(name))
+}
+
+/// The folder that holds `update.toml`: the 2.5 host data folder, never the 2.4.4 engine
+/// folder. Input: an environment lookup. Output: the folder, or `update_no_data_root`.
+fn root_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf, BridgeError> {
+    host_root::host_data_root_from(var).ok_or_else(|| refused("update_no_data_root"))
 }
 
 /// Reads this app's version and the saved channel. Input: the app. Output: the settings, or
@@ -353,6 +360,33 @@ mod tests {
     use std::io::{Read, Write};
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// The saved channel lives under the 2.5 host root: a save there reads back, and the
+    /// 2.4.4 engine root of the same environment stays untouched.
+    #[test]
+    fn the_channel_is_saved_under_the_host_root_and_not_the_engine_root() -> TestResult {
+        let home = tempfile::tempdir()?;
+        let base = home.path().to_owned();
+        let name = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "HOME"
+        };
+        let lookup = move |key: &str| (key == name).then(|| base.clone().into_os_string());
+        let host = root_from(&lookup).map_err(|error| format!("{error:?}"))?;
+        let engine = update::data_root_from(&lookup).ok_or("no engine root")?;
+        assert_ne!(host, engine);
+        assert!(host.ends_with("host") && engine.ends_with("engine"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        at(&host, builder.create(&host))?;
+        crazyagent::update::save_channel(&host, Channel::Dev)?;
+        assert_eq!(update::read_channel(&host)?, Channel::Dev);
+        assert!(!engine.join("update.toml").exists());
+        Ok(())
+    }
 
     /// Names the path a filesystem step failed on. Inputs: the path and the step's result.
     /// Output: the value, or an error naming the path.
