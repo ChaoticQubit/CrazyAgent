@@ -199,7 +199,14 @@ jobs:
       - name: Check the no-engine check script
         run: make test-no-engine-script
       - name: Check the generated SDK files against their caps
-        run: make capgen-check
+        run: |
+          set -euo pipefail
+          cargo tree -p crazyagent-capgen --locked --offline --prefix none --format '{p}' | sed -n 's/^[^ ]* v[^ ]* (\(\/[^)]*\)).*/\1/p' | sort -u | while read -r dir; do find "$dir" -name target -prune -o -name '*.rs' -type f -exec touch {} +; done
+          cargo build --locked --offline -p crazyagent-capgen --bin capgen 2>&1 | tee "$RUNNER_TEMP/capgen-build.log"
+          compiled=$(grep -cE '^ +Compiling crazyagent-capgen v' "$RUNNER_TEMP/capgen-build.log" || true)
+          echo "Compiling crazyagent-capgen lines: $compiled"
+          [ "$compiled" -gt 0 ] || { echo "::error::cargo did not compile crazyagent-capgen from the checked-out sources, so capgen-check would run a cached binary"; exit 1; }
+          make capgen-check
       - name: Lint workspace
         run: make lint
       - name: Check the bundled plugins
