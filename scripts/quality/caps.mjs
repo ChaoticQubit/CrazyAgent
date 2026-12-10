@@ -24,12 +24,18 @@ export const ATTRIBUTES = ".gitattributes";
 /** The makefile names GNU make reads, in its own order; each tracked one is read. */
 const MAKEFILES = ["GNUmakefile", "makefile", "Makefile"];
 
-/** Each makefile word that lets a failed `capgen-check` command pass, and what it does. */
+/** Each makefile form that lets a failed `capgen-check` command pass, and what it does. */
 const IGNORED_FAILURES = [
   [/\.IGNORE\b/, ".IGNORE makes make ignore a failed command"],
   [/\.ONESHELL\b/, ".ONESHELL runs a whole recipe in one shell, where only its last command's status counts"],
   [/\b(GNU)?MAKEFLAGS\b/, "a MAKEFLAGS assignment can hold -i, which makes make ignore a failed command"],
   [/\$[({]info\b/, "$(info) prints into a dry run as if its text were a command make runs"],
+  [/\bSHELL\w*[ \t]*[:+?!]*=/, "a SHELL or .SHELLFLAGS assignment chooses the program that reports a command's failure"],
+  [/^[ \t]*[-s]?include\b/m, "an include directive reads makefile text this guard does not, whose recipe lines can ignore a failure"],
+  [/\$[({]eval\b/, "$(eval) adds makefile text after this guard has read the file, and that text can ignore a failure"],
+  [/^[ \t]*((override|export|private)[ \t]+)*define\b/m, "a define body holds recipe text whose - prefix this guard does not read"],
+  [/^[^\t#\n]*:[^=\n]*;/m, "a recipe written after ; on its rule line is a recipe line whose - prefix this guard does not read"],
+  [/\.RECIPEPREFIX\b/, ".RECIPEPREFIX replaces the tab this guard reads a recipe line by"],
 ];
 
 /** Each recipe-line prefix that lets a failed `capgen-check` command pass, and what it does. */
@@ -351,10 +357,11 @@ function textOf(root, file) {
 }
 
 /**
- * Every reason a makefile text lets a failed command pass: a word that makes make ignore a
- * failure or print into a dry run, or a recipe line whose prefix ignores its failure or runs
- * the command anyway, a continuation line left out. Input: the makefile text.
- * Output: the reasons, in order and without repeats.
+ * Every reason a makefile text lets a failed command pass: a form that makes make ignore a
+ * failure, print into a dry run, bring in makefile text this guard never reads, replace the
+ * shell that reports a failure, or write a recipe line whose prefix this guard does not read,
+ * or a tab-led recipe line whose own prefix ignores its failure or runs the command anyway, a
+ * continuation line left out. Input: the text. Output: the reasons, in order without repeats.
  */
 function ignoredFailures(text) {
   const reasons = new Set();
