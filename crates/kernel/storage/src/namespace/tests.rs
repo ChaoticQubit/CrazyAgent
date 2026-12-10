@@ -393,6 +393,26 @@ fn the_namespace_walk_panics_naming_a_folder_link() {
     );
 }
 
+#[test]
+fn the_namespace_walk_skips_nested_checkouts_and_the_claude_folder() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/kept.rs"), "fn kept() {}\n").unwrap();
+    std::fs::create_dir(root.path().join("nested")).unwrap();
+    std::fs::write(root.path().join("nested/.git"), "gitdir: elsewhere\n").unwrap();
+    std::fs::write(root.path().join("nested/planted.rs"), "fn p() {}\n").unwrap();
+    std::fs::create_dir_all(root.path().join(".claude/worktrees/one")).unwrap();
+    std::fs::write(
+        root.path().join(".claude/worktrees/one/planted.rs"),
+        "fn p() {}\n",
+    )
+    .unwrap();
+
+    let found = crate::tests::files(root.path(), ".rs");
+
+    assert_eq!(found, vec![root.path().join("src/kept.rs")]);
+}
+
 /// Whether a source file may name a plugin's namespace without the gateway's grant check.
 /// Input: the path from the repo root. Output: true for the bus gateway's source, the
 /// storage crate's own test-only files that make a namespace (its namespace tests and its

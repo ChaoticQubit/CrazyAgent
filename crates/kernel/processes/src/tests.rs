@@ -13,6 +13,7 @@ fn files_named(folder: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<Path
         ".git",
         ".local-state",
         ".worktrees",
+        ".claude",
         "graphify-out",
     ];
     let entries =
@@ -28,13 +29,37 @@ fn files_named(folder: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<Path
             continue;
         }
         if kind.is_dir() {
-            if !skipped.contains(&name.as_str()) {
+            if !skipped.contains(&name.as_str()) && !path.join(".git").exists() {
                 files_named(&path, keep, found);
             }
         } else if keep(&path) {
             found.push(path);
         }
     }
+}
+
+#[test]
+fn the_source_walk_skips_nested_checkouts_and_the_claude_folder() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let real = root.path().join("src");
+    std::fs::create_dir_all(&real)?;
+    let kept = real.join("kept.rs");
+    std::fs::write(&kept, "fn kept() {}\n")?;
+    let checkout = root.path().join("nested");
+    std::fs::create_dir_all(&checkout)?;
+    std::fs::write(checkout.join(".git"), "gitdir: elsewhere\n")?;
+    std::fs::write(checkout.join("planted.rs"), "fn planted() {}\n")?;
+    let claude = root.path().join(".claude/worktrees/one");
+    std::fs::create_dir_all(&claude)?;
+    std::fs::write(claude.join("planted.rs"), "fn planted() {}\n")?;
+    let mut found = Vec::new();
+    files_named(
+        root.path(),
+        &|path| path.extension().is_some_and(|e| e == "rs"),
+        &mut found,
+    );
+    assert_eq!(found, vec![kept]);
+    Ok(())
 }
 
 /// The text of a file the guards read. Panics naming the file when it cannot be read.
