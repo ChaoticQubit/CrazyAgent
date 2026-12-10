@@ -69,6 +69,24 @@ pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
     endpoint::bind_owner_socket(path, limits.clients_max, timeout).await
 }
 
+/// Binds the host's listener at `path` once the limits are checked.
+///
+/// The listener is the named pipe of the path's protected root and its file name, published
+/// in that root for `clients_max` streams ([`endpoint::owner_listener`]). Inputs: the
+/// endpoint path and the limits. Output: the listener.
+///
+/// # Errors
+///
+/// `setting exceeds supported bounds` when a limit is outside its range, before any pipe is
+/// made. Otherwise what [`endpoint::owner_listener`] refuses: a path that is not a plain
+/// purpose in a root, a root this user does not hold privately, a root whose pipes file names
+/// another endpoint, or the Windows error creating the pipe.
+#[cfg(windows)]
+pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
+    limits.check()?;
+    endpoint::owner_listener(path, limits.clients_max)
+}
+
 /// Serves clients until an accept fails: at most `clients_max` at once, one over that closed
 /// before any byte is read, each checked as this user's before its one request is read and
 /// answered by `handler` under `timeout_ms`. Inputs: the listener, the limits and the
