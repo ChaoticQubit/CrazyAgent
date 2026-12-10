@@ -19,7 +19,7 @@ use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_sandbox::toolchains;
 use sdk::Refusal;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -97,6 +97,11 @@ const NOFOLLOW: i32 = {
     assert!(flag <= i32::MAX as u32, "the flag fits an i32");
     flag as i32
 };
+
+/// The most entries one start sweep lists in each of the profiles and agents folders; past
+/// it the listing stops and the start goes on, as no host leaves that many runs behind.
+#[cfg_attr(not(test), expect(dead_code))]
+const SWEEP_ENTRIES_MAX: usize = 65_536;
 
 /// The project a plugin's runs are confined to and the worktree inside it they may work in.
 #[derive(Clone)]
@@ -304,7 +309,7 @@ impl ExecCaps {
         };
         let tmp = leaves.folder.join("tmp");
         if builder.create(&leaves.home).is_err() || builder.create(&tmp).is_err() {
-            torn_down(&leaves);
+            torn_down(&leaves.folder, &leaves.profile);
             return Err(LAUNCH_TAKEN);
         }
         Ok(leaves)
@@ -439,7 +444,7 @@ impl exec::Provide for ExecCaps {
         let installed = match self.installed(&binding, &leaves) {
             Ok(installed) => installed,
             Err(code) => {
-                torn_down(&leaves);
+                torn_down(&leaves.folder, &leaves.profile);
                 return Err(refusal(code));
             }
         };
@@ -597,6 +602,66 @@ fn run_key(pid: u32, seq: u64) -> String {
     format!("{pid}-{seq}")
 }
 
+/// The run key a name carries, the inverse of [`run_key`]: a process id and a sequence
+/// number, spelled exactly as that key is written, so a name of any other shape is none.
+/// Input: the name. Output: the key, or none.
+#[cfg_attr(not(test), expect(dead_code))]
+fn key_of(name: &str) -> Option<String> {
+    let (pid, seq) = name.split_once('-')?;
+    let pid: u32 = pid.parse().ok()?;
+    let seq: u64 = seq.parse().ok()?;
+    if !(1..u64::MAX).contains(&seq) {
+        return None;
+    }
+    let key = run_key(pid, seq);
+    (key == name).then_some(key)
+}
+
+/// The names of at most [`SWEEP_ENTRIES_MAX`] entries of a folder, each one valid Unicode; a
+/// folder that cannot be listed gives none and the failure is logged. Input: the folder.
+/// Output: the names.
+#[cfg_attr(not(test), expect(dead_code))]
+fn swept_names(folder: &Path) -> Vec<String> {
+    let listing = match fs::read_dir(folder) {
+        Ok(listing) => listing,
+        Err(error) => {
+            eprintln!("exec_sweep_not_listed kind={:?}", error.kind());
+            return Vec::new();
+        }
+    };
+    listing
+        .take(SWEEP_ENTRIES_MAX)
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect()
+}
+
+/// Removes the leftover runs of an earlier host in a layout's folders, whatever process id a
+/// name carries, which the host runs at start under its instance lock: it collects the run
+/// keys of both folders, keeps every name of another shape, and removes each key's files in
+/// the order [`torn_down`] removes them. Input: the layout, which must be the recorded one.
+/// Output: how many run keys it removed.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for name in swept_names(layout.profiles()) {
+        let key = name
+            .strip_prefix("exec-")
+            .and_then(|rest| rest.strip_suffix(".sb"))
+            .and_then(key_of);
+        keys.extend(key);
+    }
+    for name in swept_names(layout.agents()) {
+        keys.extend(key_of(&name));
+    }
+    for key in &keys {
+        torn_down(
+            &layout.agents().join(key),
+            &layout.profiles().join(format!("exec-{key}.sb")),
+        );
+    }
+    keys.len()
+}
+
 /// Holds a value under a run id the table does not hold yet; holding an id twice asserts.
 /// Inputs: the table, the id and the value. Output: none.
 fn held_once<T>(table: &mut HashMap<u64, T>, id: u64, value: T) {
@@ -650,23 +715,21 @@ fn resolved(binding: &RunBinding) -> Result<RunBinding, &'static str> {
 /// Output: none.
 fn ended(live: Live) {
     let Live { leaves, installed } = live;
-    torn_down(&leaves);
+    torn_down(&leaves.folder, &leaves.profile);
     drop(installed);
 }
 
 /// Removes a run's files in order: the agent's short temp folder while its run folder still
 /// names it, then the profile file, then the run folder. Each failure is logged and the
-/// rest still run. Input: the files. Output: none.
-fn torn_down(leaves: &Leaves) {
+/// rest still run. Inputs: the run folder, which holds the agent home, and the profile file.
+/// Output: none.
+fn torn_down(folder: &Path, profile: &Path) {
     removed(
         "tmp",
-        toolchains::remove_tmp(HOST_HOOKS.toolchain, &leaves.home),
+        toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),
     );
-    removed("profile", fs::remove_file(&leaves.profile));
-    removed(
-        "folder",
-        (HOST_HOOKS.toolchain.remove_agent_tree)(&leaves.folder),
-    );
+    removed("profile", fs::remove_file(profile));
+    removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
 }
 
 /// Logs a removal that failed for a reason other than the file being gone already.
