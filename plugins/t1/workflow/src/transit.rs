@@ -147,17 +147,20 @@ pub fn start(
     Ok((if ended { None } else { Some(head) }, events))
 }
 
-/// Finishes a block of a run: refuses a block no announce names, a block the run does not
-/// wait on, an owner question finished by a plugin and a paused run before anything
-/// steps; then merges the output, and steps on unless a fan-out still waits on other
-/// items. Inputs: the validated graph, the head, the block, the fan-out item, the outcome,
-/// the encoded output (an answer for an owner question, else a delta) and the caller.
+/// Finishes a block of a run: refuses a block no announce names, a step other than the one
+/// the run stands at, a block the run does not wait on, an owner question finished by a
+/// plugin and a paused run before anything steps; then merges the output, and steps on
+/// unless a fan-out still waits on other items. Inputs: the validated graph, the head, the
+/// step the finished block was announced at, the block, the fan-out item, the outcome, the
+/// encoded output (an answer for an owner question, else a delta) and the caller.
 /// Output: the new head, none when the run ended, and the events, or
 /// `workflow_block_unknown`, `workflow_block_not_live`, `workflow_ask_owner_caller`,
 /// `workflow_run_paused`, a codec, answer or merge refusal, or `workflow_item_too_large`.
+#[allow(clippy::too_many_arguments)]
 pub fn finish(
     graph: &Graph,
     head: &Head,
+    step: u32,
     block: u8,
     item: Option<u8>,
     outcome: Outcome,
@@ -170,6 +173,9 @@ pub fn finish(
     let fan_out = matches!(finished.kind, BlockKind::FanOut { .. });
     if fan_out || is_fan_out_child(graph, block) != item.is_some() {
         return Err(UNKNOWN);
+    }
+    if step != head.step {
+        return Err(NOT_LIVE);
     }
     let joined = joined_item(graph, head, block, item);
     let alone = item.is_none() && head.join.is_none() && head.live == Some(block);

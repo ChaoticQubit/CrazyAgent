@@ -4,7 +4,7 @@ use crate::sdk_workflow::Graphs;
 use bus_gateway::{AllOn, Gateway, Grants};
 use crazyagent_plugin_workflow::{
     Caller, Delta, EndReason, Graph, Head, Pending, Value, decode_graph, decode_head, encode_delta,
-    encode_head, serve,
+    encode_head, head_identity, serve,
 };
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use rusqlite::{Connection, OptionalExtension};
@@ -88,9 +88,9 @@ fn start(db: &mut Connection, name: &str, input: &Delta) -> Result<u64, Refusal>
     })
 }
 
-/// Finishes a block of a run as a block plugin. Inputs: the store, the run, the block
-/// name, the item index, the outcome and the encoded output. Output: the answer, or the
-/// refusal.
+/// Finishes a block of a run as a block plugin, at the step the run stands at. Inputs: the
+/// store, the run, the block name, the item index, the outcome and the encoded output.
+/// Output: the answer, or the refusal.
 fn done(
     db: &mut Connection,
     run: u64,
@@ -99,10 +99,14 @@ fn done(
     outcome: Outcome,
     output: Vec<u8>,
 ) -> Result<BlockDone, Refusal> {
+    let step = record(db, &format!("run/{run:020}"))
+        .and_then(|bytes| head_identity(&bytes).ok())
+        .map_or(0, |identity| identity.step);
     request(db, &workflow::BLOCK_DONE, |host| {
         serve::block_done(
             host,
             run,
+            step,
             block.to_owned(),
             item,
             outcome,
