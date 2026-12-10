@@ -133,8 +133,9 @@ fn to_outcome(outcome: Outcome) -> transit::Outcome {
     }
 }
 
-/// The events of a transition as the plugin emits them, block indexes named. Inputs: the
-/// graph, the run, its project, its gaps for an end, and the events. Output: the batch.
+/// The events of a transition as the plugin emits them, block indexes named and a
+/// checkpoint's delta written as base64 text. Inputs: the graph, the run, its project, its
+/// gaps for an end, and the events. Output: the batch.
 fn emitted(graph: &Graph, run: u64, project: &str, gaps: u32, events: Vec<Event>) -> Vec<Emitted> {
     let name = |block: u8| graph.blocks[usize::from(block)].name.clone();
     let batch: Vec<Emitted> = events
@@ -171,7 +172,7 @@ fn emitted(graph: &Graph, run: u64, project: &str, gaps: u32, events: Vec<Event>
                 block: name(block),
                 outcome: from_outcome(outcome),
                 item: item.map(u16::from),
-                delta,
+                delta: sdk::wire::encode_bytes(&delta),
             }),
             Event::RunEnded { reason } => Emitted::WorkflowRunEnded(WorkflowRunEnded {
                 run,
