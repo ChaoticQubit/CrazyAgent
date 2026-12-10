@@ -58,8 +58,10 @@ fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
 /// itself reads, so no row spells a per-platform path. Input: the base. Output: the state root.
 fn state_root(base: &Path) -> PathBuf {
     let vars = fixture_env(base);
-    host_root::host_data_root_from(|name| vars.get(name).map(|path| path.as_os_str().to_os_string()))
-        .expect("the fixture base names a state root")
+    host_root::host_data_root_from(|name| {
+        vars.get(name).map(|path| path.as_os_str().to_os_string())
+    })
+    .expect("the fixture base names a state root")
 }
 
 /// The binary over a fixture base, with its output piped and nothing of this machine's

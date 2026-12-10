@@ -40,11 +40,9 @@ const RUN_TMP: &str = "tmp";
 const RUN_HOME: &str = "home";
 
 /// The leaf of the 2.4.4 root in the vendor folder, kept out of every agent sandbox.
-#[cfg_attr(not(test), expect(dead_code))]
 const LEGACY_LEAF: &str = "engine";
 
 /// The variable that overrides the 2.4.4 root; the 2.5 host never reads it as its own.
-#[cfg_attr(not(test), expect(dead_code))]
 const LEGACY_OVERRIDE: &str = "CRAZYAGENT_HOME";
 
 /// The project state folder's leaf in a project, the name 2.4.4 already uses there.
@@ -58,13 +56,11 @@ const LAUNCH_LOCK: &str = "host-launch.lock";
 
 /// The leaf of the file in the state root whose exclusive lock one host holds for the whole
 /// life of its process, so a second host on that state root refuses to start.
-#[cfg_attr(not(test), expect(dead_code))]
 const INSTANCE_LOCK: &str = "host.lock";
 
 /// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
 /// when the host is built.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 const NOFOLLOW: i32 = {
     let flag = rustix::fs::OFlags::NOFOLLOW.bits();
     assert!(flag <= i32::MAX as u32, "the flag fits an i32");
@@ -73,7 +69,6 @@ const NOFOLLOW: i32 = {
 
 /// The Windows error while another handle holds a lock on the file, `ERROR_LOCK_VIOLATION`.
 #[cfg(windows)]
-#[cfg_attr(not(test), expect(dead_code))]
 const LOCK_VIOLATION: i32 = 33;
 
 /// The most run folders the agents folder may hold when a short temp folder is matched to
@@ -105,7 +100,6 @@ const HOME_WALK_TOO_LONG: &str = "host_home_walk_over_names_max";
 
 /// The reparse point attribute of a Windows file, set on a link or a junction.
 #[cfg(windows)]
-#[cfg_attr(not(test), expect(dead_code))]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// Where the 2.5 host keeps its state and which 2.4.4 roots it keeps out of every agent
@@ -123,7 +117,6 @@ impl HostLayout {
     /// base, 2.4.4 override or data folder that holds a `.` or `..` part refuses.
     /// Input: the lookup. Output: the layout, or `layout_base_missing` or
     /// `layout_state_in_retained`.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn from_env(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, &'static str> {
         let folders = vendor_folders_from(&var)?;
         let state_root = folders.state_root();
@@ -160,13 +153,11 @@ impl HostLayout {
 
     /// The layout of this process's own environment, read once at host start.
     /// Output: the layout, or the `from_env` refusal.
-    #[expect(dead_code)]
     pub(crate) fn current() -> Result<Self, &'static str> {
         Self::from_env(|name| std::env::var_os(name))
     }
 
     /// The 2.5 state root. Output: the folder.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn state_root(&self) -> &Path {
         &self.state_root
     }
@@ -188,7 +179,6 @@ impl HostLayout {
     }
 
     /// The folders `prepare` makes and judges, the state root first. Output: the folders.
-    #[cfg_attr(not(test), expect(dead_code))]
     fn host_folders(&self) -> Vec<PathBuf> {
         let mut folders = vec![
             self.state_root.clone(),
@@ -203,7 +193,6 @@ impl HostLayout {
 
     /// Makes the state root and the host folders private, refusing any existing one that is a
     /// link, not a folder, or shared. Output: done, or `layout_folder_unsafe`.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
         let unsafe_folder = |_| "layout_folder_unsafe";
         let folders = self.host_folders();
@@ -236,7 +225,6 @@ impl HostLayout {
     /// `layout_folder_unsafe` for a state root this user does not own privately,
     /// `host_already_running` while another host holds the lock, or `host_lock_failed` for a
     /// lock file that cannot be made, read or held.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn lock_instance(&self) -> Result<InstanceLock, &'static str> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -300,7 +288,6 @@ impl HostLayout {
 /// for the whole life of the process. Dropping it releases the lock before it closes the
 /// file, so a child forked while it was held, which shares the descriptor until its exec,
 /// never keeps the next host out.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct InstanceLock {
     file: fs::File,
 }
@@ -320,7 +307,6 @@ impl Drop for InstanceLock {
 /// A path's parts in their native form, so two different native names never compare equal;
 /// on Windows a part that is valid Unicode is folded to lower case, and any other part is
 /// kept as it is. Input: the path. Output: the parts.
-#[cfg_attr(not(test), expect(dead_code))]
 fn compared_parts(path: &Path) -> Vec<OsString> {
     path.components()
         .map(|part| match part.as_os_str().to_str() {
@@ -331,14 +317,12 @@ fn compared_parts(path: &Path) -> Vec<OsString> {
 }
 
 /// Whether two paths name the same place part by part. Inputs: the paths. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn same_path(left: &Path, right: &Path) -> bool {
     compared_parts(left) == compared_parts(right)
 }
 
 /// Whether a root is a path or lies above it, part by part. Inputs: the root and the path.
 /// Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn holds(root: &Path, path: &Path) -> bool {
     let (root, path) = (compared_parts(root), compared_parts(path));
     path.len() >= root.len() && path[..root.len()] == root[..]
@@ -347,7 +331,6 @@ fn holds(root: &Path, path: &Path) -> bool {
 /// Whether a folder is a real folder no other user can reach: not a link, and on Unix owned
 /// by this process's user with no group or other bits, on Windows no reparse point.
 /// Input: the folder. Output: the answer, or the read error.
-#[cfg_attr(not(test), expect(dead_code))]
 fn private_folder(folder: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(folder)?;
     let kind = metadata.file_type();
@@ -372,14 +355,12 @@ static RECORDED: OnceLock<HostLayout> = OnceLock::new();
 /// Records the layout every hook reads for the rest of the process, once, at host start
 /// after `prepare`. Input: the layout. Output: the recorded layout. Recording a different
 /// layout later is a bug.
-#[expect(dead_code)]
 pub(crate) fn record_host_layout(layout: HostLayout) -> &'static HostLayout {
     record_in(&RECORDED, layout)
 }
 
 /// Records a layout in a cell once; a second, different layout asserts. Inputs: the cell
 /// and the layout. Output: the layout the cell keeps.
-#[cfg_attr(not(test), expect(dead_code))]
 fn record_in(cell: &OnceLock<HostLayout>, layout: HostLayout) -> &HostLayout {
     let kept = cell.get_or_init(|| layout.clone());
     assert_eq!(*kept, layout, "one host layout per process");
