@@ -18,6 +18,10 @@ pub const OUTSIDE_ROOT: &str = "installer_outside_root";
 pub const UV_VERSION: &str = "0.13.5";
 /// The Node release every macOS and Linux target downloads.
 pub const NODE_VERSION: &str = "26.13.1";
+/// The npm flag both CLI installs carry, so npm runs no package install script of the CLI
+/// it fetches or of anything that CLI depends on.
+pub const IGNORE_SCRIPTS: &str = "--ignore-scripts";
+
 /// The npm version of the Claude Code CLI; empty asks npm for its latest release.
 pub const CLAUDE_CODE_VERSION: &str = "";
 /// The npm version of the Codex CLI; empty asks npm for its latest release.
@@ -92,8 +96,8 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
 }
 
 /// The pinned recipe of one installer and verb on one target: uv and Node download their
-/// pinned archive for either verb, the two CLIs run npm with their pinned version only where
-/// Node itself is pinned. Inputs:
+/// pinned archive for either verb, the two CLIs run npm with their pinned version and
+/// [`IGNORE_SCRIPTS`] only where Node itself is pinned. Inputs:
 /// the installer, the verb and the target triple. Output: a recipe the kernel validates, or
 /// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
 pub fn recipe(
@@ -119,7 +123,7 @@ pub fn recipe(
                 package: package.to_owned(),
                 version: version.to_owned(),
                 verb,
-                flags: Vec::new(),
+                flags: vec![IGNORE_SCRIPTS.to_owned()],
             })
             .ok_or(UNAVAILABLE)
     };

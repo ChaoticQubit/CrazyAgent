@@ -12,6 +12,10 @@ const _: () = assert!(kernel_processes::run::OUTPUT_BYTES_MAX == exposure::OUTPU
 /// An install call that reached no executor: the engine has none registered for plugins.
 pub(crate) const INSTALLER_MISSING: &str = "install_installer_missing";
 
+/// The npm flag every mapped npm install carries, so npm runs no package install script of
+/// the package it fetches or of anything that package depends on.
+pub(crate) const IGNORE_SCRIPTS: &str = "--ignore-scripts";
+
 const NAME: u16 = 1;
 const VERB: u16 = 1 << 1;
 const VERSION: u16 = 1 << 2;
@@ -39,8 +43,9 @@ pub(crate) type Executor = fn(&Recipe) -> Result<Ran, &'static str>;
 
 /// The `process.install` provider: it maps a plugin's recipe onto the kernel recipe,
 /// validates it, hands it to the engine's executor, and redacts and bounds the output
-/// against the engine values its source gives. With no executor registered every call is
-/// refused.
+/// against the engine values its source gives. An npm install always runs with
+/// `--ignore-scripts`, and a call that sends any flag of its own is refused. With no
+/// executor registered every call is refused.
 pub struct InstallCaps {
     executor: Option<Executor>,
     engine: fn() -> Vec<OsString>,
@@ -82,6 +87,7 @@ impl process::Provide for InstallCaps {
             code: code.to_owned(),
         };
         let mapped = kernel_recipe(&recipe).map_err(rejected)?;
+        scripts_off(&mapped);
         kernel_install::validate(&mapped).map_err(rejected)?;
         let executor = self.executor.ok_or_else(|| failed(INSTALLER_MISSING))?;
         let ran = executor(&mapped).map_err(failed)?;
@@ -89,11 +95,25 @@ impl process::Provide for InstallCaps {
     }
 }
 
+/// Checks the one npm rule of a mapped recipe before it can run: an npm install carries
+/// `IGNORE_SCRIPTS` once and nothing else, and no other installer runs npm. The mapping
+/// fixes that list itself, so a mapped npm recipe without it is a fault here and panics.
+/// Input: the mapped recipe.
+fn scripts_off(mapped: &Recipe) {
+    if let Recipe::NpmGlobal { flags, .. } = mapped {
+        assert!(
+            flags.len() == 1 && flags[0].as_str() == IGNORE_SCRIPTS,
+            "an npm install runs with --ignore-scripts only"
+        );
+    }
+}
+
 /// Maps a plugin's recipe onto the kernel recipe. Each installer uses an exact set of
 /// fields: one it uses left unset, or one it does not use set, is
 /// `install_template_mismatch`. A text or list counts as set when it is not empty. An npm
-/// recipe with no version is the bare spec; an empty version is refused. Input: the
-/// recipe. Output: the kernel recipe, or the refusal code.
+/// recipe with no version is the bare spec; an empty version is refused. No installer uses
+/// the flag list, so an npm install runs the flags this mapping fixes and a call that sends
+/// any flag is refused. Input: the recipe. Output: the kernel recipe, or the refusal code.
 pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static str> {
     let (used, needed) = fields(recipe.installer);
     let set = given(recipe);
@@ -133,7 +153,7 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
                 package: name,
                 version: text(&recipe.version),
                 verb,
-                flags: recipe.flags.clone(),
+                flags: vec![IGNORE_SCRIPTS.to_owned()],
             }
         }
         Installer::Winget => Recipe::Winget {
@@ -154,8 +174,8 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
     })
 }
 
-/// The fields one installer may set and the ones it must set. Input: the installer.
-/// Output: the two field sets.
+/// The fields one installer may set and the ones it must set. No installer may set the
+/// flag list: npm's flags are fixed here. Input: the installer. Output: the two field sets.
 fn fields(installer: Installer) -> (u16, u16) {
     match installer {
         Installer::UvRelease | Installer::NodeArchive => {
@@ -167,7 +187,7 @@ fn fields(installer: Installer) -> (u16, u16) {
             (tool, tool)
         }
         Installer::BrewFormula | Installer::BrewCask => (NAME | VERB, NAME | VERB),
-        Installer::NpmGlobal => (NAME | VERB | VERSION | FLAGS, NAME | VERB),
+        Installer::NpmGlobal => (NAME | VERB | VERSION, NAME | VERB),
         Installer::Winget => (NAME | VERSION, NAME | VERSION),
         Installer::SystemPackage => (NAME | MANAGER, NAME | MANAGER),
         Installer::SelfUpdate => (NAME | ARGS, NAME | ARGS),
