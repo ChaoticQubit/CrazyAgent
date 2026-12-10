@@ -32,7 +32,7 @@ fn some(text: &str) -> Option<String> {
 }
 
 /// One recipe per installer with exactly its used fields set, as the bundled pins and
-/// manifests send them.
+/// manifests send them. No installer uses the flag list, so no recipe here sets it.
 fn every_installer() -> Vec<InstallRecipe> {
     let download = |installer| InstallRecipe {
         version: some("0.13.5"),
@@ -64,7 +64,6 @@ fn every_installer() -> Vec<InstallRecipe> {
             name: "openclaw".to_owned(),
             verb: Some(InstallVerb::Update),
             version: some("latest"),
-            flags: vec!["--allow-scripts=openclaw".to_owned()],
             ..empty(Installer::NpmGlobal)
         },
         InstallRecipe {
@@ -208,7 +207,7 @@ fn an_npm_recipe_with_no_version_is_the_bare_spec() {
             package: "@openai/codex".to_owned(),
             version: String::new(),
             verb: kernel_install::Verb::Update,
-            flags: Vec::new(),
+            flags: vec![IGNORE_SCRIPTS.to_owned()],
         })
     );
     let blank = InstallRecipe {
@@ -216,6 +215,170 @@ fn an_npm_recipe_with_no_version_is_the_bare_spec() {
         ..npm
     };
     assert_eq!(kernel_recipe(&blank), Err(TEMPLATE_MISMATCH));
+}
+
+/// The engine paths of one npm run, under a temporary folder so every path is absolute on
+/// every OS and the program's file name is the npm the template accepts. Input: the folder.
+/// Output: the paths.
+fn npm_paths(root: &std::path::Path) -> kernel_install::InstallPaths {
+    kernel_install::InstallPaths {
+        program: Some(root.join("node").join("bin").join(kernel_install::NPM)),
+        npm_prefix: Some(root.join("npm")),
+        ..kernel_install::InstallPaths::default()
+    }
+}
+
+/// Either CLI a call may name runs npm with `--ignore-scripts` exactly once in the argument
+/// vector the kernel template builds, with no flag from the call, and the flag is on the
+/// kernel's allowed list, so a mapped npm recipe always passes validation.
+#[test]
+fn each_cli_runs_npm_with_ignore_scripts_once() {
+    assert!(kernel_install::NPM_FLAGS_ALLOWED.contains(&IGNORE_SCRIPTS));
+    let folder = tempfile::tempdir().unwrap();
+    let paths = npm_paths(folder.path());
+    for package in ["@anthropic-ai/claude-code", "@openai/codex"] {
+        let recipe = InstallRecipe {
+            name: package.to_owned(),
+            verb: Some(InstallVerb::Install),
+            ..empty(Installer::NpmGlobal)
+        };
+        let mapped = kernel_recipe(&recipe).unwrap();
+        assert_eq!(kernel_install::validate(&mapped), Ok(()));
+        let built = kernel_install::steps(&mapped, &paths).unwrap();
+        assert_eq!(built.len(), 1);
+        let want: Vec<OsString> = ["install", "-g", IGNORE_SCRIPTS, package]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(built[0].args, want, "{package}");
+    }
+}
+
+/// No flag a call sends reaches npm: the flag that turns scripts back on, its negation, the
+/// forced flag itself, a duplicate, the vendor flag on the kernel's list and an argument
+/// separator are each refused as a field no installer uses, before any executor runs.
+#[test]
+fn a_caller_flag_on_an_npm_install_is_refused() {
+    let refusing = InstallCaps::with(never_run);
+    for flags in [
+        vec!["--ignore-scripts=false".to_owned()],
+        vec!["--no-ignore-scripts".to_owned()],
+        vec![IGNORE_SCRIPTS.to_owned()],
+        vec![IGNORE_SCRIPTS.to_owned(), IGNORE_SCRIPTS.to_owned()],
+        vec![
+            IGNORE_SCRIPTS.to_owned(),
+            "--ignore-scripts=false".to_owned(),
+        ],
+        vec!["--allow-scripts=openclaw".to_owned()],
+        vec!["--foreground-scripts".to_owned()],
+        vec!["--".to_owned()],
+    ] {
+        let recipe = InstallRecipe {
+            name: "@openai/codex".to_owned(),
+            verb: Some(InstallVerb::Install),
+            flags: flags.clone(),
+            ..empty(Installer::NpmGlobal)
+        };
+        assert_eq!(kernel_recipe(&recipe), Err(TEMPLATE_MISMATCH), "{flags:?}");
+        assert_eq!(
+            refusing.install("test-plugin", recipe),
+            Err(Refusal::Rejected {
+                code: TEMPLATE_MISMATCH.to_owned(),
+            }),
+            "{flags:?}"
+        );
+    }
+}
+
+/// A flag smuggled through an npm recipe's name or version is refused by the kernel's field
+/// shapes, each with its own code, before any executor runs.
+#[test]
+fn a_flag_smuggled_through_a_name_or_version_is_refused() {
+    let refusing = InstallCaps::with(never_run);
+    let named = InstallRecipe {
+        name: "--no-ignore-scripts".to_owned(),
+        verb: Some(InstallVerb::Install),
+        ..empty(Installer::NpmGlobal)
+    };
+    let versioned = InstallRecipe {
+        name: "@openai/codex".to_owned(),
+        verb: Some(InstallVerb::Install),
+        version: some("--ignore-scripts=false"),
+        ..empty(Installer::NpmGlobal)
+    };
+    for (recipe, code) in [
+        (named, kernel_install::NAME_INVALID),
+        (versioned, kernel_install::VERSION_INVALID),
+    ] {
+        let mapped = kernel_recipe(&recipe).unwrap();
+        assert_eq!(kernel_install::validate(&mapped), Err(code), "{recipe:?}");
+        assert_eq!(
+            refusing.install("test-plugin", recipe),
+            Err(Refusal::Rejected {
+                code: code.to_owned(),
+            })
+        );
+    }
+}
+
+/// No call reaches the npm run's environment: the recipe carries no environment field, and
+/// the run the kernel template builds fixes its own prefix and nothing else, so no
+/// `npm_config_ignore_scripts` of the call's making sits beside the flag.
+#[test]
+fn a_caller_cannot_reach_the_npm_run_environment() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = npm_paths(folder.path());
+    let prefix = paths.npm_prefix.clone().unwrap().into_os_string();
+    for version in [None, some("latest")] {
+        let recipe = InstallRecipe {
+            name: "@openai/codex".to_owned(),
+            verb: Some(InstallVerb::Update),
+            version,
+            ..empty(Installer::NpmGlobal)
+        };
+        let mapped = kernel_recipe(&recipe).unwrap();
+        let built = kernel_install::steps(&mapped, &paths).unwrap();
+        assert_eq!(built[0].env, vec![("npm_config_prefix", prefix.clone())]);
+    }
+}
+
+/// Only an npm install carries the host's flags: every other installer maps the fields its
+/// call sends, and no other kind becomes an npm run.
+#[test]
+fn a_non_npm_install_keeps_the_callers_fields() {
+    for recipe in every_installer() {
+        let mapped = kernel_recipe(&recipe).unwrap();
+        assert_eq!(
+            matches!(mapped, Recipe::NpmGlobal { .. }),
+            recipe.installer == Installer::NpmGlobal,
+            "{recipe:?}"
+        );
+    }
+    let update = InstallRecipe {
+        name: "codex".to_owned(),
+        args: vec!["update".to_owned()],
+        ..empty(Installer::SelfUpdate)
+    };
+    assert_eq!(
+        kernel_recipe(&update),
+        Ok(Recipe::SelfUpdate {
+            program: "codex".to_owned(),
+            args: vec!["update".to_owned()],
+        })
+    );
+}
+
+/// The provider's npm rule is a runtime assertion: a mapped npm recipe that lost the flag
+/// panics before the executor can run it.
+#[test]
+#[should_panic(expected = "--ignore-scripts")]
+fn a_flagless_npm_recipe_trips_the_npm_rule() {
+    scripts_off(&Recipe::NpmGlobal {
+        package: "@openai/codex".to_owned(),
+        version: String::new(),
+        verb: kernel_install::Verb::Install,
+        flags: Vec::new(),
+    });
 }
 
 /// The executor gets the mapped recipe and nothing else from the call, so no field a plugin
