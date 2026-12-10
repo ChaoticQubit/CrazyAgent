@@ -198,6 +198,8 @@ jobs:
         run: make no-engine-check
       - name: Check the no-engine check script
         run: make test-no-engine-script
+      - name: Check the generated SDK files against their caps
+        run: make capgen-check
       - name: Lint workspace
         run: make lint
       - name: Check the bundled plugins
