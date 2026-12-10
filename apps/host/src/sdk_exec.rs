@@ -618,8 +618,8 @@ fn key_of(name: &str) -> Option<String> {
 }
 
 /// The names of at most [`SWEEP_ENTRIES_MAX`] entries of a folder, each one valid Unicode; a
-/// folder that cannot be listed gives none and the failure is logged. Input: the folder.
-/// Output: the names.
+/// folder that cannot be listed gives none, and that failure and each entry that cannot be
+/// read are logged and left out. Input: the folder. Output: the names.
 #[cfg_attr(not(test), expect(dead_code))]
 fn swept_names(folder: &Path) -> Vec<String> {
     let listing = match fs::read_dir(folder) {
@@ -631,15 +631,56 @@ fn swept_names(folder: &Path) -> Vec<String> {
     };
     listing
         .take(SWEEP_ENTRIES_MAX)
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|entry| match entry {
+            Ok(entry) => entry.file_name().into_string().ok(),
+            Err(error) => {
+                eprintln!("exec_sweep_entry_not_read kind={:?}", error.kind());
+                None
+            }
+        })
         .collect()
+}
+
+/// The reparse point attribute of a Windows file, set on a link or a junction.
+#[cfg(windows)]
+#[cfg_attr(not(test), expect(dead_code))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// Whether the sweep acts on a run key's folder, read without following a link: a real
+/// folder, or nothing there at all, which a key the profiles folder alone carries has. A
+/// link, on Windows a junction or any other reparse point, a plain file, another entry kind
+/// or a name that cannot be read is left alone and logged. Input: the folder. Output: the
+/// answer.
+#[cfg_attr(not(test), expect(dead_code))]
+fn sweepable(folder: &Path) -> bool {
+    let metadata = match fs::symlink_metadata(folder) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            eprintln!("exec_sweep_folder_not_read kind={:?}", error.kind());
+            return false;
+        }
+    };
+    #[cfg(windows)]
+    let plain = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    };
+    #[cfg(not(windows))]
+    let plain = true;
+    let kind = metadata.file_type();
+    if kind.is_dir() && !kind.is_symlink() && plain {
+        return true;
+    }
+    eprintln!("exec_sweep_not_a_run_folder link={}", kind.is_symlink());
+    false
 }
 
 /// Removes the leftover runs of an earlier host in a layout's folders, whatever process id a
 /// name carries, which the host runs at start under its instance lock: it collects the run
-/// keys of both folders, keeps every name of another shape, and removes each key's files in
-/// the order [`torn_down`] removes them. Input: the layout, which must be the recorded one.
-/// Output: how many run keys it removed.
+/// keys of both folders, keeps every name of another shape or one [`sweepable`] refuses, and
+/// removes the rest as [`torn_down`] does. Input: the layout, which must be the recorded
+/// one. Output: how many keys [`torn_down`] removed in full.
 #[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
     let mut keys: BTreeSet<String> = BTreeSet::new();
@@ -653,13 +694,15 @@ pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
     for name in swept_names(layout.agents()) {
         keys.extend(key_of(&name));
     }
+    let mut count = 0;
     for key in &keys {
-        torn_down(
-            &layout.agents().join(key),
-            &layout.profiles().join(format!("exec-{key}.sb")),
-        );
+        let folder = layout.agents().join(key);
+        let profile = layout.profiles().join(format!("exec-{key}.sb"));
+        if sweepable(&folder) && torn_down(&folder, &profile) {
+            count += 1;
+        }
     }
-    keys.len()
+    count
 }
 
 /// Holds a value under a run id the table does not hold yet; holding an id twice asserts.
@@ -722,24 +765,27 @@ fn ended(live: Live) {
 /// Removes a run's files in order: the agent's short temp folder while its run folder still
 /// names it, then the profile file, then the run folder. Each failure is logged and the
 /// rest still run. Inputs: the run folder, which holds the agent home, and the profile file.
-/// Output: none.
-fn torn_down(folder: &Path, profile: &Path) {
-    removed(
+/// Output: whether every removal succeeded or found nothing.
+fn torn_down(folder: &Path, profile: &Path) -> bool {
+    let tmp = removed(
         "tmp",
         toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),
     );
-    removed("profile", fs::remove_file(profile));
-    removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
+    let profile = removed("profile", fs::remove_file(profile));
+    let folder = removed("folder", (HOST_HOOKS.toolchain.remove_agent_tree)(folder));
+    tmp && profile && folder
 }
 
 /// Logs a removal that failed for a reason other than the file being gone already.
-/// Inputs: the file's kind and the result. Output: none.
-fn removed(kind: &str, result: io::Result<()>) {
+/// Inputs: the file's kind and the result. Output: whether the file is gone.
+fn removed(kind: &str, result: io::Result<()>) -> bool {
     if let Err(error) = result
         && error.kind() != io::ErrorKind::NotFound
     {
         eprintln!("exec_leaf_not_removed leaf={kind} kind={:?}", error.kind());
+        return false;
     }
+    true
 }
 
 #[cfg(test)]
