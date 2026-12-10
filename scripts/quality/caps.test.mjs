@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { GENERATED, capOf, capgenCheckCommands, check, generatedMarks, lineCount, run, uncheckedGenerated } from "./caps.mjs";
+import { GENERATED, capOf, capgenCheckCommands, check, generatedMarks, lineCount, run, subMake, uncheckedGenerated } from "./caps.mjs";
 
 const script = fileURLToPath(new URL("./caps.mjs", import.meta.url));
 
@@ -32,6 +32,19 @@ function repository(files) {
   }
   execFileSync("git", ["add", "-A"], { cwd: root });
   return root;
+}
+
+/**
+ * The problems of a throwaway git repository holding the given files, which is removed again.
+ * Input: a map of relative path to text. Output: the problems the check reports.
+ */
+function problemsOf(files) {
+  const root = repository(files);
+  try {
+    return run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 test("a planted 1,501-line Rust file fails and 1,500 lines pass", () => {
@@ -199,32 +212,22 @@ test("a nested .gitattributes that marks anything generated is refused and its f
 });
 
 test("a linguist-generated spelling other than bare or =true is refused and its file stays capped", () => {
-  for (const spelling of [
-    "linguist-generated=1",
-    "linguist-generated=yes",
-    "linguist-generated=false",
-    "linguist-generated=",
-    "-linguist-generated",
-    "!linguist-generated",
-  ]) {
-    const root = repository({
+  const valued = ["=1", "=yes", "=false", "="].map((tail) => `linguist-generated${tail}`);
+  for (const spelling of [...valued, "-linguist-generated", "!linguist-generated"]) {
+    const files = {
       ".gitattributes": `${ROUTES} ${spelling}\n`,
       [ROUTES]: lines(4149),
       [STALENESS]: lines(1),
       "scripts/quality/caps-allow.json": "{}\n",
-    });
-    try {
-      assert.deepEqual(
-        run(root),
-        [
-          `.gitattributes: ${ROUTES} ${spelling} is not a plain linguist-generated mark; write the attribute bare or =true`,
-          `${ROUTES}: 4149 lines, over the 1500-line cap; split it`,
-        ],
-        spelling,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    };
+    assert.deepEqual(
+      problemsOf(files),
+      [
+        `.gitattributes: ${ROUTES} ${spelling} is not a plain linguist-generated mark; write the attribute bare or =true`,
+        `${ROUTES}: 4149 lines, over the 1500-line cap; split it`,
+      ],
+      spelling,
+    );
   }
 });
 
@@ -232,20 +235,16 @@ test("a .gitattributes line holding a character outside printable ASCII is refus
   const capped = "crates/a/src/lib.rs: 1501 lines, over the 1500-line cap; split it";
   for (const line of [`  linguist-generated`, ` #g/** linguist-generated`]) {
     assert.deepEqual(generatedMarks(`${line}\n`), { marks: [], refused: [], foreign: [1] }, line);
-    const root = repository({
+    const files = {
       ".gitattributes": `* text=auto eol=lf\n${line}\n`,
       "crates/a/src/lib.rs": lines(1501),
       "scripts/quality/caps-allow.json": "{}\n",
-    });
-    try {
-      assert.deepEqual(
-        run(root),
-        [".gitattributes: line 2 holds a character outside printable ASCII; write every pattern and attribute in plain ASCII", capped],
-        line,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    };
+    assert.deepEqual(
+      problemsOf(files),
+      [".gitattributes: line 2 holds a character outside printable ASCII; write every pattern and attribute in plain ASCII", capped],
+      line,
+    );
   }
 });
 
@@ -287,15 +286,10 @@ test("a marked capgen folder over the cap is exempt and its files take no entry"
 });
 
 test("a marked capgen folder with no drift row named in its test file is refused and stays capped", () => {
-  const root = repository({ ...MARKED, [RUST_ROW]: "fn another_test() {}\n" });
-  try {
-    assert.deepEqual(run(root), [
-      `${RUST_FOLDER}/**: its drift row settings_cap_generates_the_checked_in_files is not in ${RUST_ROW}`,
-      CAPPED,
-    ]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  assert.deepEqual(problemsOf({ ...MARKED, [RUST_ROW]: "fn another_test() {}\n" }), [
+    `${RUST_FOLDER}/**: its drift row settings_cap_generates_the_checked_in_files is not in ${RUST_ROW}`,
+    CAPPED,
+  ]);
 });
 
 test("a marked capgen folder whose drift row file is not tracked is refused and stays capped", () => {
@@ -398,12 +392,7 @@ test("a marked capgen folder the capgen-check recipe does not name is refused an
 });
 
 test("a marked capgen folder is refused when no Makefile is tracked", () => {
-  const root = repository(MARKED);
-  try {
-    assert.deepEqual(run(root), [UNCHECKED, CAPPED]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  assert.deepEqual(problemsOf(MARKED), [UNCHECKED, CAPPED]);
 });
 
 test("a capgen-check recipe make would not run as written refuses the mark", () => {
@@ -417,12 +406,7 @@ test("a capgen-check recipe make would not run as written refuses the mark", () 
     ["a GNUmakefile make reads first", { Makefile: MAKEFILE, GNUmakefile: "capgen-check:\n\t@true\n" }],
     ["a lowercase makefile make reads first", { Makefile: MAKEFILE, makefile: "capgen-check:\n\t@true\n" }],
   ]) {
-    const root = repository({ ...MARKED, ...files });
-    try {
-      assert.deepEqual(run(root), [UNCHECKED, CAPPED], form);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    assert.deepEqual(problemsOf({ ...MARKED, ...files }), [UNCHECKED, CAPPED], form);
   }
 });
 
@@ -476,16 +460,24 @@ test("a makefile form that makes make ignore a failed command refuses the mark",
     [`${VARS}\nexport define body\n-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\nendef\n\ncapgen-check:\n\t$(body)\n`, DEFINED],
     [`${VARS}.RECIPEPREFIX := >\n\ncapgen-check:\n>-$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\n`, PREFIXED],
   ]) {
-    const root = repository({ ...MARKED, Makefile: text, ...files });
-    try {
-      assert.deepEqual(
-        run(root),
-        [`Makefile: ${reason}; the capgen-check step must fail on drift`, UNCHECKED, CAPPED],
-        reason,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    assert.deepEqual(
+      problemsOf({ ...MARKED, Makefile: text, ...files }),
+      [`Makefile: ${reason}; the capgen-check step must fail on drift`, UNCHECKED, CAPPED],
+      reason,
+    );
+  }
+});
+
+test("a capgen-check that runs a sub-make is refused and its marked folder stays capped", () => {
+  const refusal = "Makefile: capgen-check runs a sub-make; its checks must run in the target itself";
+  const recursing = (line) => ({ ...MARKED, ...EXTRA, Makefile: `${VARS}\ncapgen-check:\n\t${line}\n` });
+  const ownTarget = MAKEFILE.replace("capgen-check:", "capgen-check:\n\t$(MAKE) -i real-check\n\nreal-check:");
+  for (const [form, files] of [
+    ["a sub-make on another makefile", recursing("$(MAKE) -f extra.mk capgen-check")],
+    ["a sub-make under -i on a target of its own", { ...MARKED, Makefile: ownTarget }],
+    ["a sub-make behind a shell command, printing no directory", recursing("@cd . && $(MAKE) --no-print-directory -f extra.mk capgen-check")],
+  ]) {
+    assert.deepEqual(problemsOf(files), [refusal, UNCHECKED, CAPPED], form);
   }
 });
 
@@ -551,6 +543,8 @@ test("the commands make runs for capgen-check name every capgen-generated path",
   const root = path.resolve(path.dirname(script), "..", "..");
   const commands = capgenCheckCommands(root);
   assert.ok(commands !== null, "make prints the capgen-check commands");
+  assert.equal(subMake(root, commands), false, "the capgen-check target runs no sub-make");
+  assert.equal(subMake(root, "make -i real-check\n"), true, "a printed make command is a sub-make");
   assert.deepEqual([...uncheckedGenerated(commands)], []);
   const line = [...commands.split("\n")].find((text) => text.includes("--check-wit"));
   assert.ok(line, "the wit check is one printed command");
