@@ -1,5 +1,8 @@
 use super::*;
-use kernel_processes::install::{InstallRecipe, NPM_FLAGS_ALLOWED, TARGETS, Verb, validate};
+use kernel_processes::install::{
+    InstallPaths, InstallRecipe, NPM, NPM_FLAGS_ALLOWED, TARGETS, Verb, steps, validate,
+};
+use std::ffi::OsString;
 
 /// The macOS and Linux targets, which carry the pinned archives.
 const UNIX_TARGETS: [&str; 4] = [
@@ -251,9 +254,9 @@ fn an_update_outside_the_2_5_install_root_is_refused() {
 }
 
 /// The npm recipes of both CLIs name their package at the pinned version with the asked
-/// verb, and carry only flags on the kernel's allowed list.
+/// verb, and carry exactly `--ignore-scripts`, which is on the kernel's allowed list.
 #[test]
-fn the_npm_recipes_carry_only_allowed_flags() {
+fn the_npm_recipes_of_both_clis_carry_ignore_scripts() {
     for (installer, package, pinned) in [
         (
             Installer::ClaudeCode,
@@ -282,7 +285,38 @@ fn the_npm_recipes_carry_only_allowed_flags() {
                         .all(|flag| NPM_FLAGS_ALLOWED.contains(&flag.as_str())),
                     "{flags:?}"
                 );
-                assert!(flags.is_empty());
+                assert_eq!(flags, vec![IGNORE_SCRIPTS.to_owned()]);
+            }
+        }
+    }
+}
+
+/// Both CLIs run npm with `--ignore-scripts` exactly once in the argument vector the
+/// kernel template builds, at every pinned target and for either verb, so no install
+/// script of either CLI or of anything it depends on runs.
+#[test]
+fn each_cli_runs_npm_with_ignore_scripts_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let paths = InstallPaths {
+        program: Some(root.join("node").join("bin").join(NPM)),
+        npm_prefix: Some(root.join("npm")),
+        ..InstallPaths::default()
+    };
+    for (installer, package) in [
+        (Installer::ClaudeCode, "@anthropic-ai/claude-code"),
+        (Installer::Codex, "@openai/codex"),
+    ] {
+        let want: Vec<OsString> = ["install", "-g", IGNORE_SCRIPTS, package]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        for target in UNIX_TARGETS {
+            for verb in VERBS {
+                let pinned = recipe(installer, verb, target).unwrap();
+                let built = steps(&pinned, &paths).unwrap();
+                assert_eq!(built.len(), 1);
+                assert_eq!(built[0].args, want, "{installer:?} {verb:?} {target}");
             }
         }
     }
