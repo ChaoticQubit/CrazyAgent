@@ -968,6 +968,16 @@ fn write_restores_files_into_an_empty_expected_folder() {
     fs::remove_dir_all(&folder).expect("the scratch folder is removed");
 }
 
+#[test]
+fn drift_reports_a_hand_written_file_beside_the_generated_ones() {
+    let folder = load_scratch("drift-hand-written");
+    let files = vec![("mod.rs".to_owned(), "pub mod a;\n".to_owned())];
+    fs::write(folder.join("mod.rs"), "pub mod a;\n").expect("mod.rs writes");
+    fs::write(folder.join("hand.rs"), "pub fn hand() {}\n").expect("the hand-written file writes");
+    assert_eq!(drift(&folder, &files), vec!["hand.rs".to_owned()]);
+    fs::remove_dir_all(&folder).expect("the scratch folder is removed");
+}
+
 /// The generated module of one stem. Inputs: the generated files and the stem. Output: the
 /// module text; panics when it is missing.
 fn module_of(files: &[(String, String)], stem: &str) -> String {

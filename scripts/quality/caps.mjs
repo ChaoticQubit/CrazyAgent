@@ -18,12 +18,24 @@ export const CAPS = new Map([
 /** The ratchet allowlist, relative to the repository root. */
 export const ALLOWLIST = "scripts/quality/caps-allow.json";
 
+/** The only file that may mark a path generated, relative to the repository root. */
+export const ATTRIBUTES = ".gitattributes";
+
+/** The Makefile whose `capgen-check` recipe drift-checks the capgen outputs. */
+export const MAKEFILE = "Makefile";
+
+/** The folder of the capgen drift rows, whose outputs `make capgen-check` must also name. */
+const CAPGEN_TESTS = "crates/sdk/capgen/";
+
+/** The two spellings of a `linguist-generated` attribute this guard reads as a mark. */
+const MARKS = new Set(["linguist-generated", "linguist-generated=true"]);
+
 /**
  * Each generated path and the test that fails when it is not what its script writes now.
- * An entry is a file by its exact path or a folder with a trailing slash; a folder is marked
- * `<folder>/**` and its test is a capgen drift row written `<test file>::<test name>`, which
- * reports every extra, missing or changed file, so a hand-written file cannot hide in it.
- * Only these paths may carry a `linguist-generated` mark.
+ * An entry is a file by its exact path or a folder with a trailing slash marked `<folder>/**`,
+ * whose test is a capgen drift row written `<test file>::<test name>` reporting every extra,
+ * missing or changed file. Only these paths may carry a `linguist-generated` mark, only in
+ * the root `.gitattributes`, and a capgen-tested path also needs a `make capgen-check` line.
  */
 export const GENERATED = new Map([
   ["apps/desktop/src-tauri/e2e_bridge/routes.rs", "apps/desktop/test/native/bridge-routes.test.mjs"],
@@ -72,33 +84,115 @@ export function lineCount(text) {
 }
 
 /**
- * The patterns a `.gitattributes` text marks `linguist-generated`, set or true, in order.
- * Input: the text. Output: the patterns.
+ * Whether an attribute word names `linguist-generated` in any spelling: set, `=<value>`,
+ * unset with `-`, or unspecified with `!`. Input: the word. Output: whether it names it.
+ */
+function namesGenerated(word) {
+  return word.replace(/^[-!]/, "").split("=", 1)[0] === "linguist-generated";
+}
+
+/**
+ * Reads a `.gitattributes` text: the patterns it marks `linguist-generated` bare or `=true`,
+ * in order, and one `<pattern> <word>` per other spelling of the attribute, which this guard
+ * does not model and so refuses, because GitHub collapses whatever it sets.
+ * Input: the text. Output: the marked patterns and the refused spellings.
  */
 export function generatedMarks(text) {
   const marks = [];
+  const refused = [];
   for (const line of text.split("\n")) {
     const [pattern, ...attributes] = line.trim().split(/\s+/);
     if (pattern === "" || pattern.startsWith("#")) {
       continue;
     }
-    if (attributes.some((name) => name === "linguist-generated" || name === "linguist-generated=true")) {
+    const named = attributes.filter((word) => namesGenerated(word));
+    if (named.some((word) => MARKS.has(word))) {
       marks.push(pattern);
     }
+    for (const word of named) {
+      if (!MARKS.has(word)) {
+        refused.push(`${pattern} ${word}`);
+      }
+    }
   }
-  return marks;
+  return { marks, refused };
+}
+
+/**
+ * The recipe body of one Makefile target, its leading tab dropped.
+ * Inputs: the Makefile text and the target name. Output: its lines, empty when it has none.
+ */
+function recipeOf(text, target) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`${target}:`));
+  const body = [];
+  for (const line of start < 0 ? [] : lines.slice(start + 1)) {
+    if (!line.startsWith("\t")) {
+      break;
+    }
+    body.push(line.slice(1));
+  }
+  return body;
+}
+
+/**
+ * The repository-relative paths a `capgen-check` recipe names, with `$(SDK)` and every
+ * `for <name> in <values>;` value expanded, and every word holding `$`, `*` or no `/` left
+ * out. Input: the Makefile text. Output: the paths, empty when it has no such recipe.
+ */
+function capgenCheckPaths(text) {
+  const sdk = /^SDK\s*:?=\s*(\S+)/m.exec(text)?.[1] ?? "$(SDK)";
+  const recipe = recipeOf(text, "capgen-check").join("\n").replaceAll("$(SDK)", sdk);
+  const texts = [recipe];
+  for (const [, name, values] of recipe.matchAll(/\bfor\s+(\w+)\s+in\s+([^;]+);/g)) {
+    for (const value of values.trim().split(/\s+/)) {
+      texts.push(recipe.replaceAll(`$$${name}`, value));
+    }
+  }
+  const paths = new Set();
+  for (const word of texts.join(" ").split(/\s+/)) {
+    const token = word.replace(/^["']+/, "").replace(/["';]+$/, "");
+    if (token.includes("/") && !token.startsWith("/") && !/[$*]/.test(token)) {
+      paths.add(token);
+    }
+  }
+  return paths;
+}
+
+/**
+ * The generated paths whose drift test is a capgen row and which no `capgen-check` line
+ * names, by its exact path or, for a file, by its folder. A path left here is drift-checked
+ * by no CI step, so its mark is refused and its files stay capped.
+ * Inputs: the Makefile text and the tests by path. Output: the set of unchecked paths.
+ */
+export function uncheckedGenerated(makefile, tests = GENERATED) {
+  const named = capgenCheckPaths(makefile);
+  const unchecked = new Set();
+  for (const [key, test] of tests) {
+    if (!test.startsWith(CAPGEN_TESTS)) {
+      continue;
+    }
+    const folder = key.endsWith("/");
+    const entry = folder ? key.slice(0, -1) : key;
+    const covered = named.has(entry) || (!folder && named.has(path.posix.dirname(entry)));
+    if (!covered) {
+      unchecked.add(key);
+    }
+  }
+  return unchecked;
 }
 
 /**
  * Judges the generated marks: each names one tracked file by its exact path, or a listed
- * folder as `<folder>/**`, never another pattern. Its test is tracked, and when written
- * `<file>::<name>` that file holds `fn <name>(`. A refused mark leaves its files capped.
- * Inputs: the marked patterns, the tracked paths, the tests by path and a reader of a
- * tracked file's text. Output: the files left out of the caps, and one line per refused mark.
+ * folder as `<folder>/**`, never another pattern; its test is tracked, holds `fn <name>(`
+ * when written `<file>::<name>`, and a capgen test also needs a `capgen-check` line. A
+ * refused mark leaves its files capped. Inputs: the marked patterns, the tracked paths, the
+ * tests by path and a reader of a tracked file's text. Output: the exempt files and problems.
  */
 export function generated(marks, tracked, tests = GENERATED, read = () => "") {
   const exempt = new Set();
   const problems = [];
+  const unchecked = uncheckedGenerated(tracked.has(MAKEFILE) ? read(MAKEFILE) : "", tests);
   for (const mark of marks) {
     const folder = mark.endsWith("/**") && tests.has(mark.slice(0, -2)) ? mark.slice(0, -2) : null;
     const key = folder ?? mark;
@@ -118,6 +212,8 @@ export function generated(marks, tracked, tests = GENERATED, read = () => "") {
         problems.push(`${mark}: its staleness test ${testFile} is not a tracked file`);
       } else if (name !== undefined && !read(testFile).includes(`fn ${name}(`)) {
         problems.push(`${mark}: its drift row ${name} is not in ${testFile}`);
+      } else if (unchecked.has(key)) {
+        problems.push(`${mark}: no make capgen-check line names it; add one or remove its mark`);
       } else if (folder === null) {
         exempt.add(mark);
       } else {
@@ -181,22 +277,56 @@ function readAllowlist(root) {
 }
 
 /**
+ * The text of a tracked file, or null when it is not a readable regular file.
+ * Inputs: the repository root and the file. Output: the text or null.
+ */
+function textOf(root, file) {
+  const full = path.join(root, file);
+  try {
+    return lstatSync(full).isFile() ? readFileSync(full, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Checks every tracked, capped, regular file of a repository against the caps and its
  * allowlist, leaving out the files the root `.gitattributes` marks generated as `generated`
- * allows; untracked files are never read. Input: the repository root.
- * Output: the problems of `generated` and `check`, sorted.
+ * allows; a mark in any other tracked `.gitattributes` is refused, and untracked files are
+ * never read. Input: the repository root. Output: the problems of `generated` and `check`,
+ * sorted.
  */
 export function run(root) {
   const listed = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
     .split("\0")
     .filter((file) => file !== "");
   const tracked = new Set(listed);
-  const marks = tracked.has(".gitattributes")
-    ? generatedMarks(readFileSync(path.join(root, ".gitattributes"), "utf8"))
-    : [];
+  const marks = [];
+  const refusals = [];
+  for (const file of listed.filter((name) => name === ATTRIBUTES || name.endsWith(`/${ATTRIBUTES}`))) {
+    const text = textOf(root, file);
+    if (text === null) {
+      refusals.push(`${file}: is tracked but is not a readable regular file; a .gitattributes must be readable text`);
+      continue;
+    }
+    const found = generatedMarks(text);
+    for (const spelling of found.refused) {
+      refusals.push(`${file}: ${spelling} is not a plain linguist-generated mark; write the attribute bare or =true`);
+    }
+    for (const pattern of found.marks) {
+      if (file === ATTRIBUTES) {
+        marks.push(pattern);
+      } else {
+        refusals.push(
+          `${file}: ${pattern} is marked linguist-generated outside the root ${ATTRIBUTES}; mark every generated path in the root ${ATTRIBUTES}`,
+        );
+      }
+    }
+  }
   const { exempt, problems } = generated(marks, tracked, GENERATED, (file) =>
     readFileSync(path.join(root, file), "utf8"),
   );
+  problems.push(...refusals);
   const counts = new Map();
   for (const file of listed) {
     if (capOf(file) === null || exempt.has(file)) {
