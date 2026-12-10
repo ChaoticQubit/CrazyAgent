@@ -350,6 +350,7 @@ fn each_harness_builds_its_exact_words_with_tools_on_and_off() {
         "features.unified_exec=false",
         "features.view_image=false",
         "features.multi_agent=false",
+        "features.multi_agent_v2=false",
         "features.code_mode=false",
         "features.apps=false",
         "features.plugins=false",
@@ -608,7 +609,7 @@ fn an_agent_home_in_the_owners_or_2_4_4_harness_home_is_refused() {
 }
 
 #[test]
-fn every_tools_on_launch_denies_the_built_in_sub_agent_tools() {
+fn every_launch_denies_the_built_in_sub_agent_tools() {
     for launch in variants() {
         let words = build(&launch).unwrap().argv;
         let deny = words.iter().position(|word| word == "--disallowedTools");
@@ -621,19 +622,14 @@ fn every_tools_on_launch_denies_the_built_in_sub_agent_tools() {
                 );
             }
             ("claude-code", false) => assert_eq!(deny, None),
-            ("codex", tools) => {
+            ("codex", _) => {
                 assert_eq!(deny, None);
-                assert!(
-                    words
-                        .iter()
-                        .any(|word| word == "features.multi_agent=false")
-                );
-                assert_eq!(
-                    words
-                        .iter()
-                        .any(|word| word == "features.multi_agent_v2=false"),
-                    tools
-                );
+                for flag in [
+                    "features.multi_agent=false",
+                    "features.multi_agent_v2=false",
+                ] {
+                    assert!(words.iter().any(|word| word == flag), "{flag}");
+                }
             }
             (other, _) => panic!("{other}"),
         }

@@ -78,7 +78,7 @@ const CLAUDE_TOOLS_ON: [&str; 4] = [
 const CLAUDE_BUILT_IN_AGENTS: [&str; 3] = ["Agent", "Workflow", "TeamCreate"];
 /// The Codex settings of a tools-off launch: a read-only sandbox and no tool, sub-agent,
 /// app, plugin, goal, web search or MCP server.
-const CODEX_TOOLS_OFF: [&str; 13] = [
+const CODEX_TOOLS_OFF: [&str; 14] = [
     "sandbox_mode=\"read-only\"",
     "approval_policy=\"never\"",
     "features.shell_tool=false",
@@ -86,6 +86,7 @@ const CODEX_TOOLS_OFF: [&str; 13] = [
     "features.unified_exec=false",
     "features.view_image=false",
     "features.multi_agent=false",
+    "features.multi_agent_v2=false",
     "features.code_mode=false",
     "features.apps=false",
     "features.plugins=false",
