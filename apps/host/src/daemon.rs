@@ -19,14 +19,20 @@ const USAGE: &str = "usage: crazyagent-host\n";
 /// The exit code of a usage error, the plain form 2.4.4 uses for one.
 const USAGE_CODE: u8 = 2;
 
-/// Runs the host daemon's start sequence: the help form, then the layout of this process's
-/// environment, this state root's single-instance lock, the host folders, the layout and data
-/// root every later call reads, the leftover runs of an earlier host, and the accept loop on
-/// the endpoint, which only an accept failure ends.
+/// Runs the host daemon's start sequence.
 ///
-/// Input: the arguments after the program name. Output: success for the help form, 2 for any
-/// other argument, and failure with the reason on stderr for every refusal and for the end of
-/// the accept loop.
+/// The help form, then the layout of this process's environment, this state root's
+/// single-instance lock, the host folders, the layout and data root every later call reads,
+/// the leftover runs of an earlier host, and the accept loop on the endpoint, which only an
+/// accept failure ends. Input: the arguments after the program name. Output: success for the
+/// help form, 2 for any other argument, and failure with the reason on stderr for every
+/// refusal and for the end of the accept loop.
+///
+/// # Panics
+///
+/// When a process starts the host twice, since the layout and the finding's data root are
+/// each recorded once ([`layout::record_host_layout`],
+/// [`kernel_processes::finding::record_engine_root`]).
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
     match args.as_slice() {

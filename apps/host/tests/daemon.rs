@@ -42,8 +42,8 @@ fn fixture_base() -> (tempfile::TempDir, PathBuf) {
     (folder, base)
 }
 
-/// The environment a started host reads its layout from: a fresh base on every platform and a
-/// 2.4.4 override beside it, so no variable of this machine reaches the child.
+/// Every variable a host reads its layout from, overridden: the base of each platform and the
+/// 2.4.4 override beside it, so this machine's own state root never reaches the child.
 /// Input: the base. Output: the variables.
 fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
     BTreeMap::from([
@@ -64,8 +64,9 @@ fn state_root(base: &Path) -> PathBuf {
     .expect("the fixture base names a state root")
 }
 
-/// The binary over a fixture base, with its output piped and nothing of this machine's
-/// environment that the layout reads. Inputs: the base and the arguments. Output: the command.
+/// The binary over a fixture base, with its arguments, no stdin and the layout variables set;
+/// the caller chooses what its output goes to. Inputs: the base and the arguments.
+/// Output: the command.
 fn host_command(base: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crazyagent-host"));
     command.args(args).stdin(Stdio::null());
