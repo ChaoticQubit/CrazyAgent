@@ -50,6 +50,12 @@ const BLANKS = /[ \t]+/;
 /** The characters a `.gitattributes` line may hold, so git and this guard read it alike. */
 const ASCII = /^[\t\x20-\x7e]*$/;
 
+/** The program a make is, the first word of a printed recipe line that starts a sub-make. */
+const MAKE_PROGRAM = /(^|\/)g?make(\.exe)?$/;
+
+/** A shell that fails, so a probe of a dry run fails every command make runs through it. */
+const NO_SHELL = "SHELL=/usr/bin/false";
+
 /** The capgen flag of a drift check, the only command whose words name a checked path. */
 const CHECK_FLAG = /^--check(-[a-z-]+)?$/;
 
@@ -171,20 +177,46 @@ export function generatedMarks(text) {
 }
 
 /**
- * The commands make would run for `capgen-check`, from `make -n` in a repository: make
- * expands every variable, reads the makefile it would read and prints the recipe that wins,
- * and runs no command of its own. Input: the repository root.
- * Output: the printed commands, or null when make will not print them.
+ * A dry run of `capgen-check` in a repository, with PATH as its whole environment so no make
+ * flag or make level of this process reaches it. Inputs: the repository root and the make
+ * arguments to add. Output: the finished process.
  */
-export function capgenCheckCommands(root) {
-  const shown = spawnSync("make", ["-n", "--no-print-directory", "capgen-check"], {
+function dryRun(root, ...args) {
+  return spawnSync("make", ["-n", "--no-print-directory", "capgen-check", ...args], {
     cwd: root,
     encoding: "utf8",
     env: { PATH: process.env.PATH ?? "" },
     maxBuffer: 1 << 22,
     timeout: 60_000,
   });
+}
+
+/**
+ * The commands make would run for `capgen-check`, from `make -n` in a repository: make
+ * expands every variable, reads the makefile it would read and prints the recipe that wins,
+ * and runs no command of its own. Input: the repository root.
+ * Output: the printed commands, or null when make will not print them.
+ */
+export function capgenCheckCommands(root) {
+  const shown = dryRun(root);
   return shown.status === 0 ? shown.stdout : null;
+}
+
+/**
+ * Whether `capgen-check` starts another make, whose recipe text this guard never reads and
+ * which can ignore a failure the printed commands no longer show: a printed command whose
+ * program is a make, or a second dry run whose shell fails, which make reports only when the
+ * target ran a command of its own, as in a dry run only a recursive recipe line does.
+ * Inputs: the repository root and the printed commands. Output: whether a sub-make runs.
+ */
+export function subMake(root, commands) {
+  for (const printed of commands.split("\n")) {
+    const [word] = printed.replace(/^[ \t]+/, "").split(BLANKS);
+    if (MAKE_PROGRAM.test(word)) {
+      return true;
+    }
+  }
+  return dryRun(root, NO_SHELL).status !== 0;
 }
 
 /**
@@ -383,9 +415,9 @@ function ignoredFailures(text) {
 /**
  * The refusals of a repository's tracked makefiles and the commands its `capgen-check`
  * target runs, which are read only when every tracked makefile is readable text and holds no
- * form that lets a failed command pass. Inputs: the repository root and the tracked paths.
- * Output: the refusals and the printed commands, empty when there are refusals or no
- * tracked makefile.
+ * form that lets a failed command pass, and the target starts no other make.
+ * Inputs: the repository root and the tracked paths. Output: the refusals and the printed
+ * commands, empty when there are refusals or no tracked makefile.
  */
 function capgenCheck(root, tracked) {
   const refusals = [];
@@ -408,8 +440,13 @@ function capgenCheck(root, tracked) {
     refusals.push(
       `${makefiles[0]}: make -n capgen-check printed no commands; the target must drift-check every marked capgen path`,
     );
+    return { refusals, commands: "" };
   }
-  return { refusals, commands: commands ?? "" };
+  if (subMake(root, commands)) {
+    refusals.push(`${makefiles[0]}: capgen-check runs a sub-make; its checks must run in the target itself`);
+    return { refusals, commands: "" };
+  }
+  return { refusals, commands };
 }
 
 /**
