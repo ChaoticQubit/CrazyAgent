@@ -56,6 +56,26 @@ const LAUNCH_STATE: &str = "host-launch";
 /// The lock the host holds in each agent home during a launch.
 const LAUNCH_LOCK: &str = "host-launch.lock";
 
+/// The leaf of the file in the state root whose exclusive lock one host holds for the whole
+/// life of its process, so a second host on that state root refuses to start.
+#[cfg_attr(not(test), expect(dead_code))]
+const INSTANCE_LOCK: &str = "host.lock";
+
+/// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
+/// when the host is built.
+#[cfg(unix)]
+#[cfg_attr(not(test), expect(dead_code))]
+const NOFOLLOW: i32 = {
+    let flag = rustix::fs::OFlags::NOFOLLOW.bits();
+    assert!(flag <= i32::MAX as u32, "the flag fits an i32");
+    flag as i32
+};
+
+/// The Windows error while another handle holds a lock on the file, `ERROR_LOCK_VIOLATION`.
+#[cfg(windows)]
+#[cfg_attr(not(test), expect(dead_code))]
+const LOCK_VIOLATION: i32 = 33;
+
 /// The most run folders the agents folder may hold when a short temp folder is matched to
 /// its run: past it the removal refuses, as no host keeps that many runs.
 #[cfg(unix)]
@@ -208,6 +228,92 @@ impl HostLayout {
             }
         }
         Ok(())
+    }
+
+    /// Takes this state root's single-instance lock, before [`HostLayout::prepare`] runs: it
+    /// makes the state root alone, as private as `prepare` makes it, checks it, then holds
+    /// [`INSTANCE_LOCK`] in it exclusively for as long as the lock lives. Output: the lock,
+    /// `layout_folder_unsafe` for a state root this user does not own privately,
+    /// `host_already_running` while another host holds the lock, or `host_lock_failed` for a
+    /// lock file that cannot be made, read or held.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn lock_instance(&self) -> Result<InstanceLock, &'static str> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .recursive(true)
+            .create(&self.state_root)
+            .map_err(|_| "layout_folder_unsafe")?;
+        if !private_folder(&self.state_root).map_err(|_| "layout_folder_unsafe")? {
+            return Err("layout_folder_unsafe");
+        }
+        let path = self.state_root.join(INSTANCE_LOCK);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(NOFOLLOW)
+                .open(&path)
+                .map_err(|_| "host_lock_failed")?;
+            let found = file.metadata().map_err(|_| "host_lock_failed")?;
+            if !found.is_file()
+                || found.uid() != rustix::process::geteuid().as_raw()
+                || found.mode() & 0o077 != 0
+                || found.nlink() != 1
+            {
+                return Err("host_lock_failed");
+            }
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(InstanceLock { file }),
+                Err(rustix::io::Errno::WOULDBLOCK) => Err("host_already_running"),
+                Err(_) => Err("host_lock_failed"),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use crazyagent_win_sandbox::private;
+            let file = match private::file(&path, true) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    private::file(&path, false)
+                }
+                opened => opened,
+            }
+            .map_err(|_| "host_lock_failed")?;
+            match private::lock(&file) {
+                Ok(()) => Ok(InstanceLock { file }),
+                Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => {
+                    Err("host_already_running")
+                }
+                Err(_) => Err("host_lock_failed"),
+            }
+        }
+    }
+}
+
+/// One host's exclusive hold on a state root, taken before anything else at start and held
+/// for the whole life of the process. Dropping it releases the lock before it closes the
+/// file, so a child forked while it was held, which shares the descriptor until its exec,
+/// never keeps the next host out.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) struct InstanceLock {
+    file: fs::File,
+}
+
+impl Drop for InstanceLock {
+    /// Releases the lock, then lets the file close.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        while rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock)
+            == Err(rustix::io::Errno::INTR)
+        {}
+        #[cfg(windows)]
+        let _ = crazyagent_win_sandbox::private::unlock(&self.file);
     }
 }
 

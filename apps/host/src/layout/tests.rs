@@ -15,6 +15,7 @@ use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use super::HOST_FINDING_HOOKS;
 use super::HOST_HOOKS;
 use super::HostLayout;
+use super::INSTANCE_LOCK;
 use super::LayoutScope;
 use super::agent_sandbox;
 #[cfg(windows)]
@@ -920,4 +921,74 @@ fn the_host_finding_seed_resolves_a_real_program() {
         Some(&real),
         "the host finding seed resolves {name}: {found:?}"
     );
+}
+
+/// The first instance lock makes the state root and its lock file, and a second lock on the
+/// same state root is refused while the first is held.
+#[test]
+fn a_second_instance_lock_on_one_state_root_is_refused() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    let held = layout.lock_instance().expect("the first lock is taken");
+    assert!(layout.state_root().is_dir());
+    assert!(layout.state_root().join(INSTANCE_LOCK).is_file());
+
+    assert_eq!(layout.lock_instance().err(), Some("host_already_running"));
+
+    drop(held);
+}
+
+/// The instance lock is taken again once its holder drops, and its file stays on disk.
+#[test]
+fn the_instance_lock_is_taken_again_once_its_holder_drops() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    let first = layout.lock_instance().expect("the first lock is taken");
+    let path = layout.state_root().join(INSTANCE_LOCK);
+    drop(first);
+    assert!(path.is_file());
+
+    let again = layout.lock_instance();
+
+    assert!(again.is_ok(), "{:?}", again.err());
+    assert!(path.is_file());
+}
+
+/// An instance lock file that is a link is refused, as a link it is left in place and what
+/// it names keeps its bytes.
+#[cfg(unix)]
+#[test]
+fn a_linked_instance_lock_file_is_refused_and_its_target_kept() {
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    assert_eq!(layout.prepare(), Ok(()));
+    let target = folders.root.join("target");
+    fs::write(&target, b"kept").unwrap();
+    let path = layout.state_root().join(INSTANCE_LOCK);
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    assert_eq!(layout.lock_instance().err(), Some("host_lock_failed"));
+
+    assert_eq!(fs::read(&target).unwrap(), b"kept");
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// A state root any group or other may use is refused before any lock file is made.
+#[cfg(unix)]
+#[test]
+fn a_shared_state_root_is_refused_before_any_lock_file_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let folders = fixture();
+    let layout = layout_at(&folders.root.join("base"));
+    fs::create_dir_all(layout.state_root()).unwrap();
+    fs::set_permissions(layout.state_root(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(layout.lock_instance().err(), Some("layout_folder_unsafe"));
+
+    assert!(fs::symlink_metadata(layout.state_root().join(INSTANCE_LOCK)).is_err());
 }

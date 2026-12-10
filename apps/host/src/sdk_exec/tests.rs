@@ -4,7 +4,7 @@ use super::AGENT_GIT_NEEDS_TOOLS;
 use super::LAUNCH_TAKEN;
 use super::{
     ExecCaps, PROGRAM_MISSING, PROGRAM_REFUSED, RUN_UNBOUND, RunBinding, SANDBOX_REFUSED,
-    TERMINAL_UNSERVED,
+    TERMINAL_UNSERVED, sweep_leftovers,
 };
 use crate::gateway::HostRefusals;
 #[cfg(unix)]
@@ -26,7 +26,7 @@ use kernel_processes::exec::{
 use kernel_processes::finding::Places;
 use kernel_sandbox::profile::consts::ENGINE_SECRET_FILES;
 #[cfg(unix)]
-use kernel_sandbox::toolchains::{TMP_PARENT, tmp_path};
+use kernel_sandbox::toolchains::{TMP_PARENT, make_tmp, tmp_path};
 #[cfg(target_os = "macos")]
 use sdk::LIST_ITEMS_MAX as LIST_MAX;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
@@ -1075,4 +1075,238 @@ fn a_run_id_held_twice_panics() {
     let mut table = std::collections::HashMap::new();
     super::held_once(&mut table, 1, ());
     super::held_once(&mut table, 1, ());
+}
+
+/// A prepared layout under its own temp root, with no provider, project or worktree, entered
+/// for this row's thread so the removals the sweep runs read it.
+struct Swept {
+    layout: HostLayout,
+    _scope: LayoutScope,
+    _root: tempfile::TempDir,
+}
+
+impl Swept {
+    /// A fixture whose state root, profiles folder and agents folder are made.
+    /// Output: the fixture.
+    fn new() -> Self {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let base = kernel_sandbox::paths::canonical(root.path()).expect("the temp folder resolves");
+        let home = base.join("home");
+        let data = base.join("data");
+        for folder in [&home, &data] {
+            fs::create_dir_all(folder).expect("a fixture folder");
+        }
+        let env = move |name: &str| -> Option<OsString> {
+            match name {
+                "HOME" => Some(home.clone().into_os_string()),
+                "LOCALAPPDATA" => Some(data.clone().into_os_string()),
+                _ => None,
+            }
+        };
+        let layout = HostLayout::from_env(&env).expect("the fixture layout resolves");
+        layout
+            .prepare()
+            .expect("the fixture layout folders are made");
+        let scope = LayoutScope::enter(&layout);
+        Self {
+            layout,
+            _scope: scope,
+            _root: root,
+        }
+    }
+
+    /// Plants a run's profile file and its run folder with a home and temp folder under a
+    /// name, as a launch makes them. Input: the name. Output: the run folder.
+    fn plant(&self, name: &str) -> PathBuf {
+        let folder = self.layout.agents().join(name);
+        for leaf in ["home", "tmp"] {
+            fs::create_dir_all(folder.join(leaf)).expect("a planted run folder");
+        }
+        fs::write(self.layout.profiles().join(format!("exec-{name}.sb")), b"")
+            .expect("a planted profile file");
+        folder
+    }
+
+    /// How many profile files and run folders the layout's folders hold. Output: the counts.
+    fn leaves(&self) -> (usize, usize) {
+        let count = |folder: &Path| fs::read_dir(folder).expect("a layout folder").count();
+        (count(self.layout.profiles()), count(self.layout.agents()))
+    }
+}
+
+/// A folder of a row removed when the row ends, so a sweep that failed leaves nothing in the
+/// shared temp parent.
+#[cfg(unix)]
+struct Made(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Made {
+    /// Removes the folder if it is still there.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The start sweep removes every run leftover of an earlier host, whatever process id its
+/// name carries, this process's own included, and counts the keys it removed.
+#[test]
+fn the_start_sweep_removes_every_run_leftover_whatever_its_pid() {
+    let swept = Swept::new();
+    let planted = [
+        swept.plant(&format!("{}-1", std::process::id())),
+        swept.plant("1-7"),
+    ];
+
+    assert_eq!(sweep_leftovers(&swept.layout), 2);
+
+    for folder in &planted {
+        assert!(fs::symlink_metadata(folder).is_err(), "{folder:?}");
+    }
+    assert_eq!(swept.leaves(), (0, 0));
+}
+
+/// The start sweep keeps every name of another shape in both folders and counts no key.
+#[test]
+fn the_start_sweep_keeps_names_of_another_shape() {
+    let swept = Swept::new();
+    let folders = ["keep", "1-2-3", "+1-7", "01-7", "1-0"];
+    for name in folders {
+        fs::create_dir(swept.layout.agents().join(name)).expect("a kept folder");
+    }
+    let files = ["other.sb", "exec-1-x.sb", "exec-1-0.sb", "exec-+1-7.sb"];
+    for name in files {
+        fs::write(swept.layout.profiles().join(name), b"kept").expect("a kept file");
+    }
+
+    assert_eq!(sweep_leftovers(&swept.layout), 0);
+
+    for name in folders {
+        assert!(swept.layout.agents().join(name).is_dir(), "{name}");
+    }
+    for name in files {
+        let kept = fs::read(swept.layout.profiles().join(name)).expect("the kept file");
+        assert_eq!(kept, b"kept", "{name}");
+    }
+}
+
+/// The start sweep removes a planted run's short temp folder with the run, which only the
+/// order the removal runs in allows.
+#[cfg(unix)]
+#[test]
+fn the_start_sweep_removes_a_runs_short_temp_folder() {
+    let swept = Swept::new();
+    let folder = swept.plant(&format!("{}-3", std::process::id()));
+    let home = folder.join("home");
+    let short = Made(make_tmp(HOST_HOOKS.toolchain, &home).expect("the short temp folder"));
+    assert_eq!(short.0, tmp_path(&home));
+    fs::write(short.0.join("kept"), b"x").expect("a file in the short temp folder");
+
+    assert_eq!(sweep_leftovers(&swept.layout), 1);
+
+    assert!(fs::symlink_metadata(&short.0).is_err(), "{:?}", short.0);
+    assert!(fs::symlink_metadata(&folder).is_err(), "{folder:?}");
+}
+
+/// Makes a link to a folder, a symlink on Unix and a directory symlink on Windows.
+/// Inputs: the target and the link path.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).expect("the link to the folder");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, at).expect("the link to the folder");
+}
+
+/// The start sweep follows no link named like a run key: the folder the link names keeps its
+/// file, the link and the key's profile file are left alone and counted out, and the run
+/// leftovers of the same sweep still go.
+#[test]
+fn the_start_sweep_follows_no_link_named_like_a_run() {
+    let swept = Swept::new();
+    let planted = swept.plant(&format!("{}-5", std::process::id()));
+    let target = swept.layout.agents().join("keep");
+    fs::create_dir(&target).expect("the folder the link names");
+    fs::write(target.join("kept"), b"kept").expect("a file in the folder the link names");
+    let named = swept.layout.agents().join("1-7");
+    link(&target, &named);
+    let profile = swept.layout.profiles().join("exec-1-7.sb");
+    fs::write(&profile, b"kept").expect("the profile file of the link's name");
+
+    let count = sweep_leftovers(&swept.layout);
+
+    assert_eq!(
+        fs::read(target.join("kept")).expect("the kept file"),
+        b"kept"
+    );
+    let metadata = fs::symlink_metadata(&named).expect("the link");
+    assert!(metadata.file_type().is_symlink(), "{metadata:?}");
+    assert_eq!(fs::read(&profile).expect("the kept profile file"), b"kept");
+    assert!(fs::symlink_metadata(&planted).is_err(), "{planted:?}");
+    assert_eq!(count, 1);
+}
+
+/// The start sweep removes a key the profiles folder alone carries, whose run folder a
+/// crash never made or an earlier sweep already removed.
+#[test]
+fn the_start_sweep_removes_a_key_with_no_run_folder() {
+    let swept = Swept::new();
+    fs::write(swept.layout.profiles().join("exec-1-8.sb"), b"").expect("a planted profile file");
+
+    assert_eq!(sweep_leftovers(&swept.layout), 1);
+
+    assert_eq!(swept.leaves(), (0, 0));
+}
+
+/// The start sweep counts no key and removes nothing for a plain file named like a run key.
+#[test]
+fn the_start_sweep_counts_no_key_for_a_file_named_like_a_run() {
+    let swept = Swept::new();
+    let named = swept.layout.agents().join("1-7");
+    fs::write(&named, b"kept").expect("the file named like a run key");
+    let profile = swept.layout.profiles().join("exec-1-7.sb");
+    fs::write(&profile, b"kept").expect("the profile file of that name");
+
+    assert_eq!(sweep_leftovers(&swept.layout), 0);
+
+    assert_eq!(fs::read(&named).expect("the kept file"), b"kept");
+    assert_eq!(fs::read(&profile).expect("the kept profile file"), b"kept");
+}
+
+/// The start sweep counts no key whose removal failed, though the rest of that key's files
+/// still go: a profile name a folder holds cannot be removed as a file.
+#[test]
+fn the_start_sweep_counts_no_key_whose_removal_failed() {
+    let swept = Swept::new();
+    let key = format!("{}-6", std::process::id());
+    let planted = swept.plant(&key);
+    let profile = swept.layout.profiles().join(format!("exec-{key}.sb"));
+    fs::remove_file(&profile).expect("the planted profile file");
+    fs::create_dir(&profile).expect("a folder under the profile name");
+    fs::write(profile.join("kept"), b"kept").expect("a file in that folder");
+
+    assert_eq!(sweep_leftovers(&swept.layout), 0);
+
+    assert!(fs::symlink_metadata(&planted).is_err(), "{planted:?}");
+    assert_eq!(
+        fs::read(profile.join("kept")).expect("the kept file"),
+        b"kept"
+    );
+}
+
+/// The start sweep follows no link out of a run folder: the link goes as a link and what it
+/// names keeps its file.
+#[cfg(unix)]
+#[test]
+fn the_start_sweep_follows_no_link_out_of_a_run_folder() {
+    let swept = Swept::new();
+    let folder = swept.plant(&format!("{}-4", std::process::id()));
+    let outside = swept.layout.state_root().join("outside");
+    fs::create_dir(&outside).expect("the folder outside the run");
+    fs::write(outside.join("kept"), b"kept").expect("a file outside the run");
+    std::os::unix::fs::symlink(&outside, folder.join("home").join("out"))
+        .expect("the link out of the run folder");
+
+    assert_eq!(sweep_leftovers(&swept.layout), 1);
+
+    assert!(fs::symlink_metadata(&folder).is_err(), "{folder:?}");
+    assert_eq!(fs::read(outside.join("kept")).unwrap(), b"kept");
 }
