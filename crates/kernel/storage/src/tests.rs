@@ -37,8 +37,9 @@ pub(crate) fn files(folder: &std::path::Path, suffix: &str) -> Vec<std::path::Pa
                 .unwrap_or_else(|error| panic!("type of {path:?}: {error}"));
             if matches!(
                 name.as_str(),
-                "target" | ".local-state" | "node_modules" | ".git" | ".worktrees"
-            ) {
+                "target" | ".local-state" | "node_modules" | ".git" | ".worktrees" | ".claude"
+            ) || (kind.is_dir() && path.join(".git").exists())
+            {
                 continue;
             }
             assert!(!kind.is_symlink(), "a link under the walk: {path:?}");
