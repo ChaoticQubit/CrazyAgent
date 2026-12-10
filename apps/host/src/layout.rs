@@ -1,11 +1,14 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::{FindingHooks, FindingSeed};
+use kernel_processes::host_root::{
+    VendorFolders, absolute_value, plain_absolute, vendor_folders_from,
+};
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::{SandboxError, invalid};
@@ -36,10 +39,6 @@ const RUN_TMP: &str = "tmp";
 #[cfg(unix)]
 const RUN_HOME: &str = "home";
 
-/// The leaf of the 2.5 state root in the vendor folder, named after the host daemon.
-#[cfg_attr(not(test), expect(dead_code))]
-const STATE_LEAF: &str = "host";
-
 /// The leaf of the 2.4.4 root in the vendor folder, kept out of every agent sandbox.
 #[cfg_attr(not(test), expect(dead_code))]
 const LEGACY_LEAF: &str = "engine";
@@ -47,14 +46,6 @@ const LEGACY_LEAF: &str = "engine";
 /// The variable that overrides the 2.4.4 root; the 2.5 host never reads it as its own.
 #[cfg_attr(not(test), expect(dead_code))]
 const LEGACY_OVERRIDE: &str = "CRAZYAGENT_HOME";
-
-/// The variable that names the folder the vendor folder is built under.
-#[cfg_attr(not(test), expect(dead_code))]
-const BASE_VARIABLE: &str = if cfg!(windows) {
-    "LOCALAPPDATA"
-} else {
-    "HOME"
-};
 
 /// The project state folder's leaf in a project, the name 2.4.4 already uses there.
 const PROJECT_STATE: &str = kernel_common::names::CRAZYAGENT_DIRECTORY;
@@ -114,13 +105,12 @@ impl HostLayout {
     /// `layout_state_in_retained`.
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn from_env(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, &'static str> {
-        let base = var(BASE_VARIABLE)
-            .map(PathBuf::from)
-            .filter(|base| plain_absolute(base))
-            .ok_or("layout_base_missing")?;
-        let home_vendor = vendor_in(&base);
-        let data_vendor = data_vendor(&var)?.unwrap_or_else(|| home_vendor.clone());
-        let state_root = data_vendor.join(STATE_LEAF);
+        let folders = vendor_folders_from(&var)?;
+        let state_root = folders.state_root();
+        let VendorFolders {
+            home: home_vendor,
+            data: data_vendor,
+        } = folders;
         let mut retained: Vec<PathBuf> = Vec::new();
         let candidates = [
             absolute_value(&var, LEGACY_OVERRIDE)?,
@@ -219,57 +209,6 @@ impl HostLayout {
         }
         Ok(())
     }
-}
-
-/// The vendor folder the 2.5 state root and the 2.4.4 root share under the base folder.
-/// Input: the base folder. Output: the vendor folder.
-#[cfg_attr(not(test), expect(dead_code))]
-fn vendor_in(base: &Path) -> PathBuf {
-    if cfg!(target_os = "macos") {
-        base.join("Library")
-            .join("Application Support")
-            .join("CrazyAgent")
-    } else if cfg!(windows) {
-        base.join("CrazyAgent")
-    } else {
-        base.join(".local").join("share").join("crazyagent")
-    }
-}
-
-/// The Linux vendor folder under an absolute `XDG_DATA_HOME`, none elsewhere.
-/// Input: the lookup. Output: the folder, if any, or `layout_base_missing`.
-#[cfg_attr(not(test), expect(dead_code))]
-fn data_vendor(var: &impl Fn(&str) -> Option<OsString>) -> Result<Option<PathBuf>, &'static str> {
-    if cfg!(any(target_os = "macos", windows)) {
-        return Ok(None);
-    }
-    Ok(absolute_value(var, "XDG_DATA_HOME")?.map(|data| data.join("crazyagent")))
-}
-
-/// A variable's value as a path when it is nonempty and absolute; an absolute value that
-/// holds a `.` or `..` part refuses, so no root is dropped or compared with a climb in it.
-/// Inputs: the lookup and the name. Output: the path, if any, or `layout_base_missing`.
-#[cfg_attr(not(test), expect(dead_code))]
-fn absolute_value(
-    var: &impl Fn(&str) -> Option<OsString>,
-    name: &str,
-) -> Result<Option<PathBuf>, &'static str> {
-    match var(name)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-    {
-        Some(path) if !plain_absolute(&path) => Err("layout_base_missing"),
-        found => Ok(found),
-    }
-}
-
-/// Whether a path is absolute and climbs through no `..` part. Input: the path. Output: the
-/// answer.
-fn plain_absolute(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .components()
-            .all(|part| !matches!(part, Component::CurDir | Component::ParentDir))
 }
 
 /// A path's parts in their native form, so two different native names never compare equal;
