@@ -208,6 +208,7 @@ impl core::convert::From<super::super::workflow::RunPage> for RunsOutput {
 #[serde(deny_unknown_fields)]
 pub struct BlockDoneInput {
     pub run: crate::wire::U64,
+    pub step: u32,
     pub block: alloc::string::String,
     pub item: core::option::Option<u16>,
     pub outcome: super::super::workflow::Outcome,
@@ -221,6 +222,7 @@ impl BlockDoneInput {
         self,
     ) -> (
         u64,
+        u32,
         alloc::string::String,
         core::option::Option<u16>,
         super::super::workflow::Outcome,
@@ -228,6 +230,7 @@ impl BlockDoneInput {
     ) {
         (
             self.run.0,
+            self.step,
             self.block,
             self.item,
             self.outcome,

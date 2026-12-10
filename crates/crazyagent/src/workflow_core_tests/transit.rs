@@ -40,7 +40,16 @@ fn done(
     item: Option<u8>,
     output: &[u8],
 ) -> Result<(Option<Head>, Vec<Event>), &'static str> {
-    finish(g, head, block, item, Outcome::Done, output, Caller::Engine)
+    finish(
+        g,
+        head,
+        head.step,
+        block,
+        item,
+        Outcome::Done,
+        output,
+        Caller::Engine,
+    )
 }
 
 /// A graph whose only path goes through a fan-out that steps on to the end, after a
@@ -184,6 +193,7 @@ fn a_plugin_cannot_finish_an_ask_owner_block() {
         finish(
             &g,
             &head,
+            head.step,
             APPROVE,
             None,
             Outcome::Done,
@@ -451,8 +461,17 @@ fn a_failed_or_refused_block_merges_nothing() {
         sets: vec![(PASSED, Value::Bool(true))],
     });
     for outcome in [Outcome::Failed, Outcome::Refused] {
-        let (next, events) =
-            finish(&g, &head, IMPLEMENT, None, outcome, &passed, Caller::Plugin).unwrap();
+        let (next, events) = finish(
+            &g,
+            &head,
+            head.step,
+            IMPLEMENT,
+            None,
+            outcome,
+            &passed,
+            Caller::Plugin,
+        )
+        .unwrap();
         let next = next.unwrap();
         assert_eq!(next.state, head.state);
         assert_eq!(next.live, Some(CHECK));
