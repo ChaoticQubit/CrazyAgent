@@ -21,6 +21,9 @@ pub mod finding;
 /// One path's hold on ending a process group, so a pane's stop and the terminal host's
 /// close never both signal one group and no path claims a number a new group may lead.
 pub mod group;
+/// The 2.5 host data folder and the vendor folders it shares with the 2.4.4 engine root,
+/// resolved from one environment lookup.
+pub mod host_root;
 /// Pinned installer recipes: the typed fields of each installer the engine runs, and the
 /// checks that keep every field to its bounds and the bundled lists.
 pub mod install;
