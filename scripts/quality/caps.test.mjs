@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { GENERATED, capOf, check, generatedMarks, lineCount, run } from "./caps.mjs";
+import { GENERATED, capOf, check, generatedMarks, lineCount, run, uncheckedGenerated } from "./caps.mjs";
 
 const script = fileURLToPath(new URL("./caps.mjs", import.meta.url));
 
@@ -181,9 +181,57 @@ test("a generated mark with no tracked staleness test is refused and the file st
   }
 });
 
+test("a nested .gitattributes that marks anything generated is refused and its files stay capped", () => {
+  const root = repository({
+    ".gitattributes": "* text=auto eol=lf\n",
+    "crates/foo/.gitattributes": "* linguist-generated\n",
+    "crates/foo/big.rs": lines(1501),
+    "scripts/quality/caps-allow.json": "{}\n",
+  });
+  try {
+    assert.deepEqual(run(root), [
+      "crates/foo/.gitattributes: * is marked linguist-generated outside the root .gitattributes; mark every generated path in the root .gitattributes",
+      "crates/foo/big.rs: 1501 lines, over the 1500-line cap; split it",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a linguist-generated spelling other than bare or =true is refused and its file stays capped", () => {
+  for (const spelling of [
+    "linguist-generated=1",
+    "linguist-generated=yes",
+    "linguist-generated=false",
+    "linguist-generated=",
+    "-linguist-generated",
+    "!linguist-generated",
+  ]) {
+    const root = repository({
+      ".gitattributes": `${ROUTES} ${spelling}\n`,
+      [ROUTES]: lines(4149),
+      [STALENESS]: lines(1),
+      "scripts/quality/caps-allow.json": "{}\n",
+    });
+    try {
+      assert.deepEqual(
+        run(root),
+        [
+          `.gitattributes: ${ROUTES} ${spelling} is not a plain linguist-generated mark; write the attribute bare or =true`,
+          `${ROUTES}: 4149 lines, over the 1500-line cap; split it`,
+        ],
+        spelling,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 const RUST_FOLDER = "crates/sdk/rust/src/generated";
 const RUST_ROW = "crates/sdk/capgen/src/tests.rs";
 const RUST_ROW_TEXT = "fn settings_cap_generates_the_checked_in_files() {}\n";
+const MAKEFILE = "SDK := crates/sdk\n\ncapgen-check:\n\t$(CAPGEN) --check $(SDK)/caps $(SDK)/rust/src/generated\n";
 
 test("a marked capgen folder over the cap is exempt and its files take no entry", () => {
   const root = repository({
@@ -191,6 +239,7 @@ test("a marked capgen folder over the cap is exempt and its files take no entry"
     [`${RUST_FOLDER}/host.rs`]: lines(1501),
     [`${RUST_FOLDER}/envelope/big.rs`]: lines(3000),
     [RUST_ROW]: RUST_ROW_TEXT,
+    Makefile: MAKEFILE,
     "scripts/quality/caps-allow.json": "{}\n",
   });
   try {
@@ -289,6 +338,7 @@ test("a file outside a marked capgen folder stays capped", () => {
     [`${RUST_FOLDER}/host.rs`]: lines(1501),
     "crates/sdk/rust/src/lib.rs": lines(1501),
     [RUST_ROW]: RUST_ROW_TEXT,
+    Makefile: MAKEFILE,
     "scripts/quality/caps-allow.json": "{}\n",
   });
   try {
@@ -298,10 +348,110 @@ test("a file outside a marked capgen folder stays capped", () => {
   }
 });
 
+test("a listed capgen folder marked in a nested .gitattributes is refused and stays capped", () => {
+  const root = repository({
+    "crates/sdk/rust/.gitattributes": "src/generated/** linguist-generated\n",
+    [`${RUST_FOLDER}/host.rs`]: lines(1501),
+    [RUST_ROW]: RUST_ROW_TEXT,
+    Makefile: MAKEFILE,
+    "scripts/quality/caps-allow.json": "{}\n",
+  });
+  try {
+    assert.deepEqual(run(root), [
+      "crates/sdk/rust/.gitattributes: src/generated/** is marked linguist-generated outside the root .gitattributes; mark every generated path in the root .gitattributes",
+      `${RUST_FOLDER}/host.rs: 1501 lines, over the 1500-line cap; split it`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a marked capgen folder the capgen-check recipe does not name is refused and stays capped", () => {
+  const root = repository({
+    ".gitattributes": `${RUST_FOLDER}/** linguist-generated\n`,
+    [`${RUST_FOLDER}/host.rs`]: lines(1501),
+    [RUST_ROW]: RUST_ROW_TEXT,
+    Makefile:
+      "SDK := crates/sdk\n\ncapgen:\n\t$(CAPGEN) --write $(SDK)/caps $(SDK)/rust/src/generated\n\ncapgen-check:\n\t$(CAPGEN) --check-ts $(SDK)/caps $(SDK)/ts/src/generated\n",
+    "scripts/quality/caps-allow.json": "{}\n",
+  });
+  try {
+    assert.deepEqual(run(root), [
+      `${RUST_FOLDER}/**: no make capgen-check line names it; add one or remove its mark`,
+      `${RUST_FOLDER}/host.rs: 1501 lines, over the 1500-line cap; split it`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a marked capgen folder is refused when no Makefile is tracked", () => {
+  const root = repository({
+    ".gitattributes": `${RUST_FOLDER}/** linguist-generated\n`,
+    [`${RUST_FOLDER}/host.rs`]: lines(1501),
+    [RUST_ROW]: RUST_ROW_TEXT,
+    "scripts/quality/caps-allow.json": "{}\n",
+  });
+  try {
+    assert.deepEqual(run(root), [
+      `${RUST_FOLDER}/**: no make capgen-check line names it; add one or remove its mark`,
+      `${RUST_FOLDER}/host.rs: 1501 lines, over the 1500-line cap; split it`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a tracked .gitattributes that is not a readable regular file is refused", () => {
+  const refusal =
+    ".gitattributes: is tracked but is not a readable regular file; a .gitattributes must be readable text";
+  const capped = "crates/a/src/lib.rs: 1501 lines, over the 1500-line cap; split it";
+  const root = repository({
+    ".gitattributes": "* text=auto eol=lf\n",
+    "crates/a/src/lib.rs": lines(1501),
+    "scripts/quality/caps-allow.json": "{}\n",
+  });
+  try {
+    rmSync(path.join(root, ".gitattributes"));
+    assert.deepEqual(run(root), [refusal, capped], "deleted");
+    if (process.platform !== "win32") {
+      symlinkSync("absent", path.join(root, ".gitattributes"));
+      assert.deepEqual(run(root), [refusal, capped], "dangling symlink");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the root .gitattributes marks exactly the generated paths and the real tree passes", () => {
   const root = path.resolve(path.dirname(script), "..", "..");
-  const text = readFileSync(path.join(root, ".gitattributes"), "utf8");
-  const marks = generatedMarks(text).map((mark) => (mark.endsWith("/**") ? mark.slice(0, -2) : mark));
+  const read = generatedMarks(readFileSync(path.join(root, ".gitattributes"), "utf8"));
+  const marks = read.marks.map((mark) => (mark.endsWith("/**") ? mark.slice(0, -2) : mark));
+  assert.deepEqual(read.refused, []);
   assert.deepEqual([...marks].sort(), [...GENERATED.keys()].sort());
   assert.deepEqual(run(root), []);
+});
+
+test("the Makefile's capgen-check recipe names every capgen-generated path", () => {
+  const root = path.resolve(path.dirname(script), "..", "..");
+  const makefile = readFileSync(path.join(root, "Makefile"), "utf8");
+  assert.deepEqual([...uncheckedGenerated(makefile)], []);
+  const line = "\t$(CAPGEN) --check-wit $(SDK)/caps $(SDK)/wit\n";
+  assert.ok(makefile.includes(line), "the wit check line is spelled as this row reads it");
+  assert.deepEqual([...uncheckedGenerated(makefile.replace(line, ""))], ["crates/sdk/wit/sdk.wit"]);
+});
+
+test("a capgen-check line names a generated path only as a whole word", () => {
+  const tests = new Map([["crates/sdk/ts/src/fixture/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures"]]);
+  const sibling = "SDK := crates/sdk\n\ncapgen-check:\n\t$(CAPGEN) --check-ts $(SDK)/caps $(SDK)/ts/src/fixture_two\n";
+  assert.deepEqual([...uncheckedGenerated(sibling, tests)], ["crates/sdk/ts/src/fixture/"]);
+  assert.deepEqual([...uncheckedGenerated(sibling.replace("fixture_two", "fixture"), tests)], []);
+});
+
+test("a path named only inside a capgen-check for loop counts as checked", () => {
+  const tests = new Map([["crates/sdk/ts/src/fixture_wire/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures"]]);
+  const loop =
+    "SDK := crates/sdk\n\ncapgen-check:\n\tfor folder in fixture fixture_wire; do $(CAPGEN) --check-ts $(SDK)/capgen/$$folder $(SDK)/ts/src/$$folder || exit 1; done\n";
+  assert.deepEqual([...uncheckedGenerated(loop, tests)], []);
+  assert.deepEqual([...uncheckedGenerated(loop.replace(" fixture_wire;", ";"), tests)], ["crates/sdk/ts/src/fixture_wire/"]);
 });
