@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+#[allow(clippy::too_many_arguments)]
 pub mod generated;
 
 /// The SDK modules capgen writes from `capgen/fixture_served`: a kernel stem and two
