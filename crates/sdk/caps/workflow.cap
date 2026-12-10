@@ -26,7 +26,7 @@ capability workflow.block_done(run: u64, step: u32, block: text, item: option<u1
   needs: workflow.block
   access: write
   words: "Report that a step of a workflow run finished"
-  emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: bytes }
+  emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: text }
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
 capability workflow.cancel(run: u64) -> unit
@@ -41,5 +41,5 @@ capability workflow.resume() -> u32
   access: write
   words: "Send workflow updates that were held back"
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
-  emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: bytes }
+  emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: text }
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }

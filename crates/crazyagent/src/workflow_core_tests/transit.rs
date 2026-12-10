@@ -427,7 +427,7 @@ fn a_paused_run_refuses_finish() {
 
 #[test]
 fn one_call_returns_at_most_66_events() {
-    let item = "x".repeat(100);
+    let item = "x".repeat(64);
     let items: Vec<&str> = (0..LIST_ITEMS_MAX).map(|_| item.as_str()).collect();
     let g = straight_fan_out_graph(true);
     assert_eq!(validate(&g), Ok(()));

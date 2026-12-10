@@ -45,8 +45,11 @@ pub const BLOCKS_MAX: usize = 64;
 pub const EDGES_MAX: usize = 128;
 /// The deepest a sub-workflow may nest below its top run.
 pub const SUB_DEPTH_MAX: u8 = 4;
-/// The most bytes one encoded delta may take, so a step's checkpoint event fits its body.
-pub const DELTA_BYTES_MAX: usize = 7_168;
+/// The most bytes one encoded delta may take, so a step's checkpoint event fits its body
+/// with the delta written as base64 text.
+pub const DELTA_BYTES_MAX: usize = 5_376;
+/// The bytes a step's checkpoint event body keeps for everything but its delta.
+pub const CHECKPOINT_ENVELOPE_BYTES_MAX: usize = 1_024;
 /// The step cap a graph gets when its file sets none.
 pub const STEPS_DEFAULT: u16 = 200;
 /// The highest step cap a graph may set.
@@ -73,7 +76,9 @@ pub const END: u8 = u8::MAX;
 const _: () = assert!(BLOCKS_MAX < START as usize);
 const _: () = assert!(BLOCKS_MAX <= u64::BITS as usize);
 const _: () = assert!(STATE_BYTES_MAX + HEAD_HEADER_BYTES_MAX <= VALUE_BYTES_MAX);
-const _: () = assert!(DELTA_BYTES_MAX + 1_024 <= sdk::EMIT_BODY_BYTES_MAX);
+const _: () = assert!(
+    DELTA_BYTES_MAX.div_ceil(3) * 4 + CHECKPOINT_ENVELOPE_BYTES_MAX <= sdk::EMIT_BODY_BYTES_MAX
+);
 const _: () = assert!(DELTA_BYTES_MAX < STATE_BYTES_MAX);
 const _: () = assert!(ASK_OPTIONS_MIN <= ASK_OPTIONS_MAX);
 const _: () = assert!(STEPS_DEFAULT <= STEPS_MAX);
