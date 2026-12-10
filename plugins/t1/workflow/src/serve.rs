@@ -233,14 +233,17 @@ pub fn start(
 /// finish an older announce explains is `stale` and changes nothing, a run whose graph
 /// changed is paused once and answered `stale`, and an emit the budget refuses still
 /// commits the head, counting the dropped checkpoint and keeping what the run owes for
-/// the resume tick. Inputs: the host bound to the workflow plugin, the run, the block name,
-/// the fan-out item, the outcome, the encoded output and who finishes. Output: accepted or
+/// the resume tick. A finish naming a step other than the one the run stands at is an
+/// older announce's and is `stale` too. Inputs: the host bound to the workflow plugin, the
+/// run, the step the block was announced at, the block name, the fan-out item, the
+/// outcome, the encoded output and who finishes. Output: accepted or
 /// stale, or `workflow_block_unknown`, `workflow_ask_owner_caller`, a codec, answer or
 /// merge refusal, `workflow_item_too_large`, or the bus refusal.
 #[allow(clippy::too_many_arguments)]
 pub fn block_done(
     host: &dyn sdk::Host,
     run: u64,
+    step: u32,
     block: String,
     item: Option<u16>,
     outcome: Outcome,
@@ -274,6 +277,7 @@ pub fn block_done(
     let finished = transit::finish(
         graph,
         &head,
+        step,
         index,
         item,
         to_outcome(outcome),
@@ -564,12 +568,22 @@ impl workflow::Serve for Workflow {
         &self,
         host: &dyn sdk::Host,
         run: u64,
+        step: u32,
         block: String,
         item: Option<u16>,
         outcome: Outcome,
         output: Vec<u8>,
     ) -> Result<BlockDone, Refusal> {
-        block_done(host, run, block, item, outcome, output, Caller::Plugin)
+        block_done(
+            host,
+            run,
+            step,
+            block,
+            item,
+            outcome,
+            output,
+            Caller::Plugin,
+        )
     }
 
     fn cancel(&self, _host: &dyn sdk::Host, _run: u64) -> Result<(), Refusal> {

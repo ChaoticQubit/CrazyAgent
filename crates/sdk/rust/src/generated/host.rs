@@ -333,6 +333,7 @@ pub trait Host {
     fn workflow_block_done(
         &self,
         run: u64,
+        step: u32,
         block: alloc::string::String,
         item: core::option::Option<u16>,
         outcome: workflow::Outcome,

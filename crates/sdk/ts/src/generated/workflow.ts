@@ -178,6 +178,7 @@ export const BLOCK_DONE: Capability = {
 export function blockDone(
   host: Host,
   run: bigint,
+  step: number,
   block: string,
   item: number | null,
   outcome: Outcome,
@@ -188,6 +189,7 @@ export function blockDone(
     BLOCK_DONE,
     {
       run: encodeU64(run),
+      step,
       block,
       item,
       outcome,

@@ -21,7 +21,7 @@ capability workflow.runs(after: option<u64>, limit: u16) -> RunPage
   needs: workflow.read
   access: read
   words: "List your workflow runs"
-capability workflow.block_done(run: u64, block: text, item: option<u16>, outcome: Outcome, output: bytes) -> BlockDone
+capability workflow.block_done(run: u64, step: u32, block: text, item: option<u16>, outcome: Outcome, output: bytes) -> BlockDone
   tier: t2
   needs: workflow.block
   access: write
