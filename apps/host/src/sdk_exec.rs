@@ -100,7 +100,6 @@ const NOFOLLOW: i32 = {
 
 /// The most entries one start sweep lists in each of the profiles and agents folders; past
 /// it the listing stops and the start goes on, as no host leaves that many runs behind.
-#[cfg_attr(not(test), expect(dead_code))]
 const SWEEP_ENTRIES_MAX: usize = 65_536;
 
 /// The project a plugin's runs are confined to and the worktree inside it they may work in.
@@ -605,7 +604,6 @@ fn run_key(pid: u32, seq: u64) -> String {
 /// The run key a name carries, the inverse of [`run_key`]: a process id and a sequence
 /// number, spelled exactly as that key is written, so a name of any other shape is none.
 /// Input: the name. Output: the key, or none.
-#[cfg_attr(not(test), expect(dead_code))]
 fn key_of(name: &str) -> Option<String> {
     let (pid, seq) = name.split_once('-')?;
     let pid: u32 = pid.parse().ok()?;
@@ -620,7 +618,6 @@ fn key_of(name: &str) -> Option<String> {
 /// The names of at most [`SWEEP_ENTRIES_MAX`] entries of a folder, each one valid Unicode; a
 /// folder that cannot be listed gives none, and that failure and each entry that cannot be
 /// read are logged and left out. Input: the folder. Output: the names.
-#[cfg_attr(not(test), expect(dead_code))]
 fn swept_names(folder: &Path) -> Vec<String> {
     let listing = match fs::read_dir(folder) {
         Ok(listing) => listing,
@@ -643,7 +640,6 @@ fn swept_names(folder: &Path) -> Vec<String> {
 
 /// The reparse point attribute of a Windows file, set on a link or a junction.
 #[cfg(windows)]
-#[cfg_attr(not(test), expect(dead_code))]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// Whether the sweep acts on a run key's folder, read without following a link: a real
@@ -651,7 +647,6 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 /// link, on Windows a junction or any other reparse point, a plain file, another entry kind
 /// or a name that cannot be read is left alone and logged. Input: the folder. Output: the
 /// answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn sweepable(folder: &Path) -> bool {
     let metadata = match fs::symlink_metadata(folder) {
         Ok(metadata) => metadata,
@@ -681,7 +676,6 @@ fn sweepable(folder: &Path) -> bool {
 /// keys of both folders, keeps every name of another shape or one [`sweepable`] refuses, and
 /// removes the rest as [`torn_down`] does. Input: the layout, which must be the recorded
 /// one. Output: how many keys [`torn_down`] removed in full.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn sweep_leftovers(layout: &HostLayout) -> usize {
     let mut keys: BTreeSet<String> = BTreeSet::new();
     for name in swept_names(layout.profiles()) {
