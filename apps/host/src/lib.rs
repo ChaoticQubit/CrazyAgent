@@ -19,6 +19,9 @@ pub mod owner_auth;
 mod poll_support;
 #[cfg(test)]
 mod projects_ns_tests;
+/// The sink of plugin events over the 2.5 state: each batch counted against its plugin's
+/// budget and appended through the request's state-log appender.
+pub mod sdk_emit;
 /// The `exec.*` provider: confined pipe and git runs for a plugin's bound run, each launch in
 /// its own sandbox, profile file and agent folders, with its output read back by position.
 pub mod sdk_exec;
