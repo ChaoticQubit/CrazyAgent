@@ -31,6 +31,9 @@ pub mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the host's executor, with its output redacted and bounded.
 pub mod sdk_install;
+/// The drain of the refusal sink: each first-seen refused call of a run appended as one
+/// `CallRefused` event, in a fenced transaction of its own.
+pub mod sdk_refusals;
 /// The `storage.*` provider over the 2.5 state: each plugin's own kernel namespace,
 /// written through one state-log appender per request transaction.
 pub mod sdk_storage;
