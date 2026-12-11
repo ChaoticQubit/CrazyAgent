@@ -163,10 +163,22 @@ pub fn encode_delta(delta: &Delta) -> Vec<u8> {
 }
 
 /// Decodes a delta for a graph, each set naming a field of the graph with a value of its
-/// kind. Inputs: the graph and the bytes. Output: the delta, or `workflow_delta_field` or a
+/// kind, the bytes bounded by [`DELTA_BYTES_MAX`] so the step's checkpoint fits its event
+/// body. Inputs: the graph and the bytes. Output: the delta, or `workflow_delta_field` or a
 /// codec refusal.
 pub fn decode_delta(graph: &Graph, bytes: &[u8]) -> Result<Delta, &'static str> {
-    if bytes.len() > DELTA_BYTES_MAX {
+    decode_within(graph, bytes, DELTA_BYTES_MAX)
+}
+
+/// Decodes a delta as [`decode_delta`] does, under a caller's own bound on the bytes and on
+/// any text in them, so a delta no event carries is bounded by the state alone. Inputs: the
+/// graph, the bytes and the most bytes they may take. Output: [`decode_delta`]'s.
+pub(crate) fn decode_within(
+    graph: &Graph,
+    bytes: &[u8],
+    max: usize,
+) -> Result<Delta, &'static str> {
+    if bytes.len() > max {
         return Err("workflow_codec_bounds");
     }
     let mut reader = Reader { bytes, at: 0 };
@@ -174,7 +186,7 @@ pub fn decode_delta(graph: &Graph, bytes: &[u8]) -> Result<Delta, &'static str> 
     let mut sets = Vec::with_capacity(count);
     for _ in 0..count {
         let at = reader.u8()?;
-        let value = reader.value(DELTA_BYTES_MAX)?;
+        let value = reader.value(max)?;
         let fits = graph
             .fields
             .get(usize::from(at))
