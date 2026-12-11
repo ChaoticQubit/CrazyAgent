@@ -198,6 +198,8 @@ jobs:
         run: make no-engine-check
       - name: Check the no-engine check script
         run: make test-no-engine-script
+      - name: Check the capgen coverage check script
+        run: make test-capgen-coverage-script
       - name: Check the generated SDK files against their caps
         run: |
           set -euo pipefail
@@ -206,7 +208,8 @@ jobs:
           compiled=$(grep -cE '^ +Compiling crazyagent-capgen v' "$RUNNER_TEMP/capgen-build.log" || true)
           echo "Compiling crazyagent-capgen lines: $compiled"
           [ "$compiled" -gt 0 ] || { echo "::error::cargo did not compile crazyagent-capgen from the checked-out sources, so capgen-check would run a cached binary"; exit 1; }
-          make capgen-check
+          make capgen-check 2>&1 | tee "$RUNNER_TEMP/capgen-check.log"
+          node scripts/quality/capgen-coverage.mjs "$RUNNER_TEMP/capgen-check.log"
       - name: Lint workspace
         run: make lint
       - name: Check the bundled plugins

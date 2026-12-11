@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check lint test test-rust-selected engine-bins test-node test-bun build check desktop-dist test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script no-engine-check test-no-engine-script engine-freeze-check test-engine-freeze-script capgen capgen-check
+.PHONY: help fmt fmt-check lint test test-rust-selected engine-bins test-node test-bun build check desktop-dist test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script no-engine-check test-no-engine-script engine-freeze-check test-engine-freeze-script capgen capgen-check test-capgen-coverage-script
 
 NODE_TESTS := $(filter-out $(NODE_TESTS_EXCLUDE),$(shell find apps crates scripts \( -name node_modules -o -name target -o -name dist \) -prune -o \( -name '*.test.mjs' -o -name '*.test.cjs' \) -type f -print | LC_ALL=C sort))
 BUN_TESTS := $(filter-out $(BUN_TESTS_EXCLUDE),$(shell find scripts -name '*.test.ts' -type f -print | LC_ALL=C sort))
@@ -57,6 +57,9 @@ caps-check:
 test-caps-script:
 	node --test scripts/quality/caps.test.mjs
 
+test-capgen-coverage-script:
+	node --test scripts/quality/capgen-coverage.test.mjs
+
 sleeps-check:
 	node scripts/quality/sleeps.mjs
 
@@ -107,9 +110,8 @@ capgen-check:
 	$(CAPGEN) --check $(SDK)/capgen/fixture_wire $(SDK)/rust/src/fixture_wire
 	$(CAPGEN) --check-test-host $(SDK)/capgen/fixture_served $(SDK)/host/src/fixture_served
 	for folder in fixture fixture_two fixture_wire; do $(CAPGEN) --check-ts $(SDK)/capgen/$$folder $(SDK)/ts/src/$$folder || exit 1; done
+	$(CAPGEN) --check-module $(SDK)/capgen/fixture/fixture.cap $(SDK)/rust/src/fixture_generated.rs
 	set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	$(CAPGEN) --test-module $(SDK)/capgen/fixture/fixture.cap "$$tmp/fixture_generated.rs"; \
-	cmp "$$tmp/fixture_generated.rs" $(SDK)/rust/src/fixture_generated.rs; \
 	for pair in fixture/fixture.wit fixture_two/sdk.wit fixture_wire/sdk.wit; do \
 	  folder=$${pair%%/*}; mkdir -p "$$tmp/$$folder"; \
 	  $(CAPGEN) --write-wit $(SDK)/capgen/$$folder "$$tmp/$$folder"; \
