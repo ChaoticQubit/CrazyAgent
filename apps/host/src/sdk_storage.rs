@@ -46,7 +46,7 @@ pub struct HostLog<'a, 'c> {
 
 /// The aggregate names the host writes and reads back: the plugins' namespaces only.
 /// Input: the stored name. Output: it, or none.
-fn known(name: &str) -> Option<AggregateName> {
+pub(crate) fn known(name: &str) -> Option<AggregateName> {
     (name == PLUGINS.name()).then_some(PLUGINS)
 }
 
