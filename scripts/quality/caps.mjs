@@ -72,7 +72,7 @@ const SWALLOWED = /\|\|[ \t]*(true|:|exit[ \t]+0)|;[ \t]*(true|:)[ \t]*(;|$)|\be
 const STOPS = /\|\|[ \t]*exit[ \t]+[1-9]/;
 
 /** The folder of the capgen drift rows, whose outputs `make capgen-check` must also name. */
-const CAPGEN_TESTS = "crates/sdk/capgen/";
+export const CAPGEN_TESTS = "crates/sdk/capgen/";
 
 /** The two spellings of a `linguist-generated` attribute this guard reads as a mark. */
 const MARKS = new Set(["linguist-generated", "linguist-generated=true"]);

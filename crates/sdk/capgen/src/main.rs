@@ -21,8 +21,12 @@ const MODES: [&str; 10] = [
 const USAGE: &str = "usage: capgen --write|--check|--write-ts|--check-ts|--write-wit|--check-wit\
                      |--write-host|--check-host|--write-test-host|--check-test-host \
                      <caps dir> <generated dir>, capgen --write-permissions|--check-permissions\
-                     |--write-served|--check-served <caps dir> <plugins dir> <generated dir>, or capgen --test-module <cap file> \
-                     <out file>";
+                     |--write-served|--check-served <caps dir> <plugins dir> <generated dir>, or capgen --test-module \
+                     <cap file> <out file>|--check-module <cap file> <checked-in file>";
+
+/// The prefix of the line a passing check prints, which proves at run time that the path it
+/// names was drift-checked.
+const CHECKED: &str = "capgen-checked";
 
 /// Runs capgen: `--write`/`--check` write or compare the Rust SDK files, `--write-ts`/
 /// `--check-ts` the TS ones, `--write-wit`/`--check-wit` the WIT one and `--write-host`/
@@ -30,9 +34,9 @@ const USAGE: &str = "usage: capgen --write|--check|--write-ts|--check-ts|--write
 /// its test binding over the SDK's `fixture_served` modules, from `<caps dir>` into
 /// `<generated dir>`; `--write-permissions`/`--check-permissions` plugin_host's permission
 /// table and `--write-served`/`--check-served` the host's served wiring, from
-/// `<caps dir>` and `<plugins dir>`; `--test-module <cap file> <out
-/// file>` writes one test module. Input: the command line. Output: 0 when written or
-/// equal, 1 with each differing path on drift, 2 on a refusal.
+/// `<caps dir>` and `<plugins dir>`; `--test-module` writes one test module and
+/// `--check-module` compares it. Input: the command line. Output: 0 when written, or equal
+/// with a `capgen-checked` line per compared path, 1 with each differing path, 2 on a refusal.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, caps, plugins, generated] = args.as_slice()
@@ -54,6 +58,9 @@ fn main() -> ExitCode {
     };
     if mode == "--test-module" {
         return test_module(Path::new(caps), Path::new(generated));
+    }
+    if mode == "--check-module" {
+        return check_module(Path::new(caps), Path::new(generated));
     }
     if !MODES.contains(&mode.as_str()) {
         eprintln!("{USAGE}");
@@ -162,7 +169,8 @@ fn write(generated: &Path, files: &[(String, String)]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Compares the generated files with their folder and prints each differing path.
+/// Compares the generated files with their folder and prints each differing path, or the
+/// checked line naming the folder when every file is equal and the folder holds no other.
 /// Inputs: the folder and the files. Output: 0 when equal, 1 on drift.
 fn check(generated: &Path, files: &[(String, String)]) -> ExitCode {
     let differing = crazyagent_capgen::drift(generated, files);
@@ -170,20 +178,20 @@ fn check(generated: &Path, files: &[(String, String)]) -> ExitCode {
         println!("{path}");
     }
     if differing.is_empty() {
+        println!("{CHECKED} {}", generated.display());
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
     }
 }
 
-/// Writes one `.cap` file as a test module. Inputs: the `.cap` file and the file to write.
-/// Output: 0 when written, 2 on a refusal.
-fn test_module(cap: &Path, out: &Path) -> ExitCode {
+/// The Rust test module of one `.cap` file. Input: the `.cap` file.
+/// Output: the module text, or the refusal line.
+fn module_text(cap: &Path) -> Result<String, String> {
     let Some(stem) = cap.file_stem().and_then(|stem| stem.to_str()) else {
-        eprintln!("capgen_file_name {}", cap.display());
-        return ExitCode::from(2);
+        return Err(format!("capgen_file_name {}", cap.display()));
     };
-    let written = std::fs::read_to_string(cap)
+    std::fs::read_to_string(cap)
         .map_err(|error| format!("capgen_read {}: {error}", cap.display()))
         .and_then(|source| {
             crazyagent_cap::parse_as(stem, &source).map_err(|error| {
@@ -200,15 +208,41 @@ fn test_module(cap: &Path, out: &Path) -> ExitCode {
             crazyagent_capgen::rust_test_module(stem, &file)
                 .map_err(|error| format!("{} {}: {}", error.code, error.file, error.detail))
         })
-        .and_then(|text| {
-            std::fs::write(out, text)
-                .map_err(|error| format!("capgen_write {}: {error}", out.display()))
-        });
+}
+
+/// Writes one `.cap` file as a test module. Inputs: the `.cap` file and the file to write.
+/// Output: 0 when written, 2 on a refusal.
+fn test_module(cap: &Path, out: &Path) -> ExitCode {
+    let written = module_text(cap).and_then(|text| {
+        std::fs::write(out, text)
+            .map_err(|error| format!("capgen_write {}: {error}", out.display()))
+    });
     match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(line) => {
             eprintln!("{line}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Compares one `.cap` file's test module with a checked-in file, printing the checked line
+/// naming that file when they are equal and the file's path when they are not.
+/// Inputs: the `.cap` file and the checked-in file.
+/// Output: 0 when equal, 1 on drift, 2 on a refusal.
+fn check_module(cap: &Path, checked_in: &Path) -> ExitCode {
+    let text = match module_text(cap) {
+        Ok(text) => text,
+        Err(line) => {
+            eprintln!("{line}");
+            return ExitCode::from(2);
+        }
+    };
+    if std::fs::read_to_string(checked_in).ok().as_deref() == Some(text.as_str()) {
+        println!("{CHECKED} {}", checked_in.display());
+        ExitCode::SUCCESS
+    } else {
+        println!("{}", checked_in.display());
+        ExitCode::from(1)
     }
 }
