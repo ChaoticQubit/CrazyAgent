@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +21,55 @@ export const ALLOWLIST = "scripts/quality/caps-allow.json";
 /** The only file that may mark a path generated, relative to the repository root. */
 export const ATTRIBUTES = ".gitattributes";
 
-/** The Makefile whose `capgen-check` recipe drift-checks the capgen outputs. */
-export const MAKEFILE = "Makefile";
+/** The makefile names GNU make reads, in its own order; each tracked one is read. */
+const MAKEFILES = ["GNUmakefile", "makefile", "Makefile"];
+
+/** Each makefile form that lets a failed `capgen-check` command pass, and what it does. */
+const IGNORED_FAILURES = [
+  [/\.IGNORE\b/, ".IGNORE makes make ignore a failed command"],
+  [/\.ONESHELL\b/, ".ONESHELL runs a whole recipe in one shell, where only its last command's status counts"],
+  [/\b(GNU)?MAKEFLAGS\b/, "a MAKEFLAGS assignment can hold -i, which makes make ignore a failed command"],
+  [/\$[({]info\b/, "$(info) prints into a dry run as if its text were a command make runs"],
+  [/\bSHELL\w*[ \t]*[:+?!]*=/, "a SHELL or .SHELLFLAGS assignment chooses the program that reports a command's failure"],
+  [/^[ \t]*[-s]?include\b/m, "an include directive reads makefile text this guard does not, whose recipe lines can ignore a failure"],
+  [/\$[({]eval\b/, "$(eval) adds makefile text after this guard has read the file, and that text can ignore a failure"],
+  [/^[ \t]*((override|export|private)[ \t]+)*define\b/m, "a define body holds recipe text whose - prefix this guard does not read"],
+  [/^[^\t#\n]*:[^=\n]*;/m, "a recipe written after ; on its rule line is a recipe line whose - prefix this guard does not read"],
+  [/\.RECIPEPREFIX\b/, ".RECIPEPREFIX replaces the tab this guard reads a recipe line by"],
+];
+
+/** Each recipe-line prefix that lets a failed `capgen-check` command pass, and what it does. */
+const PREFIXES = new Map([
+  ["-", "a recipe line that starts with - makes make ignore its failure"],
+  ["+", "a recipe line that starts with + runs the command even in a dry run"],
+]);
+
+/** The blanks git splits a `.gitattributes` line on, and the only ones this guard splits on. */
+const BLANKS = /[ \t]+/;
+
+/** The characters a `.gitattributes` line may hold, so git and this guard read it alike. */
+const ASCII = /^[\t\x20-\x7e]*$/;
+
+/** The program a make is, the first word of a printed recipe line that starts a sub-make. */
+const MAKE_PROGRAM = /(^|\/)g?make(\.exe)?$/;
+
+/** A shell that fails, so a probe of a dry run fails every command make runs through it. */
+const NO_SHELL = "SHELL=/usr/bin/false";
+
+/** The capgen flag of a drift check, the only command whose words name a checked path. */
+const CHECK_FLAG = /^--check(-[a-z-]+)?$/;
+
+/** The word that runs capgen itself, by its path, its binary name or its package name. */
+const CAPGEN = /(^|[-/])capgen$/;
+
+/** The first word of a command that can fail on drift: capgen, cargo, a compare, a loop. */
+const RUNNER = /^(cargo|cmp|for|[\w./-]*capgen)$/;
+
+/** The shell forms that drop a command's failure, so its line proves no check ran. */
+const SWALLOWED = /\|\|[ \t]*(true|:|exit[ \t]+0)|;[ \t]*(true|:)[ \t]*(;|$)|\bexit[ \t]+0\b|\bset[ \t]+\+e\b/;
+
+/** A loop stops at its first failing command only when a non-zero exit follows the body. */
+const STOPS = /\|\|[ \t]*exit[ \t]+[1-9]/;
 
 /** The folder of the capgen drift rows, whose outputs `make capgen-check` must also name. */
 const CAPGEN_TESTS = "crates/sdk/capgen/";
@@ -92,16 +139,27 @@ function namesGenerated(word) {
 }
 
 /**
- * Reads a `.gitattributes` text: the patterns it marks `linguist-generated` bare or `=true`,
- * in order, and one `<pattern> <word>` per other spelling of the attribute, which this guard
- * does not model and so refuses, because GitHub collapses whatever it sets.
- * Input: the text. Output: the marked patterns and the refused spellings.
+ * Reads a `.gitattributes` text as git tokenizes it: a line loses one trailing carriage
+ * return, then splits on spaces and tabs only, never on the other characters JavaScript
+ * reads as whitespace. Output: the patterns marked `linguist-generated` bare or `=true`, in
+ * order; one `<pattern> <word>` per other spelling of the attribute, which this guard does
+ * not model and so refuses, because GitHub collapses whatever it sets; and the number of
+ * each line holding a character outside printable ASCII, which git and this guard could
+ * split apart, so it is refused unread. Input: the text.
  */
 export function generatedMarks(text) {
   const marks = [];
   const refused = [];
-  for (const line of text.split("\n")) {
-    const [pattern, ...attributes] = line.trim().split(/\s+/);
+  const foreign = [];
+  let number = 0;
+  for (const raw of text.split("\n")) {
+    number += 1;
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!ASCII.test(line)) {
+      foreign.push(number);
+      continue;
+    }
+    const [pattern, ...attributes] = line.replace(/^[ \t]+/, "").replace(/[ \t]+$/, "").split(BLANKS);
     if (pattern === "" || pattern.startsWith("#")) {
       continue;
     }
@@ -115,58 +173,99 @@ export function generatedMarks(text) {
       }
     }
   }
-  return { marks, refused };
+  return { marks, refused, foreign };
 }
 
 /**
- * The recipe body of one Makefile target, its leading tab dropped.
- * Inputs: the Makefile text and the target name. Output: its lines, empty when it has none.
+ * A dry run of `capgen-check` in a repository, with PATH as its whole environment so no make
+ * flag or make level of this process reaches it. Inputs: the repository root and the make
+ * arguments to add. Output: the finished process.
  */
-function recipeOf(text, target) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`${target}:`));
-  const body = [];
-  for (const line of start < 0 ? [] : lines.slice(start + 1)) {
-    if (!line.startsWith("\t")) {
-      break;
+function dryRun(root, ...args) {
+  return spawnSync("make", ["-n", "--no-print-directory", "capgen-check", ...args], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "" },
+    maxBuffer: 1 << 22,
+    timeout: 60_000,
+  });
+}
+
+/**
+ * The commands make would run for `capgen-check`, from `make -n` in a repository: make
+ * expands every variable, reads the makefile it would read and prints the recipe that wins,
+ * and runs no command of its own. Input: the repository root.
+ * Output: the printed commands, or null when make will not print them.
+ */
+export function capgenCheckCommands(root) {
+  const shown = dryRun(root);
+  return shown.status === 0 ? shown.stdout : null;
+}
+
+/**
+ * Whether `capgen-check` starts another make, whose recipe text this guard never reads and
+ * which can ignore a failure the printed commands no longer show: a printed command whose
+ * program is a make, or a second dry run whose shell fails, which make reports only when the
+ * target ran a command of its own, as in a dry run only a recursive recipe line does.
+ * Inputs: the repository root and the printed commands. Output: whether a sub-make runs.
+ */
+export function subMake(root, commands) {
+  for (const printed of commands.split("\n")) {
+    const [word] = printed.replace(/^[ \t]+/, "").split(BLANKS);
+    if (MAKE_PROGRAM.test(word)) {
+      return true;
     }
-    body.push(line.slice(1));
   }
-  return body;
+  return dryRun(root, NO_SHELL).status !== 0;
 }
 
 /**
- * The repository-relative paths a `capgen-check` recipe names, with `$(SDK)` and every
- * `for <name> in <values>;` value expanded, and every word holding `$`, `*` or no `/` left
- * out. Input: the Makefile text. Output: the paths, empty when it has no such recipe.
+ * The repository-relative paths a run of `capgen-check` drift-checks, with every
+ * `for <name> in <values>;` value expanded. A path counts only from a command that fails on
+ * drift: a run of capgen with a `--check` flag or a `cmp`, past the line's shell comment, on
+ * a line that swallows no failure and, for a loop, leaves the loop at its first one. Every
+ * word holding `$`, `*` or no `/` is left out. Input: the printed commands.
+ * Output: the paths.
  */
-function capgenCheckPaths(text) {
-  const sdk = /^SDK\s*:?=\s*(\S+)/m.exec(text)?.[1] ?? "$(SDK)";
-  const recipe = recipeOf(text, "capgen-check").join("\n").replaceAll("$(SDK)", sdk);
-  const texts = [recipe];
-  for (const [, name, values] of recipe.matchAll(/\bfor\s+(\w+)\s+in\s+([^;]+);/g)) {
-    for (const value of values.trim().split(/\s+/)) {
-      texts.push(recipe.replaceAll(`$$${name}`, value));
+function capgenCheckPaths(commands) {
+  const texts = [commands];
+  for (const [, name, values] of commands.matchAll(/\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^;]+);/g)) {
+    for (const value of values.trim().split(BLANKS)) {
+      texts.push(commands.replaceAll(`\${${name}}`, value).replaceAll(`$${name}`, value));
     }
   }
   const paths = new Set();
-  for (const word of texts.join(" ").split(/\s+/)) {
-    const token = word.replace(/^["']+/, "").replace(/["';]+$/, "");
-    if (token.includes("/") && !token.startsWith("/") && !/[$*]/.test(token)) {
-      paths.add(token);
+  for (const printed of texts.join("\n").split("\n")) {
+    const line = printed.replace(/(^|[ \t])#.*$/, "$1");
+    const words = line
+      .split(BLANKS)
+      .filter((word) => word !== "")
+      .map((word) => word.replace(/^["']+/, "").replace(/["';]+$/, ""));
+    const checks = words.some((word) => CHECK_FLAG.test(word)) && words.some((word) => CAPGEN.test(word));
+    if (SWALLOWED.test(line) || (words[0] === "for" && !STOPS.test(line))) {
+      continue;
+    }
+    if (!RUNNER.test(words[0] ?? "") || !(checks || words[0] === "cmp")) {
+      continue;
+    }
+    for (const word of words) {
+      if (word.includes("/") && !word.startsWith("/") && !/[$*]/.test(word)) {
+        paths.add(word);
+      }
     }
   }
   return paths;
 }
 
 /**
- * The generated paths whose drift test is a capgen row and which no `capgen-check` line
+ * The generated paths whose drift test is a capgen row and which no `capgen-check` command
  * names, by its exact path or, for a file, by its folder. A path left here is drift-checked
  * by no CI step, so its mark is refused and its files stay capped.
- * Inputs: the Makefile text and the tests by path. Output: the set of unchecked paths.
+ * Inputs: the printed `capgen-check` commands and the tests by path.
+ * Output: the set of unchecked paths.
  */
-export function uncheckedGenerated(makefile, tests = GENERATED) {
-  const named = capgenCheckPaths(makefile);
+export function uncheckedGenerated(commands, tests = GENERATED) {
+  const named = capgenCheckPaths(commands);
   const unchecked = new Set();
   for (const [key, test] of tests) {
     if (!test.startsWith(CAPGEN_TESTS)) {
@@ -187,12 +286,12 @@ export function uncheckedGenerated(makefile, tests = GENERATED) {
  * folder as `<folder>/**`, never another pattern; its test is tracked, holds `fn <name>(`
  * when written `<file>::<name>`, and a capgen test also needs a `capgen-check` line. A
  * refused mark leaves its files capped. Inputs: the marked patterns, the tracked paths, the
- * tests by path and a reader of a tracked file's text. Output: the exempt files and problems.
+ * tests by path, a reader of a tracked file's text and the generated paths no `capgen-check`
+ * command drift-checks. Output: the exempt files and problems.
  */
-export function generated(marks, tracked, tests = GENERATED, read = () => "") {
+export function generated(marks, tracked, tests = GENERATED, read = () => "", unchecked = new Set()) {
   const exempt = new Set();
   const problems = [];
-  const unchecked = uncheckedGenerated(tracked.has(MAKEFILE) ? read(MAKEFILE) : "", tests);
   for (const mark of marks) {
     const folder = mark.endsWith("/**") && tests.has(mark.slice(0, -2)) ? mark.slice(0, -2) : null;
     const key = folder ?? mark;
@@ -290,6 +389,67 @@ function textOf(root, file) {
 }
 
 /**
+ * Every reason a makefile text lets a failed command pass: a form that makes make ignore a
+ * failure, print into a dry run, bring in makefile text this guard never reads, replace the
+ * shell that reports a failure, or write a recipe line whose prefix this guard does not read,
+ * or a tab-led recipe line whose own prefix ignores its failure or runs the command anyway, a
+ * continuation line left out. Input: the text. Output: the reasons, in order without repeats.
+ */
+function ignoredFailures(text) {
+  const reasons = new Set();
+  for (const [form, reason] of IGNORED_FAILURES) {
+    if (form.test(text)) {
+      reasons.add(reason);
+    }
+  }
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const prefix = /^\t[ \t@]*([-+])/.exec(line);
+    if (prefix !== null && !(index > 0 && lines[index - 1].endsWith("\\"))) {
+      reasons.add(PREFIXES.get(prefix[1]));
+    }
+  }
+  return [...reasons];
+}
+
+/**
+ * The refusals of a repository's tracked makefiles and the commands its `capgen-check`
+ * target runs, which are read only when every tracked makefile is readable text and holds no
+ * form that lets a failed command pass, and the target starts no other make.
+ * Inputs: the repository root and the tracked paths. Output: the refusals and the printed
+ * commands, empty when there are refusals or no tracked makefile.
+ */
+function capgenCheck(root, tracked) {
+  const refusals = [];
+  const makefiles = MAKEFILES.filter((name) => tracked.has(name));
+  for (const name of makefiles) {
+    const text = textOf(root, name);
+    if (text === null) {
+      refusals.push(`${name}: is tracked but is not a readable regular file; a makefile must be readable text`);
+      continue;
+    }
+    for (const reason of ignoredFailures(text)) {
+      refusals.push(`${name}: ${reason}; the capgen-check step must fail on drift`);
+    }
+  }
+  if (makefiles.length === 0 || refusals.length > 0) {
+    return { refusals, commands: "" };
+  }
+  const commands = capgenCheckCommands(root);
+  if (commands === null) {
+    refusals.push(
+      `${makefiles[0]}: make -n capgen-check printed no commands; the target must drift-check every marked capgen path`,
+    );
+    return { refusals, commands: "" };
+  }
+  if (subMake(root, commands)) {
+    refusals.push(`${makefiles[0]}: capgen-check runs a sub-make; its checks must run in the target itself`);
+    return { refusals, commands: "" };
+  }
+  return { refusals, commands };
+}
+
+/**
  * Checks every tracked, capped, regular file of a repository against the caps and its
  * allowlist, leaving out the files the root `.gitattributes` marks generated as `generated`
  * allows; a mark in any other tracked `.gitattributes` is refused, and untracked files are
@@ -310,6 +470,11 @@ export function run(root) {
       continue;
     }
     const found = generatedMarks(text);
+    for (const number of found.foreign) {
+      refusals.push(
+        `${file}: line ${number} holds a character outside printable ASCII; write every pattern and attribute in plain ASCII`,
+      );
+    }
     for (const spelling of found.refused) {
       refusals.push(`${file}: ${spelling} is not a plain linguist-generated mark; write the attribute bare or =true`);
     }
@@ -323,10 +488,15 @@ export function run(root) {
       }
     }
   }
-  const { exempt, problems } = generated(marks, tracked, GENERATED, (file) =>
-    readFileSync(path.join(root, file), "utf8"),
+  const capgen = capgenCheck(root, tracked);
+  const { exempt, problems } = generated(
+    marks,
+    tracked,
+    GENERATED,
+    (file) => textOf(root, file) ?? "",
+    uncheckedGenerated(capgen.commands, GENERATED),
   );
-  problems.push(...refusals);
+  problems.push(...refusals, ...capgen.refusals);
   const counts = new Map();
   for (const file of listed) {
     if (capOf(file) === null || exempt.has(file)) {
