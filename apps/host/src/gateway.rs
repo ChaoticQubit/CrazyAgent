@@ -9,7 +9,7 @@ use sdk::{Capability, Refusal};
 pub const REFUSALS_PENDING_MAX: usize = 1_024;
 
 /// One queued first refusal: plugin id, capability name and the permission it needs.
-pub type Queued = (&'static str, &'static str, &'static str);
+pub(crate) type Queued = (&'static str, &'static str, &'static str);
 
 /// The bundled plugins' grant table, built once from the generated `BUNDLED_GRANTS` and
 /// checked against the generated `PERMISSIONS`. Output: the table.
@@ -49,14 +49,14 @@ impl HostRefusals {
     }
 
     /// Takes the first refusals queued since the last take. Output: them, in order.
-    pub fn take_queued(&self) -> Vec<Queued> {
+    pub(crate) fn take_queued(&self) -> Vec<Queued> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *queue)
     }
 
     /// Puts refusals whose events were not written back at the front of the queue.
     /// Input: the refusals. Output: none.
-    pub fn requeue(&self, queued: Vec<Queued>) {
+    pub(crate) fn requeue(&self, queued: Vec<Queued>) {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let later = std::mem::replace(&mut *queue, queued);
         queue.extend(later);

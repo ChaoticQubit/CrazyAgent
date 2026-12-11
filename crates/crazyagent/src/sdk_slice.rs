@@ -2,62 +2,42 @@ use std::cell::{Cell, RefCell};
 
 use bus_gateway::{Gateway, Grants, Refusals, Switches};
 use crazyagent_plugin_agent_quit as agent_quit;
-use host::gateway::{HostRefusals, Queued, REFUSALS_PENDING_MAX, bundled_grants, host_refusals};
+use host::gateway::{HostRefusals, bundled_grants, host_refusals};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction};
 use sdk::settings::{self as sdk_settings, Provide};
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
-use serde::{Deserialize, Serialize};
 
 use crate::engine::EngineError;
-use crate::engine::owner::{HostStamp, failure};
+use crate::engine::owner::HostStamp;
 use crate::protocol::{Cursor, Outcome};
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
 use crate::sdk_emit::{Append, EngineEmits, TxLog};
-use crate::state_log::Aggregate;
 use crate::state_log::fence::Fence;
 use kernel_storage::state_log::Clock;
-use kernel_storage::state_log::Draft;
 
 #[cfg(test)]
 mod tests;
 
-/// The kind of the event that logs a plugin's first refused call of a run, on the
-/// `plugins` aggregate.
-pub const KIND_CALL_REFUSED: &str = "CallRefused";
+/// The kind of the event the host's drain writes, as the engine's log rows read it back.
+#[cfg(test)]
+pub(crate) use host::sdk_refusals::KIND_CALL_REFUSED;
 
-/// The schema of a `CallRefused` body.
-const CALL_REFUSED_SCHEMA: u16 = 1;
-
-/// A `CallRefused` body: the refused plugin, capability and permission, static ids only,
-/// never a call input.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CallRefused {
-    plugin: String,
-    capability: String,
-    needs: String,
+/// Whether a body is a `CallRefused` body the engine may log: the host's rule, with the
+/// bundled UI plugins as the ids this engine build trusts beside the bundled grants.
+/// Input: the body bytes. Output: true when it is.
+#[cfg(test)]
+pub(crate) fn call_refused_closed(body: &[u8]) -> bool {
+    host::sdk_refusals::call_refused_closed(body, &trusted_ui())
 }
 
-/// Whether a body is a `CallRefused` body: exactly its three keys, a plugin id from the
-/// bundled grants or the bundled UI plugins, and a capability with its permission from the
-/// generated `sdk::CAPABILITIES`, so it never holds free text.
-/// Input: the body bytes. Output: true when it is.
-pub(crate) fn call_refused_closed(body: &[u8]) -> bool {
-    let Ok(refused) = serde_json::from_slice::<CallRefused>(body) else {
-        return false;
-    };
-    let granted = BUNDLED_GRANTS
+/// The UI plugin ids this engine build may name in a refusal it logs. Output: the ids.
+fn trusted_ui() -> Vec<&'static str> {
+    crate::plugin_sessions::BUNDLED_UI
         .iter()
-        .any(|grant| grant.plugin == refused.plugin);
-    let bundled_ui = crate::plugin_sessions::BUNDLED_UI
-        .iter()
-        .any(|ui| ui.plugin == refused.plugin);
-    (granted || bundled_ui)
-        && sdk::CAPABILITIES.iter().any(|capability| {
-            capability.name == refused.capability && capability.needs == refused.needs
-        })
+        .map(|ui| ui.plugin)
+        .collect()
 }
 
 /// What one drain committed: the `CallRefused` events it appended and the state revision
@@ -68,69 +48,28 @@ pub(crate) struct Drained {
     pub(crate) revision: Cursor,
 }
 
-/// Appends each first-seen refusal queued in a sink as one `CallRefused` event, in one
-/// engine-fenced transaction of its own, so the event outlives the refused request's
-/// rollback; an empty queue opens no transaction. Inputs: the connection, the engine host
-/// and the sink. Output: what the drain committed, `None` for an empty queue, or the
-/// refusal with the queue kept.
+/// Appends each first-seen refusal queued in a sink as one `CallRefused` event through the
+/// host's drain, behind this engine host's fence, so the event outlives the refused
+/// request's rollback; an empty queue opens no transaction. Inputs: the connection, the
+/// engine host and the sink. Output: what the drain committed, `None` for an empty queue,
+/// or the refusal with the queue kept.
 pub(crate) fn drain_refusals(
     connection: &mut Connection,
     host: &HostStamp,
     refusals: &HostRefusals,
 ) -> Result<Option<Drained>, EngineError> {
-    let queued = refusals.take_queued();
-    if queued.is_empty() {
-        return Ok(None);
-    }
-    let appended = append_refusals(connection, host, &queued);
-    if appended.is_err() {
-        refusals.requeue(queued);
-    }
-    appended.map(Some)
-}
-
-/// Appends queued refusals as `CallRefused` events on the `plugins` aggregate and commits.
-/// Inputs: the connection, the engine host and the refusals. Output: their number and the
-/// revision the transaction committed, or the fence's, the log's or SQLite's refusal.
-fn append_refusals(
-    connection: &mut Connection,
-    host: &HostStamp,
-    queued: &[Queued],
-) -> Result<Drained, EngineError> {
-    assert!(!queued.is_empty() && queued.len() <= REFUSALS_PENDING_MAX);
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| failure("plugin_refusal_log_begin"))?;
-    let revision = {
-        let mut appender = crate::state_log::own(&tx, Fence::Engine(host.clone()))?;
-        let at_ms = u64::try_from(crate::team::now_ms()).unwrap_or(0);
-        for (plugin, capability, needs) in queued {
-            let body = serde_json::to_vec(&CallRefused {
-                plugin: (*plugin).to_owned(),
-                capability: (*capability).to_owned(),
-                needs: (*needs).to_owned(),
-            })
-            .map_err(|_| failure("plugin_refusal_log_body"))?;
-            assert!(
-                call_refused_closed(&body),
-                "the engine names only its own ids"
-            );
-            appender.append(&Draft {
-                aggregate: Aggregate::Plugins.into(),
-                kind: KIND_CALL_REFUSED,
-                schema: CALL_REFUSED_SCHEMA,
-                at_ms,
-                body: &body,
-            })?;
-        }
-        appender.revision()
+    let trusted = trusted_ui();
+    let writer = host::sdk_refusals::Writer {
+        fence: crate::state_log::hook(Fence::Engine(host.clone())),
+        body: crate::state_log::engine_event,
+        at_ms: u64::try_from(crate::team::now_ms()).unwrap_or(0),
+        trusted: &trusted,
     };
-    tx.commit()
-        .map_err(|_| failure("plugin_refusal_log_commit"))?;
-    Ok(Drained {
-        appended: queued.len(),
-        revision: Cursor::new(revision),
-    })
+    let drained = host::sdk_refusals::drain_refusals(connection, writer, refusals)?;
+    Ok(drained.map(|drained| Drained {
+        appended: drained.appended,
+        revision: Cursor::new(drained.revision),
+    }))
 }
 
 /// A bundled plugin's quit-save entry: what the plugin crate exports for the engine to
