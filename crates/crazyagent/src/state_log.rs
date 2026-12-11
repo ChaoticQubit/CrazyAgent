@@ -233,7 +233,7 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
 
 /// The kernel hook for a writer's fence: [`fence::check`] on the appending transaction,
 /// its refusal text unchanged. Input: the fence. Output: the hook.
-fn hook(fence: Fence) -> FenceCheck {
+pub(crate) fn hook(fence: Fence) -> FenceCheck {
     Box::new(move |tx| fence::check(tx, &fence).map_err(|refused| StorageError(refused.0)))
 }
 
@@ -246,7 +246,7 @@ const ENGINE_CLIENT: &str = "owner:engine";
 /// catching up from `events` moves to it and its next save is not `stale_revision` (v2.5
 /// L6, fix11 L7 Q6). The row's topic is `unknown`: any writer may append here (S3a).
 /// Input: the revision. Output: the JSON text, or the wire types' refusal.
-fn engine_event(revision: u64) -> Result<String, StorageError> {
+pub(crate) fn engine_event(revision: u64) -> Result<String, StorageError> {
     use crate::protocol::{ClientId, Cursor, Event, RequestId, Topic};
     assert!(revision > 0, "an own write moves the revision");
     let event = Event {

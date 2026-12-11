@@ -457,14 +457,13 @@ const FREE_FORM: [(&str, &str); 2] = [
 /// after `kind:` with its spaces removed, the constants of its own kinds. ide/log.rs and
 /// landing_log.rs write `change.kind()`, which maps each `Change` variant to one of theirs;
 /// app_plugins/log.rs writes `event.kind()`, one of the plugin store's kinds.
-const WRITERS: [(&str, &[&str]); 12] = [
+const WRITERS: [(&str, &[&str]); 11] = [
     ("app_plugins/log.rs", &["event.kind()"]),
     ("ide/log.rs", &["change.kind()"]),
     ("landing_log.rs", &["change.kind()"]),
     ("memory/log.rs", &["KIND"]),
     ("project_setup/removed/event.rs", &["KIND"]),
     ("sdk_emit.rs", &["plugin_kind"]),
-    ("sdk_slice.rs", &["KIND_CALL_REFUSED"]),
     (
         "sessions_log.rs",
         &[
