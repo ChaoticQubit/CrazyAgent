@@ -142,7 +142,7 @@ fn tui(base: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn the_tui_does_not_print_connected_for_a_host_that_sends_no_frame() {
+fn the_tui_connects_to_the_real_host_that_refuses_the_close_probe() {
     let (_folder, base) = fixture_base();
     let mut host = Host::start(&base);
     let serving = host.serving();
@@ -152,10 +152,13 @@ fn the_tui_does_not_print_connected_for_a_host_that_sends_no_frame() {
         "{serving}"
     );
     let out = tui(&base, &[]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
-    let text = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(text, "tui_connect_failed host_unanswered\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let answer = br#"{"refused":"session_unknown"}"#;
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("tui_connected reply_bytes={}\n", answer.len())
+    );
 }
 
 #[test]
