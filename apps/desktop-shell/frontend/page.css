@@ -293,6 +293,27 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ui-diff-row.added { background: var(--ok-soft); color: var(--ok); }
 .ui-diff-row.removed { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; }
 .ui-diff-row.hunk { color: var(--text); }
+.markdown { display: grid; gap: 12px; line-height: 22px; max-width: 760px; }
+.markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 0; }
+.markdown h2 { font-size: 18px; line-height: 24px; }
+.markdown-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.markdown ul, .markdown ol { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+.markdown blockquote { margin: 0; padding: 4px 12px; border-left: 3px solid var(--border-input); color: var(--text-2); white-space: pre-wrap; }
+.markdown p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown code { font: 12px/18px var(--mono); background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.markdown pre { margin: 0; padding: 12px; border-radius: var(--radius-control); background: var(--surface-2); overflow: auto; }
+.markdown pre code { background: none; padding: 0; white-space: pre; }
+.markdown hr { border: 0; border-top: 1px solid var(--border); width: 100%; }
+.markdown-table { overflow-x: auto; }
+.markdown table { border-collapse: collapse; font-size: 12px; }
+.markdown th, .markdown td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.markdown th { background: var(--surface-2); font-weight: 600; }
+.markdown-link-text { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.pj-muted { color: var(--text-3); }
+.pj-small { font-size: 12px; line-height: 16px; }
+.icon { display: inline-block; flex: none; vertical-align: middle; }
+.icon-none { display: none; }
+.notice > .icon { margin-top: 2px; }
 #root { overflow: auto; }
 #plugin-view { padding: var(--space-4); }
 .ui-grid { display: grid; }

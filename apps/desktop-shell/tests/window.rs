@@ -563,6 +563,10 @@ fn the_stylesheet_is_local_and_loads_only_the_two_bundled_fonts() {
         ".empty-state",
         ".dialog",
         ".drawer",
+        ".markdown",
+        ".markdown-table",
+        ".ui-diff",
+        ".icon",
     ] {
         assert!(css.contains(class), "the 2.4.4 look keeps {class}");
     }

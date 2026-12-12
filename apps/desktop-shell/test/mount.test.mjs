@@ -140,6 +140,10 @@ function recording() {
       doc.created += 1;
       return new Node(doc, tag);
     },
+    createElementNS(ns, tag) {
+      doc.created += 1;
+      return Object.assign(new Node(doc, tag), { ns });
+    },
   };
   return doc;
 }
@@ -189,7 +193,7 @@ test("the first update builds the tree with classes, attributes, text and style 
   assert.equal(first.props.get("flex-basis"), "25%");
   const error = first.childNodes[0];
   assert.equal(error.attrs.get("role"), "alert");
-  assert.equal(error.childNodes[0].textContent, "Broken");
+  assert.equal(error.childNodes[1].textContent, "Broken");
   assert.equal(root.childNodes[1].childNodes[0].textContent, "Side");
 });
 

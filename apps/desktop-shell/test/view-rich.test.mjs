@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
@@ -241,4 +242,103 @@ test("a navigating tag or attribute is a broken belief, never a node", () => {
     assert.throws(() => rich.el("span", "k", "", { attrs: { [name]: "x" } }), /view invariant/u, name);
   }
   assert.equal(rich.el("span", "k", "", { attrs: { role: "group" } }).tag, "span");
+});
+
+const { ICONS, SVG_NS, iconShapes } = await import(new URL("icons.js", FRONTEND).href);
+const ICON_DIR = new URL("../../desktop/src/assets/icons/", import.meta.url);
+const NAMES = ["circle-alert", "circle-check", "file", "inbox", "info", "triangle-alert"];
+const SVG_SHAPES = ["path", "circle", "line", "polyline"];
+
+function reference(name) {
+  const source = readFileSync(new URL(`${name}.svg`, ICON_DIR), "utf8");
+  return [...source.matchAll(/<(path|circle|line|polyline) ([^>]*?)\/>/g)].map((found) => ({
+    tag: found[1],
+    attrs: Object.fromEntries([...found[2].matchAll(/([a-zA-Z0-9]+)="([^"]*)"/g)].map((pair) => [pair[1], pair[2]])),
+  }));
+}
+
+test("the icon table names exactly the icons the shell draws and is frozen", () => {
+  assert.deepEqual(Object.keys(ICONS).sort(), NAMES);
+  assert.ok(Object.isFrozen(ICONS));
+  for (const name of NAMES) {
+    assert.ok(Object.isFrozen(ICONS[name]), name);
+    for (const part of ICONS[name]) assert.ok(Object.isFrozen(part) && Object.isFrozen(part.attrs), name);
+  }
+});
+
+test("each named icon draws its paths in the SVG namespace with the 2.4.4 geometry", () => {
+  for (const name of NAMES) {
+    const node = drawn({ kind: "icon", name });
+    assert.deepEqual([node.tag, node.ns, node.cls], ["svg", SVG_NS, "icon"], name);
+    assert.deepEqual(node.attrs, {
+      width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round",
+      focusable: "false", "aria-hidden": "true",
+    }, name);
+    const expected = reference(name);
+    assert.ok(expected.length > 0, name);
+    assert.deepEqual(node.kids.map((kid) => ({ tag: kid.tag, attrs: kid.attrs })), expected, name);
+    for (const kid of node.kids) {
+      assert.equal(kid.ns, SVG_NS, name);
+      assert.ok(SVG_SHAPES.includes(kid.tag), name);
+      assert.deepEqual([kid.text, kid.on, kid.kids.length, kid.style], [null, null, 0, {}], name);
+    }
+  }
+});
+
+test("an unknown icon name draws nothing, and so does a prototype key", () => {
+  for (const name of ["nope", "File", "__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) {
+    const node = drawn({ kind: "icon", name });
+    assert.deepEqual(
+      [node.tag, node.cls, node.ns, node.text, node.kids.length, node.attrs],
+      ["span", "icon-none", null, null, 0, { "aria-hidden": "true" }],
+      name,
+    );
+    assert.equal(iconShapes(name), null, name);
+  }
+  assert.equal(iconShapes(7), null);
+  assert.equal(iconShapes(undefined), null);
+});
+
+test("an icon holds no link, style, handler, script, use, foreign object or image", () => {
+  for (const name of NAMES) {
+    const { tags, attrs, texts } = everything(drawn({ kind: "icon", name }));
+    assert.deepEqual([...tags].sort(), ["circle", "line", "path", "polyline", "svg"].filter((tag) => tags.has(tag)), name);
+    for (const tag of ["use", "foreignObject", "image", "script", "a", "style", "animate", "set"]) assert.ok(!tags.has(tag), tag);
+    for (const attr of attrs) assert.ok(!BARRED.includes(attr) && !attr.startsWith("on") && !attr.includes(":"), attr);
+    assert.deepEqual(texts, []);
+  }
+});
+
+test("notice, empty and load_error draw their 2.4.4 icons before their words", () => {
+  const first = (node) => node.kids[0];
+  const icon = (node) => node.kids.map((kid) => ({ tag: kid.tag, attrs: kid.attrs }));
+  const same = (node, name) => assert.deepEqual(icon(node), icon(drawn({ kind: "icon", name })), name);
+  const sized = (node, size) => assert.deepEqual([node.attrs.width, node.attrs.height], [`${size}`, `${size}`]);
+  for (const [tone, name] of [["warning", "triangle-alert"], ["normal", "info"], ["success", "circle-check"], ["danger", "circle-alert"]]) {
+    const notice = drawn({ kind: "notice", text: "n", tone });
+    assert.deepEqual([first(notice).tag, first(notice).cls, first(notice).ns], ["svg", "icon", SVG_NS], tone);
+    sized(first(notice), 14);
+    same(first(notice), name);
+    assert.deepEqual([notice.kids[1].tag, notice.kids[1].text], ["div", "n"]);
+  }
+  const empty = drawn({ kind: "empty", text: "e" });
+  sized(first(empty), 28);
+  same(first(empty), "inbox");
+  assert.deepEqual([empty.kids[1].tag, empty.kids[1].text], ["h2", "e"]);
+  const broken = drawn({ kind: "load_error", text: "x" });
+  sized(first(broken), 24);
+  same(first(broken), "circle-alert");
+  assert.deepEqual([broken.kids[1].tag, broken.kids[1].text], ["p", "x"]);
+  const retry = broken.kids[2];
+  assert.deepEqual([retry.tag, retry.on, retry.text, retry.kids.length], ["button", "retry", "Try again", 0]);
+});
+
+test("the view draws icon among the kinds and the style sheet styles the rich kinds", () => {
+  assert.ok(DRAWN_KINDS.includes("icon"));
+  const css = readFileSync(new URL("page.css", FRONTEND), "utf8");
+  for (const rule of [
+    ".markdown {", ".markdown-heading", ".markdown blockquote", ".markdown pre", ".markdown-table",
+    ".markdown th", ".markdown-link-text", ".pj-small", ".pj-muted", ".icon {", ".icon-none",
+  ]) assert.ok(css.includes(rule), rule);
 });
