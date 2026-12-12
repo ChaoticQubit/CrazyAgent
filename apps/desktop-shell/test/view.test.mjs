@@ -9,17 +9,10 @@ const { checkReply } = await import(new URL("sdk/ui.js", FRONTEND).href);
 const DRAWN = [
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only",
+  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form",
 ];
 const ACTION = { id: "act:1", inputs: [] };
 const LATER = {
-  button: { kind: "button", label: "Go", action: ACTION },
-  field: { kind: "field", id: "f", label: "F", value: "", multiline: false },
-  select: { kind: "select", id: "s", label: "S", choices: [{ value: "a", label: "A" }], selected: 0 },
-  segmented: { kind: "segmented", id: "g", label: "G", choices: [{ value: "a", label: "A" }], selected: 0 },
-  switch: { kind: "switch", id: "w", label: "W", on: false },
-  tabs: { kind: "tabs", id: "t", labels: ["x"], selected: 0 },
-  form: { kind: "form", id: "fo", label: "Save", submit: { id: "act:1", inputs: ["f"] } },
   markdown: { kind: "markdown", text: "x" },
   diff: { kind: "diff", path: "p", lines: [] },
   message: { kind: "message", author: "a", tone: "normal", text: "t" },
@@ -46,7 +39,7 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 19 layout and display kinds", () => {
+test("the kind set comes from the SDK and the view draws the 19 layout and display kinds and the 7 input kinds", () => {
   const sdk = sdkKinds();
   assert.equal(sdk.length, 31);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
@@ -57,8 +50,7 @@ test("the kind set comes from the SDK and the view draws the 19 layout and displ
 
 test("a kind the view does not draw yet is refused by name, and the reserved kind is refused", () => {
   for (const [kind, component] of Object.entries(LATER)) {
-    const children = kind === "form" ? [LATER.field] : kind === "tabs" ? [text()] : undefined;
-    assert.throws(() => drawn(component, children), /ui_unsupported_component/, kind);
+    assert.throws(() => drawn(component), /ui_unsupported_component/, kind);
   }
   const page = { root: 0, nodes: [{ component: { kind: "owner_confirmation" } }] };
   assert.throws(() => view(page), /ui_unsupported_component/);
@@ -98,8 +90,8 @@ test("list wraps each child in a list item and list_row and card draw their clas
   assert.deepEqual(list.kids.map((kid) => kid.tag), ["li", "li"]);
   assert.equal(list.kids[0].kids[0].cls, "ui-list-row");
   const card = drawn({ kind: "card", action: ACTION }, [text()]);
-  assert.equal(card.cls, "ui-card");
-  assert.equal(card.on, null);
+  assert.equal(card.cls, "ui-card ui-pressable");
+  assert.equal(card.on, "act");
 });
 
 test("dialog and drawer draw a titled region with the children in its body", () => {
@@ -136,7 +128,7 @@ test("heading and text draw their words as text with the tone class", () => {
 test("markup in a text stays text: the view holds the words and no html field", () => {
   const node = drawn({ kind: "text", text: "<img src=x onerror=1>", tone: "normal" });
   assert.equal(node.text, "<img src=x onerror=1>");
-  assert.deepEqual(Object.keys(node).sort(), ["attrs", "cls", "key", "kids", "on", "style", "tag", "text"]);
+  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "on", "style", "tag", "text", "value"]);
 });
 
 test("status_chip draws a badge with its tone and marks a working word", () => {
@@ -219,7 +211,8 @@ test("table draws a header row of its labels and one row per row, cells as text"
   assert.deepEqual(head.kids[0].kids.map((cell) => [cell.tag, cell.text]), [["th", "Name"], ["th", "State"]]);
   assert.equal(body.kids.length, 2);
   assert.deepEqual(body.kids[1].kids.map((cell) => [cell.tag, cell.text]), [["td", "c"], ["td", "<b>d</b>"]]);
-  assert.equal(body.kids[1].on, null);
+  assert.equal(body.kids[1].on, "row");
+  assert.equal(body.kids[0].on, null);
 });
 
 test("kv draws each key muted and each value in its tone", () => {

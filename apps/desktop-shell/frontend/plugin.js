@@ -1,8 +1,9 @@
-import { checkInput, checkReply, PAGE_MAIN } from "./sdk/ui.js";
+import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 
 export const PLUGIN_WALL_MS_MAX = 2000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
 export const ACTION_ID_BYTES_MAX = 192;
+export const ACTION_INPUTS_MAX = ITEMS_MAX;
 export const CAPABILITY_BYTES_MAX = 128;
 export const PLUGIN_TITLE_FALLBACK = "Plugin";
 export const DESKTOP_ARROWS = Object.freeze({ left: "←", right: "→", up: "↑", down: "↓" });
@@ -11,6 +12,7 @@ export const OFFLINE = Object.freeze({
 });
 const NO_TARGET = Object.freeze({ kind: "none" });
 const NAME = /^[a-z0-9-]{1,64}$/u;
+const INPUT_ID = /^[A-Za-z0-9_.:-]{1,192}$/u;
 const encoder = new TextEncoder();
 
 /** Throws when a host belief is broken. Inputs: the belief and what it says. */
@@ -55,6 +57,24 @@ export function readFromWorker(data) {
     return { type: "host_call", id: data.id, capability: data.capability, input };
   }
   return null;
+}
+
+/** A copy of action inputs with own keys, or null when they are not a plain object of at
+ * most ACTION_INPUTS_MAX id-named own text values, with no accessor. Input: the inputs.
+ * Output: the copy or null. */
+function plainInputs(inputs) {
+  if (typeof inputs !== "object" || inputs === null || Array.isArray(inputs)) return null;
+  const proto = Object.getPrototypeOf(inputs);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const names = Object.keys(inputs);
+  if (names.length > ACTION_INPUTS_MAX) return null;
+  const entries = [];
+  for (const name of names) {
+    const own = Object.getOwnPropertyDescriptor(inputs, name);
+    if (!INPUT_ID.test(name) || typeof own.value !== "string") return null;
+    entries.push([name, own.value]);
+  }
+  return Object.fromEntries(entries);
 }
 
 /** A dialog under the title holding one component, checked, or null when the title does
@@ -160,9 +180,17 @@ class Running {
     return !this.done && this.call === null;
   }
 
+  /** Starts an act call when the action id and the inputs are what the worker takes: a
+   * string id of 1 to ACTION_ID_BYTES_MAX bytes and a plain object of text values. Anything
+   * else is refused before a call is numbered or a timer armed. Inputs: the id and the
+   * inputs. Output: whether it started. */
   act(id, inputs) {
-    if (id.length === 0 || encoder.encode(id).length > ACTION_ID_BYTES_MAX) return false;
-    return this.start({ type: "act", call: this.next, id, inputs: { ...inputs } });
+    if (typeof id !== "string" || id.length === 0 || encoder.encode(id).length > ACTION_ID_BYTES_MAX) {
+      return false;
+    }
+    const plain = plainInputs(inputs);
+    if (plain === null) return false;
+    return this.start({ type: "act", call: this.next, id, inputs: plain });
   }
 
   /** Sends one call and arms its wall-clock cap. Input: the message. Output: true. */

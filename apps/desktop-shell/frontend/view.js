@@ -1,35 +1,17 @@
+import {
+  button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
+} from "./view-inputs.js";
+
 export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only",
+  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form",
 ]);
 
 const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
 const NOT_READY_BODY = "This part of CrazyAgent's engine isn't in this build yet. Nothing here is saved or shown until it is.";
-
-/** Throws when a view belief is broken. Inputs: the belief and what it says. */
-function invariant(condition, message) {
-  if (!condition) throw new Error(`view invariant: ${message}`);
-}
-
-/** One view node: plain data the mount turns into an element. Inputs: the tag, the key
- * among its siblings, the class list and the optional attrs, style, text, on and kids. */
-function h(tag, key, cls, parts = {}) {
-  const node = {
-    tag,
-    key,
-    cls,
-    attrs: parts.attrs ?? {},
-    style: parts.style ?? {},
-    text: parts.text ?? null,
-    on: parts.on ?? null,
-    kids: parts.kids ?? [],
-  };
-  invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
-  return node;
-}
 
 function badgeTone(tone) {
   if (tone === "success") return "ok";
@@ -72,9 +54,13 @@ function keyList(key, component) {
 
 function table(key, component) {
   const head = component.columns.map((column, at) => h("th", `th${at}`, "", { text: column.label }));
-  const rows = component.rows.map((row, at) => h("tr", `r${at}`, "", {
-    kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, "", { text: cell })),
-  }));
+  const rows = component.rows.map((row, at) => {
+    const { cls, parts } = rowParts(row.action);
+    return h("tr", `r${at}`, cls, {
+      ...parts,
+      kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, "", { text: cell })),
+    });
+  });
   return h("table", key, "ui-table", {
     kids: [
       h("thead", "head", "", { kids: [h("tr", "tr", "", { kids: head })] }),
@@ -117,7 +103,7 @@ function split(key, component, kids) {
   });
 }
 
-function drawComponent(component, key, kids) {
+function drawComponent(component, key, kids, scope) {
   switch (component.kind) {
     case "stack": {
       const gap = Math.min(component.gap, GAP_CLASS_MAX);
@@ -133,8 +119,14 @@ function drawComponent(component, key, kids) {
       return h("ul", key, "ui-list", {
         kids: kids.map((kid) => h("li", `li:${kid.key}`, "", { kids: [kid] })),
       });
-    case "list_row": return h("div", key, "ui-list-row", { kids });
-    case "card": return h("div", key, "ui-card", { kids });
+    case "list_row": case "card": return pressable(component.kind, key, component, kids);
+    case "button": return button(key, component);
+    case "field": return field(key, component, scope);
+    case "select": return select(key, component, scope);
+    case "segmented": return segmented(key, component);
+    case "switch": return toggle(key, component, scope);
+    case "tabs": return tabs(key, component, kids);
+    case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component.kind, component.title, kids);
     case "heading": return h("h3", key, "ui-heading", { text: component.text });
     case "text": return h("p", key, textClass(component.tone), { text: component.text });
@@ -183,19 +175,20 @@ function drawComponent(component, key, kids) {
   }
 }
 
-function build(page, at, depth) {
+function build(page, at, depth, scope) {
   invariant(depth < DEPTH_GUARD, "a checked page is shallow");
   const node = page.nodes[at];
   invariant(node !== undefined, "a child is in the page");
-  const kids = (node.children ?? []).map((child) => build(page, child, depth + 1));
-  const drawn = drawComponent(node.component, nodeKey(node.component, at), kids);
+  const kids = (node.children ?? []).map((child) => build(page, child, depth + 1, scope));
+  const drawn = drawComponent(node.component, nodeKey(node.component, at), kids, scope);
   invariant(new Set(drawn.kids.map((kid) => kid.key)).size === drawn.kids.length, "sibling keys differ");
   return drawn;
 }
 
 /** Turns a checked page into a view tree of plain data. A kind the view does not draw
- * throws ui_unsupported_component. Input: the checked page. Output: the root view node. */
-export function view(page) {
+ * throws ui_unsupported_component. Inputs: the checked page and the scope that prefixes
+ * every DOM id. Output: the root view node. */
+export function view(page, scope = "ui") {
   invariant(page.root < page.nodes.length, "the root is in the page");
-  return build(page, page.root, 0);
+  return build(page, page.root, 0, scope);
 }
