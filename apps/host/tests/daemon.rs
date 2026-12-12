@@ -125,14 +125,8 @@ impl Host {
                 Err(reason) => panic!("the host printed no serving line: {reason}"),
             }
         };
-        let rest = line
-            .strip_prefix("host_serving ")
-            .expect("the serving line starts with its mark");
-        let endpoint = match rest.rsplit_once(" engine_root=") {
-            Some((path, _)) => path,
-            None => rest,
-        };
-        (PathBuf::from(endpoint), line)
+        let endpoint = hex_path(&line, "endpoint_hex");
+        (endpoint, line)
     }
 }
 
@@ -142,6 +136,37 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The path a serving line names under `key` as hex: platform bytes on Unix, four-digit UTF-16
+/// units on Windows. Inputs: the line and the token name. Output: the decoded path.
+fn hex_path(line: &str, key: &str) -> PathBuf {
+    let prefix = format!("{key}=");
+    let hex = line
+        .strip_prefix("host_serving ")
+        .expect("the serving line starts with its mark")
+        .split(' ')
+        .find_map(|token| token.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("the serving line names {key}: {line}"));
+    assert!(!hex.is_empty() && hex.len().is_multiple_of(2), "{hex}");
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("the hex is well formed"))
+        .collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(OsString::from_vec(bytes))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        PathBuf::from(OsString::from_wide(&units))
     }
 }
 
@@ -307,11 +332,7 @@ fn the_finding_sees_the_host_state_root() {
     let (_folder, base) = fixture_base();
     let mut host = Host::start(&base);
     let (_endpoint, line) = host.serving();
-    let found = line
-        .rsplit_once(" engine_root=")
-        .expect("the serving line names the engine root")
-        .1;
-    assert_eq!(Path::new(found), state_root(&base));
+    assert_eq!(hex_path(&line, "engine_root_hex"), state_root(&base));
 }
 
 #[cfg(windows)]
