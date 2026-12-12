@@ -48,5 +48,8 @@ pub mod security_caps;
 pub mod session;
 /// The host's own store in its state root: made on first start, read by the client sessions.
 pub mod store;
+/// The owner's plugin switches, read from the host's store: which bundled plugins the
+/// gateway admits calls from.
+pub mod switches;
 #[cfg(test)]
 mod workflow_tests;

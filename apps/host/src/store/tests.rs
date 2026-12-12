@@ -28,6 +28,7 @@ fn a_fresh_state_root_gets_every_table_the_host_needs() {
         "plugin_events_keep_settings",
         "plugin_events_swept",
         "plugin_cursors",
+        "app_plugin_state",
     ] {
         assert!(held.iter().any(|table| table == name), "{name} in {held:?}");
     }

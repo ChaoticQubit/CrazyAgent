@@ -33,7 +33,8 @@ fn refused(code: &str) -> StorageError {
 
 /// Opens the host's store in its state root for writing and makes every table it needs when
 /// it has none: a write-ahead log with full sync, the `state` revision at 0, `events`, and the
-/// kernel's namespace, plugin emit and subscription tables. A store that already holds them
+/// kernel's namespace, plugin emit and subscription tables, and the plugin host's switch,
+/// trust and secret-binding tables, where a bundled plugin with no switch row is on. A store that already holds them
 /// is left as it is. Input: the state root. Output: the connection.
 ///
 /// # Errors
@@ -55,6 +56,7 @@ pub fn open(state_root: &Path) -> Result<Connection, StorageError> {
     namespace::initialize(&db)?;
     plugin_emits::initialize(&db)?;
     subscriptions::initialize(&db)?;
+    kernel_plugin_host::store::initialize(&db).map_err(|_| refused(SCHEMA))?;
     Ok(db)
 }
 
