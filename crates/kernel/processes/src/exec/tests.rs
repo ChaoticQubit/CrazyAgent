@@ -134,7 +134,7 @@ fn named_pids(all: &[u8]) -> Vec<rustix::process::Pid> {
     let pids: Vec<rustix::process::Pid> = text
         .lines()
         .find_map(|line| line.strip_prefix("pids "))
-        .expect("the child named its pids")
+        .unwrap_or_else(|| panic!("the child named its pids: {text:?}"))
         .split(' ')
         .map(|pid| rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap())
         .collect();

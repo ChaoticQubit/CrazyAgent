@@ -17,6 +17,8 @@ env:
   FARM_PACKAGES: 'crazyagent-kernel-processes'
   FARM_TEST_FILTER: 'test(/escaped_descendant|stop_ends_the_whole_group|refused_process_descriptor/)'
   FARM_CLIPPY: '0'
+  FARM_STRESS: "30"
+  FARM_HOG: "8"
   FARM_REGEN: '0'
   RUST_TOOLCHAIN: "1.98.1"
   NODE_VERSION: "26.13.1"
@@ -397,7 +399,9 @@ jobs:
           out="$RUNNER_TEMP/farm-out"
           rc=0
           read -r -a packages <<< "$FARM_PACKAGES"
-          run=(cargo nextest run --locked --profile farm --status-level pass --final-status-level all --no-tests=fail)
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          if [ "${FARM_HOG:-0}" -gt 0 ]; then for _ in $(seq 1 "$FARM_HOG"); do (while :; do :; done) & done; fi
+          run=(cargo nextest run --locked --profile farm --status-level fail --final-status-level fail --no-tests=fail --stress-count "${FARM_STRESS:-1}" --no-fail-fast)
           for name in "${packages[@]}"; do run+=(-p "$name"); done
           if [ -n "${FARM_TEST_FILTER// /}" ]; then run+=(-E "$FARM_TEST_FILTER"); fi
           printf 'rows: %s\n' "${run[*]}"
