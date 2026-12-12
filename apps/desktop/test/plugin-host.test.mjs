@@ -119,6 +119,35 @@ test("every worker message is checked: an unknown or out-of-turn message stops t
   }
 });
 
+test("a worker message holding a typed array or a map where an object is expected is refused", () => {
+  const big = new Uint8Array(50_000_000);
+  for (const data of [
+    big,
+    new Map(),
+    Object.assign(Object.create(Uint8Array.prototype), { type: "acted", call: 0 }),
+    { type: "host_call", id: 0, capability: "projects.cards", input: big },
+  ]) {
+    const start = performance.now();
+    assert.equal(protocol.readFromWorker(data), null);
+    assert.ok(performance.now() - start < 250, "a message check does not walk the object");
+  }
+});
+
+test("a reply that repeats one node past the reply byte cap stops the plugin as too large", () => {
+  const cells = Array.from({ length: 8 }, () => "a".repeat(8192));
+  const columns = Array.from({ length: 8 }, () => ({ label: "c" }));
+  const rows = Array.from({ length: 64 }, () => ({ cells }));
+  const table = { component: { kind: "table", columns, rows } };
+  const { worker, shown } = opened();
+  worker.emit({
+    type: "rendered", call: 0,
+    reply: { page: { root: 0, nodes: Array.from({ length: 2048 }, () => table) }, kinds: [] },
+  });
+  assert.equal(last(shown).kind, "stopped");
+  assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_reply_too_large" });
+  assert.equal(worker.ended, true);
+});
+
 test("a host call with no engine session is answered with a transport failure", () => {
   const { worker, shown } = opened();
   worker.emit({ type: "host_call", id: 3, capability: "projects.cards", input: {} });
@@ -289,5 +318,89 @@ test("a route that is not a route id and target stops the plugin before its work
     assert.equal(worker.sent.length, 0);
     assert.equal(last(shown).kind, "stopped");
     assert.equal(last(shown).stop.kind, "refused");
+  }
+});
+
+const runtime = await import("../src/plugins/runtime.ts");
+
+/** A reply with a tabs node whose labels are the given array. Input: the labels. */
+function tabsReply(labels) {
+  const text = { component: { kind: "text", text: "x", tone: "normal" } };
+  return {
+    page: {
+      root: 0,
+      nodes: [
+        { component: { kind: "tabs", id: "t", labels, selected: 0 }, children: [1, 2, 3] },
+        text,
+        text,
+        text,
+      ],
+    },
+    kinds: [],
+  };
+}
+
+/** Serves a plugin whose render returns the given value and returns what the worker posts
+ * for one render. Input: the value. Output: the posted message. */
+async function postedFor(value) {
+  let seen;
+  const posted = new Promise((resolve) => { seen = resolve; });
+  const scope = { postMessage: (message) => seen(message), onmessage: null };
+  runtime.serve({ render: () => value }, scope);
+  scope.onmessage({ data: { type: "render", call: 0, input: {} } });
+  return posted;
+}
+
+for (const [name, labels] of [
+  ["exec", /(a)(b)/.exec("ab")],
+  ["match without g", "ab".match(/(a)(b)/)],
+]) {
+  test(`a render returning ${name} labels is posted in its JSON form and drawn`, async () => {
+    const reply = tabsReply(labels);
+    assert.ok(Object.keys(labels).length > labels.length);
+    const posted = await postedFor(reply);
+    assert.equal(posted.type, "rendered");
+    assert.equal(Object.keys(posted.reply.page.nodes[0].component.labels).length, 3);
+    const { worker, shown } = opened();
+    worker.emit(posted);
+    assert.equal(last(shown).kind, "drawn");
+  });
+
+  test(`the same ${name} labels posted raw by a hostile worker are refused as ui_malformed`, () => {
+    const { worker, shown } = opened();
+    worker.emit({ type: "rendered", call: 0, reply: tabsReply(labels) });
+    assert.equal(last(shown).kind, "stopped");
+    assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_malformed" });
+  });
+}
+
+test("a render whose node holds an undefined key is posted without it and drawn", async () => {
+  const reply = structuredClone(PAGE);
+  reply.nodes[1].extra = undefined;
+  const posted = await postedFor({ page: reply, kinds: [] });
+  assert.equal(Object.hasOwn(posted.reply.page.nodes[1], "extra"), false);
+  const { worker, shown } = opened();
+  worker.emit(posted);
+  assert.equal(last(shown).kind, "drawn");
+});
+
+test("a render returning undefined is posted as undefined and refused as ui_malformed", async () => {
+  const posted = await postedFor(undefined);
+  assert.equal(posted.type, "rendered");
+  assert.equal(posted.reply, undefined);
+  const { worker, shown } = opened();
+  worker.emit(posted);
+  assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_malformed" });
+});
+
+test("a render returning a BigInt or a cycle posts failed and stops the plugin as threw", async () => {
+  const cycle = { page: null, kinds: [] };
+  cycle.page = cycle;
+  for (const value of [{ page: 1n, kinds: [] }, cycle]) {
+    const posted = await postedFor(value);
+    assert.deepEqual(posted, { type: "failed", call: 0 });
+    const { worker, shown } = opened();
+    worker.emit(posted);
+    assert.deepEqual(last(shown).stop, { kind: "threw" });
   }
 });

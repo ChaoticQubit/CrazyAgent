@@ -84,6 +84,57 @@ test("a lone surrogate, which no Rust string holds, is malformed", () => {
   assert.equal(verdict(reply([text("😀")])), "ok");
 });
 
+test("a sparse array longer than its limit is refused as malformed at its first hole, not scanned", () => {
+  const sparse = () => new Array(0xffffffff);
+  const kinds = reply([text("")]);
+  kinds.kinds = sparse();
+  assert.equal(verdict(kinds), "ui_malformed");
+  const nodes = reply([text("")]);
+  nodes.page.nodes = sparse();
+  assert.equal(verdict(nodes), "ui_malformed");
+  const children = reply([{ component: stack([]).component, children: sparse() }]);
+  assert.equal(verdict(children), "ui_malformed");
+  const rows = reply([{ component: { kind: "key_list", title: "", rows: sparse() } }]);
+  assert.deepEqual(checkReply(rows), { ok: false, code: "ui_malformed", node: null });
+  const inputs = reply([{
+    component: { kind: "button", label: "b", action: { id: "go", inputs: sparse() } },
+  }]);
+  assert.equal(verdict(inputs), "ui_malformed");
+  const lines = reply([{ component: { kind: "diff", path: "a", lines: sparse() } }]);
+  assert.equal(verdict(lines), "ui_malformed");
+  const cells = reply([{
+    component: {
+      kind: "table", columns: [{ label: "c" }], rows: [{ cells: sparse() }],
+    },
+  }]);
+  assert.equal(verdict(cells), "ui_malformed");
+});
+
+test("arrays at exactly their limits still pass", () => {
+  const value = reply([text("")]);
+  value.kinds = Array.from({ length: ITEMS_MAX }, () => "a.B");
+  assert.equal(verdict(value), "ok");
+  const rows = Array.from({ length: ITEMS_MAX }, () => ({ keys: "k", meaning: "m" }));
+  assert.equal(verdict(reply([{ component: { kind: "key_list", title: "", rows } }])), "ok");
+  const columns = Array.from({ length: 8 }, () => ({ label: "c" }));
+  const cells = Array.from({ length: 8 }, () => "x");
+  const table = { component: { kind: "table", columns, rows: [{ cells }] } };
+  assert.equal(verdict(reply([table])), "ok");
+});
+
+test("an oversize array does not hide a malformed field elsewhere", () => {
+  const value = reply([text("")]);
+  value.kinds = new Array(0xffffffff);
+  value.page.root = -1;
+  assert.equal(verdict(value), "ui_malformed");
+});
+
+test("a lone surrogate in a reply text is refused wherever the text sits", () => {
+  const rows = [{ keys: "k", meaning: "\ud800" }];
+  assert.equal(verdict(reply([{ component: { kind: "key_list", title: "", rows } }])), "ui_malformed");
+  assert.equal(verdict(reply([text("a\udc00")])), "ui_malformed");
+});
+
 test("an array with a missing entry is malformed, not a thrown error", () => {
   const holed = reply([text("a")]);
   holed.page.nodes = new Array(1);
@@ -159,6 +210,14 @@ test("a render input key that is unsafe or one too many is refused", () => {
   assert.equal(checkInput(input(arrows, many.slice(1))), null);
 });
 
+test("a render input text that holds a lone surrogate is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  assert.equal(checkInput(input(arrows, [{ keys: "\ud800", meaning: "Quit" }])), "ui_malformed");
+  assert.equal(checkInput(input(arrows, [{ keys: "q", meaning: "a\udc00" }])), "ui_malformed");
+  assert.equal(checkInput(input(["<", ">", "\ud800", "v"])), "ui_malformed");
+  assert.equal(checkInput(input(["←", "→", "↑", "↓"], [{ keys: "q", meaning: "😀" }])), null);
+});
+
 test("a render input modifier other than Cmd or Ctrl is refused", () => {
   const arrows = ["<", ">", "^", "v"];
   assert.equal(checkInput(input(arrows, [], "Ctrl")), null);
@@ -176,6 +235,22 @@ test("a render input page that is not a route id is refused", () => {
   const bad = ["", "Main", "a b", "pro/ject", "-x", "_x", "caf\u00e9", "x\u001b",
     "a".repeat(PAGE_ID_BYTES_MAX + 1), 7, null, undefined];
   for (const page of bad) assert.equal(checkInput(routed(page)), "ui_bad_page", String(page));
+});
+
+test("a render input page or target id that holds a lone surrogate is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  for (const page of ["\ud800", "a\udc00", "ma\ud800in"]) {
+    assert.equal(checkInput({ ...input(arrows), page }), "ui_bad_page", JSON.stringify(page));
+  }
+  for (const id of ["\ud800", "p\udc00"]) {
+    const target = { kind: "run", id };
+    assert.equal(checkInput({ ...input(arrows), target }), "ui_bad_target", JSON.stringify(id));
+  }
+});
+
+test("a render input keys array longer than its limit is refused by its length", () => {
+  const arrows = ["<", ">", "^", "v"];
+  assert.equal(checkInput(input(arrows, new Array(0xffffffff))), "ui_too_many_items");
 });
 
 test("a render input target that is malformed is refused", () => {
