@@ -6,6 +6,7 @@ import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
+import * as landing from "./landing.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
@@ -29,6 +30,7 @@ export {
   events,
   exec,
   fs,
+  landing,
   message_rows,
   model,
   model_rows,
@@ -63,6 +65,7 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
+  landing.DIFF,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,

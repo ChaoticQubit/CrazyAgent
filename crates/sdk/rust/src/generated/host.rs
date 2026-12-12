@@ -1,7 +1,7 @@
 use super::{
-    context, context_rows, editor, events, exec, fs, message_rows, model, model_rows, net, process,
-    project_rows, projects, sandbox, secrets, service, settings, storage, update, workflow,
-    workflow_graphs,
+    context, context_rows, editor, events, exec, fs, landing, message_rows, model, model_rows, net,
+    process, project_rows, projects, sandbox, secrets, service, settings, storage, update,
+    workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -86,6 +86,15 @@ pub trait Host {
 
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
+    /// Calls landing.diff (landing.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn landing_diff(
+        &self,
+        folder: alloc::string::String,
+        from: alloc::string::String,
+        to: alloc::string::String,
+        after: u32,
+    ) -> Result<landing::Diff, Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
