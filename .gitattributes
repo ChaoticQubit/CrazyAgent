@@ -14,3 +14,4 @@ crates/sdk/host/src/fixture_served/** linguist-generated
 crates/sdk/ts/src/fixture/** linguist-generated
 crates/sdk/ts/src/fixture_two/** linguist-generated
 crates/sdk/ts/src/fixture_wire/** linguist-generated
+apps/desktop-shell/frontend/sdk/** linguist-generated
