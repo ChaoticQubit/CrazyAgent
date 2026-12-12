@@ -5,8 +5,8 @@ use sdk::generated::landing::{self as capability, Diff, DiffFile, DiffStatus};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 use std::time::{Duration, Instant};
 
-/// A diff refused because a ref is empty, starts with a dash or holds a space or control
-/// character, so git could read it as an option or a pathspec.
+/// A diff refused because a ref is empty, starts with a dash, holds `..`, a space or a control
+/// character, so git could read it as an option, a range or a pathspec.
 pub(crate) const REF_INVALID: &str = "landing_diff_ref_invalid";
 
 /// A diff refused because `after` is past the number of files in the patch.
@@ -86,16 +86,17 @@ fn failed(code: &str) -> Refusal {
     }
 }
 
-/// Whether a ref is one git reads as a ref: not empty, not led by a dash, and with no
+/// Whether a ref is one git reads as a ref: not empty, not led by a dash, and with no `..`,
 /// space, control character or NUL. Input: the ref. Output: the answer.
 fn ref_valid(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
+        && !name.contains("..")
         && !name.chars().any(|found| found.is_control() || found == ' ')
 }
 
-/// Runs `diff-tree -r -p -M --no-ext-diff --no-textconv --no-color from to` in `folder`
-/// as `caller` and reads its output until the run ends or the host holds more than
+/// Runs `diff-tree -r -p -M --no-ext-diff --no-textconv --no-color --end-of-options from to --`
+/// in `folder` with replace objects, fsmonitor and every transport off, as `caller` and reads its output until the run ends or the host holds more than
 /// [`DIFF_BYTES_MAX`] bytes, in which case it stops the run and reports the read as cut.
 /// A read that lost bytes before the oldest one kept is refused, never parsed.
 /// Inputs: the exec provider, the caller, the folder, the two refs and how long to wait for
@@ -126,6 +127,13 @@ pub(crate) fn read_patch(
         kind: LaunchKind::Git,
         program: String::new(),
         args: [
+            "--no-replace-objects",
+            "-c",
+            "advice.graftFileDeprecated=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "protocol.allow=never",
             "diff-tree",
             "-r",
             "-p",
@@ -133,8 +141,10 @@ pub(crate) fn read_patch(
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            "--end-of-options",
             from,
             to,
+            "--",
         ]
         .map(str::to_owned)
         .to_vec(),
