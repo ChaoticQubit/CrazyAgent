@@ -206,22 +206,25 @@ struct Deadlines {
     handler: Duration,
 }
 
-/// Builds the reply frame for a handler's body. Input: the body. Output: the length then the
-/// body, the [`REPLY_TOO_LARGE`] frame for a body over [`REPLY_BYTES_MAX`], or none for an
-/// empty body.
-fn reply_frame(body: Vec<u8>) -> Option<Vec<u8>> {
+/// Builds the reply frame for a handler's body and wipes the body. Input: the body. Output: the
+/// length then the body, the [`REPLY_TOO_LARGE`] frame for a body over [`REPLY_BYTES_MAX`], or
+/// none for an empty body.
+fn reply_frame(mut body: Vec<u8>) -> Option<Vec<u8>> {
+    let mut body = endpoint::Wiping::new(&mut body);
+    let body = body.buffer();
     if body.is_empty() {
         return None;
     }
-    let body = if body.len() > REPLY_BYTES_MAX {
-        REPLY_TOO_LARGE.to_vec()
+    let sent: &[u8] = if body.len() > REPLY_BYTES_MAX {
+        REPLY_TOO_LARGE
     } else {
         body
     };
-    let length = u32::try_from(body.len()).expect("REPLY_BYTES_MAX fits a u32");
-    let mut frame = length.to_be_bytes().to_vec();
-    frame.extend_from_slice(&body);
-    assert_eq!(frame.len(), body.len() + 4);
+    let length = u32::try_from(sent.len()).expect("REPLY_BYTES_MAX fits a u32");
+    let mut frame = Vec::with_capacity(sent.len() + 4);
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(sent);
+    assert_eq!(frame.len(), sent.len() + 4);
     Some(frame)
 }
 
@@ -249,11 +252,11 @@ async fn serve_client<H, F>(
     let Ok(reply) = tokio::time::timeout(deadlines.handler, handler(request)).await else {
         return;
     };
-    let Some(frame) = reply_frame(reply) else {
+    let Some(mut frame) = reply_frame(reply) else {
         return;
     };
     let writing = async {
-        stream.write_all(&frame).await?;
+        endpoint::write_reply(&mut stream, &mut frame).await?;
         stream.shutdown().await
     };
     let _ = tokio::time::timeout(deadlines.io, writing).await;

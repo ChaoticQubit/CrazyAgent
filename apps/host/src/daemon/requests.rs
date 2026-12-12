@@ -1,8 +1,8 @@
 use crate::owner_auth::packet::owner_packet_buffer;
 use crate::owner_auth::{Admitted, OwnerError, OwnerKeys};
 use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
+use bus_gateway::endpoint::Wiping;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
-use kernel_security::secret::wipe_owned;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -129,13 +129,22 @@ impl Requests {
     ///
     /// When the frame holds no body after its length.
     pub fn answer(&self, mut frame: Vec<u8>) -> Vec<u8> {
+        self.answer_with(&mut frame, |body| self.reply(body))
+    }
+
+    /// Serves a frame with the given server and wipes the frame whether the server returns or
+    /// panics. Inputs: the frame and the server of its body. Output: the server's reply.
+    ///
+    /// # Panics
+    ///
+    /// When the frame holds no body after its length, or the server panics.
+    fn answer_with(&self, frame: &mut Vec<u8>, serve: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let mut guard = Wiping::new(frame);
         assert!(
-            frame.len() > LENGTH_BYTES,
+            guard.buffer().len() > LENGTH_BYTES,
             "a served frame carries a body after its length"
         );
-        let reply = self.reply(&frame[LENGTH_BYTES..]);
-        wipe_owned(&mut frame);
-        reply
+        serve(&guard.buffer()[LENGTH_BYTES..])
     }
 
     /// Parses and serves one request body. Input: the body. Output: the reply.

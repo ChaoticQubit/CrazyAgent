@@ -17,6 +17,7 @@ crazyagent-kernel-plugin-host = { path = "../plugin_host", default-features = fa
 crazyagent-kernel-processes = { path = "../processes" }
 crazyagent-sdk = { path = "../../sdk/rust" }
 tokio = { version = "=1.53.2", features = ["net", "io-util", "time", "sync", "rt"] }
+zeroize = "=1.9.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.5", features = ["fs", "process"] }
