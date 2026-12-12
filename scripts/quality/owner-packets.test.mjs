@@ -111,6 +111,21 @@ test("a hand-built packet in the host's sources fails", () => {
   ]);
 });
 
+test("a second packet layout under bus_gateway or the desktop shell fails", () => {
+  const problems = check(
+    new Map([
+      ["crates/kernel/bus_gateway/src/owner_client/other.rs", HAND_BUILT],
+      ["crates/kernel/bus_gateway/src/listener.rs", "let mut token = [0; 32];"],
+      ["apps/desktop-shell/src/session.rs", HAND_BUILT],
+    ]),
+  );
+  assert.deepEqual(problems, [
+    "crates/kernel/bus_gateway/src/owner_client/other.rs:1: build the owner packet with secret_frame::owner_packet",
+    "crates/kernel/bus_gateway/src/listener.rs:1: hold the owner token in secret_frame::OwnerToken",
+    "apps/desktop-shell/src/session.rs:1: build the owner packet with secret_frame::owner_packet",
+  ]);
+});
+
 test("an owner token compared with == or != in the owner auth module fails", () => {
   const problems = check(
     new Map([

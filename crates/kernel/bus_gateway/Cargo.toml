@@ -15,6 +15,7 @@ test-support = []
 [dependencies]
 crazyagent-kernel-plugin-host = { path = "../plugin_host", default-features = false }
 crazyagent-kernel-processes = { path = "../processes" }
+crazyagent-kernel-security = { path = "../security" }
 crazyagent-sdk = { path = "../../sdk/rust" }
 tokio = { version = "=1.53.2", features = ["net", "io-util", "time", "sync", "rt"] }
 

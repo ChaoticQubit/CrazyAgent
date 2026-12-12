@@ -10,6 +10,9 @@ mod grants;
 /// owner-only folder, the bounded serve with the peer check before any read, and the client
 /// connector that checks the host's user.
 pub mod listener;
+/// What every owner client shares with the host: the owner packet layout and its wiped
+/// token buffers.
+pub mod owner_client;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use gateway::AllOn;

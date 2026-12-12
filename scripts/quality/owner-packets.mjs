@@ -5,13 +5,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The one file that may lay out a 37-byte owner packet, as `owner_packet` and its buffer. */
-export const HELPER = "apps/host/src/owner_auth/packet.rs";
+export const HELPER = "crates/kernel/bus_gateway/src/owner_client/packet.rs";
 
 /**
  * The tracked Rust files the check reads: the engine crate's sources and integration tests,
- * and the host's sources.
+ * the host's, the bus gateway's and the desktop shell's sources.
  */
-export const SCOPE = /^(crates\/crazyagent\/(src|tests)|apps\/host\/src)\/.+\.rs$/;
+export const SCOPE =
+  /^(crates\/crazyagent\/(src|tests)|apps\/host\/src|crates\/kernel\/bus_gateway\/src|apps\/desktop-shell\/src)\/.+\.rs$/;
 
 /** The host's owner auth module, where an owner token is compared only in constant time. */
 export const COMPARE_SCOPE = /^apps\/host\/src\/owner_auth(\.rs|\/.+\.rs)$/;
