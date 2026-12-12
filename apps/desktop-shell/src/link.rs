@@ -22,6 +22,8 @@ pub enum LinkError {
     TimedOut(String),
 }
 
+impl std::error::Error for LinkError {}
+
 impl fmt::Display for LinkError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -122,26 +124,33 @@ impl Sidecar {
     pub fn endpoint(&self) -> &Path {
         &self.endpoint
     }
+}
 
-    /// Sends one framed request and reads the reply to the close.
-    /// Input: the request body, at most the listener's frame bound. Output: the reply bytes.
-    ///
-    /// # Errors
-    ///
-    /// When the connect or the exchange fails.
-    pub async fn request(&self, body: &[u8]) -> io::Result<Vec<u8>> {
-        let length = u32::try_from(body.len())
-            .ok()
-            .filter(|length| *length as usize <= listener::FRAME_BYTES_MAX)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "request_too_long"))?;
-        let mut stream = listener::connect(&self.endpoint, CONNECT_WAIT).await?;
-        let mut frame = length.to_be_bytes().to_vec();
-        frame.extend_from_slice(body);
-        stream.write_all(&frame).await?;
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).await?;
-        Ok(reply)
-    }
+/// Sends one framed request to the host at `endpoint` and reads the reply to the close.
+/// Input: where the host serves and the request body, at most the listener's frame bound.
+/// Output: the reply bytes.
+///
+/// # Errors
+///
+/// When the body is too long, or the connect or the exchange fails.
+pub async fn request_at(endpoint: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
+    let length = u32::try_from(body.len())
+        .ok()
+        .filter(|length| *length as usize <= listener::FRAME_BYTES_MAX)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "request_too_long"))?;
+    let mut stream = listener::connect(endpoint, CONNECT_WAIT).await?;
+    let mut frame = length.to_be_bytes().to_vec();
+    frame.extend_from_slice(body);
+    stream.write_all(&frame).await?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await?;
+    Ok(reply)
+}
+
+/// Whether the host at `endpoint` answers a hello over the link.
+/// Input: where the host serves. Output: true when the exchange completes.
+pub async fn connected(endpoint: &Path) -> bool {
+    request_at(endpoint, b"{\"kind\":\"hello\"}").await.is_ok()
 }
 
 impl Drop for Sidecar {
@@ -291,10 +300,12 @@ mod tests {
             "the host's single-instance lock file exists"
         );
         assert_eq!(
-            block_on(sidecar.request(b"{\"kind\":\"hello\"}")).unwrap(),
+            block_on(request_at(sidecar.endpoint(), b"{\"kind\":\"hello\"}")).unwrap(),
             b""
         );
+        assert!(block_on(connected(&endpoint)), "the link reports connected");
         drop(sidecar);
+        assert!(!block_on(connected(&endpoint)), "the link reports the stop");
         let gone = block_on(listener::connect(&endpoint, Duration::from_secs(2)));
         assert!(gone.is_err(), "nothing answers once the sidecar is dropped");
         let again = Sidecar::launch(host_over(base.path())).unwrap();

@@ -9,8 +9,12 @@ publish.workspace = true
 name = "crazyagent-desktop-shell"
 path = "src/main.rs"
 
+[build-dependencies]
+tauri-build = { version = "=2.7.3", features = [] }
+
 [dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
+tauri = { version = "=2.12.4", features = ["custom-protocol"] }
 tokio = { version = "=1.53.2", features = ["rt", "net", "time", "io-util"] }
 
 [dev-dependencies]
