@@ -117,7 +117,7 @@
   "crates/crazyagent/src/sdk_projects/tests.rs": 609,
   "crates/crazyagent/src/sdk_sandbox.rs": 95,
   "crates/crazyagent/src/sdk_sandbox/tests.rs": 331,
-  "crates/crazyagent/src/sdk_slice.rs": 314,
+  "crates/crazyagent/src/sdk_slice.rs": 253,
   "crates/crazyagent/src/sdk_slice/tests.rs": 703,
   "crates/crazyagent/src/sdk_storage.rs": 233,
   "crates/crazyagent/src/sdk_storage/tests.rs": 759,
