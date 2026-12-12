@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bus_gateway::listener;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -76,7 +76,15 @@ impl Sidecar {
     /// Starts the host `command` names and waits for its serving line on stderr.
     /// Input: the command, whose stdio the sidecar sets. Output: the sidecar once the host
     /// serves, or the refusal the host printed, or a timeout.
-    pub fn launch(mut command: Command) -> Result<Self, LinkError> {
+    pub fn launch(command: Command) -> Result<Self, LinkError> {
+        Self::launch_within(command, START_WAIT)
+    }
+
+    /// Starts the host `command` names and waits at most `wait` in all for its serving line.
+    /// Input: the command and the one deadline for the whole start. Output: the sidecar once
+    /// the host serves at an absolute endpoint, or the refusal, or a timeout. A host that is
+    /// refused or timed out is stopped and reaped before this returns.
+    fn launch_within(mut command: Command, wait: Duration) -> Result<Self, LinkError> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -86,32 +94,46 @@ impl Sidecar {
         let (lines, heard) = mpsc::channel();
         std::thread::spawn(move || {
             let mut forwarding = true;
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if forwarding && lines.send(line).is_err() {
-                    forwarding = false;
+            let mut reader = BufReader::new(stderr);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if forwarding {
+                    let text = String::from_utf8_lossy(&raw);
+                    let line = text.strip_suffix('\n').unwrap_or(&text);
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    forwarding = lines.send(line.to_owned()).is_ok();
                 }
             }
         });
+        let deadline = Instant::now() + wait;
         let mut said = Vec::new();
         loop {
-            match heard.recv_timeout(START_WAIT) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match heard.recv_timeout(left) {
                 Ok(line) => match endpoint_of(&line) {
-                    Some(endpoint) => {
-                        assert!(
-                            endpoint.is_absolute(),
-                            "the host serves at an absolute path"
-                        );
+                    Some(endpoint) if endpoint.is_absolute() => {
                         return Ok(Self { child, endpoint });
+                    }
+                    Some(endpoint) => {
+                        stop(&mut child);
+                        return Err(LinkError::Refused(format!(
+                            "host_endpoint_not_absolute {}",
+                            endpoint.display()
+                        )));
                     }
                     None => said.push(line),
                 },
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = child.wait();
+                    stop(&mut child);
                     return Err(LinkError::Refused(said.join("\n")));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return Err(LinkError::TimedOut(said.join("\n")));
                 }
             }
@@ -144,10 +166,15 @@ impl Sidecar {
     }
 }
 
+/// Stops `child` and reaps it, whether or not it already exited.
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop(&mut self.child);
     }
 }
 
@@ -217,37 +244,114 @@ mod tests {
 
     const STAND_IN_ENV: &str = "CRAZYAGENT_SHELL_STAND_IN";
 
+    fn stand_in(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "link::tests::stand_in_host", "--nocapture"])
+            .env(STAND_IN_ENV, mode);
+        command
+    }
+
+    fn serving_line() -> String {
+        format!(
+            "host_serving {}",
+            std::env::temp_dir().join("host.sock").display()
+        )
+    }
+
     #[test]
     fn stand_in_host() {
         use std::io::Write;
-        if std::env::var_os(STAND_IN_ENV).is_none() {
+        let Some(mode) = std::env::var_os(STAND_IN_ENV) else {
             return;
-        }
+        };
         let mut err = io::stderr();
-        let serving = std::env::temp_dir().join("host.sock");
-        writeln!(err, "host_serving {}", serving.display()).unwrap();
-        let filler = "x".repeat(100);
-        for _ in 0..20_000 {
-            if writeln!(err, "{filler}").is_err() {
-                std::process::exit(3);
+        match mode.to_str().unwrap() {
+            "drain" => {
+                writeln!(err, "{}", serving_line()).unwrap();
+                let filler = "x".repeat(100);
+                for _ in 0..20_000 {
+                    if writeln!(err, "{filler}").is_err() {
+                        std::process::exit(3);
+                    }
+                }
+                std::process::exit(0);
             }
+            "relative" => {
+                writeln!(err, "host_serving relative.sock").unwrap();
+                loop {
+                    std::thread::park();
+                }
+            }
+            "non_utf8" => {
+                err.write_all(b"noise \xff\xfe bytes\n").unwrap();
+                writeln!(err, "{}", serving_line()).unwrap();
+                std::process::exit(0);
+            }
+            "paced" => {
+                let (_held, never) = mpsc::channel::<()>();
+                for step in 0..5 {
+                    writeln!(err, "starting {step}").unwrap();
+                    let _ = never.recv_timeout(Duration::from_millis(150));
+                }
+                writeln!(err, "{}", serving_line()).unwrap();
+                loop {
+                    std::thread::park();
+                }
+            }
+            other => panic!("unknown stand-in mode {other}"),
         }
-        std::process::exit(0);
     }
 
     #[test]
     fn the_sidecar_keeps_draining_the_hosts_stderr_for_its_life() {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", "link::tests::stand_in_host", "--nocapture"])
-            .env(STAND_IN_ENV, "1");
-        let mut sidecar = Sidecar::launch(command).unwrap();
+        let mut sidecar = Sidecar::launch(stand_in("drain")).unwrap();
         let status = sidecar.child.wait().unwrap();
         assert_eq!(
             status.code(),
             Some(0),
             "the host's later stderr lines are read"
         );
+    }
+
+    #[test]
+    fn a_non_utf8_stderr_line_does_not_end_the_reader() {
+        let sidecar = Sidecar::launch(stand_in("non_utf8")).unwrap();
+        assert!(sidecar.endpoint().is_absolute());
+    }
+
+    #[test]
+    fn a_relative_endpoint_is_refused_and_the_host_is_stopped() {
+        let Err(LinkError::Refused(text)) = Sidecar::launch(stand_in("relative")) else {
+            panic!("a relative endpoint must be refused");
+        };
+        assert!(text.contains("relative.sock"), "{text}");
+    }
+
+    #[test]
+    fn one_deadline_covers_every_stderr_line_of_a_start() {
+        let started = Instant::now();
+        let outcome = Sidecar::launch_within(stand_in("paced"), Duration::from_millis(400));
+        assert!(
+            matches!(outcome, Err(LinkError::TimedOut(_))),
+            "a host serving after the deadline times out even while it keeps writing"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_that_closes_stderr_but_keeps_running_does_not_hang_the_start() {
+        let (done, outcome) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut command = Command::new("sh");
+            command.args(["-c", "exec 2>&-; exec tail -f /dev/null"]);
+            let _ = done.send(Sidecar::launch(command).map(|_| ()));
+        });
+        let result = outcome
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the start returns once stderr closes");
+        assert!(matches!(result, Err(LinkError::Refused(_))));
     }
 
     #[test]

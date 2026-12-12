@@ -1,6 +1,5 @@
 mod link;
 
-use std::io::Read;
 use std::process::ExitCode;
 
 /// Starts the host daemon as a sidecar beside this executable, reports where it serves, and
@@ -33,7 +32,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
     drop(sidecar);
     ExitCode::SUCCESS
 }
