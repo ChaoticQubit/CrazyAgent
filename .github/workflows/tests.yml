@@ -177,6 +177,12 @@ jobs:
       - name: Build desktop frontend
         working-directory: apps/desktop
         run: npm run build
+      - name: Shell frame, card, input and plugin rows on the pinned node
+        shell: bash
+        run: node --test apps/desktop-shell/test/
+      - name: Desktop lockdown and keys-help rows
+        shell: bash
+        run: node --test apps/desktop/test/plugin-lockdown.test.mjs apps/desktop/test/keys-help.test.mjs
       - name: Fetch Rust dependencies
         run: cargo fetch --locked
       - name: Install tmux on Linux
