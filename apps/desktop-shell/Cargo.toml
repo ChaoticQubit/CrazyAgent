@@ -1,0 +1,18 @@
+[package]
+name = "crazyagent-desktop-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "crazyagent-desktop-shell"
+path = "src/main.rs"
+
+[dependencies]
+crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
+tokio = { version = "=1.53.2", features = ["rt", "net", "time", "io-util"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+serde_json = "=1.0.154"
