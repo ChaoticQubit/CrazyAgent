@@ -34,7 +34,10 @@ async function main() {
   stage.id = "plugin-view";
   root.append(stage);
   let handle = null;
-  const mount = createMount(document, stage, { retry: () => reopen() });
+  const mount = createMount(document, stage, {
+    retry: () => reopen(),
+    act: (id, inputs) => handle?.act(id, inputs),
+  });
   const show = (state) => {
     try {
       const page = state.kind === "drawn" ? state.reply.page : state.page;
