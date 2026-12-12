@@ -15,6 +15,16 @@ fn the_engine_secret_cap_names_equal_the_host_keys() {
     assert_eq!(named, KEYS, "the engine secret cap names");
 }
 
+/// The host's endpoint file name is in the kernel engine secret list, so every profile built
+/// on it denies a sandboxed agent the host's socket by name.
+#[test]
+fn the_engine_secret_files_name_the_hosts_endpoint() {
+    assert!(
+        ENGINE_SECRET_FILES.contains(&crate::daemon::ENDPOINT_NAME),
+        "the engine secret files"
+    );
+}
+
 /// A stand-in admission of one owner: only its epoch changes between registrations.
 #[derive(Clone, Debug, PartialEq)]
 struct Owner {
