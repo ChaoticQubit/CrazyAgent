@@ -607,6 +607,7 @@ fn start_and_cancel_are_unserved_through_the_served_table() {
     let started = request(&mut db, &workflow::START, |host| {
         crazyagent_plugin_workflow::WORKFLOW.start(
             host,
+            PLUGIN,
             PROJECT.to_owned(),
             "team".to_owned(),
             nothing(),
@@ -617,7 +618,7 @@ fn start_and_cancel_are_unserved_through_the_served_table() {
     };
     assert_eq!(started, Err(unserved.clone()));
     let cancelled = request(&mut db, &workflow::CANCEL, |host| {
-        crazyagent_plugin_workflow::WORKFLOW.cancel(host, 1)
+        crazyagent_plugin_workflow::WORKFLOW.cancel(host, PLUGIN, 1)
     });
     assert_eq!(cancelled, Err(unserved));
     assert!(records(&db).is_empty());
