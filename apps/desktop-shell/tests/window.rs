@@ -15,6 +15,33 @@ fn json(relative: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+fn source(relative: &str) -> String {
+    std::fs::read_to_string(root().join(relative)).unwrap()
+}
+
+fn frontend_scripts() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(root().join("frontend"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".js"))
+        .map(|name| {
+            let text = source(&format!("frontend/{name}"));
+            (name, text)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn worker_csp(text: &str) -> String {
+    let after = &text[text
+        .find("PLUGIN_WORKER_CSP: &str =")
+        .expect("the policy constant")..];
+    let open = after.find('"').unwrap() + 1;
+    let close = open + after[open..].find('"').unwrap();
+    after[open..close].to_owned()
+}
+
 fn csp() -> Vec<(String, Vec<String>)> {
     let config = json("tauri.conf.json");
     let text = config["app"]["security"]["csp"].as_str().unwrap();
@@ -79,12 +106,16 @@ fn the_window_loads_a_bundled_asset_and_no_dev_server() {
     assert!(config["build"].get("devUrl").is_none());
     assert!(config["build"].get("beforeDevCommand").is_none());
     assert_eq!(config["build"]["frontendDist"], "frontend");
-    let windows = config["app"]["windows"].as_array().unwrap();
-    assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0]["label"], "main");
-    let url = windows[0]["url"].as_str().unwrap();
-    assert_eq!(url, "index.html");
-    assert!(root().join("frontend").join(url).is_file());
+    assert!(
+        config["app"].get("windows").is_none(),
+        "the window opens from setup, after the host start, with the worker policy handler"
+    );
+    let main = source("src/main.rs");
+    assert!(
+        main.contains("WebviewWindowBuilder::new(app, \"main\", WebviewUrl::App(\"index.html\"")
+    );
+    assert!(main.contains(".on_web_resource_request(secure)"));
+    assert!(root().join("frontend/index.html").is_file());
 }
 
 #[test]
@@ -134,4 +165,141 @@ fn the_frontend_pulls_no_remote_script_and_ships_the_keys_help_bundle() {
     let built = std::fs::read(root().join("frontend/keys-help.js")).unwrap();
     let source = std::fs::read(root().join("../../plugins/t3/keys-help/dist/plugin.js")).unwrap();
     assert_eq!(built, source, "the window ships the plugin's own bundle");
+}
+
+#[test]
+fn no_page_script_imports_or_loads_a_plugin_bundle() {
+    let scripts = frontend_scripts();
+    let names: Vec<&str> = scripts.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"keys-help.worker.js"), "{names:?}");
+    for (name, text) in &scripts {
+        if name == "keys-help.js" || name.ends_with(".worker.js") {
+            continue;
+        }
+        assert!(
+            !text.contains("import("),
+            "{name} loads a module at run time"
+        );
+        assert!(!text.contains("importScripts"), "{name}");
+        assert!(!text.contains("plugin.js"), "{name}");
+        assert!(!text.contains("keys-help.js"), "{name}");
+        for line in text
+            .lines()
+            .filter(|line| line.trim_start().starts_with("import "))
+        {
+            assert!(
+                line.ends_with("from \"./check.js\";"),
+                "{name} imports only the reply checker: {line}"
+            );
+        }
+        assert!(!text.contains("<script"), "{name}");
+    }
+    let page = source("frontend/index.html");
+    assert!(!page.contains("keys-help"), "the page names no plugin");
+    assert_eq!(page.matches("<script").count(), 1);
+    assert!(page.contains("src=\"shell.js\""));
+    let shell = source("frontend/shell.js");
+    assert!(shell.contains("new Worker(WORKER_FILE, { type: \"module\" })"));
+    assert!(shell.contains("const WORKER_FILE = \"keys-help.worker.js\";"));
+    assert!(shell.contains("checkReply(message.reply)"));
+    assert!(shell.contains("PLUGIN_WALL_MS_MAX"));
+    assert!(!shell.contains("innerHTML"));
+    let worker = source("frontend/keys-help.worker.js");
+    assert!(worker.contains("import(\"./keys-help.js\")"));
+    assert!(!worker.contains("__TAURI"));
+    assert!(!worker.contains("blob:") && !worker.contains("Blob"));
+}
+
+#[test]
+fn the_plugin_worker_is_served_under_the_desktop_worker_policy() {
+    let shell_policy = worker_csp(&source("src/main.rs"));
+    let desktop_policy = worker_csp(&source("../desktop/src-tauri/src/app_window.rs"));
+    assert_eq!(shell_policy, desktop_policy);
+    let directives: Vec<&str> = shell_policy.split("; ").collect();
+    for required in [
+        "default-src 'none'",
+        "connect-src 'none'",
+        "worker-src 'none'",
+        "script-src 'self'",
+        "base-uri 'none'",
+    ] {
+        assert!(directives.contains(&required), "{required}");
+    }
+    assert!(!shell_policy.contains("ipc") && !shell_policy.contains("unsafe"));
+    assert!(!shell_policy.contains("blob:"));
+    let page_policy = csp();
+    assert!(
+        !page_policy
+            .iter()
+            .any(|(_, words)| words.iter().any(|word| word == "blob:")),
+        "the page policy refuses a Blob worker, so the worker is a served file"
+    );
+}
+
+fn run_checker(cases: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("check.mjs");
+    std::fs::copy(root().join("frontend/check.js"), &module).unwrap();
+    let script = dir.path().join("probe.mjs");
+    let text = format!(
+        "import {{ checkReply }} from \"./check.mjs\";\nconst page = (nodes, root = 0) => ({{ page: {{ nodes, root }}, kinds: [] }});\nconst dialog = (children) => ({{ component: {{ kind: \"dialog\", title: \"t\" }}, children }});\nconst keys = {{ component: {{ kind: \"key_list\", title: \"\", rows: [{{ keys: \"a\", meaning: \"b\" }}] }} }};\nconst out = {{}};\nconst cases = {{\n{cases}\n}};\nfor (const [name, reply] of Object.entries(cases)) {{ const v = checkReply(reply); out[name] = v.ok ? \"ok\" : v.code; }}\nconsole.log(JSON.stringify(out));\n"
+    );
+    std::fs::write(&script, text).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&script)
+        .output()
+        .expect("node runs the reply checker rows");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn the_reply_checker_bounds_depth_nodes_text_and_cycles() {
+    let verdicts = run_checker(
+        r#"
+  good: page([dialog([1]), keys]),
+  cycle: page([dialog([0])]),
+  reused: page([dialog([1, 1]), keys]),
+  deep_ok: page(Array.from({ length: 16 }, (_, i) => i === 15 ? keys : dialog([i + 1]))),
+  deep_over: page(Array.from({ length: 17 }, (_, i) => i === 16 ? keys : dialog([i + 1]))),
+  many_nodes: page(Array.from({ length: 2049 }, () => keys)),
+  long_text: page([{ component: { kind: "dialog", title: "x".repeat(8193) } }]),
+  multibyte_text: page([{ component: { kind: "dialog", title: "é".repeat(4097) } }]),
+  control: page([{ component: { kind: "dialog", title: "a\u0007" } }]),
+  bidi: page([{ component: { kind: "dialog", title: "a\u202e" } }]),
+  unsupported: page([{ component: { kind: "button", label: "x" } }]),
+  leaf_children: page([{ component: keys.component, children: [0] }]),
+  root_out: page([keys], 5),
+  child_out: page([dialog([9])]),
+  too_many_rows: page([{ component: { kind: "key_list", title: "", rows: Array.from({ length: 65 }, () => ({ keys: "a", meaning: "b" })) } }]),
+  not_object: 7,
+  no_page: { kinds: [] },
+  kinds_over: { page: { nodes: [keys], root: 0 }, kinds: Array.from({ length: 65 }, () => "k") },
+"#,
+    );
+    let expected = serde_json::json!({
+        "good": "ok",
+        "cycle": "ui_node_reused",
+        "reused": "ui_node_reused",
+        "deep_ok": "ok",
+        "deep_over": "ui_too_deep",
+        "many_nodes": "ui_too_many_nodes",
+        "long_text": "ui_text_too_long",
+        "multibyte_text": "ui_text_too_long",
+        "control": "ui_text_control",
+        "bidi": "ui_text_bidi",
+        "unsupported": "ui_unsupported_component",
+        "leaf_children": "ui_leaf_has_children",
+        "root_out": "ui_child_out_of_range",
+        "child_out": "ui_child_out_of_range",
+        "too_many_rows": "ui_too_many_items",
+        "not_object": "ui_bad_shape",
+        "no_page": "ui_bad_shape",
+        "kinds_over": "ui_too_many_items"
+    });
+    assert_eq!(verdicts, expected);
 }
