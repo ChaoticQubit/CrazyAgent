@@ -153,6 +153,56 @@ pub async fn connected(endpoint: &Path) -> bool {
     request_at(endpoint, b"{\"kind\":\"hello\"}").await.is_ok()
 }
 
+/// The most bytes of a start failure the page is told.
+pub const FAILURE_BYTES_MAX: usize = 1_024;
+
+/// What the shell knows of its host link: where the started host serves, or why none started.
+pub enum Link {
+    Serving(PathBuf),
+    Failed(String),
+}
+
+impl Link {
+    /// The link's status for the page. Output: an object with `connected`, true when a started
+    /// host answers, and `failure`, the start failure's reason or null. The page never receives
+    /// the endpoint or a socket.
+    pub async fn status(&self) -> serde_json::Value {
+        match self {
+            Self::Serving(endpoint) => {
+                serde_json::json!({ "connected": connected(endpoint).await, "failure": null })
+            }
+            Self::Failed(reason) => serde_json::json!({ "connected": false, "failure": reason }),
+        }
+    }
+}
+
+fn clipped(reason: &str) -> String {
+    let mut end = reason.len().min(FAILURE_BYTES_MAX);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_owned()
+}
+
+/// Starts the host beside the shell and names the link, turning any start error into a failed
+/// link so the shell can still open its window and say why.
+/// Input: the shell executable as the OS reports it.
+/// Output: the sidecar when the host serves, and the link: serving, or failed with the reason,
+/// cut to [`FAILURE_BYTES_MAX`] bytes.
+pub fn open(exe: io::Result<PathBuf>) -> (Option<Sidecar>, Link) {
+    let started = exe
+        .and_then(|exe| host_program_for(&exe))
+        .map_err(|error| format!("host_program_unresolved {error}"))
+        .and_then(|program| Sidecar::start(&program).map_err(|error| error.to_string()));
+    match started {
+        Ok(sidecar) => {
+            let link = Link::Serving(sidecar.endpoint().to_path_buf());
+            (Some(sidecar), link)
+        }
+        Err(reason) => (None, Link::Failed(clipped(&reason))),
+    }
+}
+
 impl Drop for Sidecar {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -360,5 +410,58 @@ mod tests {
             program.file_name().unwrap().to_string_lossy(),
             format!("crazyagent-host{}", std::env::consts::EXE_SUFFIX)
         );
+    }
+
+    #[test]
+    fn a_start_error_becomes_a_failed_status_with_its_reason() {
+        let base = tempfile::tempdir().unwrap();
+        let exe = base.path().join("shell");
+        std::fs::write(&exe, b"").unwrap();
+        let (sidecar, link) = open(Ok(exe));
+        assert!(sidecar.is_none());
+        let status = block_on(link.status());
+        assert_eq!(status["connected"], false);
+        let reason = status["failure"].as_str().unwrap();
+        assert!(reason.starts_with("host_spawn_failed"), "{reason}");
+    }
+
+    #[test]
+    fn an_unresolvable_shell_path_becomes_a_failed_status() {
+        let (sidecar, link) = open(Err(io::Error::other("no exe")));
+        assert!(sidecar.is_none());
+        let status = block_on(link.status());
+        assert_eq!(status["failure"], "host_program_unresolved no exe");
+        let gone = tempfile::tempdir().unwrap().path().join("absent");
+        let (_, link) = open(Ok(gone));
+        let status = block_on(link.status());
+        let reason = status["failure"].as_str().unwrap();
+        assert!(reason.starts_with("host_program_unresolved"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_that_exits_at_once_becomes_a_failed_status_with_what_it_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let exe = base.path().join("shell");
+        std::fs::write(&exe, b"").unwrap();
+        let host = host_program_beside(&exe.canonicalize().unwrap());
+        std::fs::write(&host, "#!/bin/sh\necho host_already_running >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (sidecar, link) = open(Ok(exe));
+        assert!(sidecar.is_none());
+        let status = block_on(link.status());
+        assert_eq!(status["connected"], false);
+        let reason = status["failure"].as_str().unwrap();
+        assert!(reason.contains("host_already_running"), "{reason}");
+    }
+
+    #[test]
+    fn a_failure_reason_is_cut_to_the_bound_on_a_character_edge() {
+        let long = "é".repeat(FAILURE_BYTES_MAX);
+        let cut = clipped(&long);
+        assert!(cut.len() <= FAILURE_BYTES_MAX);
+        assert!(long.starts_with(&cut));
+        assert_eq!(clipped("short"), "short");
     }
 }
