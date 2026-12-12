@@ -280,7 +280,7 @@ pub(crate) fn is_served(file: &File) -> bool {
 
 /// The plugin-served stems whose `Serve` methods do not take the caller yet. Each is
 /// written in today's form: trait, `Unserved` impl and bound call alike.
-pub(crate) const SERVE_WITHOUT_CALLER: [&str; 4] = ["context", "model", "projects", "workflow"];
+pub(crate) const SERVE_WITHOUT_CALLER: [&str; 1] = ["workflow"];
 
 /// Whether a plugin-served stem's `Serve` methods take the gateway's caller after the host.
 /// Input: the stem. Output: false for a stem still listed in [`SERVE_WITHOUT_CALLER`].

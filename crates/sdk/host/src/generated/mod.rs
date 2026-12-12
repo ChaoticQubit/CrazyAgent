@@ -45,6 +45,7 @@ impl context::Serve for Unserved {
     fn bundle(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _project: alloc::string::String,
         _agent: u64,
         _budget: u32,
@@ -57,6 +58,7 @@ impl context::Serve for Unserved {
     fn save_settings(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _project: alloc::string::String,
         _order: sdk::generated::context::Order,
     ) -> Result<(), Refusal> {
@@ -70,6 +72,7 @@ impl model::Serve for Unserved {
     fn accounts(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _after: core::option::Option<u64>,
         _limit: u16,
     ) -> Result<sdk::generated::model::AccountPage, Refusal> {
@@ -81,6 +84,7 @@ impl model::Serve for Unserved {
     fn pick(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _harness: alloc::string::String,
         _role: core::option::Option<alloc::string::String>,
         _project: core::option::Option<alloc::string::String>,
@@ -94,6 +98,7 @@ impl model::Serve for Unserved {
     fn usage(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _account: u64,
         _since_ms: u64,
     ) -> Result<sdk::generated::model::Usage, Refusal> {
@@ -107,6 +112,7 @@ impl projects::Serve for Unserved {
     fn list(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _after: core::option::Option<alloc::string::String>,
         _limit: u16,
     ) -> Result<sdk::generated::projects::ProjectPage, Refusal> {
@@ -242,7 +248,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.context.bundle(&host, project, agent, budget)
+                self.served
+                    .context
+                    .bundle(&host, self.caller.plugin(), project, agent, budget)
             },
             context::check_bundle_output,
         )
@@ -265,7 +273,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.context.save_settings(&host, project, order)
+                self.served
+                    .context
+                    .save_settings(&host, self.caller.plugin(), project, order)
             },
             context::check_save_settings_output,
         )
@@ -763,7 +773,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.model.accounts(&host, after, limit)
+                self.served
+                    .model
+                    .accounts(&host, self.caller.plugin(), after, limit)
             },
             model::check_accounts_output,
         )
@@ -788,7 +800,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.model.pick(&host, harness, role, project, task)
+                self.served
+                    .model
+                    .pick(&host, self.caller.plugin(), harness, role, project, task)
             },
             model::check_pick_output,
         )
@@ -811,7 +825,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.model.usage(&host, account, since_ms)
+                self.served
+                    .model
+                    .usage(&host, self.caller.plugin(), account, since_ms)
             },
             model::check_usage_output,
         )
@@ -944,7 +960,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.projects.list(&host, after, limit)
+                self.served
+                    .projects
+                    .list(&host, self.caller.plugin(), after, limit)
             },
             projects::check_list_output,
         )
