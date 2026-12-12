@@ -326,3 +326,17 @@ fn a_namespace_outside_the_engine_root_is_refused_before_any_home_is_looked_up()
         );
     }
 }
+
+#[test]
+fn exists_answers_for_a_real_keychain_item_without_returning_its_value() {
+    let scratch = Scratch::new();
+    let found = reference(&scratch.service("github"), "token").unwrap();
+    assert!(!scratch.store.exists(&found).unwrap());
+    scratch
+        .store
+        .put(&scratch.service("github"), "token", &secret(&token()))
+        .unwrap();
+    assert!(scratch.store.exists(&found).unwrap());
+    scratch.store.delete(&found).unwrap();
+    assert!(!scratch.store.exists(&found).unwrap());
+}
