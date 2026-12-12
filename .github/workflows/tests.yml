@@ -415,6 +415,9 @@ jobs:
           esac
           echo "$rc" > "$out/rc/test"
           exit 0
+      - name: RN22 places the real Claude Code binary after npm with scripts off
+        shell: bash
+        run: cargo nextest run --locked --profile farm --no-tests=fail -p crazyagent-host --run-ignored only -E 'test(/sdk_install::native::tests::farm_/)'
       - name: Keep a JUnit report for this part
         if: always()
         run: |
