@@ -2,9 +2,12 @@
 
 mod check;
 mod plain;
+mod route;
 
 pub use check::{check, check_input, decode_reply, is_bidi_control, is_refused_control};
 pub use plain::{diff_line, hidden_char, hidden_text, plain_text, visible_text, without_hidden};
+
+pub use route::{PAGE_MAIN, PageId, Target, TargetId};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,8 @@ pub const ARROW_CHARS_MAX: usize = 4;
 pub const ID_BYTES_MAX: usize = 192;
 /// The most bytes of an action name that leads an action id, before its `:` and target.
 pub const ACTION_NAME_BYTES_MAX: usize = 63;
+/// The most bytes one route id may hold.
+pub const PAGE_ID_BYTES_MAX: usize = 63;
 /// The most bytes of an engine identity an action id may carry as its target.
 pub const IDENTITY_BYTES_MAX: usize = 128;
 /// The most bytes one encoded reply may hold before it is decoded.
@@ -50,6 +55,7 @@ const _: () = assert!(TABLE_COLUMNS_MAX <= ITEMS_MAX);
 const _: () =
     assert!(SPLIT_RATIO_MIN > 0 && SPLIT_RATIO_MIN < SPLIT_RATIO_MAX && SPLIT_RATIO_MAX < 100);
 const _: () = assert!(GRID_COLUMNS_MAX > 1 && GRID_COLUMNS_MAX as usize <= TABLE_COLUMNS_MAX);
+const _: () = assert!(PAGE_ID_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
 const _: () = assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
@@ -91,7 +97,8 @@ pub enum Modifier {
 }
 
 /// What a client hands a plugin's `render`: which client it is, the keys of its own screen,
-/// its arrow glyphs and its shortcut key. The host passes it through [`check_input`] first.
+/// its arrow glyphs and its shortcut key, the page to draw and what it is drawn for. The host
+/// passes it through [`check_input`] first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderInput {
@@ -99,6 +106,8 @@ pub struct RenderInput {
     pub keys: Vec<KeyHint>,
     pub arrows: Arrows,
     pub modifier: Modifier,
+    pub page: PageId,
+    pub target: Target,
 }
 
 /// What a plugin's `render` returns: the page, and the event kinds whose arrival draws it again.

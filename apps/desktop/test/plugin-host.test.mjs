@@ -37,7 +37,7 @@ function handTimers() {
 
 /** Opens a plugin on a stand-in worker. Input: options. Output: the stand-in, the timers,
  * the shown states and the handle. */
-function opened({ url = URL_OK, title = "Keys", dev = false } = {}) {
+function opened({ url = URL_OK, title = "Keys", dev = false, route } = {}) {
   const worker = standIn();
   const timers = handTimers();
   const shown = [];
@@ -47,6 +47,7 @@ function opened({ url = URL_OK, title = "Keys", dev = false } = {}) {
       show: (state) => shown.push(state),
     },
     [{ keys: "Enter", meaning: "Open" }],
+    route,
   );
   return { worker, timers, shown, handle };
 }
@@ -72,6 +73,8 @@ test("a render reply that passes checkReply is drawn", () => {
       keys: [{ keys: "Enter", meaning: "Open" }],
       arrows: { left: "←", right: "→", up: "↑", down: "↓" },
       modifier: "Cmd",
+      page: "main",
+      target: { kind: "none" },
     },
   });
   assert.equal(shown[0].kind, "loading");
@@ -262,4 +265,29 @@ test("the dev server serves a plugin worker source with the app's worker policy 
   assert.equal(served("/assets/keys-help.plugin-worker-AbC12_-9.js"), csp.PLUGIN_WORKER_CSP);
   assert.equal(served("/src/main.tsx"), undefined);
   assert.equal(served(undefined), undefined);
+});
+
+test("a render hands the plugin the route it was opened with, and a later render may change it", () => {
+  const first = { page: "project", target: { kind: "project", id: "p-1" } };
+  const { worker, handle } = opened({ route: first });
+  assert.equal(worker.sent[0].input.page, "project");
+  assert.deepEqual(worker.sent[0].input.target, { kind: "project", id: "p-1" });
+  worker.emit({ type: "rendered", call: 0, reply: { page: PAGE, kinds: [] } });
+  const next = { page: "run", target: { kind: "run", id: "run:7" } };
+  assert.equal(handle.render([], next), true);
+  assert.equal(worker.sent[1].input.page, "run");
+  assert.deepEqual(worker.sent[1].input.target, { kind: "run", id: "run:7" });
+});
+
+test("a route that is not a route id and target stops the plugin before its worker sees it", () => {
+  for (const route of [
+    { page: "Main", target: { kind: "none" } },
+    { page: "main", target: { kind: "project", id: "" } },
+    { page: "main", target: { kind: "agent", id: "x" } },
+  ]) {
+    const { worker, shown } = opened({ route });
+    assert.equal(worker.sent.length, 0);
+    assert.equal(last(shown).kind, "stopped");
+    assert.equal(last(shown).stop.kind, "refused");
+  }
 });

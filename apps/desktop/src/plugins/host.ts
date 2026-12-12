@@ -1,7 +1,7 @@
 import type { WireReply } from "../../../../crates/sdk/ts/src/core.ts";
 import {
   checkInput, checkReply, type Arrows, type CheckedPage, type CheckedReply, type KeyHint,
-  type Modifier, type Page, type RenderInput,
+  type Modifier, type Page, type RenderInput, type Target, PAGE_MAIN,
 } from "../../../../crates/sdk/ts/src/ui.ts";
 import { ACTION_ID_BYTES_MAX, readFromWorker, type ToWorker } from "./protocol.ts";
 
@@ -67,10 +67,19 @@ export interface Opening {
   readonly show: (state: PluginState) => void;
 }
 
+/** The page a plugin is asked to draw and what it is drawn for. */
+export interface Route {
+  readonly page: string;
+  readonly target: Target;
+}
+
+/** The route of a plugin with a single page and no target: its main page. */
+export const MAIN_ROUTE: Route = { page: PAGE_MAIN, target: { kind: "none" } };
+
 /** An open plugin: render again, act after an owner input, close. A render or act while
  * another runs is refused (false); a stopped or closed plugin refuses all three. */
 export interface PluginHandle {
-  render(keys: readonly KeyHint[]): boolean;
+  render(keys: readonly KeyHint[], route?: Route): boolean;
   act(id: string, inputs: Readonly<Record<string, string>>): boolean;
   close(): void;
 }
@@ -158,8 +167,10 @@ export function stoppedPage(title: string, stop: Stop): CheckedPage {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A worker URL that is not a built plugin worker is refused before any worker starts.
- * Inputs: the opening and the keys. Output: the handle. */
-export function openPlugin(opening: Opening, keys: readonly KeyHint[]): PluginHandle {
+ * Inputs: the opening, the keys and the route (the main page by default). Output: the handle. */
+export function openPlugin(
+  opening: Opening, keys: readonly KeyHint[], route: Route = MAIN_ROUTE,
+): PluginHandle {
   const title = pluginTitle(opening.title);
   if (!isPluginWorker(opening.url, opening.dev)) {
     const stop: Stop = { kind: "refused", code: "ui_plugin_worker_name" };
@@ -172,7 +183,7 @@ export function openPlugin(opening: Opening, keys: readonly KeyHint[]): PluginHa
   const loading = hostPage(title, { kind: "loading", text: "Loading" });
   invariant(loading !== null, "the loading page passes checkReply");
   opening.show({ kind: "loading", page: loading });
-  host.render(keys);
+  host.render(keys, route);
   return host.handle();
 }
 
@@ -213,17 +224,19 @@ class Running {
   /** The handle the app holds. Output: the handle. */
   handle(): PluginHandle {
     return {
-      render: (keys) => this.idle() && this.render(keys),
+      render: (keys, route) => this.idle() && this.render(keys, route),
       act: (id, inputs) => this.idle() && this.act(id, inputs),
       close: () => this.end(),
     };
   }
 
   /** Starts a render with the desktop's input, checked first: a refused input stops the
-   * plugin before its worker sees it. Input: the screen's keys. Output: whether it started. */
-  render(keys: readonly KeyHint[]): boolean {
+   * plugin before its worker sees it. Inputs: the screen's keys and the route, the main page
+   * by default. Output: whether it started. */
+  render(keys: readonly KeyHint[], route: Route = MAIN_ROUTE): boolean {
     const input: RenderInput = {
       client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
+      page: route.page, target: route.target,
     };
     const refused = checkInput(input);
     if (refused !== null) {
