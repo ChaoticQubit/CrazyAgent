@@ -98,8 +98,11 @@ pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
 /// Binds the host's listener at `path` once the limits are checked.
 ///
 /// The listener is the named pipe of the path's protected root and its file name, published
-/// in that root for `clients_max` streams ([`endpoint::owner_listener`]). Inputs: the
-/// endpoint path and the limits. Output: the listener.
+/// in that root for `clients_max` streams and one more ([`endpoint::owner_listener`]): the
+/// extra stream is the client past the cap, which [`serve`] receives and closes unread as the
+/// Unix listener does, where a pipe at its instance cap would instead hold that client until
+/// a stream ended and then serve it. Inputs: the endpoint path and the limits. Output: the
+/// listener.
 ///
 /// # Errors
 ///
@@ -110,7 +113,7 @@ pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
 #[cfg(windows)]
 pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
     limits.check()?;
-    endpoint::owner_listener(path, limits.clients_max)
+    endpoint::owner_listener(path, limits.clients_max + 1)
 }
 
 /// Serves clients until an accept fails: at most `clients_max` at once, one over that closed
