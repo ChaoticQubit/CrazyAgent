@@ -220,13 +220,13 @@ pub fn forget_project(db: &Connection, project: &ProjectId) -> Result<(), Engine
 }
 
 /// A plain refusal code for the caller.
-pub(super) fn failure(code: &str) -> EngineError {
+pub(crate) fn failure(code: &str) -> EngineError {
     EngineError(code.into())
 }
 
 /// A SQLite failure, kept apart from refusals so callers can tell bad input from an
 /// unreadable store.
-pub(super) fn state(problem: impl std::fmt::Display) -> EngineError {
+pub(crate) fn state(problem: impl std::fmt::Display) -> EngineError {
     EngineError(format!("coord_state_unavailable: {problem}"))
 }
 
@@ -234,7 +234,7 @@ pub(super) fn state(problem: impl std::fmt::Display) -> EngineError {
 /// connection outside one, else a savepoint inside the caller's transaction, so team
 /// actions that already hold a transaction can call the layer. Rolled back unless
 /// committed.
-pub(super) struct Change<'a> {
+pub(crate) struct Change<'a> {
     db: &'a Connection,
     nested: bool,
     open: bool,
@@ -242,7 +242,7 @@ pub(super) struct Change<'a> {
 
 impl<'a> Change<'a> {
     /// Starts the change. Takes the engine database. Returns the open change.
-    pub(super) fn begin(db: &'a Connection) -> Result<Self, EngineError> {
+    pub(crate) fn begin(db: &'a Connection) -> Result<Self, EngineError> {
         let nested = !db.is_autocommit();
         db.execute_batch(if nested {
             "SAVEPOINT coord_change"
@@ -258,13 +258,13 @@ impl<'a> Change<'a> {
     }
 
     /// The connection the change runs on.
-    pub(super) fn db(&self) -> &'a Connection {
+    pub(crate) fn db(&self) -> &'a Connection {
         self.db
     }
 
     /// Makes the change last. Takes the change. Returns Ok, or the SQLite failure after
     /// which nothing of it stays.
-    pub(super) fn commit(mut self) -> Result<(), EngineError> {
+    pub(crate) fn commit(mut self) -> Result<(), EngineError> {
         self.db
             .execute_batch(if self.nested {
                 "RELEASE coord_change"
@@ -290,7 +290,7 @@ impl Drop for Change<'_> {
 }
 
 /// The parts of a team agent's row the layer decides on.
-pub(super) struct AgentRow {
+pub(crate) struct AgentRow {
     pub project: String,
     pub role: String,
     pub parent: Option<AgentId>,
@@ -305,7 +305,7 @@ impl AgentRow {
     }
 
     /// Says whether the agent is the project's master.
-    pub(super) fn master(&self) -> bool {
+    pub(crate) fn master(&self) -> bool {
         self.role == "master"
     }
 }
@@ -331,7 +331,7 @@ pub(super) fn agent(db: &Connection, id: AgentId) -> Result<Option<AgentRow>, En
 
 /// Reads one team agent of a project. Takes the database, the project and the id.
 /// Returns the row, or `coord_agent_unknown` for an agent of no or another project.
-pub(super) fn agent_in(
+pub(crate) fn agent_in(
     db: &Connection,
     project: &ProjectId,
     id: AgentId,
@@ -372,7 +372,7 @@ pub(super) fn related(db: &Connection, a: AgentId, b: AgentId) -> Result<bool, E
 /// Checks that a party may act in a project: the owner and the engine always, an agent
 /// only when it belongs to the project. Takes the database, the project and the party.
 /// Returns Ok, or `coord_agent_unknown`.
-pub(super) fn party_in(
+pub(crate) fn party_in(
     db: &Connection,
     project: &ProjectId,
     party: Party,
@@ -400,7 +400,7 @@ pub(super) fn project_known(db: &Connection, project: &ProjectId) -> Result<(), 
 }
 
 /// The stored kind and agent column of a party.
-pub(super) fn party_columns(party: Party) -> (&'static str, Option<AgentId>) {
+pub(crate) fn party_columns(party: Party) -> (&'static str, Option<AgentId>) {
     match party {
         Party::Owner => ("owner", None),
         Party::Agent(id) => ("agent", Some(id)),
@@ -422,7 +422,7 @@ pub(super) fn party_of(kind: &str, agent: Option<AgentId>) -> Option<Party> {
 /// Checks free text an agent or the owner wrote: not blank, at most `max` bytes, no
 /// control character but newline and tab. Takes the text and the bound. Returns Ok, or
 /// `coord_text_invalid`.
-pub(super) fn check_text(text: &str, max: usize) -> Result<(), EngineError> {
+pub(crate) fn check_text(text: &str, max: usize) -> Result<(), EngineError> {
     assert!(max <= BODY_BYTES_MAX);
     let fine = !text.trim().is_empty()
         && text.len() <= max
@@ -434,11 +434,11 @@ pub(super) fn check_text(text: &str, max: usize) -> Result<(), EngineError> {
 }
 
 /// The columns `message_from_row` reads, in its order.
-pub(super) const MESSAGE_COLUMNS: &str = "id,project,from_kind,from_agent,to_kind,to_agent,kind,q_for,q_severity,work,reply_to,body,receipt,created";
+pub(crate) const MESSAGE_COLUMNS: &str = "id,project,from_kind,from_agent,to_kind,to_agent,kind,q_for,q_severity,work,reply_to,body,receipt,created";
 
 /// Reads one message row selected with `MESSAGE_COLUMNS`. A row the layer never writes
 /// fails as a SQLite conversion error.
-pub(super) fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
+pub(crate) fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     let bad = |index: usize| {
         rusqlite::Error::FromSqlConversionFailure(
             index,

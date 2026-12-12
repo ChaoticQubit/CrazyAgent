@@ -9,139 +9,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TARGETS } from "./assets.mjs";
 import { SECRET_NAMES } from "./sign-windows.mjs";
-
-const WORKFLOWS = new URL("../../.github/workflows/", import.meta.url);
-
-async function workflow(name) {
-  const text = await readFile(new URL(name, WORKFLOWS), "utf8");
-  assert(!text.includes("\r"), `${name} has LF line endings`);
-  return text;
-}
-
-/**
- * Returns the lines of one top-level section (`on:`, `jobs:`) or of one job under `jobs:`.
- * Inputs: the workflow text, the indentation of the key and its name. Output: the key's line
- * and every following line indented deeper, so a test can read one block without a YAML parser.
- */
-function block(text, indent, name) {
-  const lines = text.split("\n");
-  const start = lines.indexOf(`${" ".repeat(indent)}${name}:`);
-  assert(start >= 0, `no ${name} block at indent ${indent}`);
-  const end = lines.findIndex((line, index) => index > start && line.trim() !== "" && line.length - line.trimStart().length <= indent);
-  return lines.slice(start, end < 0 ? lines.length : end);
-}
-
-/**
- * Lists the jobs under `jobs:` of a workflow, failing closed: every non-blank line of the block
- * deeper than 2-space indent belongs to a job whose key sits alone at 2-space indent, `#`-led
- * run block lines included, since GitHub expands them; only a `#` line at indent 2 or less is a
- * YAML comment passed over. A job the guards cannot read throws instead of being skipped.
- * Input: the workflow text. Output: each job's name with its lines, at least one.
- */
-function jobsOf(text) {
-  const lines = text.split("\n");
-  const start = lines.indexOf("jobs:");
-  assert(start >= 0, "no jobs: block at indent 0, so no job can be read");
-  const jobs = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.trim() === "") continue;
-    if (line.trimStart().startsWith("#") && line.length - line.trimStart().length <= 2) continue;
-    if (/^\S/.test(line)) break;
-    const name = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/)?.[1];
-    if (name) {
-      jobs.push({ name, lines: [line] });
-      continue;
-    }
-    assert(jobs.length > 0 && line.length - line.trimStart().length > 2, `every job key sits alone at 2-space indent under jobs:, not ${JSON.stringify(line)}`);
-    jobs.at(-1).lines.push(line);
-  }
-  assert(jobs.length > 0, "no job key at 2-space indent under jobs:");
-  return jobs;
-}
-
-/**
- * The lines of a workflow outside its `jobs:` block, such as a workflow-level `env:` every job
- * inherits; the block ends where jobsOf stops reading. Input: the workflow text. Output: the lines.
- */
-function sharedLines(text) {
-  const lines = text.split("\n");
-  const start = lines.indexOf("jobs:");
-  const end = lines.findIndex((line, index) => index > start && /^[^\s#]/.test(line));
-  return [...lines.slice(0, start), ...(end < 0 ? [] : lines.slice(end))];
-}
-
-/**
- * Matches workflow text that reads a secret, in any form GitHub expands and in any case, as the
- * runner names contexts without case: `secrets.NAME`, `SECRETS['NAME']`, a whole-context call
- * such as `toJSON(secrets)`, or the bare context.
- */
-const SECRET = /secrets\.|\bsecrets\b/i;
-
-/**
- * Whether a YAML line leaves a quoted scalar open, so it runs on into the next lines: a quote
- * opens a scalar only where a node starts, after the indent, `- `, `: `, `? `, `[`, `{` or `,`
- * and any anchor (`&a`) or tag (`!!str`) in front of it, and a `#` after a space outside one
- * starts a comment. Input: one line outside a block scalar. Output: the answer.
- */
-function leftOpen(line) {
-  let quote = "";
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (quote !== "") {
-      if (char !== quote) continue;
-      if (quote === "'" && line[index + 1] === "'") index += 1;
-      else quote = "";
-    } else if (char === "#" && /(?:^|\s)$/.test(line.slice(0, index))) {
-      return false;
-    } else if ((char === "'" || char === '"') && /(?:^\s*|[-:?]\s+|[[{,]\s*)(?:[&!]\S*\s+)*$/.test(line.slice(0, index))) {
-      quote = char;
-    }
-  }
-  return quote !== "";
-}
-
-/**
- * Lists the lines of a workflow, outside block scalars (`|`, `>`), that YAML reads as more than
- * their text: an alias, which hands a job another's keys without their words; a backslash, which
- * a double-quoted scalar decodes; and a quoted scalar left open, which runs on into lines a block
- * indicator would hide (B17 F1). Input: the workflow text. Output: the lines.
- */
-function unreadLines(text) {
-  const unread = [];
-  let block = -1;
-  for (const line of text.split("\n")) {
-    const indent = line.length - line.trimStart().length;
-    if (block >= 0 && (line.trim() === "" || indent > block)) continue;
-    const opener = line.match(/^(\s*(?:- +)*)(?:[^\s#'"][^#'"]*:\s+)?[|>][-+0-9]*\s*(?:#.*)?$/);
-    block = opener ? opener[1].length : -1;
-    if (line.includes("\\") || /(?:^\s*|[-:?]\s+|[[{,]\s*)\*\S/.test(line) || leftOpen(line)) unread.push(line);
-  }
-  return unread;
-}
-
-/**
- * Names the jobs of a workflow that read a secret, hand secrets to a called workflow or bind an
- * environment, whatever the file or job; a secret outside `jobs:` reaches every job. A workflow
- * whose YAML says more than its lines ([unreadLines]) is refused, as is one whose jobs do not
- * parse. Input: the workflow text. Output: the job names in file order.
- */
-function exposedJobs(text) {
-  const jobs = jobsOf(text);
-  const unread = unreadLines(text);
-  assert(unread.length === 0, `the secret guard reads YAML line by line, so it refuses an alias, a backslash or a quoted scalar left open outside a block scalar: ${JSON.stringify(unread)}`);
-  const shared = sharedLines(text).some((line) => SECRET.test(line));
-  return jobs.filter(({ lines }) => shared || lines.some((line) => SECRET.test(line) || /^ {4}(environment|secrets):/.test(line))).map(({ name }) => name);
-}
-
-/**
- * Lists the lines of a local composite action the secret guard refuses, by the workflow rules:
- * a line YAML reads as more than its text ([unreadLines]), and a line that reads a secret or
- * binds an environment, since every job that uses the action runs it. Input: the action text.
- * Output: the lines.
- */
-function actionSecretLines(text) {
-  return [...unreadLines(text), ...text.split("\n").filter((line) => SECRET.test(line) || /^\s*(environment|secrets):/.test(line))];
-}
+import { SECRET, WORKFLOWS, actionSecretLines, block, exposedJobs, jobsOf, workflow } from "./workflow-text.mjs";
 
 /**
  * Lists every runner of a workflow outside the allowed GitHub-hosted images, reading each
@@ -173,19 +41,6 @@ function runnerProblems(text) {
   return problems;
 }
 
-test("CI runs for pull requests and as a reusable workflow; a pull request cancels its own older run, and a release's CI never shares a group with another ref or gets cancelled", async () => {
-  const ci = await workflow("ci.yml");
-  const on = block(ci, 0, "on");
-  assert(on.includes("  pull_request:"));
-  assert(on.includes("  workflow_call:"));
-  assert.deepEqual(block(ci, 0, "concurrency").filter(Boolean), [
-    "concurrency:",
-    "  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}', github.ref, github.sha) }}",
-    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-  ]);
-  assert.doesNotMatch(ci, SECRET);
-});
-
 test("a stable release ships only from a v* tag on a commit that master already holds", async () => {
   const release = await workflow("release.yml");
   const prepare = steps(release, "prepare");
@@ -196,30 +51,6 @@ test("a stable release ships only from a v* tag on a commit that master already 
   assert.match(tagBranch, /git merge-base --is-ancestor "\$GITHUB_SHA" refs\/remotes\/origin\/master \|\| \{ echo "::error::[^"]+"; exit 1; \}/);
   assert(tagBranch.indexOf("git merge-base") < tagBranch.indexOf("version.mjs stable"), "the commit is checked before a stable version is made");
   assert(block(release, 2, "publish").includes("    needs: [prepare, build]"), "nothing publishes without prepare");
-});
-
-test("signing secrets reach only the build job, which is bound to the release environment", async () => {
-  const release = await workflow("release.yml");
-  const jobs = block(release, 0, "jobs").join("\n");
-  const build = block(jobs, 2, "build");
-  assert(build.includes("    environment: release"), "build runs in the release environment");
-  assert.deepEqual(exposedJobs(release), ["build"], "every other job reads no secret and needs no environment");
-  assert(release.split("\n").filter((line) => SECRET.test(line)).length > 0);
-});
-
-test("every release, dev or stable, builds only after the whole CI workflow passes, and CI gets no secrets", async () => {
-  const release = await workflow("release.yml");
-  const on = block(release, 0, "on");
-  assert(on.includes("    branches: [master]"));
-  assert(on.includes('    tags: ["v*"]'));
-  const ci = block(release, 2, "ci");
-  assert(ci.includes("    uses: ./.github/workflows/ci.yml"));
-  assert.deepEqual(block(ci.join("\n"), 4, "permissions").map((line) => line.trim()), ["permissions:", "contents: read"]);
-  assert(!ci.some((line) => /^\s+(secrets|with|if):/.test(line)), "the CI call takes no secrets, inputs or condition");
-  assert(block(release, 2, "build").includes("    needs: [prepare, ci]"));
-  assert(block(release, 2, "publish").includes("    needs: [prepare, build]"));
-  assert(!/^ {4}if: .*(always|cancelled|failure)\(\)/m.test(release), "no job runs after a failed or cancelled dependency");
-  assert.deepEqual(release.split("\n").filter((line) => /^\s+if: .*(always|cancelled|failure)\(\)/.test(line)).map((line) => line.trim()), ["if: always() && matrix.os == 'macos'", "if: always() && runner.environment != 'github-hosted'"], "only the keychain cleanup and the owner's runner cleanup run after a failure");
 });
 
 const RUNNERS = Object.freeze({
@@ -758,7 +589,7 @@ test("the test farm runs on a pushed integration batch or on demand, never for a
   assert.deepEqual(block(farm, 0, "permissions").filter(Boolean), ["permissions:", "  contents: read"]);
   assert.doesNotMatch(farm, /^ {4}permissions:/m, "no job widens the token");
   const jobs = jobsOf(farm).map(({ name }) => name);
-  assert.deepEqual(jobs, [...FARM_OS.map((os) => `build-${os}`), ...FARM_OS.map((os) => `rust-${os}`), "node", "typecheck", "report"]);
+  assert.deepEqual(jobs, [...FARM_OS.map((os) => `build-${os}`), ...FARM_OS.map((os) => `rust-${os}`), "windows-standard-user", "rust-model-servers", "node", "typecheck", "report"]);
   for (const job of jobs) {
     const [first] = steps(farm, job);
     assert(first.startsWith("      - name: Refuse a runner that is not GitHub-hosted\n"), job);
@@ -770,7 +601,7 @@ test("the test farm runs on a pushed integration batch or on demand, never for a
 test("the test farm keeps one Rust cache per OS and lockfile, saved only from master, and no other cache, so it fits the free 10 GB beside ci.yml (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   const texts = [farm, ...(await localActions()).map(({ text }) => text)];
-  assert.deepEqual(texts.join("\n").split("\n").filter((line) => /uses: (Swatinem\/rust-cache|actions\/cache)@|^\s+cache(-dependency-path)?:/.test(line)).map((line) => line.trim()), ["- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"]);
+  assert.deepEqual(texts.join("\n").split("\n").filter((line) => /uses: (Swatinem\/rust-cache|actions\/cache(\/[a-z]+)?)@|^\s+cache(-dependency-path)?:/.test(line)).map((line) => line.trim()), ["uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"]);
   const archive = actionSteps(await farmAction("rust-archive"));
   const cache = archive.find((step) => step.includes("Swatinem/rust-cache@"));
   assert.deepEqual(cache.split("\n").slice(1).map((line) => line.trim()), ["with:", "prefix-key: farm", "shared-key: ${{ inputs.os }}", "add-job-id-key: false", "add-rust-environment-hash-key: false", "cache-bin: false", "save-if: ${{ github.ref == 'refs/heads/master' }}"]);
@@ -793,7 +624,7 @@ test("every test farm part is one matrix entry that uploads one JUnit report, ev
       assert(mine.every((entry) => entry.parts === String(mine.length)), `${os} parts name N = ${mine.length}`);
     }
   }
-  const parts = [...rust.map((entry) => `${entry.os}-rust-${entry.part}`), ...node.map((entry) => `${entry.os}-node-${entry.part}`), "linux-bun-1"];
+  const parts = [...rust.map((entry) => `${entry.os}-rust-${entry.part}`), ...node.map((entry) => `${entry.os}-node-${entry.part}`), "linux-bun-1", ...[...jobs.matchAll(/^ {10}name: farm-junit-([a-z0-9-]+)$/gm)].map((match) => match[1])];
   assert.deepEqual([...excluded(farm, "FARM_PARTS")].sort(), parts.sort(), "the report expects exactly the parts the matrices run");
   const report = (all, label, name) => {
     const keep = all.findIndex((step) => /^ *- name: Keep a JUnit report for this part\n *if: always\(\)\n/.test(step));
@@ -854,25 +685,32 @@ test("each OS's Rust shards wait only on that OS's build, so a slow macOS build 
     for (const step of actionSteps(text)) {
       if (/\n {6}run: /.test(step)) assert(/\n {6}shell: bash\n/.test(step), `${name}: every run step names bash`);
       const used = step.match(/^ {4}- uses: (\S+)$/m)?.[1];
-      if (used) assert.match(used, /^[a-z-]+\/[a-z-]+@[0-9a-f]{40}$/i, `${name}: every action it uses is pinned by commit`);
+      if (used) assert.match(used, /^([a-z-]+\/[a-z-]+|actions\/cache\/(restore|save))@[0-9a-f]{40}$/i, `${name}: every action it uses is pinned by commit`);
     }
     for (const [expression] of text.matchAll(/\$\{\{[^}]*\}\}/g)) {
-      assert.match(expression, /^\$\{\{ (inputs\.(os|part|parts|node-version)|runner\.temp|github\.ref == 'refs\/heads\/master'|steps\.ide\.outputs\.(version|url|sha256|bytes)) \}\}$/, `${name} expands only its inputs and fixed runner values: ${expression}`);
+      assert.match(expression, name === "model-servers" ? /^\$\{\{ (hashFiles\('\.github\/actions\/model-servers\/action\.yml'\)|steps\.cache\.outputs\.cache-hit|github\.ref == 'refs\/heads\/master') \}\}$/ : /^\$\{\{ (inputs\.(os|part|parts|node-version)|runner\.temp|github\.ref == 'refs\/heads\/master'|steps\.ide\.outputs\.(version|url|sha256|bytes)) \}\}$/, `${name} expands only its inputs and fixed runner values: ${expression}`);
     }
   }
 });
 
-test("every test farm Rust shard installs the build job's toolchain, Windows SQLite and debug settings and fetches the locked crates before it runs, so rows that spawn the cargo that built them build offline (DEC-191)", async () => {
+test("every test farm Rust shard installs the build job's toolchain plus rustfmt for capgen's rows, Windows SQLite and debug settings and fetches the locked crates before it runs, so rows that spawn the cargo that built them build offline (DEC-191, POD-A-A5C-L2)", async () => {
   const farm = await workflow("tests.yml");
   const build = actionSteps(await farmAction("rust-archive"));
   const rust = actionSteps(await farmAction("rust-shard"));
   const named = (all, name) => all.findIndex((step) => step.startsWith(`    - name: ${name}\n`));
   const shard = rust.findIndex((step) => step.includes("bash scripts/ci/farm-rust-shard.sh "));
   assert(shard >= 0, "the shard step exists");
-  for (const name of ["Install Rust toolchain", "Set debug info for the platform's disk", "Fetch Rust dependencies"]) {
+  const install = 'rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal';
+  const own = {
+    "Install Rust toolchain": (step) => step.replace(`${install}\n`, `${install} --component rustfmt\n`),
+    "Set debug info for the platform's disk": (step) => step,
+    "Fetch Rust dependencies": (step) => step,
+  };
+  assert(build[named(build, "Install Rust toolchain")].includes(`${install}\n`), "the build installs the pinned toolchain without rustfmt");
+  for (const [name, shardForm] of Object.entries(own)) {
     const at = named(rust, name);
     assert(at >= 0 && at < shard, `${name} runs before the shard`);
-    assert.equal(rust[at], build[named(build, name)], `${name} is the build action's own step`);
+    assert.equal(rust[at], shardForm(build[named(build, name)]), `${name} is the build action's own step, with rustfmt added for the toolchain`);
   }
   assert(rust[named(rust, "Fetch Rust dependencies")].endsWith("run: cargo fetch --locked"));
   assert(named(rust, "Install Rust toolchain") < named(rust, "Fetch Rust dependencies"), "crates are fetched with the pinned cargo");
@@ -907,16 +745,16 @@ test("the macOS Rust shards select Xcode 26.3 after tmux is built and check that
   for (const os of ["linux", "windows"]) assert(!steps(farm, `rust-${os}`).some((step) => step.includes("xcode-select")), `${os} selects no Xcode`);
 });
 
-test("the test farm macOS build gets the hosted job's 330-minute budget and two cargo jobs, logging memory and swap, and Windows leaves only the desktop crate out of its archive, whose test exe cannot load without the app manifest (DEC-191)", async () => {
+test("the test farm macOS build gets the hosted job's 330-minute budget and two cargo jobs, logging memory and swap, and every OS archives every workspace crate, the desktop crate included, whose Windows test exes carry the app manifest (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   for (const os of FARM_OS) assert(block(block(farm, 0, "jobs").join("\n"), 2, `build-${os}`).includes(`    timeout-minutes: ${os === "macos" ? 330 : 150}`), os);
   const action = await farmAction("rust-archive");
   const archive = actionSteps(action).find((step) => step.startsWith("    - name: Build and archive every workspace test\n"));
-  assert(archive.includes('if [ "$RUNNER_OS" = Windows ]; then exclude=(--exclude crazyagent-desktop); fi'));
+  assert(!/--exclude|exclude=/.test(archive), "the archive step leaves no crate out on any OS");
   assert(archive.includes("export CARGO_BUILD_JOBS=2"));
   assert(archive.includes("sysctl -n vm.swapusage"));
-  assert(archive.includes('cargo nextest archive --workspace ${exclude[@]+"${exclude[@]}"} ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline'));
-  assert.equal((farm + action).match(/--exclude /g).length, 1, "no other crate is left out of any archive");
+  assert(archive.includes('cargo nextest archive --workspace ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline'));
+  assert.equal((farm + action).match(/--exclude /g), null, "no crate is left out of any archive");
   const size = actionSteps(action).find((step) => step.startsWith("    - name: Show the free disk, the target and the archive size\n"));
   assert(size.includes("hw.memsize") && size.includes("free -g"), "every build prints its CPUs and memory");
 });
@@ -1590,8 +1428,8 @@ test("the release job marks every engine it builds for a target that ships crazy
   const env = block(block(text, 2, "build").join("\n"), 4, "env");
   assert(env.includes("      CRAZYAGENT_BUNDLES_TMUX: ${{ matrix.os != 'windows' && '1' || '0' }}"), env.join("\n"));
   assert.equal(text.split("CRAZYAGENT_BUNDLES_TMUX").length - 1, 1, "no step sets the mark again");
-  const tools = readFileSync(fileURLToPath(new URL("../../crates/crazyagent/src/tools.rs", import.meta.url)), "utf8");
-  assert.match(tools, /pub const SHIPS_BUNDLED_TMUX: bool = match option_env!\("CRAZYAGENT_BUNDLES_TMUX"\) \{\n {4}Some\(mark\) => matches!\(mark\.as_bytes\(\), \[b'1'\]\),\n {4}None => false,\n\};/);
+  const finding = readFileSync(fileURLToPath(new URL("../../crates/kernel/processes/src/finding.rs", import.meta.url)), "utf8");
+  assert.match(finding, /pub const SHIPS_BUNDLED_TMUX: bool = match option_env!\("CRAZYAGENT_BUNDLES_TMUX"\) \{\n {4}Some\(mark\) => matches!\(mark\.as_bytes\(\), \[b'1'\]\),\n {4}None => false,\n\};/);
 });
 
 test("the secret and runner guards read every job of every workflow file, matrix runner values included, and the secret guard reads every local composite action by the same line rules (RV-DS241-38)", async () => {
@@ -1605,7 +1443,7 @@ test("the secret and runner guards read every job of every workflow file, matrix
   }
   assert.deepEqual(exposed, ["release.yml:build"], "only the release build reads a secret or binds an environment");
   const actions = await localActions();
-  assert.deepEqual(actions.map(({ name }) => name), ["rust-archive", "rust-shard"], "the guard reads every local action");
+  assert.deepEqual(actions.map(({ name }) => name), ["model-servers", "rust-archive", "rust-shard"], "the guard reads every local action");
   for (const { name, text } of actions) assert.deepEqual(actionSecretLines(text), [], `.github/actions/${name} reads no secret and nothing YAML hides`);
   const composite = (line) => ["name: x", "description: x", "runs:", "  using: composite", "  steps:", line, "      shell: bash", ""].join("\n");
   assert.deepEqual(actionSecretLines(composite("    - run: echo ok")), []);

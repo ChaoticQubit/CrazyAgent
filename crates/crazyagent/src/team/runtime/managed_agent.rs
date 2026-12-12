@@ -12,9 +12,9 @@ use crate::engine::owner::{HostStamp, NativeProfileBinding};
 use crate::harnesses::terminal_session::{PaneRecord, Resume, paste};
 use crate::project_setup::{HarnessSlot, StoredSetup, TeamPlan};
 use crate::protocol::{ConfigId, CredentialRef, Cursor, ProjectId, RequestId};
-use crate::sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use crate::team::{AgentRole, TaskSource, TeamAccount, TeamReach};
-use crate::terminal::{AgentId, Host};
+use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, OsStr, OsString};
@@ -222,6 +222,7 @@ const SESSION_FOLDERS_OPEN_MAX: usize = 64;
 /// [`keep_rollouts`], so a failed live row keeps them. Holds the folder and the agent home.
 struct Root {
     folder: tempfile::TempDir,
+    _projects: tempfile::TempDir,
     home: PathBuf,
 }
 
@@ -593,12 +594,13 @@ impl ManagedAgent {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let base = root.path().canonicalize().unwrap();
         let database = base.join("engine.db");
-        let connection = Connection::open(&database).unwrap();
+        let connection = crate::landing_log::seeded(Connection::open(&database).unwrap());
         crate::storage::initialize_authority_schemas(&connection).unwrap();
         crate::team::initialize(&connection).unwrap();
         crate::project_setup::initialize(&connection).unwrap();
         std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let project = base.join("project");
+        let projects = crate::temp_support::private_tmp("ca-dec-090-project-");
+        let project = projects.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let setup = StoredSetup {
             project_id: ProjectId::new(PROJECT).unwrap(),
@@ -654,7 +656,7 @@ impl ManagedAgent {
             .unwrap();
         }
         if let Some(network) = network {
-            crate::sandbox::policy::save(
+            crate::sandbox::policy_store::save(
                 &connection,
                 PROJECT,
                 &AgentPolicy {
@@ -796,6 +798,7 @@ impl ManagedAgent {
         let working_dir = plan.working_dir.clone();
         let root = Root {
             folder: root,
+            _projects: projects,
             home: home.clone(),
         };
         Self {
@@ -864,7 +867,7 @@ impl ManagedAgent {
                     Some(Box::new(Grant {
                         profile,
                         context,
-                        access: crate::sandbox::policy::AgentAccess::Sandboxed,
+                        access: kernel_sandbox::policy::AgentAccess::Sandboxed,
                     })),
                     TurnRules {
                         limit: Some(turn_time),
@@ -921,7 +924,7 @@ impl ManagedAgent {
                 Some(Box::new(Grant {
                     profile,
                     context,
-                    access: crate::sandbox::policy::AgentAccess::Sandboxed,
+                    access: kernel_sandbox::policy::AgentAccess::Sandboxed,
                 })),
                 TurnRules {
                     limit: Some(turn_time),
@@ -1087,9 +1090,9 @@ impl ManagedAgent {
                 home: self.home.clone(),
                 executable: self.plan.entry.clone(),
             }),
-            access: crate::sandbox::policy::AgentAccess::Sandboxed,
+            access: kernel_sandbox::policy::AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -1127,7 +1130,7 @@ impl ManagedAgent {
         access: AgentAccess,
     ) -> NativeTeam {
         self.assert_native();
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &self.runtime.connection,
             PROJECT,
             &AgentPolicy {
@@ -1245,7 +1248,10 @@ impl ManagedAgent {
     /// Runs one `/bin/sh` script as the agent. Input: the script.
     /// Output: the finished process with its captured output.
     pub(crate) fn shell(&self, script: &str) -> Output {
-        crate::spawn_gate::output(&mut self.command(Path::new("/bin/sh"), &["-c", script])).unwrap()
+        kernel_processes::spawn_gate::output(
+            &mut self.command(Path::new("/bin/sh"), &["-c", script]),
+        )
+        .unwrap()
     }
 }
 
@@ -1399,7 +1405,7 @@ impl NativeTeam {
     /// retires every agent whose running process started at a wider one (AL-2).
     /// Input: the new level.
     pub(super) fn save_access(&mut self, access: AgentAccess) {
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &self.runtime.connection,
             PROJECT,
             &AgentPolicy {

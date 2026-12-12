@@ -1,0 +1,24 @@
+enum Strategy { use_it_or_lose_it, manual_rank, balanced }
+enum Pin { use_last, never_use }
+type Window { used_percent_bits: u64, resets_at_ms: option<u64> }
+type Limits { five_hour: option<Window>, weekly: option<Window>, polled_five_hour: option<Window>, polled_weekly: option<Window>, five_hour_reset_override_ms: option<u64>, weekly_reset_override_ms: option<u64> }
+type AccountRow { seq: u64, id: text, provider: text, name: text, signed_in: bool, reserve_percent: u16, pin: option<Pin>, limits: option<Limits> }
+type AccountRowPage { rows: list<AccountRow>, more: bool, now_ms: u64 }
+type CandidateRow { seq: u64, model: text, rank: option<u16>, reserve_percent: u16, pin: option<Pin>, limits: option<Limits>, paused: bool }
+type ChoiceRows { strategy: Strategy, now_ms: u64, candidates: list<CandidateRow> }
+type UsageSums { input: u64, output: u64, cache_read: u64, cache_write: u64, cost_nanos: u64 }
+capability model_rows.accounts(after: option<u64>, limit: u16) -> AccountRowPage
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read your saved model accounts and their limits"
+capability model_rows.choice(harness: text, project: option<text>) -> ChoiceRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read the account schedule for a project's pools"
+capability model_rows.usage(account: u64, since_ms: u64) -> UsageSums
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read the token and cost totals of one model account"

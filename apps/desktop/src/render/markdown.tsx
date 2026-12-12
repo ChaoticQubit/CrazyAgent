@@ -1,0 +1,310 @@
+import { useMemo, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
+import { ConfirmDialog } from "../ui/overlay";
+import { displayText } from "../screens/conversation";
+import { linkTargetHost, parseInline, pluginHref } from "./inline";
+import type { Inline } from "./inline";
+export { linkTargetHost, parseInline, pluginHref, safeHref, SHOWN_HOSTS_MAX } from "./inline";
+
+export type Block =
+  | { kind: "heading"; level: number; text: string; children: Inline[] }
+  | { kind: "paragraph"; children: Inline[] }
+  | { kind: "list"; ordered: boolean; items: Inline[][] }
+  | { kind: "code"; lang: string; text: string }
+  | { kind: "table"; header: Inline[][]; rows: Inline[][][] }
+  | { kind: "quote"; children: Inline[] }
+  | { kind: "rule" };
+
+export const MARKDOWN_CHARS_MAX = 1024 * 1024;
+const TABLE_COLUMNS_MAX = 32;
+
+/** One link in a plugin's Markdown. When pluginHref accepts it, an element with the link role
+ * and no href hands its target to `open` on a click or Enter, so a cmd-click, middle-click or
+ * drag has nothing to follow; its title shows the target. Else its text, with the host it would
+ * open when the text names another one, and nothing to click. Inputs: the target, the visible
+ * text, the opener, and optionally the drawn children and a React key. Output: the element. */
+export function pluginLink(href: string, text: string, open: (href: string) => void,
+  children?: ReactNode, key?: number): ReactElement {
+  const shown = children ?? displayText(text);
+  const allowed = pluginHref(href);
+  if (allowed === null) {
+    const host = linkTargetHost(text, href);
+    return <span key={key} className="markdown-link-text">{shown}
+      {host && <span className="pj-small pj-muted"> ({displayText(host)})</span>}</span>;
+  }
+  return <span key={key} role="link" tabIndex={0} title={allowed} className="markdown-plugin-link"
+    onClick={(event) => { event.preventDefault(); open(allowed); }}
+    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); open(allowed); } }}>{shown}</span>;
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/u;
+const HEADING_OPEN = /^ {0,3}(#{1,6})(?=[ \t]|$)/u;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
+const QUOTE = /^ {0,3}>[ \t]?(.*)$/u;
+const ITEM_OPEN = /^ {0,6}([-*+]|\d{1,9}[.)])[ \t]/u;
+
+function blank(character: string | undefined): boolean {
+  return character === " " || character === "\t";
+}
+
+/** Reads an ATX heading line in one pass, without a backtracking regex over its text.
+ * Input: one line. Output: the level and the text between the opening hashes and an
+ * optional closing hash run, or null when the line is not a heading. */
+function headingLine(line: string): { level: number; text: string } | null {
+  const open = HEADING_OPEN.exec(line);
+  if (!open) return null;
+  let start = open[0].length;
+  while (blank(line[start])) start += 1;
+  let end = line.length;
+  while (end > start && blank(line[end - 1])) end -= 1;
+  let hashes = end;
+  while (hashes > start && line[hashes - 1] === "#") hashes -= 1;
+  if (hashes < end && hashes > start && blank(line[hashes - 1])) {
+    end = hashes;
+    while (end > start && blank(line[end - 1])) end -= 1;
+  }
+  return { level: open[1].length, text: line.slice(start, end) };
+}
+
+/** Reads a list item line in one pass. Input: one line. Output: the marker and the item
+ * text after the marker's spacing, or null when the line is not a list item. */
+function itemLine(line: string): { marker: string; text: string } | null {
+  const open = ITEM_OPEN.exec(line);
+  if (!open) return null;
+  let start = open[0].length;
+  while (blank(line[start])) start += 1;
+  return { marker: open[1], text: line.slice(start) };
+}
+
+function cells(line: string): string[] {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+  const out: string[] = [];
+  let current = "";
+  for (let index = 0; index < row.length; index += 1) {
+    if (row[index] === "\\" && row[index + 1] === "|") {
+      current += "\\|";
+      index += 1;
+    } else if (row[index] === "|") {
+      out.push(current.trim());
+      current = "";
+    } else current += row[index];
+  }
+  out.push(current.trim());
+  return out;
+}
+
+function separator(line: string | undefined): boolean {
+  if (line === undefined || !line.includes("-") || !line.includes("|") && !/^\s*:?-+:?\s*$/u.test(line)) return false;
+  const parts = cells(line);
+  return parts.length <= TABLE_COLUMNS_MAX && parts.every((part) => /^:?-+:?$/u.test(part));
+}
+
+function startsBlock(line: string, next: string | undefined): boolean {
+  return FENCE.test(line) || headingLine(line) !== null || RULE.test(line) || QUOTE.test(line) || itemLine(line) !== null || (line.includes("|") && separator(next));
+}
+
+/** Parses the Markdown subset research reports use into blocks.
+ * Input: untrusted Markdown, truncated to MARKDOWN_CHARS_MAX characters. Output: blocks. */
+export function parseMarkdown(source: string): Block[] {
+  const lines = source.slice(0, MARKDOWN_CHARS_MAX).replace(/\r\n?/gu, "\n").split("\n");
+  const blocks: Block[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    const fence = FENCE.exec(line);
+    if (fence) {
+      const marker = fence[1];
+      const body: string[] = [];
+      index += 1;
+      while (index < lines.length && !new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}[ \\t]*$`, "u").test(lines[index])) {
+        body.push(lines[index]);
+        index += 1;
+      }
+      index += 1;
+      blocks.push({ kind: "code", lang: fence[2], text: body.join("\n") });
+      continue;
+    }
+    const heading = headingLine(line);
+    if (heading) {
+      const hashes = heading.level;
+      blocks.push({ kind: "heading", level: hashes, text: line.trimStart().slice(hashes).trim(), children: parseInline(heading.text) });
+      index += 1;
+      continue;
+    }
+    if (RULE.test(line)) {
+      blocks.push({ kind: "rule" });
+      index += 1;
+      continue;
+    }
+    if (line.includes("|") && separator(lines[index + 1])) {
+      const header = cells(line).slice(0, TABLE_COLUMNS_MAX);
+      const rows: Inline[][][] = [];
+      index += 2;
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        const row = cells(lines[index]).slice(0, header.length);
+        while (row.length < header.length) row.push("");
+        rows.push(row.map((cell) => parseInline(cell)));
+        index += 1;
+      }
+      blocks.push({ kind: "table", header: header.map((cell) => parseInline(cell)), rows });
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      const body: string[] = [];
+      while (index < lines.length && QUOTE.test(lines[index])) {
+        body.push(QUOTE.exec(lines[index])![1]);
+        index += 1;
+      }
+      blocks.push({ kind: "quote", children: parseInline(body.join("\n")) });
+      continue;
+    }
+    const item = itemLine(line);
+    if (item) {
+      const ordered = /\d/u.test(item.marker);
+      const items: string[] = [];
+      while (index < lines.length) {
+        const current = itemLine(lines[index]);
+        if (current && /\d/u.test(current.marker) === ordered) {
+          items.push(current.text);
+          index += 1;
+        } else if (!current && /^\s{2,}\S/u.test(lines[index]) && items.length) {
+          items[items.length - 1] += "\n" + lines[index].trim();
+          index += 1;
+        } else break;
+      }
+      blocks.push({ kind: "list", ordered, items: items.map((text) => parseInline(text)) });
+      continue;
+    }
+    const body = [line];
+    index += 1;
+    while (index < lines.length && lines[index].trim() && !startsBlock(lines[index], lines[index + 1])) {
+      body.push(lines[index]);
+      index += 1;
+    }
+    blocks.push({ kind: "paragraph", children: parseInline(body.join("\n")) });
+  }
+  return blocks;
+}
+
+function inlineText(nodes: Inline[]): string {
+  return nodes.map((node) => node.kind === "text" || node.kind === "code" ? node.text : inlineText(node.children)).join("");
+}
+
+function inlineLinks(nodes: Inline[], out: { href: string; text: string }[]) {
+  for (const node of nodes) {
+    if (node.kind === "link") out.push({ href: node.href, text: inlineText(node.children) });
+    else if (node.kind === "strong" || node.kind === "em") inlineLinks(node.children, out);
+  }
+}
+
+/** Collects every link in a parsed report once, in reading order, for the Sources list.
+ * Input: parsed blocks. Output: unique links with the text of their first use. */
+export function markdownLinks(blocks: Block[]): { href: string; text: string }[] {
+  const all: { href: string; text: string }[] = [];
+  for (const block of blocks) {
+    if (block.kind === "heading" || block.kind === "paragraph" || block.kind === "quote") inlineLinks(block.children, all);
+    else if (block.kind === "list") block.items.forEach((item) => inlineLinks(item, all));
+    else if (block.kind === "table") [block.header, ...block.rows].forEach((row) => row.forEach((cell) => inlineLinks(cell, all)));
+  }
+  const seen = new Set<string>();
+  return all.filter((link) => !seen.has(link.href) && Boolean(seen.add(link.href)));
+}
+
+/** Lists heading texts in order, as the engine matches them when saving one section.
+ * Input: parsed blocks. Output: heading texts. */
+export function headings(blocks: Block[]): string[] {
+  return blocks.flatMap((block) => block.kind === "heading" && block.text ? [block.text] : []);
+}
+
+/** Draws one link: its target, visible text, drawn children and React key in; element out. */
+type DrawLink = (href: string, text: string, children: ReactNode[], key: number) => ReactNode;
+
+function renderInline(nodes: Inline[], link: DrawLink): ReactNode[] {
+  return nodes.map((node, key) => {
+    switch (node.kind) {
+      case "text": return displayText(node.text);
+      case "code": return <code key={key}>{displayText(node.text)}</code>;
+      case "strong": return <strong key={key}>{renderInline(node.children, link)}</strong>;
+      case "em": return <em key={key}>{renderInline(node.children, link)}</em>;
+      case "link": return link(node.href, inlineText(node.children), renderInline(node.children, link), key);
+    }
+  });
+}
+
+/** The fenced-block languages whose lines are shell commands. */
+const SHELL_LANGUAGES = ["sh", "bash", "zsh", "shell", "console"];
+
+/** The most lines of one shell block that get an action each; a longer block shows whole. */
+export const CODE_ACTION_LINES_MAX = 200;
+
+/** One fenced block: whole, or line by line with an action after each line when the block is
+ * a shell block within the line bound and the view was given an action.
+ * Inputs: the language, the text and the optional per-line action. Output: the block. */
+function CodeBlock({ lang, text, action }: { lang: string; text: string; action?: (line: string, language: string) => ReactNode }) {
+  const language = lang.toLowerCase();
+  const lines = action && SHELL_LANGUAGES.includes(language) ? text.split("\n").filter((line) => line.trim() !== "") : [];
+  if (!action || lines.length === 0 || lines.length > CODE_ACTION_LINES_MAX) return <pre><code>{displayText(text)}</code></pre>;
+  return <div className="markdown-commands">{lines.map((line, index) => <div className="markdown-command" key={index}>
+    <pre><code>{displayText(line)}</code></pre>{action(line, language)}
+  </div>)}</div>;
+}
+
+/** Renders untrusted Markdown as React elements; raw HTML stays visible text. Every link shows
+ * its target on hover, and one whose URL text names another host asks before it opens, in the
+ * report and in its optional Sources list alike. A plugin's Markdown links only through
+ * pluginLink, so only an https link opens.
+ * Inputs: the source, a link handler, an optional per-heading action, an optional action shown
+ * after each line of a shell block, whether to list the report's links as Sources, and
+ * whether the source came from a plugin. Output: the rendered report. */
+export function MarkdownView({ source, onOpenLink, headingAction, codeAction, sources = false, plugin = false }: {
+  source: string;
+  onOpenLink: (href: string) => void;
+  headingAction?: (heading: string) => ReactNode;
+  codeAction?: (line: string, language: string) => ReactNode;
+  sources?: boolean;
+  plugin?: boolean;
+}) {
+  const blocks = useMemo(() => parseMarkdown(source), [source]);
+  const listed = useMemo(() => sources ? markdownLinks(blocks) : [], [sources, blocks]);
+  const [asking, setAsking] = useState<{ href: string; text: string; host: string } | null>(null);
+  const ask = (href: string, text: string) => {
+    const host = linkTargetHost(text, href);
+    if (host) setAsking({ href, text, host });
+    else onOpenLink(href);
+  };
+  const follow: DrawLink = plugin
+    ? (href, text, children, key) => pluginLink(href, text, (allowed) => ask(allowed, text), children, key)
+    : (href, text, children, key) => <a key={key} href={href} title={href} target="_blank" rel="noopener noreferrer"
+      onClick={(event) => { event.preventDefault(); ask(href, text); }}>{children}</a>;
+  return <>{asking && <ConfirmDialog open title={`Open ${asking.host}?`} confirmLabel="Open"
+    onConfirm={() => { setAsking(null); onOpenLink(asking.href); }} onCancel={() => setAsking(null)}>
+    The link text shows {displayText(asking.text.trim())}, but it opens {displayText(asking.href)}.
+  </ConfirmDialog>}<div className="markdown">{blocks.map((block, key) => {
+    switch (block.kind) {
+      case "heading": {
+        const Tag = `h${Math.min(6, block.level + 1)}` as "h2";
+        return <div className="markdown-heading" key={key}><Tag>{renderInline(block.children, follow)}</Tag>{headingAction?.(block.text)}</div>;
+      }
+      case "paragraph": return <p key={key}>{renderInline(block.children, follow)}</p>;
+      case "quote": return <blockquote key={key}>{renderInline(block.children, follow)}</blockquote>;
+      case "rule": return <hr key={key} />;
+      case "code": return <CodeBlock key={key} lang={block.lang} text={block.text} action={codeAction} />;
+      case "list": {
+        const items = block.items.map((item, index) => <li key={index}>{renderInline(item, follow)}</li>);
+        return block.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>;
+      }
+      case "table": return <div className="markdown-table" key={key}><table>
+        <thead><tr>{block.header.map((cell, index) => <th key={index}>{renderInline(cell, follow)}</th>)}</tr></thead>
+        <tbody>{block.rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{renderInline(cell, follow)}</td>)}</tr>)}</tbody>
+      </table></div>;
+    }
+  })}</div>{!plugin && listed.length > 0 && <section className="pj-sources" aria-labelledby="pj-sources"><h3 id="pj-sources">Sources</h3>
+    <ol>{listed.map((link) => <li key={link.href}><a href={link.href} target="_blank" rel="noopener noreferrer" onClick={(event) => { event.preventDefault(); ask(link.href, link.text); }}>{displayText(link.text)}</a>
+      {link.text !== link.href && <span className="pj-small pj-muted pj-mono"> {displayText(link.href)}</span>}</li>)}</ol></section>}</>;
+}

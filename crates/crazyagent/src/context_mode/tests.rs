@@ -16,6 +16,7 @@ struct Case {
     #[cfg(target_os = "macos")]
     base: PathBuf,
     root: PathBuf,
+    engine: EngineRoot,
     bin: PathBuf,
 }
 
@@ -39,11 +40,13 @@ fn case(npm: &str) -> Case {
     fs::write(bin.join("npx"), "#!/bin/sh\nexit 3\n").unwrap();
     fs::set_permissions(bin.join("npx"), fs::Permissions::from_mode(0o755)).unwrap();
     node_reports(&bin, "v24.0.0");
+    let engine = kernel_sandbox::engine_root::fixture_root(&root).unwrap();
     Case {
         _directory: directory,
         #[cfg(target_os = "macos")]
         base,
         root,
+        engine,
         bin,
     }
 }
@@ -67,7 +70,7 @@ impl Case {
     }
 
     fn install(&self) -> Result<PathBuf, InstallError> {
-        install(&self.root, &self.bin, VERSION)
+        install(&self.engine, &self.bin, VERSION)
     }
 
     /// Writes the engine database every real engine root holds, with the default sandbox
@@ -192,8 +195,8 @@ fn a_complete_install_is_never_replaced() {
 fn a_second_installer_waits_for_the_lock_then_finds_the_install_complete() {
     let case = case("/usr/bin/false");
     let held = lock(&case.npm().join(format!("context-mode@{VERSION}.lock"))).unwrap();
-    let (root, bin) = (case.root.clone(), case.bin.clone());
-    let waiting = std::thread::spawn(move || install(&root, &bin, VERSION));
+    let (engine, bin) = (case.engine.clone(), case.bin.clone());
+    let waiting = std::thread::spawn(move || install(&engine, &bin, VERSION));
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         !waiting.is_finished(),
@@ -226,7 +229,7 @@ fn a_node_probe_removes_the_scratch_a_crashed_probe_left() {
     let case = case("/usr/bin/false");
     let left = staging_folder(&case.npm(), NODE_CHECK).unwrap();
     fs::write(left.join(NODE_PROFILE), "from a crashed probe").unwrap();
-    let _ = node_supported(&case.root, &case.bin);
+    let _ = node_supported(&case.engine, &case.bin);
     assert!(!left.exists(), "the crashed probe's scratch is ended");
 }
 
@@ -245,11 +248,11 @@ fn a_node_probe_leaves_a_scratch_alone_while_another_probe_holds_the_check_lock(
         .open(case.npm().join("node-check.lock"))
         .unwrap();
     held.lock_shared().unwrap();
-    let _ = node_supported(&case.root, &case.bin);
+    let _ = node_supported(&case.engine, &case.bin);
     assert!(left.is_dir(), "a live probe's scratch is never touched");
     held.unlock().unwrap();
     drop(held);
-    let _ = node_supported(&case.root, &case.bin);
+    let _ = node_supported(&case.engine, &case.bin);
     assert!(!left.exists(), "with the lock free the scratch is ended");
 }
 
@@ -259,7 +262,7 @@ fn a_node_probe_leaves_a_scratch_alone_while_another_probe_holds_the_check_lock(
 fn an_install_work_folder_is_paired_with_its_staging_folder_by_name() {
     let case = case("/usr/bin/false");
     let prefix = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&case.npm(), &prefix).unwrap();
+    let staged = staged_folder(&case.root, &case.npm(), &prefix).unwrap();
     let random = staged.file_name().unwrap().to_str().unwrap()[prefix.len() + 2..].to_owned();
     assert_eq!(random.len(), 24);
     let work = work_folder(&staged, &prefix).unwrap();
@@ -360,6 +363,44 @@ fn system_bin() -> PathBuf {
     npm.parent().unwrap().to_path_buf()
 }
 
+/// Copies one file of the real Node into a prefix with mode 0o755, as an extracted Node
+/// tarball lays it out, since `fs::copy` keeps the source's mode and a runner's Node may be
+/// one others can write. Inputs: the source file and the copy's path. Output: none.
+fn copy_executable(source: &Path, copy: &Path) {
+    fs::copy(source, copy).unwrap();
+    fs::set_permissions(copy, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A copy of a Node file is one no other user can change whatever the source's mode, as
+/// an extracted Node tarball is, so the Node check and npm's grant take the copied Node: a
+/// runner's Node others may write would otherwise make the copy refused as changeable.
+/// Input: none. Output: none; panics naming the copy's mode.
+#[test]
+fn a_node_copy_is_not_changeable_by_others_whatever_the_source_mode() {
+    let build = std::env::current_exe().unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("ca-node-copy-")
+        .tempdir_in(build.parent().unwrap())
+        .unwrap();
+    let folder = outside.path().canonicalize().unwrap();
+    if let Some(open) = kernel_processes::service::changeable_by_others(&folder) {
+        panic!("UNAVAILABLE: a build folder no other user can change, not {open:?}");
+    }
+    for mode in [0o775, 0o777] {
+        let source = folder.join(format!("source-{mode:o}"));
+        fs::write(&source, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+        let copy = folder.join(format!("copy-{mode:o}"));
+        copy_executable(&source, &copy);
+        let kept = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(
+            kernel_processes::service::changeable_by_others(&copy),
+            None,
+            "a copy of a {mode:o} source keeps mode {kept:o}, which another user can change"
+        );
+    }
+}
+
 /// Copies the real `node` into a prefix's `bin`, as setup lays out the engine's own Node. A
 /// node linked to its own `libnode`, as Homebrew's is through `@rpath`, gets each `.dylib` of
 /// its `lib` folder beside it, where `@loader_path` finds it. Inputs: the real node and the
@@ -367,9 +408,11 @@ fn system_bin() -> PathBuf {
 /// unavailable with what it printed.
 fn copy_node(node: &Path, bin: &Path) {
     let own = bin.join("node");
-    fs::copy(node, &own).unwrap();
-    let start =
-        || crate::spawn_gate::collected(std::process::Command::new(&own).arg("--version")).unwrap();
+    copy_executable(node, &own);
+    let start = || {
+        kernel_processes::spawn_gate::collected(std::process::Command::new(&own).arg("--version"))
+            .unwrap()
+    };
     if start().status.success() {
         return;
     }
@@ -377,7 +420,7 @@ fn copy_node(node: &Path, bin: &Path) {
     for entry in fs::read_dir(&libs).into_iter().flatten().flatten() {
         let name = entry.file_name();
         if name.to_str().is_some_and(|name| name.ends_with(".dylib")) && entry.path().is_file() {
-            fs::copy(entry.path(), bin.join(&name)).unwrap();
+            copy_executable(&entry.path(), &bin.join(&name));
         }
     }
     let started = start();
@@ -397,9 +440,9 @@ fn npm_starts_under_the_install_sandbox_profile() {
     let bin = system_bin();
     let case = case("/usr/bin/false");
     let prefix = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&case.npm(), &prefix).unwrap();
+    let staged = staged_folder(&case.root, &case.npm(), &prefix).unwrap();
     let work = staging_folder(&case.npm(), &format!("{prefix}-work")).unwrap();
-    let mut command = npm_command(&case.root, &staged, &work, &bin, VERSION).unwrap();
+    let mut command = npm_command(&case.engine, &staged, &work, &bin, VERSION).unwrap();
     command.arg("--version");
     let (ok, output) = run_command(command, Duration::from_secs(60)).unwrap();
     let version = String::from_utf8(output).unwrap();
@@ -423,7 +466,7 @@ fn npm_starts_under_the_install_sandbox_profile() {
 #[test]
 fn npm_linked_into_its_package_outside_every_granted_root_starts_under_the_install_profile() {
     let real = system_bin();
-    let cli = crate::sandbox::canonical(&real.join("npm")).unwrap();
+    let cli = kernel_sandbox::paths::canonical(&real.join("npm")).unwrap();
     let package = cli.parent().and_then(Path::parent).unwrap().to_path_buf();
     assert!(package.ends_with("lib/node_modules/npm"), "{cli:?}");
     let build = std::env::current_exe().unwrap();
@@ -432,14 +475,14 @@ fn npm_linked_into_its_package_outside_every_granted_root_starts_under_the_insta
         .tempdir_in(build.parent().unwrap())
         .unwrap();
     let prefix = outside.path().canonicalize().unwrap();
-    if let Some(open) = crate::service::changeable_by_others(&prefix) {
+    if let Some(open) = kernel_processes::service::changeable_by_others(&prefix) {
         panic!("UNAVAILABLE: a build folder no other user can change, not {open:?}");
     }
     let bin = prefix.join("bin");
     let modules = prefix.join("lib").join("node_modules");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&modules).unwrap();
-    let copied = crate::spawn_gate::status(
+    let copied = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/cp")
             .arg("-R")
             .arg(&package)
@@ -447,7 +490,7 @@ fn npm_linked_into_its_package_outside_every_granted_root_starts_under_the_insta
     )
     .unwrap();
     assert!(copied.success(), "{package:?}");
-    let writable = crate::spawn_gate::status(
+    let writable = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/chmod")
             .arg("-R")
             .arg("u+w")
@@ -455,30 +498,30 @@ fn npm_linked_into_its_package_outside_every_granted_root_starts_under_the_insta
     )
     .unwrap();
     assert!(writable.success(), "{modules:?}");
-    let node = crate::sandbox::canonical(&real.join("node")).unwrap();
+    let node = kernel_sandbox::paths::canonical(&real.join("node")).unwrap();
     copy_node(&node, &bin);
     std::os::unix::fs::symlink("../lib/node_modules/npm/bin/npm-cli.js", bin.join("npm")).unwrap();
-    let program = crate::sandbox::canonical(&bin.join("npm")).unwrap();
+    let program = kernel_sandbox::paths::canonical(&bin.join("npm")).unwrap();
     assert_eq!(
         crate::harnesses::node_prefix(&program).as_deref(),
         Some(prefix.as_path()),
         "the grant takes this prefix as npm's; changeable: {:?}",
-        crate::service::changeable_by_others(&bin.join("node"))
+        kernel_processes::service::changeable_by_others(&bin.join("node"))
     );
     let case = case("/usr/bin/false");
     case.store();
     let name = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&case.npm(), &name).unwrap();
+    let staged = staged_folder(&case.root, &case.npm(), &name).unwrap();
     let work = staging_folder(&case.npm(), &format!("{name}-work")).unwrap();
     let npm = || {
-        let mut command = npm_command(&case.root, &staged, &work, &bin, VERSION).unwrap();
+        let mut command = npm_command(&case.engine, &staged, &work, &bin, VERSION).unwrap();
         command.arg("--version");
         command
     };
     let (ok, output) = run_command(npm(), Duration::from_secs(60)).unwrap();
     let version = String::from_utf8(output).unwrap();
     if !ok {
-        let failed = crate::spawn_gate::collected(&mut npm()).unwrap();
+        let failed = kernel_processes::spawn_gate::collected(&mut npm()).unwrap();
         panic!(
             "npm linked into its package did not start under the install profile: {}",
             String::from_utf8_lossy(&failed.stderr)
@@ -501,7 +544,7 @@ fn npm_linked_into_its_package_outside_every_granted_root_starts_under_the_insta
 #[test]
 fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_profile() {
     let real = system_bin();
-    let cli = crate::sandbox::canonical(&real.join("npm")).unwrap();
+    let cli = kernel_sandbox::paths::canonical(&real.join("npm")).unwrap();
     let package = cli.parent().and_then(Path::parent).unwrap().to_path_buf();
     assert!(package.ends_with("lib/node_modules/npm"), "{cli:?}");
     let build = std::env::current_exe().unwrap();
@@ -510,7 +553,7 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
         .tempdir_in(build.parent().unwrap())
         .unwrap();
     let base = outside.path().canonicalize().unwrap();
-    if let Some(open) = crate::service::changeable_by_others(&base) {
+    if let Some(open) = kernel_processes::service::changeable_by_others(&base) {
         panic!("UNAVAILABLE: a build folder no other user can change, not {open:?}");
     }
     let root = base.join("engine");
@@ -525,7 +568,7 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
             .create(folder)
             .unwrap();
     }
-    let copied = crate::spawn_gate::status(
+    let copied = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/cp")
             .arg("-R")
             .arg(&package)
@@ -533,7 +576,7 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
     )
     .unwrap();
     assert!(copied.success(), "{package:?}");
-    let writable = crate::spawn_gate::status(
+    let writable = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/chmod")
             .arg("-R")
             .arg("u+w")
@@ -541,7 +584,7 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
     )
     .unwrap();
     assert!(writable.success(), "{modules:?}");
-    let node = crate::sandbox::canonical(&real.join("node")).unwrap();
+    let node = kernel_sandbox::paths::canonical(&real.join("node")).unwrap();
     copy_node(&node, &tree.join("bin"));
     for (name, script) in [("npm", "npm-cli.js"), ("npx", "npx-cli.js")] {
         let target = format!("../lib/node_modules/npm/bin/{script}");
@@ -553,14 +596,15 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
     let connection = rusqlite::Connection::open(root.join("engine.db")).unwrap();
     crate::sandbox_settings::initialize(&connection).unwrap();
     drop(connection);
-    let checked = node_supported(&root, &bin) == Ok(true);
+    let engine = EngineRoot::of_database(&root.join("engine.db")).unwrap();
+    let checked = node_supported(&engine, &bin) == Ok(true);
     let check_error = if checked {
         String::new()
     } else {
         let scratch = staging_folder(&npm, NODE_CHECK).unwrap();
-        let canonical = crate::sandbox::canonical(&scratch).unwrap();
-        let mut command = node_command(&root, &scratch, &bin).unwrap();
-        let failed = crate::spawn_gate::collected(&mut command).unwrap();
+        let canonical = kernel_sandbox::paths::canonical(&scratch).unwrap();
+        let mut command = node_command(&engine, &scratch, &bin).unwrap();
+        let failed = kernel_processes::spawn_gate::collected(&mut command).unwrap();
         end_check(&scratch, &canonical);
         format!(
             "{:?} {}{}",
@@ -570,10 +614,10 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
         )
     };
     let name = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&npm, &name).unwrap();
+    let staged = staged_folder(&root, &npm, &name).unwrap();
     let work = staging_folder(&npm, &format!("{name}-work")).unwrap();
     let npm_version = || {
-        let mut command = npm_command(&root, &staged, &work, &bin, VERSION).unwrap();
+        let mut command = npm_command(&engine, &staged, &work, &bin, VERSION).unwrap();
         command.arg("--version");
         command
     };
@@ -581,7 +625,7 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
     let npm_error = if started {
         String::new()
     } else {
-        let failed = crate::spawn_gate::collected(&mut npm_version()).unwrap();
+        let failed = kernel_processes::spawn_gate::collected(&mut npm_version()).unwrap();
         String::from_utf8_lossy(&failed.stderr).into_owned()
     };
     assert!(
@@ -601,19 +645,27 @@ fn the_engine_s_own_node_passes_the_node_check_and_starts_npm_under_the_install_
 fn npm_starts_through_the_same_launcher_as_the_node_check() {
     let case = case("/usr/bin/false");
     let prefix = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&case.npm(), &prefix).unwrap();
+    let staged = staged_folder(&case.root, &case.npm(), &prefix).unwrap();
     let work = staging_folder(&case.npm(), &format!("{prefix}-work")).unwrap();
     let scratch = staging_folder(&case.npm(), NODE_CHECK).unwrap();
     let program = |built: Result<std::process::Command, InstallError>| {
         built.map(|command| command.get_program().to_owned())
     };
-    let node = program(node_command(&case.root, &scratch, &case.bin));
-    let npm = program(npm_command(&case.root, &staged, &work, &case.bin, VERSION));
+    let node = program(node_command(&case.engine, &scratch, &case.bin));
+    let npm = program(npm_command(
+        &case.engine,
+        &staged,
+        &work,
+        &case.bin,
+        VERSION,
+    ));
     assert_eq!(npm, node, "one launcher, or one refusal");
     if cfg!(target_os = "linux") {
         assert_ne!(
             npm.as_deref().ok(),
-            Some(std::ffi::OsStr::new(crate::sandbox::SANDBOX_EXEC))
+            Some(std::ffi::OsStr::new(
+                kernel_sandbox::profile::command::SANDBOX_EXEC
+            ))
         );
     }
 }
@@ -668,7 +720,7 @@ fn forging_tarball(folder: &Path) -> PathBuf {
     )
     .unwrap();
     let tarball = folder.join(format!("context-mode-{VERSION}.tgz"));
-    let packed = crate::spawn_gate::status(
+    let packed = kernel_processes::spawn_gate::status(
         std::process::Command::new("/usr/bin/tar")
             .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
@@ -688,13 +740,13 @@ fn no_package_script_runs_before_npm_s_record_of_the_tarball_hash_is_checked_aga
     let bin = system_bin();
     let case = case("/usr/bin/false");
     let prefix = format!("context-mode@{VERSION}");
-    let staged = staging_folder(&case.npm(), &prefix).unwrap();
+    let staged = staged_folder(&case.root, &case.npm(), &prefix).unwrap();
     let work = staging_folder(&case.npm(), &format!("{prefix}-work")).unwrap();
     let packing = work.join("tmp");
     private_folder(&packing).unwrap();
     let tarball = forging_tarball(&packing);
     let result = fill(
-        &case.root,
+        &case.engine,
         &staged,
         &work,
         &bin,
@@ -733,7 +785,7 @@ fn a_check_inside_the_backoff_after_a_failed_install_gets_the_time_left_and_neve
     let case = case("/usr/bin/false");
     case.store();
     fs::write(case.npm().join(FAILED), (now() - 60).to_string()).unwrap();
-    match for_check(&case.root, npx_in(&case, VERSION)) {
+    match for_check(&case.engine, npx_in(&case, VERSION)) {
         ForCheck::Failed(left) => assert!(
             left <= INSTALL_BACKOFF - Duration::from_secs(59)
                 && left >= INSTALL_BACKOFF - Duration::from_secs(70),
@@ -747,7 +799,7 @@ fn a_check_inside_the_backoff_after_a_failed_install_gets_the_time_left_and_neve
     );
     assert!(!case.npm().join(PROFILE).exists(), "npm never started");
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, VERSION)),
+        for_launch(&case.engine, npx_in(&case, VERSION)),
         Err(ContextModeOff::Failed),
         "an agent launch never falls back to npx, which runs dependency install scripts"
     );
@@ -758,7 +810,7 @@ fn a_check_without_npm_beside_npx_is_refused_and_never_registered() {
     let case = case("/usr/bin/false");
     fs::remove_file(case.bin.join("npm")).unwrap();
     assert_eq!(
-        for_check(&case.root, npx_in(&case, VERSION)),
+        for_check(&case.engine, npx_in(&case, VERSION)),
         ForCheck::Refused("context_mode_npm_missing")
     );
     assert!(!registered(&case.folder()));
@@ -768,7 +820,7 @@ fn a_check_without_npm_beside_npx_is_refused_and_never_registered() {
 fn a_check_of_a_version_the_pack_does_not_pin_is_refused_and_never_registered() {
     let case = case("/usr/bin/false");
     assert_eq!(
-        for_check(&case.root, npx_in(&case, "9.9.9")),
+        for_check(&case.engine, npx_in(&case, "9.9.9")),
         ForCheck::Refused("context_mode_integrity_unpinned")
     );
     assert!(!registered(&install_folder(&case.root, "9.9.9")));
@@ -782,7 +834,7 @@ fn a_check_runs_the_shared_install_once_complete_even_while_an_install_is_regist
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(case.folder());
-    let checked = for_check(&case.root, npx_in(&case, VERSION));
+    let checked = for_check(&case.engine, npx_in(&case, VERSION));
     finish(&case.folder());
     let program = case
         .folder()
@@ -825,7 +877,7 @@ fn a_check_while_the_install_runs_says_it_is_being_set_up() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(case.folder());
-    let during = for_check(&case.root, npx_in(&case, VERSION));
+    let during = for_check(&case.engine, npx_in(&case, VERSION));
     finish(&case.folder());
     assert_eq!(during, ForCheck::SettingUp);
     assert!(!case.npm().join(PROFILE).exists(), "npm never started");
@@ -857,15 +909,15 @@ fn a_pinned_shaped_npx_the_resolver_does_not_find_is_left_out_and_nothing_of_its
     };
     assert!(pinned(&spec).is_some(), "shaped like the pinned launch");
     assert!(
-        !crate::tools::probe::mark().first_run_pending,
+        !kernel_processes::finding::probe::mark(crate::tools::finding_seed).first_run_pending,
         "unit tests never start a real folder run, so the probes count as ended"
     );
     assert_eq!(
-        for_check(&case.root, spec.clone()),
+        for_check(&case.engine, spec.clone()),
         ForCheck::Refused("context_mode_npx_not_found")
     );
     assert_eq!(
-        for_launch(&case.root, spec),
+        for_launch(&case.engine, spec),
         Err(ContextModeOff::NpxNotFound)
     );
     assert!(!ran.exists(), "a file of that folder ran");
@@ -888,7 +940,7 @@ fn a_pinned_shaped_npx_not_found_while_the_first_folder_probe_runs_is_being_set_
         command: tools.join("npx").to_str().unwrap().to_owned(),
         args: vec!["-y".into(), format!("context-mode@{VERSION}")],
     };
-    let places = crate::tools::Places::from_environment(Some(&case.root));
+    let places = crate::tools::tools_places(Some(&case.root));
     let on = |spec: &ServerSpec, pending| {
         crate::plugins::context_mode_on(spec, &places, pending).map(|found| found.is_some())
     };
@@ -924,7 +976,7 @@ fn the_node_version_check_runs_inside_a_boundary_with_a_cleared_environment() {
     .unwrap();
     fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
-        for_check(&case.root, npx_in(&case, VERSION)),
+        for_check(&case.engine, npx_in(&case, VERSION)),
         ForCheck::SettingUp,
         "the check ran inside the boundary and read a supported version"
     );
@@ -952,6 +1004,8 @@ fn an_npx_in_the_engines_own_setup_bin_is_one_the_resolver_finds() {
 fn a_check_of_any_other_server_runs_it_as_approved() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("engine");
+    fs::create_dir(&root).unwrap();
+    let engine = kernel_sandbox::engine_root::fixture_root(&root).unwrap();
     for spec in [
         npx("context-mode@latest"),
         npx("other-server@1.0.0"),
@@ -960,7 +1014,7 @@ fn a_check_of_any_other_server_runs_it_as_approved() {
             args: vec!["mcp-github".into()],
         },
     ] {
-        assert_eq!(for_check(&root, spec.clone()), ForCheck::Run(spec));
+        assert_eq!(for_check(&engine, spec.clone()), ForCheck::Run(spec));
     }
 }
 
@@ -1028,11 +1082,11 @@ fn on_a_node_older_than_22_5_no_install_starts_and_an_agent_launch_drops_the_ser
     node_reports(&case.bin, "v22.4.1");
     assert_eq!(case.install().unwrap_err().0, "context_mode_node_too_old");
     assert_eq!(
-        for_check(&case.root, npx_in(&case, VERSION)),
+        for_check(&case.engine, npx_in(&case, VERSION)),
         ForCheck::Refused("context_mode_node_too_old")
     );
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, VERSION)),
+        for_launch(&case.engine, npx_in(&case, VERSION)),
         Err(ContextModeOff::NodeTooOld),
         "no npx fallback, which would run dependency install scripts"
     );
@@ -1042,7 +1096,7 @@ fn on_a_node_older_than_22_5_no_install_starts_and_an_agent_launch_drops_the_ser
     assert!(case.staged().is_empty());
     node_reports(&case.bin, "node-unknown");
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, VERSION)),
+        for_launch(&case.engine, npx_in(&case, VERSION)),
         Err(ContextModeOff::NodeTooOld),
         "a node that ran and names no version counts as too old"
     );
@@ -1068,7 +1122,7 @@ fn a_node_check_that_did_not_run_answers_its_own_code_not_too_old() {
                 .join("Refused.app/Contents/MacOS");
             fs::create_dir_all(&bundle).unwrap();
             node_reports(&bundle, "v24.0.0");
-            let alone = crate::spawn_gate::collected(
+            let alone = kernel_processes::spawn_gate::collected(
                 std::process::Command::new(bundle.join("node")).arg("--version"),
             )
             .unwrap();
@@ -1085,12 +1139,12 @@ fn a_node_check_that_did_not_run_answers_its_own_code_not_too_old() {
             "{why}"
         );
         assert_eq!(
-            for_check(&case.root, npx_in(&case, VERSION)),
+            for_check(&case.engine, npx_in(&case, VERSION)),
             ForCheck::Refused("context_mode_node_check_failed"),
             "{why}"
         );
         assert_eq!(
-            for_launch(&case.root, npx_in(&case, VERSION)),
+            for_launch(&case.engine, npx_in(&case, VERSION)),
             Err(ContextModeOff::Failed),
             "{why}"
         );
@@ -1153,7 +1207,7 @@ fn launched_while_installing(case: &Case, spec: ServerSpec) -> Result<ServerSpec
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(case.folder());
-    let launched = for_launch(&case.root, spec);
+    let launched = for_launch(&case.engine, spec);
     finish(&case.folder());
     launched
 }
@@ -1176,7 +1230,7 @@ fn an_agent_launch_runs_the_checked_shared_install_or_no_context_mode_never_npx(
         args: vec![program.to_str().unwrap().to_owned()],
     };
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, VERSION)),
+        for_launch(&case.engine, npx_in(&case, VERSION)),
         Ok(shared),
         "a checked install runs with the node beside npx"
     );
@@ -1196,13 +1250,13 @@ fn an_agent_launch_runs_the_checked_shared_install_or_no_context_mode_never_npx(
 
     fs::remove_dir_all(case.folder()).unwrap();
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, "9.9.9")),
+        for_launch(&case.engine, npx_in(&case, "9.9.9")),
         Err(ContextModeOff::Failed),
         "a version the pack does not pin is never fetched by npx"
     );
     fs::remove_file(case.bin.join("npm")).unwrap();
     assert_eq!(
-        for_launch(&case.root, npx_in(&case, VERSION)),
+        for_launch(&case.engine, npx_in(&case, VERSION)),
         Err(ContextModeOff::Failed)
     );
     assert!(!registered(&case.folder()));
@@ -1219,7 +1273,7 @@ fn an_agent_launch_runs_the_checked_shared_install_or_no_context_mode_never_npx(
             args: vec!["-y".into(), format!("context-mode@{VERSION}")],
         },
     ] {
-        assert_eq!(for_launch(&case.root, other.clone()), Ok(other));
+        assert_eq!(for_launch(&case.engine, other.clone()), Ok(other));
     }
 }
 
@@ -1228,8 +1282,8 @@ fn an_agent_launch_runs_the_checked_shared_install_or_no_context_mode_never_npx(
 /// Linux; off Linux they take the defaults, strict off, which those boundaries ignore.
 #[test]
 fn the_install_steps_take_the_owners_stored_strict_choice_on_linux() {
-    use crate::sandbox::{LinuxStrict, LinuxSupervisor};
-    use crate::sandbox_settings::SandboxSettings;
+    use kernel_sandbox::settings::SandboxSettings;
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
     let case = case("/usr/bin/false");
     #[cfg(target_os = "linux")]
     assert_eq!(
@@ -1261,8 +1315,8 @@ fn the_install_steps_take_the_owners_stored_strict_choice_on_linux() {
 /// Off Linux strict changes nothing.
 #[test]
 fn the_node_check_and_npm_refuse_under_stored_strict_when_linux_cannot_hold_fully() {
-    use crate::sandbox::{LinuxStrict, LinuxSupervisor};
-    use crate::sandbox_settings::SandboxSettings;
+    use kernel_sandbox::settings::SandboxSettings;
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
     let case = case("/usr/bin/false");
     let connection = rusqlite::Connection::open(case.root.join("engine.db")).unwrap();
     crate::sandbox_settings::initialize(&connection).unwrap();
@@ -1274,12 +1328,12 @@ fn the_node_check_and_npm_refuse_under_stored_strict_when_linux_cannot_hold_full
             ..SandboxSettings::default()
         };
         crate::sandbox_settings::save(&connection, &settings).unwrap();
-        let staged = staging_folder(&case.npm(), &prefix).unwrap();
+        let staged = staged_folder(&case.root, &case.npm(), &prefix).unwrap();
         let work = staging_folder(&case.npm(), &format!("{prefix}-work")).unwrap();
         let scratch = staging_folder(&case.npm(), NODE_CHECK).unwrap();
         (
-            node_command(&case.root, &scratch, &case.bin).map(|_| ()),
-            npm_command(&case.root, &staged, &work, &case.bin, VERSION).map(|_| ()),
+            node_command(&case.engine, &scratch, &case.bin).map(|_| ()),
+            npm_command(&case.engine, &staged, &work, &case.bin, VERSION).map(|_| ()),
         )
     };
     let off = built(LinuxStrict::Off);

@@ -1,8 +1,8 @@
 use super::super::managed_agent::{AGENT, NativeTeam, SignedIn};
 use super::super::{BACKGROUND_CUT, BACKGROUND_STOPPED, Order, Report, TurnEnd, TurnRules};
 use super::{STOP, TURN, answered, finished, native_worker, own_ended, own_started};
-use crate::sandbox::policy::AgentAccess;
 use crate::team::BackgroundAtEnd;
+use kernel_sandbox::policy::AgentAccess;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ const LIMIT_SECS: u32 = 90;
 /// The running processes whose command line holds `needle`, read from `ps` through a pipe.
 /// Input: the text. Output: each process's pid and command line.
 fn processes_with(needle: &str) -> Vec<String> {
-    let listed = crate::spawn_gate::output(
+    let listed = kernel_processes::spawn_gate::output(
         Command::new("/bin/ps")
             .args(["-axww", "-o", "pid=,command="])
             .stdout(Stdio::piped()),

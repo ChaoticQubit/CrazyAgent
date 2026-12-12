@@ -1,0 +1,21 @@
+enum Mode { project_only, app_only, both }
+enum Repeated { leave_out, keep }
+enum Edits { next_message, restart, badge }
+type Texts { app: list<text>, project: list<text>, agent: list<text>, mode: Mode, repeated: Repeated }
+type Order { mode: Mode, repeated: Repeated, edits: Edits, budget: u32 }
+type StoredOrder { order: Order, version: u64 }
+capability context_rows.texts(project: text, agent: option<u64>) -> Texts
+  tier: kernel
+  needs: context_rows.read
+  access: read
+  words: "Read your app and project instructions"
+capability context_rows.settings(project: text) -> StoredOrder
+  tier: kernel
+  needs: context_rows.read
+  access: read
+  words: "Read your project's instruction settings"
+capability context_rows.save_settings(project: text, order: Order, version: option<u64>) -> unit
+  tier: kernel
+  needs: context_rows.write
+  access: write
+  words: "Save your project's instruction settings"

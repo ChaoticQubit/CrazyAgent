@@ -64,7 +64,11 @@ pub fn check_stdio(
     for (name, value) in secrets {
         process.env(name, env_value(value)?);
     }
-    check_command(process, limit, crate::sandbox::LineageCheck::Unneeded)
+    check_command(
+        process,
+        limit,
+        kernel_sandbox::profile::command::LineageCheck::Unneeded,
+    )
 }
 
 /// A secret environment value as Unix takes it: its bytes. Input: the bytes. Output: the
@@ -107,12 +111,11 @@ fn start_refused(error: std::io::Error) -> &'static str {
 pub fn check_command(
     mut process: Command,
     limit: Duration,
-    check: crate::sandbox::LineageCheck,
+    check: kernel_sandbox::profile::command::LineageCheck,
 ) -> Result<Vec<String>, &'static str> {
-    use crate::harnesses::leftovers::{
-        self, Follower, HoldBy, LINEAGE_VARIABLE, Lineage, LineageToken, Unstopped,
-    };
-    use crate::sandbox::LineageCheck;
+    use crate::harnesses::leftovers::{self, Follower, HoldBy, Lineage, Unstopped};
+    use kernel_sandbox::profile::command::LineageCheck;
+    use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
     let token = match check {
         LineageCheck::Unneeded => None,
         LineageCheck::FullAccess | LineageCheck::Sandboxed => {
@@ -127,14 +130,15 @@ pub fn check_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
-    let (mut child, warden) = crate::sandbox::warden::spawn(&mut process).map_err(start_refused)?;
+    let (mut child, warden) =
+        kernel_sandbox::profile::warden::spawn(&mut process).map_err(start_refused)?;
     let pid = child.id();
     let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
         (Some(stdin), Some(stdout)) => (stdin, stdout),
         _ => {
             stop(pid);
             let _ = child.wait();
-            crate::sandbox::warden::fire_reported(warden, "server_check")
+            kernel_sandbox::profile::warden::fire_reported(warden, "server_check")
                 .map_err(|_| "server_cleanup_uncertain")?;
             return Err("server_cant_start");
         }
@@ -160,7 +164,7 @@ pub fn check_command(
             Err(code)
         }
     };
-    crate::sandbox::warden::fire_reported(warden, "server_check")
+    kernel_sandbox::profile::warden::fire_reported(warden, "server_check")
         .map_err(|_| "server_cleanup_uncertain")?;
     settled?;
     result
@@ -172,22 +176,25 @@ pub fn check_command(
 /// none of them keeps the secret environment values. The boundary's own job ends the
 /// agent's tree too, so a Windows check never follows a lineage.
 /// Inputs: the command with its arguments, environment and folder set, the time bound and
-/// the lineage check, always [`crate::sandbox::LineageCheck::Unneeded`] here. Output: the
+/// the lineage check, always [`kernel_sandbox::profile::command::LineageCheck::Unneeded`] here. Output: the
 /// tool names, or a plain rejection code.
 #[cfg(windows)]
 pub fn check_command(
     mut process: Command,
     limit: Duration,
-    check: crate::sandbox::LineageCheck,
+    check: kernel_sandbox::profile::command::LineageCheck,
 ) -> Result<Vec<String>, &'static str> {
     use std::os::windows::process::CommandExt;
-    assert_eq!(check, crate::sandbox::LineageCheck::Unneeded);
+    assert_eq!(
+        check,
+        kernel_sandbox::profile::command::LineageCheck::Unneeded
+    );
     process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-    let mut child = crate::spawn_gate::spawn(&mut process).map_err(start_refused)?;
+    let mut child = kernel_processes::spawn_gate::spawn(&mut process).map_err(start_refused)?;
     let tree = match crazyagent_win_sandbox::ProcessTree::hold(&child) {
         Ok(tree) => tree,
         Err(error) => {
@@ -390,7 +397,7 @@ mod tests {
         let path = root.join("mcp_fixture.py");
         std::fs::write(&path, FIXTURE).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let first = crate::spawn_gate::first_run(
+        let first = kernel_processes::spawn_gate::first_run(
             Command::new(&path)
                 .arg("exit")
                 .env_clear()
@@ -517,14 +524,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_checked_server_in_the_agent_boundary_leaves_nothing_it_detached() {
-        use crate::sandbox::warden::fixture::{DetachingRun, survivors};
-        let run = DetachingRun::new();
+        use kernel_sandbox::profile::warden::fixture::{DetachingRun, survivors};
+        let run = DetachingRun::new(&crate::sandbox::PROFILE_HOOKS);
         let (processes, checked) = std::thread::scope(|scope| {
             let check = scope.spawn(|| {
                 check_command(
                     run.command(&run.profile),
                     Duration::from_millis(1500),
-                    crate::sandbox::LineageCheck::Unneeded,
+                    kernel_sandbox::profile::command::LineageCheck::Unneeded,
                 )
             });
             (run.processes(), check.join().unwrap())
@@ -551,7 +558,7 @@ mod tests {
         let checked = check_command(
             command,
             Duration::from_millis(1500),
-            crate::sandbox::LineageCheck::Sandboxed,
+            kernel_sandbox::profile::command::LineageCheck::Sandboxed,
         );
         let deadline = Instant::now() + Duration::from_secs(10);
         let child = loop {
@@ -632,7 +639,7 @@ pub(crate) mod windows_tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut grandchild = crate::spawn_gate::spawn(&mut command).unwrap();
+        let mut grandchild = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
         std::fs::write(&marker, grandchild.id().to_string()).unwrap();
         std::thread::sleep(Duration::from_secs(120));
         let _ = grandchild.kill();
@@ -644,7 +651,7 @@ pub(crate) mod windows_tests {
     fn running(pid: u32) -> bool {
         let mut tasklist = Command::new("tasklist");
         tasklist.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
-        let listed = crate::spawn_gate::collected(&mut tasklist).unwrap();
+        let listed = kernel_processes::spawn_gate::collected(&mut tasklist).unwrap();
         String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
     }
 

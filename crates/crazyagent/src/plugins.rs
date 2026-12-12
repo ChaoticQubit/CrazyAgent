@@ -1,11 +1,13 @@
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+use problems::PROBLEMS;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub mod check;
 pub mod hook_folder;
+mod problems;
 pub mod skill_folder;
 
 pub const SKILLS_PER_SCOPE_MAX: usize = 100;
@@ -66,10 +68,10 @@ pub(crate) fn absolute_command(command: &str) -> bool {
 
 /// Whether a server command is a full path on this system: on Windows a plain drive path
 /// such as `C:\Program Files\nodejs\npx.cmd`, never a `/`, UNC, verbatim, device or stream
-/// path ([`crate::sandbox::windows_clean_text`]). Input: the command. Output: the answer.
+/// path ([`kernel_sandbox::paths::windows_clean_text`]). Input: the command. Output: the answer.
 #[cfg(not(unix))]
 pub(crate) fn absolute_command(command: &str) -> bool {
-    crate::sandbox::windows_clean_text(command)
+    kernel_sandbox::paths::windows_clean_text(command)
 }
 
 impl ServerSpec {
@@ -383,7 +385,7 @@ impl SecretValue {
 
 impl Drop for SecretValue {
     fn drop(&mut self) {
-        crate::credentials::wipe(&mut self.0);
+        kernel_security::secret::wipe(&mut self.0);
     }
 }
 
@@ -399,9 +401,13 @@ pub struct LaunchSecret {
     pub value: SecretValue,
 }
 
+/// One MCP server a launch gives its agent, with its secret values read. `engine` is true
+/// only for the engine's own team server, which `AgentContext` adds itself; a server the
+/// owner saved is never marked, whatever its name.
 #[derive(Debug)]
 pub struct LaunchServer {
     pub name: String,
+    pub engine: bool,
     pub spec: ServerSpec,
     pub secrets: Vec<LaunchSecret>,
 }
@@ -458,8 +464,9 @@ pub(crate) fn found_context_mode<'a>(
     if pinned_context_mode(spec).is_none() {
         return Ok(None);
     }
-    let pending = crate::tools::probe::mark().first_run_pending;
-    let places = crate::tools::Places::from_environment(Some(root));
+    let pending =
+        kernel_processes::finding::probe::mark(crate::tools::finding_seed).first_run_pending;
+    let places = crate::tools::tools_places(Some(root));
     context_mode_on(spec, &places, pending)
 }
 
@@ -470,7 +477,7 @@ pub(crate) fn found_context_mode<'a>(
 /// whether that probe was still going. Output: npx's folder and version, none, or why not.
 pub(crate) fn context_mode_on<'a>(
     spec: &'a ServerSpec,
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
     pending: bool,
 ) -> Result<Option<(&'a Path, &'a str)>, ContextModeOff> {
     let (ServerSpec::Stdio { command, .. }, Some((bin, version))) =
@@ -479,19 +486,19 @@ pub(crate) fn context_mode_on<'a>(
         return Ok(None);
     };
     let listed = places.folders().iter().any(|folder| folder == bin);
-    if listed && crate::tools::resolve_entry(Path::new(command), places).is_ok() {
+    if listed && kernel_processes::finding::resolve_entry(Path::new(command), places).is_ok() {
         return Ok(Some((bin, version)));
     }
     if pending {
         return Err(ContextModeOff::SettingUp);
     }
-    crate::tools::probe::missed();
+    kernel_processes::finding::probe::missed(crate::tools::finding_seed);
     Err(ContextModeOff::NpxNotFound)
 }
 
 /// The spec a harness or a server check runs for one approved server, never through cmd.exe
 /// (V243-WIN-MCP-NPX, #341 sec F1): on Windows a stdio command runs only as a program, as
-/// written and as its real file ([`crate::tools::program_file`]), or as npm's own `npx.cmd`
+/// written and as its real file ([`kernel_processes::batch::program_file`]), or as npm's own `npx.cmd`
 /// mapped by its layout ([`npx_spec`]); a batch name that is not there is not found. Inputs:
 /// the engine root and the spec. Output: the spec to run, or the code that leaves it out.
 pub(crate) fn without_cmd_exe(root: &Path, spec: ServerSpec) -> Result<ServerSpec, &'static str> {
@@ -503,17 +510,21 @@ pub(crate) fn without_cmd_exe(root: &Path, spec: ServerSpec) -> Result<ServerSpe
             .as_ref()
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         let real = found.ok();
-        let batch = crate::tools::batch_file(command)
-            || real.as_deref().is_some_and(crate::tools::batch_file);
+        let batch = kernel_processes::batch::batch_file(command)
+            || real
+                .as_deref()
+                .is_some_and(kernel_processes::batch::batch_file);
         if batch && missing {
             return Err("server_command_not_found");
         }
         if batch {
-            let places = crate::tools::Places::from_environment(Some(root));
+            let places = crate::tools::tools_places(Some(root));
             return npx_spec(command, args, &places);
         }
-        let program = crate::tools::program_file(command)
-            && real.as_deref().is_none_or(crate::tools::program_file);
+        let program = kernel_processes::batch::program_file(command)
+            && real
+                .as_deref()
+                .is_none_or(kernel_processes::batch::program_file);
         if !program {
             return Err("server_batch_file");
         }
@@ -523,8 +534,8 @@ pub(crate) fn without_cmd_exe(root: &Path, spec: ServerSpec) -> Result<ServerSpe
     Ok(spec)
 }
 
-/// npm's `npx.cmd` as the tool resolver runs it ([`crate::tools::resolve_entry`]), kept only
-/// when the resolver mapped it by npx's layout ([`crate::tools::npx_real`]): `node.exe` with
+/// npm's `npx.cmd` as the tool resolver runs it ([`kernel_processes::finding::resolve_entry`]), kept only
+/// when the resolver mapped it by npx's layout ([`kernel_processes::batch::npx_real`]): `node.exe` with
 /// `npx-cli.js` before the approved arguments, both in plain drive spelling. Inputs: the
 /// command, its arguments and the places. Output: the spec, `server_command_not_found` for
 /// an npx.cmd the resolver refuses, its cause logged (#341 code F1), or `server_batch_file`.
@@ -532,11 +543,11 @@ pub(crate) fn without_cmd_exe(root: &Path, spec: ServerSpec) -> Result<ServerSpe
 fn npx_spec(
     command: &Path,
     args: &[String],
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
 ) -> Result<ServerSpec, &'static str> {
     let other = "server_batch_file";
-    let (node, cli) = crate::tools::npx_real(command).ok_or(other)?;
-    let tool = crate::tools::resolve_entry(command, places).map_err(|missing| {
+    let (node, cli) = kernel_processes::batch::npx_real(command).ok_or(other)?;
+    let tool = kernel_processes::finding::resolve_entry(command, places).map_err(|missing| {
         let why = missing.refused.as_ref().map(|refused| &refused.why);
         eprintln!(
             "plugin_server_npx_refused reason={:?} refused={why:?}",
@@ -548,7 +559,7 @@ fn npx_spec(
         return Err(other);
     }
     let plain = |file: &Path| {
-        crate::sandbox::canonical(file)
+        kernel_sandbox::paths::canonical(file)
             .ok()?
             .into_os_string()
             .into_string()
@@ -613,277 +624,6 @@ pub struct LaunchPlugins {
     pub left_out: Vec<String>,
 }
 
-const PROBLEMS: &[(&str, &str)] = &[
-    ("skill_folder_not_found", "That folder was not found."),
-    ("skill_not_a_folder", "Pick a folder, not a file."),
-    (
-        "skill_missing_skill_md",
-        "This folder has no SKILL.md file.",
-    ),
-    (
-        "skill_frontmatter_missing",
-        "SKILL.md needs a name and description at the top.",
-    ),
-    (
-        "skill_name_invalid",
-        "The skill name in SKILL.md must be 1 to 64 lowercase letters, digits or hyphens.",
-    ),
-    (
-        "skill_description_invalid",
-        "The description in SKILL.md must be 1 to 1024 characters.",
-    ),
-    (
-        "skill_description_hidden",
-        "The description in SKILL.md has characters you cannot see, so agents could read something you did not approve.",
-    ),
-    (
-        "skill_too_many_files",
-        "A skill folder can hold up to 200 files.",
-    ),
-    ("skill_too_large", "A skill folder can be up to 8 MB."),
-    (
-        "skill_too_deep",
-        "A skill folder can be up to 8 folders deep.",
-    ),
-    (
-        "skill_link_outside",
-        "This folder links to files outside it.",
-    ),
-    (
-        "skill_file_unsupported",
-        "This folder holds something that is not a file or folder.",
-    ),
-    (
-        "skill_unreadable",
-        "Some files in this folder can't be read.",
-    ),
-    (
-        "skill_name_taken",
-        "A skill with this name already exists here.",
-    ),
-    ("skill_limit", "You can add up to 100 skills here."),
-    ("skill_not_found", "This skill was removed."),
-    (
-        "skill_text_too_large",
-        "This SKILL.md is too large to show here.",
-    ),
-    (
-        "skill_page_invalid",
-        "This skill changed while it was read. Open it again.",
-    ),
-    (
-        "skill_import_too_large",
-        "A skill brought in from your skills folders can be up to 2 MB.",
-    ),
-    (
-        "skill_import_name_changed",
-        "This folder now holds a different skill. Look for your skills again.",
-    ),
-    (
-        "skill_import_home_unknown",
-        "Your home folder is unknown, so your skills can't be found.",
-    ),
-    (
-        "server_name_invalid",
-        "Use 1 to 64 lowercase letters, digits, - or _ for the name.",
-    ),
-    (
-        "server_name_taken",
-        "An MCP server with this name already exists here.",
-    ),
-    ("server_limit", "You can add up to 50 MCP servers here."),
-    ("server_not_found", "This MCP server was removed."),
-    #[cfg(unix)]
-    (
-        "server_command_invalid",
-        "Enter the full path to the command, starting with /.",
-    ),
-    #[cfg(not(unix))]
-    (
-        "server_command_invalid",
-        "Enter the full path to the command, such as C:\\Program Files\\nodejs\\npx.cmd.",
-    ),
-    (
-        "server_args_invalid",
-        "Use up to 32 arguments, each on one line, with at most 4 KB for the command and its arguments together.",
-    ),
-    (
-        "server_url_invalid",
-        "Use an https address. Plain http works only for this Mac, and the address can't hold a password.",
-    ),
-    (
-        "server_secret_name_invalid",
-        "Use letters, digits, _ or - for the secret name, starting with a letter.",
-    ),
-    ("server_secret_limit", "A server can have up to 16 secrets."),
-    ("server_secret_duplicate", "Each secret needs its own name."),
-    ("server_secret_not_found", "This secret was removed."),
-    (
-        "server_secret_invalid",
-        "Enter the secret on one line, up to 8192 characters.",
-    ),
-    (
-        "server_secret_too_short",
-        "Use a secret of at least 8 characters. A shorter one is part of an agent's launch command, so CrazyAgent cannot keep it hidden.",
-    ),
-    (
-        "server_changed",
-        "This server changed. Review it again before approving.",
-    ),
-    (
-        "server_check_command_only",
-        "Only command servers can be checked from here.",
-    ),
-    (
-        "server_check_busy",
-        "Other checks are running. Try again in a moment.",
-    ),
-    (
-        "server_command_not_found",
-        "Can't start: command not found.",
-    ),
-    (
-        "server_command_not_runnable",
-        "Can't start: this file can't be run.",
-    ),
-    ("server_cant_start", "The server can't start."),
-    (
-        "server_batch_file",
-        "This command is not a Windows program (.exe or .com), which Windows may start through cmd.exe, so CrazyAgent does not start it. Set the command to the tool's .exe, or to node.exe with the tool's script as the first argument.",
-    ),
-    (
-        "server_stored_spec_invalid",
-        "This server's command or address holds hidden or control characters, so it can't start. Remove it, then add it again.",
-    ),
-    (
-        crate::sandbox::OWNER_PORTS_UNREADABLE,
-        "CrazyAgent can't read its settings file, so it did not run the check. Fix the file and check again.",
-    ),
-    (
-        "server_cleanup_uncertain",
-        "The server's processes could not be confirmed stopped.",
-    ),
-    (
-        crate::harnesses::leftovers::SANDBOX_LEFT,
-        "The server left processes running after its check. CrazyAgent ends them.",
-    ),
-    (
-        crate::harnesses::leftovers::SANDBOX_UNCHECKED,
-        "The server's processes could not be listed after its check. CrazyAgent keeps looking for them and ends them.",
-    ),
-    ("server_exited", "The server stopped before answering."),
-    (
-        "server_check_timeout_powershell",
-        "The server did not answer within 10 seconds. It runs on PowerShell, so the likely cause is PowerShell reading every module installed on this computer before its first command, which takes longer when many modules are installed.",
-    ),
-    (
-        "server_check_timeout",
-        "The server did not answer within 10 seconds.",
-    ),
-    (
-        "server_setting_up",
-        "context-mode is still being set up. Check again in a minute.",
-    ),
-    (
-        "server_install_failed",
-        "Setting up context-mode failed. Check again in 10 minutes.",
-    ),
-    (
-        "server_npm_missing",
-        "context-mode needs npm and node in the same folder as npx. Install Node.js, then check again.",
-    ),
-    (
-        "server_version_unpinned",
-        "This context-mode version is not the one the default pack pins, so CrazyAgent does not install it. Use the default pack's version.",
-    ),
-    (
-        "server_installs_busy",
-        "Too many installs are running. Check again in a minute.",
-    ),
-    (
-        "server_node_too_old",
-        "context-mode needs Node.js 22.5 or newer. Update Node.js, then check again.",
-    ),
-    (
-        "server_npx_not_found",
-        "CrazyAgent did not find the npx this context-mode server runs on this computer, so it did not start it.",
-    ),
-    (
-        "server_node_folder_unreadable",
-        "Windows does not let sandboxed programs read the Node.js folder context-mode runs from, and this Windows user cannot change that, so CrazyAgent did not start it.",
-    ),
-    (
-        "server_node_drive_root_unreadable",
-        "Windows does not let sandboxed programs read the root of a drive context-mode uses, so CrazyAgent did not start it. Run the CrazyAgent installer again and approve the administrator step.",
-    ),
-    (
-        "server_output_too_large",
-        "The server sent too much output.",
-    ),
-    ("server_refused", "The server refused the request."),
-    (
-        "server_reply_invalid",
-        "The server's answer was not valid MCP.",
-    ),
-    ("plugin_project_unknown", "This project was not found."),
-    ("plugin_not_found", "This item was removed."),
-    (
-        "plugin_switch_global_only",
-        "Only items from global settings can be switched here.",
-    ),
-    (
-        "stale_revision",
-        "This changed in another window, so yours was not saved. The list shows it now.",
-    ),
-    (
-        "plugin_store_unavailable",
-        "CrazyAgent can't write its plugin folder.",
-    ),
-    (
-        "plugin_store_unsafe",
-        "CrazyAgent can't write its plugin folder.",
-    ),
-    (
-        "plugin_secret_store_unavailable",
-        "CrazyAgent can't write its plugin folder.",
-    ),
-    ("hooks_none_found", "This folder has no Claude Code hooks."),
-    (
-        "hooks_invalid",
-        "The hooks file in this folder is not valid hooks JSON.",
-    ),
-    ("hooks_too_many", "This plugin has more than 64 hooks."),
-    (
-        "hooks_too_large",
-        "The files these hooks run are larger than 16 MB or 2048 files.",
-    ),
-    (
-        "hook_plugin_name_invalid",
-        "The plugin name must be 1 to 32 letters, digits, ., - or _.",
-    ),
-    (
-        "hooks_plugin_manifest_missing",
-        "This folder has hooks but no .claude-plugin/plugin.json naming the plugin.",
-    ),
-    (
-        "hooks_already_added",
-        "These hooks were already added here.",
-    ),
-    ("hook_limit", "There are already 100 hooks here."),
-    (
-        "tool_unknown",
-        "That tool is not on this server. Check the server again to list its tools.",
-    ),
-    (
-        "tool_delete_builtin_only",
-        "Only a CrazyAgent tool can be deleted. Turn an MCP server's tool off instead.",
-    ),
-    (
-        "coord_tool_invalid",
-        "This tool's name has characters a switch can't hold. Only letters, digits, _, - and . work.",
-    ),
-];
-
 /// Turns a plugins refusal code into the sentence shown to the owner.
 /// Input: an engine rejection code. Output: the plain sentence, or None for other codes.
 pub fn plain_problem(code: &str) -> Option<&'static str> {
@@ -919,10 +659,13 @@ const WINDOWS_CHECK_LIMIT: &str = "limiting a Windows agent's network to a few p
 /// The refusal of a server check whose network names hosts or ports on Windows (#519 F1).
 /// Inputs: the OS and the check's network. Output: the problem to record, or None when the
 /// check may run.
-pub fn check_network_refused(os: &str, network: &crate::sandbox::SandboxNetwork) -> Option<String> {
+pub fn check_network_refused(
+    os: &str,
+    network: &kernel_sandbox::net::SandboxNetwork,
+) -> Option<String> {
     let limited = matches!(
         network,
-        crate::sandbox::SandboxNetwork::Only(remotes) if !remotes.is_empty()
+        kernel_sandbox::net::SandboxNetwork::Only(remotes) if !remotes.is_empty()
     );
     (os == "windows" && limited).then(|| check_refused(WINDOWS_CHECK_LIMIT))
 }
@@ -1144,8 +887,8 @@ mod tests {
 
     #[test]
     fn a_windows_check_under_a_host_or_port_limit_is_refused_with_the_firewall_reason() {
-        use crate::sandbox::policy::AgentNetwork;
-        use crate::sandbox::{SandboxNetwork, SandboxRemote};
+        use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+        use kernel_sandbox::policy::AgentNetwork;
         let https = AgentNetwork::Https.sandbox(None);
         assert_eq!(
             https,
@@ -1334,7 +1077,7 @@ mod tests {
             Some("server_node_folder_unreadable")
         );
         let folder = std::path::Path::new(r"C:\Program Files\nodejs");
-        let reason = crate::sandbox::unreadable_reason(folder);
+        let reason = kernel_sandbox::error::unreadable_reason(folder);
         assert!(reason.contains(r"C:\Program Files\nodejs"), "{reason}");
         assert!(check_problem(&check_refused(&reason)).contains(&reason));
     }
@@ -1381,7 +1124,7 @@ mod windows_tests {
 
     /// WIN-PACK-SEED: on Windows a server command is a plain drive path, such as the `npx.cmd`
     /// setup finds, never a `/` path, a bare name, or a UNC, verbatim, device, drive-relative,
-    /// forward-slash or stream path ([`crate::sandbox::windows_clean_text`]).
+    /// forward-slash or stream path ([`kernel_sandbox::paths::windows_clean_text`]).
     #[test]
     fn a_windows_server_command_is_a_plain_drive_path() {
         let stdio = |command: &str| ServerSpec::Stdio {
@@ -1417,7 +1160,7 @@ mod windows_tests {
     #[test]
     fn npm_s_npx_cmd_runs_as_node_and_every_other_batch_command_is_left_out() {
         let folder = tempfile::tempdir().unwrap();
-        let real = crate::sandbox::canonical(folder.path()).unwrap();
+        let real = kernel_sandbox::paths::canonical(folder.path()).unwrap();
         let shipped = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32")
             .join("where.exe");
@@ -1428,7 +1171,7 @@ mod windows_tests {
         for name in ["npx.cmd", "other.cmd", "run.bat", "tool.cmd", "tool.v2.cmd"] {
             std::fs::write(real.join(name), "@ECHO off\r\n").unwrap();
         }
-        let places = crate::tools::Places::new(vec![real.clone()], None);
+        let places = crate::tools::tools_new(vec![real.clone()], None);
         let args = vec!["-y".to_owned(), "@scope/server".to_owned()];
         let text = |path: PathBuf| path.to_str().unwrap().to_owned();
         let spec = |name: &str| ServerSpec::Stdio {

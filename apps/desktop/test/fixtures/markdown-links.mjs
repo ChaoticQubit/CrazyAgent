@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { MarkdownView } from "../../src/screens/project/markdown.tsx";
+import { MarkdownView } from "../../src/render/markdown.tsx";
 
 export const opened = [];
 let root = null;

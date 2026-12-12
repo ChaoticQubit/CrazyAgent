@@ -2,12 +2,12 @@ use super::*;
 #[cfg(unix)]
 use crate::protocol::ProjectId;
 #[cfg(unix)]
-use crate::sandbox::ide_shell;
-use crate::sandbox::policy::AgentAccess;
+use kernel_sandbox::ide_shell;
+use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
-use crate::sandbox::policy::{AgentFilesRule, IdeAgentFiles};
+use kernel_sandbox::policy::{AgentFilesRule, IdeAgentFiles};
 #[cfg(unix)]
-use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
 use serde_json::json;
 #[cfg(unix)]
 use std::ffi::OsString;
@@ -86,7 +86,7 @@ fn setup_git(folder: &std::path::Path, args: &[&str]) {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     assert!(
-        crate::spawn_gate::output(&mut git)
+        kernel_processes::spawn_gate::output(&mut git)
             .unwrap()
             .status
             .success()
@@ -150,8 +150,8 @@ fn in_terminal_holding(
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-c", script]);
     let launch = ide_shell::Launch {
-        root: &case.root,
-        project: &project,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
+        project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
         shell: std::path::Path::new("/bin/sh"),
@@ -163,19 +163,19 @@ fn in_terminal_holding(
         kept_ports,
         agent_files,
     };
-    let mut command = ide_shell::command(&launch).unwrap();
+    let mut command = ide_shell::command(&crate::sandbox::PROFILE_HOOKS, &launch).unwrap();
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    crate::spawn_gate::output(&mut command).unwrap()
+    kernel_processes::spawn_gate::output(&mut command).unwrap()
 }
 
 /// Listens on a free port of this machine for the network rows. Output: the listener, which
 /// must stay alive, and its port.
 #[cfg(target_os = "macos")]
 fn local_listener() -> (std::net::TcpListener, u16) {
-    let listener = crate::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     (listener, port)
 }
@@ -220,8 +220,8 @@ fn a_terminal_starts_with_no_shell_startup_file_left_in_its_home() {
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-l", "-c", "echo ran"]);
     let launch = ide_shell::Launch {
-        root: &case.root,
-        project: &project,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
+        project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
         shell: std::path::Path::new("/bin/sh"),
@@ -234,8 +234,8 @@ fn a_terminal_starts_with_no_shell_startup_file_left_in_its_home() {
         agent_files: AgentFilesRule::default(),
     };
 
-    let mut command = ide_shell::command(&launch).unwrap();
-    let output = crate::spawn_gate::collected(&mut command).unwrap();
+    let mut command = ide_shell::command(&crate::sandbox::PROFILE_HOOKS, &launch).unwrap();
+    let output = kernel_processes::spawn_gate::collected(&mut command).unwrap();
 
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.contains("ran"), "{output:?}");
@@ -340,8 +340,8 @@ fn an_engine_terminal_launch_at_full_access_is_refused() {
     let case = Case::new();
     let project = ProjectId::new(PROJECT).unwrap();
     let launch = ide_shell::Launch {
-        root: &case.root,
-        project: &project,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
+        project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
         shell: std::path::Path::new("/bin/sh"),
@@ -353,9 +353,9 @@ fn an_engine_terminal_launch_at_full_access_is_refused() {
         kept_ports: &[],
         agent_files: Default::default(),
     };
-    let refused = ide_shell::command(&launch).unwrap_err();
+    let refused = ide_shell::command(&crate::sandbox::PROFILE_HOOKS, &launch).unwrap_err();
     assert!(
-        matches!(refused, crate::sandbox::SandboxError::Invalid(_)),
+        matches!(refused, kernel_sandbox::error::SandboxError::Invalid(_)),
         "{refused:?}"
     );
     assert!(!case.root.join("ide-shell").exists());
@@ -621,9 +621,10 @@ fn pane_first_line(project_access: AgentAccess, level: AgentAccess) -> String {
     let case = Case::new();
     let project = ProjectId::new(PROJECT).unwrap();
     let pane = ide_shell::interactive(
+        &crate::sandbox::PROFILE_HOOKS,
         &ide_shell::Launch {
-            root: &case.root,
-            project: &project,
+            root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
+            project: project.as_str(),
             folder: &case.folder,
             cwd: &case.folder,
             shell: std::path::Path::new("/bin/sh"),
@@ -649,7 +650,7 @@ fn pane_first_line(project_access: AgentAccess, level: AgentAccess) -> String {
         .stdin(std::fs::File::open(&typed).unwrap())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let output = crate::spawn_gate::output(&mut command).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(said.lines().nth(1), Some("started"), "{output:?}");
     said.lines().next().unwrap_or_default().to_owned()
@@ -711,7 +712,7 @@ fn the_sandboxed_terminals_git_answers_in_the_project() {
 #[test]
 fn sandboxed_ide_shell_cannot_read_pool_credentials_or_the_ide_token() {
     use crate::harnesses::launch::Secret;
-    use crate::model_gateway::relay::TOKEN_PREFIX;
+    use kernel_common::relay_names::TOKEN_PREFIX;
     let case = Case::new();
     let pool_text = "pool-account-key-7c41d9e0b2";
     let capability_text = "a1".repeat(32);
@@ -767,8 +768,8 @@ fn sandboxed_ide_shell_cannot_read_pool_credentials_or_the_ide_token() {
         ),
     ];
     let launch = ide_shell::Launch {
-        root: &case.root,
-        project: &project,
+        root: &kernel_sandbox::engine_root::fixture_root(&case.root).unwrap(),
+        project: project.as_str(),
         folder: &case.folder,
         cwd: &case.folder,
         shell: std::path::Path::new("/bin/sh"),
@@ -780,9 +781,19 @@ fn sandboxed_ide_shell_cannot_read_pool_credentials_or_the_ide_token() {
         kept_ports: &[],
         agent_files: Default::default(),
     };
-    let mut command = ide_shell::command(&launch).unwrap();
-    assert_eq!(command.get_program(), crate::sandbox::SANDBOX_EXEC);
-    let pane = ide_shell::interactive(&launch, AgentAccess::Sandboxed).unwrap();
+    let mut command = ide_shell::command(&crate::sandbox::PROFILE_HOOKS, &launch).unwrap();
+    assert_eq!(
+        command.get_program(),
+        kernel_sandbox::profile::command::SANDBOX_EXEC
+    );
+    let pane = super::sandboxed_pane(
+        ide_shell::interactive(
+            &crate::sandbox::PROFILE_HOOKS,
+            &launch,
+            AgentAccess::Sandboxed,
+        )
+        .unwrap(),
+    );
     let argv: Vec<&std::ffi::OsStr> = std::iter::once(command.get_program())
         .chain(command.get_args())
         .collect();
@@ -808,7 +819,7 @@ fn sandboxed_ide_shell_cannot_read_pool_credentials_or_the_ide_token() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let output = crate::spawn_gate::output(&mut command).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -862,8 +873,8 @@ fn ide_shell_reports_unavailable_where_the_sandbox_is_not_qualified() {
     let project = ProjectId::new(PROJECT).unwrap();
     let shell_arguments = arguments(&["-c", "echo started"]);
     let launch = ide_shell::Launch {
-        root: &base,
-        project: &project,
+        root: &kernel_sandbox::engine_root::fixture_root(&base).unwrap(),
+        project: project.as_str(),
         folder: &base,
         cwd: &base,
         shell: std::path::Path::new("/bin/sh"),
@@ -875,14 +886,18 @@ fn ide_shell_reports_unavailable_where_the_sandbox_is_not_qualified() {
         kept_ports: &[],
         agent_files: Default::default(),
     };
-    match ide_shell::command(&launch) {
-        Err(crate::sandbox::SandboxError::Unavailable(reason)) => {
+    match ide_shell::command(&crate::sandbox::PROFILE_HOOKS, &launch) {
+        Err(kernel_sandbox::error::SandboxError::Unavailable(reason)) => {
             assert_eq!(reason, ide_shell::UNAVAILABLE)
         }
         other => panic!("expected the unavailable refusal, got {other:?}"),
     }
-    match ide_shell::interactive(&launch, AgentAccess::Sandboxed) {
-        Err(crate::sandbox::SandboxError::Unavailable(reason)) => {
+    match ide_shell::interactive(
+        &crate::sandbox::PROFILE_HOOKS,
+        &launch,
+        AgentAccess::Sandboxed,
+    ) {
+        Err(kernel_sandbox::error::SandboxError::Unavailable(reason)) => {
             assert_eq!(reason, ide_shell::UNAVAILABLE)
         }
         other => panic!("expected the unavailable refusal, got {other:?}"),
@@ -989,7 +1004,7 @@ fn terminal_profiles_hide_every_shell_and_default_to_the_extension_sandboxed_pro
             );
         }
     }
-    let unavailable = crate::sandbox::ide_shell::UNAVAILABLE;
+    let unavailable = kernel_sandbox::ide_shell::UNAVAILABLE;
     assert!(!unavailable.contains("IDE shell"), "{unavailable}");
     assert_eq!(
         unavailable,
@@ -1084,7 +1099,7 @@ fn saved_policy(base: &std::path::Path, policy: &AgentPolicy) -> PathBuf {
     let db = rusqlite::Connection::open(root.join("engine.db")).unwrap();
     crate::storage::initialize_authority_schemas(&db).unwrap();
     crate::ide::workspace::tests::add_project(&db, PROJECT, &folder);
-    crate::sandbox::policy::save(&db, PROJECT, policy).unwrap();
+    crate::sandbox::policy_store::save(&db, PROJECT, policy).unwrap();
     root
 }
 
@@ -1100,7 +1115,8 @@ fn ide_shell_reads_the_level_and_network_the_owner_saved() {
         ..AgentPolicy::default()
     };
     let root = saved_policy(&base, &policy);
-    let place = ide_shell::project_place(&root, &ProjectId::new(PROJECT).unwrap()).unwrap();
+    let place =
+        crate::sandbox::ide_shell::project_place(&root, &ProjectId::new(PROJECT).unwrap()).unwrap();
     assert_eq!(place.access, AgentAccess::OwnBranch);
     assert_eq!(place.network, AgentNetwork::Https);
 }
@@ -1121,7 +1137,9 @@ fn a_saved_policy_that_cannot_be_read_stops_the_terminal() {
         .unwrap();
     assert_eq!(tampered, 1);
     drop(db);
-    assert!(ide_shell::project_place(&root, &ProjectId::new(PROJECT).unwrap()).is_err());
+    assert!(
+        crate::sandbox::ide_shell::project_place(&root, &ProjectId::new(PROJECT).unwrap()).is_err()
+    );
 }
 
 #[cfg(unix)]
@@ -1139,16 +1157,19 @@ fn ide_shell_finds_the_project_folder_and_its_read_folders_in_the_engine_databas
         let db = rusqlite::Connection::open(root.join("engine.db")).unwrap();
         crate::storage::initialize_authority_schemas(&db).unwrap();
         crate::ide::workspace::tests::add_project(&db, PROJECT, &folder);
-        crate::sandbox::extra_paths::save(&db, PROJECT, std::slice::from_ref(&extra)).unwrap();
+        crate::sandbox::access_store::read::save(&db, PROJECT, std::slice::from_ref(&extra))
+            .unwrap();
     }
     let before = std::fs::read(root.join("engine.db")).unwrap();
     let project = ProjectId::new(PROJECT).unwrap();
-    let place = ide_shell::project_place(&root, &project).unwrap();
+    let place = crate::sandbox::ide_shell::project_place(&root, &project).unwrap();
     assert_eq!(place.folder, folder);
     assert_eq!(place.extra_reads, vec![extra]);
     assert_eq!(std::fs::read(root.join("engine.db")).unwrap(), before);
-    assert!(ide_shell::project_place(&root, &ProjectId::new("beta").unwrap()).is_err());
-    assert!(ide_shell::project_place(&base.join("missing"), &project).is_err());
+    assert!(
+        crate::sandbox::ide_shell::project_place(&root, &ProjectId::new("beta").unwrap()).is_err()
+    );
+    assert!(crate::sandbox::ide_shell::project_place(&base.join("missing"), &project).is_err());
 }
 
 /// The built-in extension keeps working in Restricted Mode, where a Full access IDE starts

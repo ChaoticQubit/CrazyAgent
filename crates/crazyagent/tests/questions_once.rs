@@ -6,8 +6,10 @@ use crazyagent::project_setup::{HarnessSlot, StoredSetup, TeamPlan};
 use crazyagent::protocol::{Outcome, ProjectId, ProjectSpec, StoredProject};
 use crazyagent::questions::{Answer, Ask, Asker, Settlement};
 use crazyagent::team::TeamAction;
-use crazyagent::terminal::tmux::{SOCKET, Tmux, installed};
-use crazyagent::terminal::{AgentId, FOLDER, Host};
+use crazyagent::terminal::FOLDER;
+use crazyagent::terminal::tmux::installed;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+use kernel_processes::terminal::{AgentId, Host};
 use rusqlite::{Connection, OptionalExtension};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -61,7 +63,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = crazyagent::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -85,7 +87,7 @@ impl Engine {
     /// Starts the engine and waits for its `ready` line. Inputs: the engine root and the
     /// codex executable. Output: the running engine, or a panic with its stderr.
     fn start(runtime: &Path, codex: &Path) -> Self {
-        let mut child = crazyagent::spawn_gate::spawn(
+        let mut child = kernel_processes::spawn_gate::spawn(
             Command::new(env!("CARGO_BIN_EXE_crazyagent"))
                 .arg("engine")
                 .arg(runtime)
@@ -146,7 +148,7 @@ impl Engine {
 
     /// Stops the engine with SIGTERM as the desktop app does and checks it exits cleanly.
     fn stop(mut self) {
-        let signalled = crazyagent::spawn_gate::status(Command::new("/bin/kill").args([
+        let signalled = kernel_processes::spawn_gate::status(Command::new("/bin/kill").args([
             "-s",
             "TERM",
             &self.child.id().to_string(),
@@ -200,9 +202,9 @@ fn runtime() -> (tempfile::TempDir, PathBuf) {
 
 /// Adds the project and its team setup to the running engine's database, as the setup flow
 /// stores them: a tools-off codex master and one codex sub-agent slot. Inputs: the database
-/// and the engine root. Output: the setup.
-fn project(database: &Connection, root: &Path) -> StoredSetup {
-    let folder = root.join("projects").join(PROJECT);
+/// and a private folder outside the engine root that holds the project. Output: the setup.
+fn project(database: &Connection, home: &Path) -> StoredSetup {
+    let folder = home.join(PROJECT);
     fs::create_dir_all(folder.join("context")).unwrap();
     fs::write(
         folder.join("context").join("brief.md"),
@@ -322,7 +324,30 @@ fn heard(log: &Path, marker: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+/// The text of a wait and every team agent's id, role, status and error, read from the
+/// database only when the wait fails, so the failure names why an agent did not run.
+/// Inputs: the text and the database. Output: the text the failed wait prints.
+struct Agents<'a>(&'a str, &'a Connection);
+
+impl std::fmt::Display for Agents<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match agent_rows(self.1) {
+            Ok(rows) => write!(out, "{}: [{}]", self.0, rows.join("; ")),
+            Err(error) => write!(out, "{}: [agents unreadable: {error}]", self.0),
+        }
+    }
+}
+
+/// Reads every team agent as one `id role status error` line, in id order. Input: the
+/// database. Output: the lines, or the read error.
+fn agent_rows(database: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut query = database.prepare(
+        "SELECT id||' '||role||' '||status||' '||ifnull(error,'-') FROM team_agents ORDER BY id",
+    )?;
+    query.query_map([], |row| row.get(0))?.collect()
+}
+
+fn until(what: impl std::fmt::Display, done: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -337,7 +362,12 @@ fn until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn an_answer_settled_before_an_engine_kill_reaches_the_live_master_once_after_the_restart() {
     let (_folder, codex) = runtime();
+    let home = tempfile::Builder::new()
+        .prefix("ca-qq-project-")
+        .tempdir_in(fs::canonicalize("/tmp").unwrap())
+        .unwrap();
     let root = codex.parent().unwrap().parent().unwrap().to_path_buf();
+    assert!(!home.path().canonicalize().unwrap().starts_with(&root));
     let tmux = installed(&root).expect("tmux 3.x must be installed on this machine");
     let _server = Server {
         tmux: tmux.clone(),
@@ -346,7 +376,7 @@ fn an_answer_settled_before_an_engine_kill_reaches_the_live_master_once_after_th
     let engine = Engine::start(&root, &codex);
     let mut database = Connection::open(root.join("engine.db")).unwrap();
     database.busy_timeout(Duration::from_secs(5)).unwrap();
-    let setup = project(&database, &root);
+    let setup = project(&database, home.path());
     let project = setup.project_id.clone();
     let version = crazyagent::team::settings_version(&database, &project).unwrap();
     act(
@@ -358,8 +388,13 @@ fn an_answer_settled_before_an_engine_kill_reaches_the_live_master_once_after_th
             version,
         },
     );
-    let host = Tmux::open(Some(tmux.clone()), &root.join(FOLDER));
-    until("the live master's pane runs", || {
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &root.join(FOLDER),
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
+    until(Agents("the live master's pane runs", &database), || {
         live_agent(&database).is_some_and(|agent| {
             host.alive()
                 .is_ok_and(|alive| alive.contains(&AgentId::team(agent).unwrap()))

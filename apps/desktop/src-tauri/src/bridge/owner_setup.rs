@@ -1,7 +1,9 @@
-use super::{BridgeError, IntentReceipt, NativeBridge, bounded, caused, failure};
+use super::intake::known;
+use super::{BridgeError, BridgeQueue, IntentReceipt, NativeBridge, bounded, caused, failure};
 use crazyagent::cleanup_settings::CleanupSettings;
-use crazyagent::engine::owner::{OwnerMutation, OwnerRead};
+use crazyagent::engine::owner::{OwnerMutation, OwnerRead, OwnerResponse, OwnerResult};
 use crazyagent::learning::{LearningProgress, MarkStep};
+use crazyagent::log_compaction::{LogCompaction, LogCompactionView};
 use crazyagent::master_frame_limit::MasterFrameSettings;
 use crazyagent::master_step_limit::MasterStepSettings;
 use crazyagent::master_time_limit::MasterTimeSettings;
@@ -9,7 +11,16 @@ use crazyagent::owner_profile::OwnerProfile;
 use crazyagent::pools::PoolSummary;
 use crazyagent::provider_retry::{ProviderRetry, ProviderRetryView};
 use crazyagent::quit_settings::QuitSettings;
-use crazyagent::sandbox_settings::{SandboxSettings, StoredSandboxSettings};
+use kernel_sandbox::settings::{SandboxSettings, StoredSandboxSettings};
+
+impl BridgeQueue {
+    /// Reads the event log compaction switch as a plain read that shares the bridge, for the
+    /// window's command and the e2e bridge alike. Input: none. Output: the view, or `busy`
+    /// past the queue's bounds.
+    pub async fn log_compaction(&self) -> Result<LogCompactionView, BridgeError> {
+        self.read().await?.log_compaction().await
+    }
+}
 
 fn profile_code(code: &str) -> &'static str {
     match code {
@@ -20,6 +31,15 @@ fn profile_code(code: &str) -> &'static str {
         _ => "owner_profile_bounds",
     }
 }
+
+/// The codes a restore of the pinned 2.4 backup reaches the window by, never as the fallback.
+const RESTORE_CODES: [&str; 5] = [
+    "not_connected",
+    "stale_revision",
+    "storage_restore_unavailable",
+    "storage_restore_agents_running",
+    "storage_restore_failed",
+];
 
 impl NativeBridge {
     /// Reads the owner's first-run profile.
@@ -196,6 +216,43 @@ impl NativeBridge {
             .provider_retry()
             .await
             .map_err(|error| caused("owner_read_failed", &error.0))
+    }
+
+    /// Reads the event log compaction switch: the stored choice and whether this build is a
+    /// dev build. Input: none. Output: the view.
+    pub async fn log_compaction(&self) -> Result<LogCompactionView, BridgeError> {
+        if !self.status().connected {
+            return Err(failure("not_connected"));
+        }
+        self.reader()?
+            .log_compaction()
+            .await
+            .map_err(|error| caused("owner_read_failed", &error.0))
+    }
+
+    /// Saves the event log compaction switch as one retained owner intent. Inputs: the choice
+    /// and a fresh draft generation. Output: the intent receipt.
+    pub async fn set_log_compaction(
+        &mut self,
+        choice: LogCompaction,
+        generation: u64,
+    ) -> Result<IntentReceipt, BridgeError> {
+        self.allow_new_auth().await?;
+        if self.blocked() {
+            return Err(failure("pending_intent"));
+        }
+        if generation == 0 || generation > 9_007_199_254_740_991 {
+            return Err(failure("draft_generation_limit"));
+        }
+        self.controller()?
+            .read(OwnerRead::LogCompaction)
+            .await
+            .map_err(|error| caused("owner_read_failed", &error.0))?;
+        self.controller()?
+            .begin_mutation(OwnerMutation::SetLogCompaction { choice }, generation)
+            .map_err(|error| caused("owner_not_ready", &error.0))?;
+        assert!(self.status().pending);
+        self.deliver_intent(false).await
     }
 
     /// Saves what harnesses do when a model provider can't be reached, as one retained owner
@@ -404,5 +461,47 @@ impl NativeBridge {
             .map_err(|error| caused("owner_read_failed", &error.0))?;
         assert!(pools.len() <= 64);
         Ok(pools)
+    }
+
+    /// Asks the engine to stop and bring back the pinned 2.4 backup (L5), as one owner intent
+    /// that is never kept to be sent again. Input: a fresh draft generation. Output: Ok once
+    /// sent, answered or not, since the engine stops right after it applies; a refusal comes
+    /// back as its plain code. The window reads how a sent restore ended from the engine's
+    /// restore record.
+    pub async fn restore_pinned(&mut self, generation: u64) -> Result<(), BridgeError> {
+        if !self.status().connected {
+            return Err(failure("not_connected"));
+        }
+        self.ready_for_intent(generation)?;
+        let sent = self
+            .controller()?
+            .restore_pinned(generation)
+            .await
+            .map_err(|error| known(&error.0, &RESTORE_CODES, "owner_not_ready"))?;
+        assert!(self.controller()?.pending().is_none());
+        let refused = match &sent {
+            Some(OwnerResponse::Rejected { code }) => Some(code),
+            Some(OwnerResponse::Applied { operation } | OwnerResponse::Committed { operation }) => {
+                match &operation.result {
+                    OwnerResult::Rejected { code } => Some(code),
+                    _ => None,
+                }
+            }
+            Some(_) => None,
+            None => {
+                self.ordinary = None;
+                self.controller()?.detach();
+                None
+            }
+        };
+        assert!(sent.is_some() || !self.status().connected);
+        match refused {
+            Some(code) => Err(known(
+                crazyagent::protocol::plain_code(code),
+                &RESTORE_CODES,
+                "storage_restore_failed",
+            )),
+            None => Ok(()),
+        }
     }
 }

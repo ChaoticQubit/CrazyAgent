@@ -2,12 +2,16 @@
 
 use crazyagent::harnesses::interactive::{InteractiveCommand, Transcript};
 use crazyagent::harnesses::terminal_session::end_left_pane;
-use crazyagent::terminal::buffer::Chunk;
-use crazyagent::terminal::tmux::{SOCKET, Tmux, installed};
-use crazyagent::terminal::{
-    AgentId, FOLDER, Host, INPUT_BYTES_MAX, SCROLLBACK_LINES, TerminalStream,
-    VIEWER_BUFFER_BYTES_MAX, VIEWERS_MAX, plain_reason, platform, quit, renew_once,
+use crazyagent::terminal::tmux::installed;
+use crazyagent::terminal::{FOLDER, plain_reason, platform, renew_once};
+use kernel_processes::terminal::buffer::Chunk;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+use kernel_processes::terminal::{
+    AgentId, Host, INPUT_BYTES_MAX, SCROLLBACK_LINES, TerminalStream, VIEWER_BUFFER_BYTES_MAX,
+    VIEWERS_MAX, quit,
 };
+#[cfg(target_os = "macos")]
+use kernel_sandbox::profile::command::SANDBOX_EXEC;
 use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -40,7 +44,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = crazyagent::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -142,7 +146,12 @@ fn an_agent_terminal_takes_input_resizes_and_survives_a_new_engine_client() {
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::team(1).unwrap();
     let command = shell(
         root.path(),
@@ -150,11 +159,21 @@ fn an_agent_terminal_takes_input_resizes_and_survives_a_new_engine_client() {
         &["/bin/sh"],
     );
 
-    let pane = host.spawn(&agent, &command).unwrap();
+    let pane = host
+        .spawn(
+            &agent,
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
     assert_eq!(pane.agent, agent);
     assert!(pane.pane.starts_with('%') && pane.pid > 0, "{pane:?}");
     assert_eq!(
-        host.spawn(&agent, &command).unwrap_err().0,
+        host.spawn(
+            &agent,
+            &kernel_processes::terminal::PaneCommand::from(&command)
+        )
+        .unwrap_err()
+        .0,
         "terminal_agent_running"
     );
     assert_eq!(host.alive().unwrap(), std::slice::from_ref(&agent));
@@ -195,7 +214,12 @@ fn an_agent_terminal_takes_input_resizes_and_survives_a_new_engine_client() {
     drop(stream);
     drop(host);
 
-    let again = Tmux::open(Some(tmux), &folder);
+    let again = Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert_eq!(
         again.alive().unwrap(),
         std::slice::from_ref(&agent),
@@ -235,7 +259,12 @@ fn arguments_and_environment_reach_the_agent_exactly() {
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host = Tmux::open(Some(tmux), &folder);
+    let host = Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::new("research-7").unwrap();
     let tricky = "a\"b\\c $HOME #x ~y'z;\nline2";
     let command = shell(
@@ -249,7 +278,11 @@ fn arguments_and_environment_reach_the_agent_exactly() {
             tricky,
         ],
     );
-    host.spawn(&agent, &command).unwrap();
+    host.spawn(
+        &agent,
+        &kernel_processes::terminal::PaneCommand::from(&command),
+    )
+    .unwrap();
     let mut stream = host.attach(&agent).unwrap();
     let mut seen = stream.screen.clone();
     assert!(
@@ -260,8 +293,15 @@ fn arguments_and_environment_reach_the_agent_exactly() {
     assert!(contains(&seen, b"a\"b\\c $HOME #x ~y'z;"));
 
     let other = AgentId::new("research-8").unwrap();
-    host.spawn(&other, &shell(root.path(), Vec::new(), &["/bin/sh"]))
-        .unwrap();
+    host.spawn(
+        &other,
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh"],
+        )),
+    )
+    .unwrap();
     assert_eq!(host.alive().unwrap(), [agent.clone(), other.clone()]);
     host.input(&other, b"echo only-other\r").unwrap();
     host.input(&agent, b"typed\r").unwrap();
@@ -281,11 +321,26 @@ fn a_host_without_tmux_reports_every_call_unavailable() {
     let agent = AgentId::team(2).unwrap();
     let command = shell(root.path(), Vec::new(), &["/bin/sh"]);
     for host in [
-        Tmux::open(None, &folder),
-        Tmux::open(Some(PathBuf::from("tmux")), &folder),
+        Tmux::open(
+            None,
+            &folder,
+            kernel_sandbox::confinement(),
+            crazyagent::terminal::tmux::tmux_hooks(),
+        ),
+        Tmux::open(
+            Some(PathBuf::from("tmux")),
+            &folder,
+            kernel_sandbox::confinement(),
+            crazyagent::terminal::tmux::tmux_hooks(),
+        ),
     ] {
         assert_eq!(
-            host.spawn(&agent, &command).unwrap_err().0,
+            host.spawn(
+                &agent,
+                &kernel_processes::terminal::PaneCommand::from(&command)
+            )
+            .unwrap_err()
+            .0,
             "terminal_unavailable"
         );
         assert_eq!(host.attach(&agent).unwrap_err().0, "terminal_unavailable");
@@ -318,11 +373,20 @@ fn a_terminal_folder_too_long_for_a_socket_address_still_runs_agents() {
     let deep = root.path().join("d".repeat(110));
     let socket = deep.join(SOCKET);
     assert!(socket.as_os_str().len() > 120);
-    let host = Tmux::open(Some(tmux.clone()), &deep);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &deep,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let _closing = Closing(&host);
     let agent = AgentId::team(1).unwrap();
     let command = shell(root.path(), Vec::new(), &["/bin/sh"]);
-    host.spawn(&agent, &command).unwrap();
+    host.spawn(
+        &agent,
+        &kernel_processes::terminal::PaneCommand::from(&command),
+    )
+    .unwrap();
     assert_eq!(host.alive().unwrap(), std::slice::from_ref(&agent));
     let metadata = std::fs::symlink_metadata(&socket).unwrap();
     assert!(metadata.file_type().is_socket());
@@ -331,7 +395,12 @@ fn a_terminal_folder_too_long_for_a_socket_address_still_runs_agents() {
         0,
         "only the owner can reach the server"
     );
-    let again = Tmux::open(Some(tmux), &deep);
+    let again = Tmux::open(
+        Some(tmux),
+        &deep,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert_eq!(
         again.alive().unwrap(),
         std::slice::from_ref(&agent),
@@ -341,24 +410,8 @@ fn a_terminal_folder_too_long_for_a_socket_address_still_runs_agents() {
     assert!(!socket.exists());
 }
 
-#[test]
-fn a_shared_terminal_folder_is_refused() {
-    let root = root();
-    let tmux = tmux(root.path());
-    let folder = root.path().join(FOLDER);
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let host = Tmux::open(Some(tmux), &folder);
-    let agent = AgentId::team(1).unwrap();
-    let command = shell(root.path(), Vec::new(), &["/bin/sh"]);
-    assert_eq!(
-        host.spawn(&agent, &command).unwrap_err().0,
-        "terminal_folder_unsafe"
-    );
-}
-
 fn option(tmux: &Path, socket: &Path, name: &str) -> String {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new(tmux)
             .arg("-S")
             .arg(socket)
@@ -382,11 +435,20 @@ fn panes_have_a_scrollback_cap_and_close_when_their_process_ends() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::team(3).unwrap();
     host.spawn(
         &agent,
-        &shell(root.path(), Vec::new(), &["/bin/sh", "-c", "exec cat"]),
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh", "-c", "exec cat"],
+        )),
     )
     .unwrap();
     assert_eq!(
@@ -424,10 +486,22 @@ fn a_viewer_that_falls_behind_reads_behind_and_a_fresh_view_draws_the_screen_now
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host = Tmux::open(Some(tmux), &folder);
+    let host = Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::team(4).unwrap();
-    host.spawn(&agent, &shell(root.path(), Vec::new(), &["/bin/sh"]))
-        .unwrap();
+    host.spawn(
+        &agent,
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh"],
+        )),
+    )
+    .unwrap();
     let mut stream = host.attach(&agent).unwrap();
     let flood = VIEWER_BUFFER_BYTES_MAX * 3;
     host.input(
@@ -471,15 +545,20 @@ fn the_screen_on_attach_keeps_the_spaces_the_program_wrote() {
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host = Tmux::open(Some(tmux), &folder);
+    let host = Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::team(6).unwrap();
     host.spawn(
         &agent,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             vec![("PS1".into(), "spaced$ ".into())],
             &["/bin/sh"],
-        ),
+        )),
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -520,11 +599,16 @@ fn the_screen_on_attach_turns_on_the_input_modes_the_agent_app_set() {
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host = Tmux::open(Some(tmux), &folder);
+    let host = Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let moded = AgentId::team(7).unwrap();
     host.spawn(
         &moded,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             Vec::new(),
             &[
@@ -532,17 +616,17 @@ fn the_screen_on_attach_turns_on_the_input_modes_the_agent_app_set() {
                 "-c",
                 "printf '\\033[?2004h\\033[?1hmodes-set'; exec cat",
             ],
-        ),
+        )),
     )
     .unwrap();
     let plain = AgentId::team(8).unwrap();
     host.spawn(
         &plain,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             Vec::new(),
             &["/bin/sh", "-c", "printf 'modes-off'; exec cat"],
-        ),
+        )),
     )
     .unwrap();
 
@@ -574,12 +658,24 @@ fn closing_the_host_ends_every_terminal_and_the_server_unless_one_is_kept() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let master = AgentId::team(1).unwrap();
     let sub = AgentId::team(2).unwrap();
     for agent in [&master, &sub] {
-        host.spawn(agent, &shell(root.path(), Vec::new(), &["/bin/sh"]))
-            .unwrap();
+        host.spawn(
+            agent,
+            &kernel_processes::terminal::PaneCommand::from(&shell(
+                root.path(),
+                Vec::new(),
+                &["/bin/sh"],
+            )),
+        )
+        .unwrap();
     }
     host.close(std::slice::from_ref(&master)).unwrap();
     assert_eq!(
@@ -589,7 +685,12 @@ fn closing_the_host_ends_every_terminal_and_the_server_unless_one_is_kept() {
     );
     drop(host);
 
-    let again = Tmux::open(Some(tmux.clone()), &folder);
+    let again = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert_eq!(again.alive().unwrap(), std::slice::from_ref(&master));
     again.close(&[]).unwrap();
     assert!(
@@ -601,7 +702,7 @@ fn closing_the_host_ends_every_terminal_and_the_server_unless_one_is_kept() {
         !socket.exists(),
         "listing after a clean quit starts no server"
     );
-    let listed = crazyagent::spawn_gate::output(
+    let listed = kernel_processes::spawn_gate::output(
         Command::new(&tmux)
             .arg("-S")
             .arg(&socket)
@@ -619,7 +720,12 @@ fn closing_the_host_ends_every_terminal_and_the_server_unless_one_is_kept() {
     );
 
     let unused = root.path().join("unused");
-    let idle = Tmux::open(Some(tmux), &unused);
+    let idle = Tmux::open(
+        Some(tmux),
+        &unused,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert!(idle.alive().unwrap().is_empty());
     assert_eq!(
         idle.attach(&master).unwrap_err().0,
@@ -639,7 +745,7 @@ struct Orphan {
 
 impl Drop for Orphan {
     fn drop(&mut self) {
-        let named = crazyagent::spawn_gate::output(
+        let named = kernel_processes::spawn_gate::output(
             Command::new("/bin/ps")
                 .args(["-o", "command=", "-p", &self.pid.to_string()])
                 .env_clear()
@@ -651,7 +757,7 @@ impl Drop for Orphan {
             String::from_utf8_lossy(&output.stdout).contains(&*self.socket.to_string_lossy())
         });
         if named {
-            let _ = crazyagent::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new("/bin/kill")
                     .args(["-s", "TERM", &self.pid.to_string()])
                     .stdin(Stdio::null())
@@ -663,7 +769,7 @@ impl Drop for Orphan {
 }
 
 fn process_running(pid: u32) -> bool {
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         Command::new("/bin/ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .env_clear()
@@ -711,7 +817,12 @@ fn ending_a_gone_leftover_pane_kills_no_other_pane() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let gone = AgentId::team(3).unwrap();
     let other = AgentId::team(4).unwrap();
     let sleeper = shell(
@@ -719,8 +830,18 @@ fn ending_a_gone_leftover_pane_kills_no_other_pane() {
         Vec::new(),
         &["/bin/sh", "-c", "exec /bin/sleep 300"],
     );
-    host.spawn(&gone, &sleeper).unwrap();
-    let other_pid = host.spawn(&other, &sleeper).unwrap().pid;
+    host.spawn(
+        &gone,
+        &kernel_processes::terminal::PaneCommand::from(&sleeper),
+    )
+    .unwrap();
+    let other_pid = host
+        .spawn(
+            &other,
+            &kernel_processes::terminal::PaneCommand::from(&sleeper),
+        )
+        .unwrap()
+        .pid;
     let holder_pid: u32 = tmux_reply(
         &tmux,
         &socket,
@@ -760,7 +881,7 @@ struct Stray {
 
 impl Drop for Stray {
     fn drop(&mut self) {
-        let named = crazyagent::spawn_gate::output(
+        let named = kernel_processes::spawn_gate::output(
             Command::new("/bin/ps")
                 .args(["-o", "command=", "-p", &self.pid.to_string()])
                 .env_clear()
@@ -770,7 +891,7 @@ impl Drop for Stray {
         )
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(self.marker));
         if named {
-            let _ = crazyagent::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new("/bin/kill")
                     .args(["-KILL", &self.pid.to_string()])
                     .env_clear()
@@ -804,7 +925,11 @@ fn ending_a_leftover_pane_through_the_engine_host_ends_what_it_started() {
     let first = host
         .spawn(
             &agent,
-            &shell(&path, Vec::new(), &["/bin/sh", "-c", &script]),
+            &kernel_processes::terminal::PaneCommand::from(&shell(
+                &path,
+                Vec::new(),
+                &["/bin/sh", "-c", &script],
+            )),
         )
         .unwrap()
         .pid;
@@ -843,7 +968,11 @@ fn the_engine_host_names_the_first_pane_of_a_split_agent_window() {
     let first = host
         .spawn(
             &agent,
-            &shell(&path, Vec::new(), &["/bin/sh", "-c", "exec /bin/sleep 300"]),
+            &kernel_processes::terminal::PaneCommand::from(&shell(
+                &path,
+                Vec::new(),
+                &["/bin/sh", "-c", "exec /bin/sleep 300"],
+            )),
         )
         .unwrap()
         .pid;
@@ -880,10 +1009,22 @@ fn a_server_whose_engine_home_is_deleted_ends_with_its_agents() {
         .unwrap();
     let folder = home.join(FOLDER);
     let socket = folder.join(SOCKET);
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let agent = AgentId::team(1).unwrap();
     let pane = host
-        .spawn(&agent, &shell(root.path(), Vec::new(), &["/bin/sh"]))
+        .spawn(
+            &agent,
+            &kernel_processes::terminal::PaneCommand::from(&shell(
+                root.path(),
+                Vec::new(),
+                &["/bin/sh"],
+            )),
+        )
         .unwrap();
     let server = server_pid(&tmux, &socket);
     let _orphan = Orphan {
@@ -913,13 +1054,25 @@ fn an_engine_stop_keeps_the_server_only_while_a_team_agent_lives_on() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let team = AgentId::team(1).unwrap();
     let research = AgentId::new("research-7-1").unwrap();
     let mut panes = Vec::new();
     for agent in [&team, &research] {
         let pane = host
-            .spawn(agent, &shell(root.path(), Vec::new(), &["/bin/sh"]))
+            .spawn(
+                agent,
+                &kernel_processes::terminal::PaneCommand::from(&shell(
+                    root.path(),
+                    Vec::new(),
+                    &["/bin/sh"],
+                )),
+            )
             .unwrap();
         panes.push(pane.pid);
     }
@@ -932,7 +1085,12 @@ fn an_engine_stop_keeps_the_server_only_while_a_team_agent_lives_on() {
     assert!(ends(&panes[1..]), "the research agent's process ended");
     drop(host);
 
-    let next = Tmux::open(Some(tmux.clone()), &folder);
+    let next = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert_eq!(
         next.alive().unwrap(),
         std::slice::from_ref(&team),
@@ -962,13 +1120,25 @@ fn an_engine_stop_set_to_stop_team_agents_ends_them_and_the_server() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let team = AgentId::team(1).unwrap();
     let research = AgentId::new("research-7-1").unwrap();
     let mut pids = Vec::new();
     for agent in [&team, &research] {
         let pane = host
-            .spawn(agent, &shell(root.path(), Vec::new(), &["/bin/sh"]))
+            .spawn(
+                agent,
+                &kernel_processes::terminal::PaneCommand::from(&shell(
+                    root.path(),
+                    Vec::new(),
+                    &["/bin/sh"],
+                )),
+            )
             .unwrap();
         pids.push(pane.pid);
     }
@@ -980,7 +1150,12 @@ fn an_engine_stop_set_to_stop_team_agents_ends_them_and_the_server() {
         "with no team agent kept the stop ends the server and removes its socket"
     );
     assert!(ends(&pids), "the agents and the server process are gone");
-    let next = Tmux::open(Some(tmux.clone()), &folder);
+    let next = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     assert!(
         next.alive().unwrap().is_empty(),
         "the next engine finds none"
@@ -1000,13 +1175,25 @@ fn renewing_moves_the_server_deadline_to_the_time_given() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let until = SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     host.renew(until).unwrap();
     assert!(!socket.exists(), "renewing starts no server");
     let team = AgentId::team(1).unwrap();
-    host.spawn(&team, &shell(root.path(), Vec::new(), &["/bin/sh"]))
-        .unwrap();
+    host.spawn(
+        &team,
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh"],
+        )),
+    )
+    .unwrap();
     for deadline in [until, until + Duration::from_secs(60 * 60)] {
         host.renew(deadline).unwrap();
         let modified = std::fs::symlink_metadata(&socket)
@@ -1032,10 +1219,22 @@ fn an_unreadable_quitting_setting_renews_with_the_default_limit() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let team = AgentId::team(1).unwrap();
-    host.spawn(&team, &shell(root.path(), Vec::new(), &["/bin/sh"]))
-        .unwrap();
+    host.spawn(
+        &team,
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh"],
+        )),
+    )
+    .unwrap();
     let engine = root.path().join("engine");
     std::fs::create_dir(&engine).unwrap();
     let db = rusqlite::Connection::open(engine.join("engine.db")).unwrap();
@@ -1065,7 +1264,7 @@ fn an_unreadable_quitting_setting_renews_with_the_default_limit() {
 }
 
 fn tmux_reply(tmux: &Path, socket: &Path, arguments: &[&str]) -> String {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new(tmux)
             .arg("-S")
             .arg(socket)
@@ -1111,13 +1310,22 @@ fn pane_rows_shaped_like_control_replies_stay_screen_text() {
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let forger = AgentId::team(11).unwrap();
     let sibling = AgentId::team(12).unwrap();
     for agent in [&forger, &sibling] {
         host.spawn(
             agent,
-            &shell(root.path(), Vec::new(), &["/bin/sh", "-c", "sleep 600"]),
+            &kernel_processes::terminal::PaneCommand::from(&shell(
+                root.path(),
+                Vec::new(),
+                &["/bin/sh", "-c", "sleep 600"],
+            )),
         )
         .unwrap();
     }
@@ -1202,14 +1410,23 @@ fn a_pane_printing_guard_rows_while_its_history_grows_attaches_every_time_and_fo
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let host = Tmux::open(Some(tmux.clone()), &folder);
+    let host = Tmux::open(
+        Some(tmux.clone()),
+        &folder,
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let (forger, sibling) = (AgentId::team(13).unwrap(), AgentId::team(14).unwrap());
     let still = shell(
         root.path(),
         Vec::new(),
         &["/bin/sh", "-c", "/bin/sleep 600"],
     );
-    host.spawn(&sibling, &still).unwrap();
+    host.spawn(
+        &sibling,
+        &kernel_processes::terminal::PaneCommand::from(&still),
+    )
+    .unwrap();
     let mut viewer = host.attach(&sibling).unwrap();
     let target = format!("crazyagent:={sibling}");
     let pane = tmux_reply(
@@ -1234,7 +1451,11 @@ fn a_pane_printing_guard_rows_while_its_history_grows_attaches_every_time_and_fo
     );
     host.spawn(
         &forger,
-        &shell(root.path(), Vec::new(), &["/bin/sh", "-c", &script]),
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh", "-c", &script],
+        )),
     )
     .unwrap();
     let target = format!("crazyagent:={forger}");
@@ -1286,7 +1507,7 @@ fn a_pane_holds_only_its_declared_environment_whatever_the_engine_and_server_hol
         tmux: tmux.clone(),
         socket: socket.clone(),
     };
-    let planted_server = crazyagent::spawn_gate::status(
+    let planted_server = kernel_processes::spawn_gate::status(
         Command::new(&tmux)
             .args(["-u", "-f", "/dev/null", "-S"])
             .arg(&socket)
@@ -1316,7 +1537,7 @@ fn a_pane_holds_only_its_declared_environment_whatever_the_engine_and_server_hol
         "the server starts out holding the planted variables"
     );
 
-    let engine = crazyagent::spawn_gate::output(
+    let engine = kernel_processes::spawn_gate::output(
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1399,7 +1620,12 @@ fn engine_process_with_planted_variables_spawns_a_pane() {
     for (name, value) in PLANTED.iter().chain(&PLANTED_TERMINAL) {
         assert_eq!(std::env::var(name).unwrap(), *value);
     }
-    let host = Tmux::open(Some(tmux(&root)), &root.join(FOLDER));
+    let host = Tmux::open(
+        Some(tmux(&root)),
+        &root.join(FOLDER),
+        kernel_sandbox::confinement(),
+        crazyagent::terminal::tmux::tmux_hooks(),
+    );
     let program = std::env::current_exe().unwrap();
     let out = root.join("pane.env");
     let command = shell(
@@ -1417,7 +1643,11 @@ fn engine_process_with_planted_variables_spawns_a_pane() {
             "1",
         ],
     );
-    host.spawn(&AgentId::team(9).unwrap(), &command).unwrap();
+    host.spawn(
+        &AgentId::team(9).unwrap(),
+        &kernel_processes::terminal::PaneCommand::from(&command),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1443,7 +1673,11 @@ fn an_agent_between_runs_shows_its_last_screen_labeled_finished_until_it_runs_ag
         )
     };
 
-    host.spawn(&agent, &run("first run output")).unwrap();
+    host.spawn(
+        &agent,
+        &kernel_processes::terminal::PaneCommand::from(&run("first run output")),
+    )
+    .unwrap();
     let mut live = host.attach(&agent).unwrap();
     let mut seen = live.screen.clone();
     assert!(read_until(&mut live, &mut seen, b"first run output"));
@@ -1468,7 +1702,11 @@ fn an_agent_between_runs_shows_its_last_screen_labeled_finished_until_it_runs_ag
     );
     assert_eq!(host.kill(&agent).unwrap_err().0, "terminal_agent_unknown");
 
-    host.spawn(&agent, &run("second run output")).unwrap();
+    host.spawn(
+        &agent,
+        &kernel_processes::terminal::PaneCommand::from(&run("second run output")),
+    )
+    .unwrap();
     let mut live = host.attach(&agent).unwrap();
     assert_eq!((live.cols, live.rows), (80, 24));
     let mut seen = live.screen.clone();
@@ -1495,7 +1733,7 @@ fn a_screen_read_of_an_ended_agent_is_unknown_though_its_viewers_get_the_last_sc
     let agent = AgentId::team(6).unwrap();
     host.spawn(
         &agent,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             Vec::new(),
             &[
@@ -1503,7 +1741,7 @@ fn a_screen_read_of_an_ended_agent_is_unknown_though_its_viewers_get_the_last_sc
                 "-c",
                 "printf 'Allow this edit? (y/n)\\n'; exec sleep 600",
             ],
-        ),
+        )),
     )
     .unwrap();
     let mut live = host.attach(&agent).unwrap();
@@ -1539,7 +1777,7 @@ fn a_screen_read_and_an_ending_take_no_viewer_slot() {
     let agent = AgentId::team(5).unwrap();
     host.spawn(
         &agent,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             Vec::new(),
             &[
@@ -1547,7 +1785,7 @@ fn a_screen_read_and_an_ending_take_no_viewer_slot() {
                 "-c",
                 "printf 'busy agent output\\n'; exec sleep 600",
             ],
-        ),
+        )),
     )
     .unwrap();
     let mut viewers: Vec<TerminalStream> = (0..VIEWERS_MAX)
@@ -1594,7 +1832,11 @@ fn a_history_past_the_reply_bound_opens_without_it_and_every_other_terminal_keep
     let quiet = AgentId::team(3).unwrap();
     host.spawn(
         &quiet,
-        &shell(root.path(), Vec::new(), &["/bin/sh", "-c", "exec /bin/cat"]),
+        &kernel_processes::terminal::PaneCommand::from(&shell(
+            root.path(),
+            Vec::new(),
+            &["/bin/sh", "-c", "exec /bin/cat"],
+        )),
     )
     .unwrap();
     let mut watching = host.attach(&quiet).unwrap();
@@ -1608,7 +1850,7 @@ fn a_history_past_the_reply_bound_opens_without_it_and_every_other_terminal_keep
     let loud = AgentId::team(4).unwrap();
     host.spawn(
         &loud,
-        &shell(
+        &kernel_processes::terminal::PaneCommand::from(&shell(
             root.path(),
             Vec::new(),
             &[
@@ -1616,7 +1858,7 @@ fn a_history_past_the_reply_bound_opens_without_it_and_every_other_terminal_keep
                 "-c",
                 "while [ ! -f go ]; do /bin/sleep 0.05; done; /usr/bin/perl colourful.pl; exec /bin/sleep 600",
             ],
-        ),
+        )),
     )
     .unwrap();
     host.resize(&loud, 1000, 50).unwrap();
@@ -1673,133 +1915,6 @@ fn pane_process_writes_its_environment() {
     }
 }
 
-/// One engine root with team agent 1 ready to lead in its own server: its home, its short
-/// private temp folder that holds its own and its teammates' sockets and allow-default
-/// installed profiles for it and its teammates.
-#[cfg(target_os = "macos")]
-struct Lead {
-    root: tempfile::TempDir,
-    tmux: PathBuf,
-    home: PathBuf,
-    profile: PathBuf,
-    socket: PathBuf,
-    mates: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-impl Lead {
-    fn new() -> Self {
-        let root = root();
-        let tmux = tmux(root.path());
-        let path = root.path().canonicalize().unwrap();
-        let team = path.join("team");
-        let home = crazyagent::team::runtime::agent_home(&team, 1);
-        std::fs::create_dir_all(&home).unwrap();
-        crazyagent::sandbox::toolchains::make_tmp(&home).unwrap();
-        let profile = crazyagent::team::runtime::agent_profile(&team, 1);
-        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-        std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
-        std::fs::write(
-            crazyagent::team::runtime::agent_teammates_profile(&team, 1),
-            "(version 1)\n(allow default)\n",
-        )
-        .unwrap();
-        let socket =
-            crazyagent::terminal::harness_socket(&path, &AgentId::team(1).unwrap()).unwrap();
-        let mates = crazyagent::terminal::renew_teammates_socket(&path, &AgentId::team(1).unwrap())
-            .unwrap();
-        Self {
-            root,
-            tmux,
-            home,
-            profile,
-            socket,
-            mates,
-        }
-    }
-
-    fn path(&self) -> PathBuf {
-        self.root.path().canonicalize().unwrap()
-    }
-
-    fn shell(&self, prompt: &str, argv: &[&str]) -> InteractiveCommand {
-        shell(
-            &self.path(),
-            vec![
-                ("PS1".into(), prompt.into()),
-                ("PATH".into(), "/usr/bin:/bin".into()),
-            ],
-            argv,
-        )
-    }
-
-    /// The lead's own command: the shell started under its installed profile, as the team
-    /// runtime starts a native lead. Takes the prompt and the argv. Returns the command.
-    fn confined(&self, prompt: &str, argv: &[&str]) -> InteractiveCommand {
-        let profile = self.profile.to_str().unwrap();
-        let mut confined = vec![crazyagent::sandbox::SANDBOX_EXEC, "-f", profile];
-        confined.extend_from_slice(argv);
-        self.shell(prompt, &confined)
-    }
-
-    /// Types a tmux command into the lead's pane that prints the new pane's id into a file,
-    /// and waits for it. Takes the host, the lead, the tmux arguments before `-P` and the
-    /// command the new pane runs. Returns the new pane id.
-    fn new_pane(&self, host: &dyn Host, lead: &AgentId, how: &str, run: &str) -> String {
-        let out = self
-            .path()
-            .join(format!("pane-{}.txt", how.replace(' ', "-")));
-        let _ = std::fs::remove_file(&out);
-        let line = format!(
-            "{} {how} -P -F '#{{pane_id}}' '{run}' > {}\n",
-            self.tmux.display(),
-            out.display()
-        );
-        host.input(lead, line.as_bytes()).unwrap();
-        let id = wait_text(&out).trim().to_owned();
-        assert!(crazyagent::terminal::pane_id_valid(&id), "{id:?}");
-        id
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Lead {
-    fn drop(&mut self) {
-        for socket in [
-            self.socket.clone(),
-            self.mates.clone(),
-            self.path().join(FOLDER).join(SOCKET),
-        ] {
-            let _ = crazyagent::spawn_gate::status(
-                Command::new(&self.tmux)
-                    .arg("-S")
-                    .arg(&socket)
-                    .arg("kill-server")
-                    .env_clear()
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null()),
-            );
-        }
-        let _ = crazyagent::sandbox::toolchains::remove_tmp(&self.home);
-    }
-}
-
-/// Waits until nothing accepts connections at `socket`, as after kill-server, whose server
-/// ends a moment after the command returns. Takes the socket.
-#[cfg(target_os = "macos")]
-fn until_refused(socket: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while crazyagent::spawn_gate::connect_unix_std(socket).is_ok() {
-        assert!(
-            Instant::now() < deadline,
-            "{} still accepts connections",
-            socket.display()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn wait_text(path: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -1818,702 +1933,11 @@ fn wait_text(path: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn a_native_lead_runs_in_its_own_server_and_every_call_reaches_it_by_name() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let engine_agent = AgentId::team(2).unwrap();
-    let command = lead.confined("lead$ ", &["/bin/sh"]);
-    host.spawn_own_server(&leader, &command, false).unwrap();
-    assert!(
-        std::fs::symlink_metadata(&lead.socket)
-            .unwrap()
-            .file_type()
-            .is_socket()
-    );
-    host.spawn(&engine_agent, &lead.shell("engine$ ", &["/bin/sh"]))
-        .unwrap();
-    let engine_only = Tmux::open(Some(lead.tmux.clone()), &root.join(FOLDER));
-    assert_eq!(
-        engine_only.alive().unwrap(),
-        std::slice::from_ref(&engine_agent)
-    );
-    assert_eq!(
-        host.alive().unwrap(),
-        [leader.clone(), engine_agent.clone()]
-    );
-    assert_eq!(
-        host.spawn(&leader, &command).unwrap_err().0,
-        "terminal_agent_running"
-    );
-    assert_eq!(
-        host.spawn_own_server(&engine_agent, &command, false)
-            .unwrap_err()
-            .0,
-        "terminal_agent_running"
-    );
-    let own_pane = host.panes(&leader).unwrap();
-    assert_eq!(own_pane.len(), 1);
+#[path = "terminal_tmux/native_lead.rs"]
+mod native_lead;
 
-    let split_out = root.join("split.txt");
-    let split = lead.new_pane(
-        host.as_ref(),
-        &leader,
-        "split-window",
-        &format!("cat > {}", split_out.display()),
-    );
-    let routed = root.join("routed.txt");
-    host.input(
-        &leader,
-        format!("echo routed-$((40 + 2)) > {}\n", routed.display()).as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(wait_text(&routed), "routed-42\n");
-    assert!(
-        !std::fs::read_to_string(&split_out)
-            .unwrap_or_default()
-            .contains("routed")
-    );
-    let panes = host.panes(&leader).unwrap();
-    assert_eq!(panes.len(), 2, "{panes:?}");
-    assert!(panes.iter().any(|pane| pane.id == split));
-    let snapshot = host.snapshot(&leader).unwrap();
-    assert!(
-        contains(&snapshot.screen, b"lead$"),
-        "the snapshot shows the lead's own pane, not the active split: {:?}",
-        String::from_utf8_lossy(&snapshot.screen)
-    );
-    drop(host.attach_pane(&leader, &split).unwrap());
-    let window = lead.new_pane(host.as_ref(), &leader, "new-window -d", "sleep 600");
-    assert_eq!(
-        host.attach_pane(&leader, &window).unwrap_err().0,
-        "terminal_pane_unknown"
-    );
-    assert_eq!(
-        host.attach_pane(&leader, &own_pane[0].id).unwrap_err().0,
-        "terminal_pane_unknown",
-        "the anchor standing for the lead on its teammates' server is no pane to attach"
-    );
-    drop(host.attach(&leader).unwrap());
+#[path = "terminal_tmux/engine_host.rs"]
+mod engine_host;
 
-    host.close(&[]).unwrap();
-    assert!(host.alive().unwrap().is_empty());
-    assert!(
-        !std::fs::symlink_metadata(&lead.socket)
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
-    );
-    assert!(
-        std::fs::symlink_metadata(&lead.mates)
-            .is_ok_and(|metadata| metadata.file_type().is_socket()),
-        "an ended teammates' server keeps its socket, so no teammate can bind one there"
-    );
-    assert_eq!(
-        crazyagent::spawn_gate::connect_unix_std(&lead.mates)
-            .unwrap_err()
-            .kind(),
-        std::io::ErrorKind::ConnectionRefused
-    );
-    assert_ne!(
-        crazyagent::terminal::renew_teammates_socket(&root, &leader).unwrap(),
-        lead.mates,
-        "the lead's next start names a new teammates' socket"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn an_adopted_teammate_pane_is_reached_and_ended_by_its_own_name_even_after_a_restart() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let [ann, bob, missing] = [2, 3, 9].map(|id| AgentId::team(id).unwrap());
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let own_pane = host.panes(&leader).unwrap()[0].id.clone();
-    let ann_out = root.join("ann.txt");
-    let ann_pane = lead.new_pane(
-        host.as_ref(),
-        &leader,
-        "split-window -d",
-        &format!("cat > {}", ann_out.display()),
-    );
-    let bob_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 600");
-    let window = lead.new_pane(host.as_ref(), &leader, "new-window -d", "sleep 600");
-
-    for (pane, code) in [
-        (&own_pane, "terminal_pane_unknown"),
-        (&window, "terminal_pane_unknown"),
-    ] {
-        assert_eq!(host.adopt_pane(&ann, &leader, pane).unwrap_err().0, code);
-    }
-    assert_eq!(
-        host.adopt_pane(&ann, &missing, &ann_pane).unwrap_err().0,
-        "terminal_own_server_unavailable"
-    );
-    assert_eq!(
-        host.adopt_pane(&leader, &leader, &ann_pane).unwrap_err().0,
-        "terminal_agent_running"
-    );
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-    host.adopt_pane(&bob, &leader, &bob_pane).unwrap();
-
-    host.input(&ann, b"to-ann\n").unwrap();
-    assert_eq!(wait_text(&ann_out), "to-ann\n");
-    host.kill(&ann).unwrap();
-    let left: Vec<String> = host
-        .panes(&leader)
-        .unwrap()
-        .into_iter()
-        .map(|pane| pane.id)
-        .collect();
-    assert_eq!(left, [own_pane.clone(), bob_pane.clone()]);
-
-    let restarted = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    restarted.kill(&bob).unwrap();
-    let left: Vec<String> = restarted
-        .panes(&leader)
-        .unwrap()
-        .into_iter()
-        .map(|pane| pane.id)
-        .collect();
-    assert_eq!(left, [own_pane]);
-    assert_eq!(restarted.alive().unwrap(), std::slice::from_ref(&leader));
-    assert_eq!(
-        restarted.kill(&missing).unwrap_err().0,
-        "terminal_agent_unknown"
-    );
-    restarted.close(&[]).unwrap();
-}
-
-/// B19L-H1: through the engine's production host a native lead and each teammate adopted
-/// into its window are named by their own pane's first process, though the teammates share
-/// one window with the lead's anchor, and ending a left teammate pane ends only that pane.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_native_lead_and_each_adopted_teammate_name_their_own_first_process() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let [ann, bob] = [2, 3].map(|id| AgentId::team(id).unwrap());
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let ann_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 600");
-    let bob_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 601");
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-    host.adopt_pane(&bob, &leader, &bob_pane).unwrap();
-    let panes = host.panes(&leader).unwrap();
-    let own_pane = panes[0].id.clone();
-    let pids: BTreeMap<String, u32> = panes.into_iter().map(|pane| (pane.id, pane.pid)).collect();
-    assert_eq!(pids.len(), 3, "{pids:?}");
-
-    for (agent, pane) in [(&leader, &own_pane), (&ann, &ann_pane), (&bob, &bob_pane)] {
-        assert_eq!(
-            host.pane_pid(agent).map_err(|problem| problem.0),
-            Ok(Some(pids[pane])),
-            "{agent}"
-        );
-    }
-
-    assert_eq!(
-        end_left_pane(host.as_ref(), &bob, "test").map_err(|problem| problem.0),
-        Ok(true)
-    );
-    assert!(ends(&[pids[&bob_pane]]));
-    let left: Vec<String> = host
-        .panes(&leader)
-        .unwrap()
-        .into_iter()
-        .map(|pane| pane.id)
-        .collect();
-    assert_eq!(left, [own_pane, ann_pane.clone()]);
-    assert!(process_running(pids[&ann_pane]));
-    host.close(&[]).unwrap();
-}
-/// PLC (d): a native lead's team panes live only on the teammates' server its start named.
-/// Its own server numbers its panes on its own, so a teammate pane's id can name a pane the
-/// lead split there; once the teammates' server ends no team pane call goes to the lead's
-/// own server, so that pane is neither listed, typed into nor adopted as a teammate under
-/// the teammate pane's id.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_native_lead_s_team_pane_calls_never_reach_its_own_server_once_its_teammates_server_ended() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let [ann, bob] = [2, 3].map(|id| AgentId::team(id).unwrap());
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !contains(&host.snapshot(&leader).unwrap().screen, b"lead$") {
-        assert!(Instant::now() < deadline, "the lead's shell never prompted");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let own_out = root.join("own.txt");
-    let own_id = root.join("own-id.txt");
-    let line = format!(
-        "{} -S {} split-window -d -P -F '#{{pane_id}}' 'cat > {}' > {}\n",
-        lead.tmux.display(),
-        lead.socket.display(),
-        own_out.display(),
-        own_id.display()
-    );
-    host.input(&leader, line.as_bytes()).unwrap();
-    let own_split = wait_text(&own_id).trim().to_owned();
-    let mut ann_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 600");
-    for _ in 0..4 {
-        if ann_pane == own_split {
-            break;
-        }
-        ann_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 600");
-    }
-    assert_eq!(
-        ann_pane, own_split,
-        "a teammate pane on the teammates' server has the id of the lead's split on its own"
-    );
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-
-    let killed = crazyagent::spawn_gate::status(
-        Command::new(&lead.tmux)
-            .arg("-S")
-            .arg(&lead.mates)
-            .arg("kill-server")
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    )
-    .unwrap();
-    assert!(killed.success());
-    until_refused(&lead.mates);
-
-    let ended = "terminal_teammates_server_ended";
-    assert_eq!(host.panes(&leader).unwrap_err().0, ended);
-    assert_eq!(
-        host.input_pane(&leader, &ann_pane, b"to-own\n")
-            .unwrap_err()
-            .0,
-        ended
-    );
-    assert_eq!(
-        host.adopt_pane(&bob, &leader, &own_split).unwrap_err().0,
-        ended
-    );
-    let routed = root.join("routed.txt");
-    host.input(
-        &leader,
-        format!("echo lead-$((40 + 2)) > {}\n", routed.display()).as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(wait_text(&routed), "lead-42\n");
-    assert!(
-        !std::fs::read_to_string(&own_out)
-            .unwrap_or_default()
-            .contains("to-own")
-    );
-    host.close(&[]).unwrap();
-}
-
-/// CA-SEC-002: an adopted teammate's calls go only to its lead's teammates' server. Once that
-/// server ended while the lead's own server still runs, a pane the lead split there and
-/// tagged with the teammate's name receives none of them, and the teammate reads as gone
-/// whether or not the engine's own server runs. Ending the teammate, before or after an
-/// engine restart, ends no such pane.
-#[cfg(target_os = "macos")]
-#[test]
-fn an_adopted_teammate_s_calls_never_reach_its_lead_s_own_server_once_its_teammates_server_ended() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let ann = AgentId::team(2).unwrap();
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !contains(&host.snapshot(&leader).unwrap().screen, b"lead$") {
-        assert!(Instant::now() < deadline, "the lead's shell never prompted");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let ann_pane = lead.new_pane(host.as_ref(), &leader, "split-window -d", "sleep 600");
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-
-    let own_out = root.join("own.txt");
-    let own_id = root.join("own-id.txt");
-    let line = format!(
-        "{} -S {} split-window -d -P -F '#{{pane_id}}' 'cat > {}' > {}\n",
-        lead.tmux.display(),
-        lead.socket.display(),
-        own_out.display(),
-        own_id.display()
-    );
-    host.input(&leader, line.as_bytes()).unwrap();
-    let own_split = wait_text(&own_id).trim().to_owned();
-    tmux_reply(
-        &lead.tmux,
-        &lead.socket,
-        &[
-            "set-option",
-            "-p",
-            "-t",
-            &own_split,
-            "@crazyagent",
-            ann.as_str(),
-        ],
-    );
-
-    let killed = crazyagent::spawn_gate::status(
-        Command::new(&lead.tmux)
-            .arg("-S")
-            .arg(&lead.mates)
-            .arg("kill-server")
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    )
-    .unwrap();
-    assert!(killed.success());
-    until_refused(&lead.mates);
-
-    let gone = Some("terminal_agent_unknown".to_owned());
-    let reads_as_gone = |host: &dyn Host| {
-        assert_eq!(
-            host.input(&ann, b"to-own\n").err().map(|problem| problem.0),
-            gone
-        );
-        assert_eq!(host.input_live(&ann).err().map(|problem| problem.0), gone);
-        assert_eq!(host.quiet(&ann).err().map(|problem| problem.0), gone);
-        assert_eq!(host.snapshot(&ann).err().map(|problem| problem.0), gone);
-        assert_eq!(host.pane_pid(&ann).err().map(|problem| problem.0), gone);
-        assert_eq!(
-            host.resize(&ann, 100, 40).err().map(|problem| problem.0),
-            gone
-        );
-    };
-    reads_as_gone(host.as_ref());
-    let bob = AgentId::team(3).unwrap();
-    host.spawn(&bob, &lead.shell("bob$ ", &["/bin/sh"]))
-        .unwrap();
-    reads_as_gone(host.as_ref());
-    assert_eq!(host.kill(&ann).err().map(|problem| problem.0), gone);
-    let restarted = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    assert_eq!(restarted.kill(&ann).err().map(|problem| problem.0), gone);
-    let panes = tmux_reply(
-        &lead.tmux,
-        &lead.socket,
-        &["list-panes", "-a", "-F", "#{pane_id}"],
-    );
-    assert!(panes.lines().any(|pane| pane == own_split), "{panes}");
-    let routed = root.join("routed.txt");
-    host.input(
-        &leader,
-        format!("echo lead-$((40 + 2)) > {}\n", routed.display()).as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(wait_text(&routed), "lead-42\n");
-    assert!(
-        !std::fs::read_to_string(&own_out)
-            .unwrap_or_default()
-            .contains("to-own")
-    );
-    host.close(&[]).unwrap();
-}
-
-/// CA-SEC-002 (L2): a teammates' server that could not be reached once is not an ended one.
-/// While its socket is away the adopted teammate's call is refused and goes to no other
-/// server; once it is back the same teammate is reached again, so one failed connect does
-/// not forget a live teammate until the engine restarts.
-#[cfg(target_os = "macos")]
-#[test]
-fn an_adopted_teammate_survives_one_failed_connect_to_its_teammates_server() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let ann = AgentId::team(2).unwrap();
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let ann_out = root.join("ann.txt");
-    let ann_pane = lead.new_pane(
-        host.as_ref(),
-        &leader,
-        "split-window -d",
-        &format!("cat > {}", ann_out.display()),
-    );
-    host.adopt_pane(&ann, &leader, &ann_pane).unwrap();
-
-    let aside = root.join("mates-aside.sock");
-    std::fs::rename(&lead.mates, &aside).unwrap();
-    assert_eq!(
-        host.input(&ann, b"lost\n").err().map(|problem| problem.0),
-        Some("terminal_agent_unknown".to_owned())
-    );
-    std::fs::rename(&aside, &lead.mates).unwrap();
-    host.input(&ann, b"to-ann\n").unwrap();
-    assert_eq!(wait_text(&ann_out), "to-ann\n");
-    host.close(&[]).unwrap();
-}
-
-/// Starts a stand-in tmux server at one of a native lead's sockets, as another process could
-/// once the engine's server there ended, shaped like the engine's: its session and holder
-/// window, whose one pane is tagged as the lead's. Takes the tmux program, the socket and
-/// the lead.
-#[cfg(target_os = "macos")]
-fn stand_in(tmux: &Path, socket: &Path, lead: &AgentId) {
-    match std::fs::remove_file(socket) {
-        Ok(()) => {}
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
-    }
-    let started = crazyagent::spawn_gate::status(
-        Command::new(tmux)
-            .args(["-u", "-f", "/dev/null", "-S"])
-            .arg(socket)
-            .args([
-                "new-session",
-                "-d",
-                "-s",
-                "crazyagent",
-                "-n",
-                "_crazyagent",
-                "cat",
-            ])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    )
-    .unwrap();
-    assert!(started.success());
-    tmux_reply(
-        tmux,
-        socket,
-        &[
-            "set-option",
-            "-p",
-            "-t",
-            "crazyagent:=_crazyagent",
-            "@crazyagent",
-            lead.as_str(),
-        ],
-    );
-}
-
-/// PLC (c): the engine pins a native lead's teammates' server to the pid it first answered
-/// with. Once that server and the lead's own ended and both their keepers confirmed it, the
-/// host reads the lead itself as gone, as for any ended lead (gb67): `pane_pid` and a kill
-/// are `terminal_agent_unknown`. A call on its team panes names the end of its pinned
-/// teammates' server, `terminal_teammates_server_ended`, and drops the teammates' client.
-/// Stand-in servers another process then started at both sockets are refused for the lead's
-/// team panes: by the same host, though it dropped that client while nothing listened there,
-/// and by a host opened again on the same engine root, as after an engine restart, since the
-/// pin is kept on disk (PC-L1).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_server_started_at_a_native_lead_s_teammates_socket_after_its_own_ended_is_refused() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    let command = lead.confined("lead$ ", &["/bin/sh"]);
-    host.spawn_own_server(&leader, &command, false).unwrap();
-    assert_eq!(host.panes(&leader).unwrap().len(), 1);
-    for socket in [&lead.socket, &lead.mates] {
-        let killed = crazyagent::spawn_gate::status(
-            Command::new(&lead.tmux)
-                .arg("-S")
-                .arg(socket)
-                .arg("kill-server")
-                .env_clear()
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        )
-        .unwrap();
-        assert!(killed.success());
-        until_refused(socket);
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.server_keepers(&leader).is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the keepers of the lead's ended servers still run"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let ended = "terminal_teammates_server_ended";
-    assert_eq!(
-        host.panes(&leader).unwrap_err().0,
-        ended,
-        "the team panes of a lead whose servers ended did not name its teammates' server's end"
-    );
-    assert_eq!(
-        host.input_pane(&leader, "%0", b"x\n").unwrap_err().0,
-        ended,
-        "a call on a team pane of a lead whose servers ended did not name that end"
-    );
-    assert_eq!(
-        host.pane_pid(&leader).unwrap_err().0,
-        "terminal_agent_unknown",
-        "a lead whose servers ended and whose keepers confirmed it was not found gone"
-    );
-    assert_eq!(
-        host.kill(&leader).unwrap_err().0,
-        "terminal_agent_unknown",
-        "the host found a server for a lead whose servers ended"
-    );
-    for socket in [&lead.socket, &lead.mates] {
-        stand_in(&lead.tmux, socket, &leader);
-    }
-
-    let replaced = "terminal_teammates_server_replaced";
-    assert_eq!(host.panes(&leader).unwrap_err().0, replaced);
-    assert_eq!(
-        host.input_pane(&leader, "%0", b"x\n").unwrap_err().0,
-        replaced
-    );
-    let restarted = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    assert_eq!(restarted.panes(&leader).unwrap_err().0, replaced);
-    assert_eq!(
-        restarted.input_pane(&leader, "%0", b"x\n").unwrap_err().0,
-        replaced
-    );
-}
-
-/// PLC (c) PC-L1: a native lead's teammates' server pin outlives the engine's kill of that
-/// lead, which forgets its clients: stand-in servers another process started at both sockets
-/// after the kill are refused for the lead's team panes.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_server_started_at_a_native_lead_s_teammates_socket_after_the_lead_was_killed_is_refused() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    assert_eq!(host.panes(&leader).unwrap().len(), 1);
-    host.kill(&leader).unwrap();
-    for socket in [&lead.socket, &lead.mates] {
-        until_refused(socket);
-        stand_in(&lead.tmux, socket, &leader);
-    }
-    assert_eq!(
-        host.panes(&leader).unwrap_err().0,
-        "terminal_teammates_server_replaced"
-    );
-}
-
-/// PLCC-L1: an engine started again on a root whose teammates' server pin record is gone
-/// refuses that server for the lead's team panes, where it used to trust whichever answered.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_restarted_engine_refuses_a_teammates_server_whose_pin_record_is_gone() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    let leader = AgentId::team(1).unwrap();
-    host.spawn_own_server(&leader, &lead.confined("lead$ ", &["/bin/sh"]), false)
-        .unwrap();
-    assert_eq!(host.panes(&leader).unwrap().len(), 1);
-    std::fs::remove_file(crazyagent::team::runtime::agent_teammates_server_pid(
-        &root.join("team"),
-        1,
-    ))
-    .unwrap();
-    let restarted = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    assert_eq!(
-        restarted
-            .panes(&leader)
-            .map(|panes| panes.len())
-            .map_err(|problem| problem.0),
-        Err("terminal_own_server_unavailable".to_string())
-    );
-}
-
-/// PLCC-L1: a lead whose pin is refused does not stop a close. The next lead and the
-/// engine's own server still end, and the close reports the refusal.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_refused_lead_does_not_stop_the_close_of_the_next_lead_and_the_engine() {
-    let lead = Lead::new();
-    let root = lead.path();
-    let team = root.join("team");
-    let (refused, next) = (AgentId::team(1).unwrap(), AgentId::team(2).unwrap());
-    let next_home = crazyagent::team::runtime::agent_home(&team, 2);
-    std::fs::create_dir_all(&next_home).unwrap();
-    crazyagent::sandbox::toolchains::make_tmp(&next_home).unwrap();
-    for profile in [
-        crazyagent::team::runtime::agent_profile(&team, 2),
-        crazyagent::team::runtime::agent_teammates_profile(&team, 2),
-    ] {
-        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
-        std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
-    }
-    let _next_own = Server {
-        tmux: lead.tmux.clone(),
-        socket: crazyagent::terminal::harness_socket(&root, &next).unwrap(),
-    };
-    let _next_mates = Server {
-        tmux: lead.tmux.clone(),
-        socket: crazyagent::terminal::renew_teammates_socket(&root, &next).unwrap(),
-    };
-    let host = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    host.spawn_own_server(&refused, &lead.confined("one$ ", &["/bin/sh"]), false)
-        .unwrap();
-    let next_profile = crazyagent::team::runtime::agent_profile(&team, 2);
-    let next_command = lead.shell(
-        "two$ ",
-        &[
-            crazyagent::sandbox::SANDBOX_EXEC,
-            "-f",
-            next_profile.to_str().unwrap(),
-            "/bin/sh",
-        ],
-    );
-    host.spawn_own_server(&next, &next_command, false).unwrap();
-    host.spawn(
-        &AgentId::team(3).unwrap(),
-        &lead.shell("three$ ", &["/bin/sh"]),
-    )
-    .unwrap();
-    std::fs::remove_file(crazyagent::team::runtime::agent_teammates_server_pid(
-        &team, 1,
-    ))
-    .unwrap();
-
-    let restarted = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    assert_eq!(
-        restarted.close(&[]).map_err(|problem| problem.0),
-        Err("terminal_own_server_unavailable".to_string())
-    );
-    let after = crazyagent::terminal::tmux_host(&root, Some(lead.tmux.clone()));
-    assert_eq!(after.alive().unwrap(), Vec::<AgentId>::new());
-    crazyagent::sandbox::toolchains::remove_tmp(&next_home).unwrap();
-}
-
-#[test]
-fn quiet_through_the_engine_host_answers_for_an_agent_on_the_engine_server() {
-    let root = root();
-    let tmux = tmux(root.path());
-    let path = root.path().canonicalize().unwrap();
-    let _server = Server {
-        tmux: tmux.clone(),
-        socket: path.join(FOLDER).join(SOCKET),
-    };
-    let host = crazyagent::terminal::tmux_host(&path, Some(tmux));
-    let agent = AgentId::team(4).unwrap();
-    host.spawn(&agent, &shell(&path, Vec::new(), &["/bin/sh"]))
-        .unwrap();
-    let quiet = host.quiet(&agent).unwrap();
-    assert!(
-        quiet.is_some_and(|quiet| quiet < Duration::from_secs(60)),
-        "{quiet:?}"
-    );
-    host.close(&[]).unwrap();
-}
+#[path = "terminal_tmux/shared_folder.rs"]
+mod shared_folder;

@@ -882,20 +882,41 @@ name = "crazyagent"
 version = "2.4.4"
 dependencies = [
  "base64 0.22.1",
+ "crazyagent",
+ "crazyagent-bus-gateway",
+ "crazyagent-cap",
+ "crazyagent-host",
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
+ "crazyagent-kernel-security",
+ "crazyagent-kernel-storage",
  "crazyagent-linux-supervisor",
  "crazyagent-macos-fs",
+ "crazyagent-plugin-agent-quit",
+ "crazyagent-plugin-check",
+ "crazyagent-plugin-comms",
+ "crazyagent-plugin-context",
+ "crazyagent-plugin-harnesses",
+ "crazyagent-plugin-model-access",
+ "crazyagent-plugin-projects",
+ "crazyagent-plugin-workflow",
+ "crazyagent-sdk",
+ "crazyagent-sdk-host",
+ "crazyagent-tui",
+ "crazyagent-ui",
  "crazyagent-win-sandbox",
  "crossterm",
  "getrandom 0.4.3",
- "keyring-core",
  "landlock",
  "libc",
  "minisign",
  "minisign-verify",
  "nix",
  "notify",
- "portable-pty",
  "ratatui",
+ "rquickjs",
  "rusqlite",
  "rustix 1.1.5",
  "seccompiler",
@@ -911,9 +932,39 @@ dependencies = [
  "trash",
  "url",
  "vt100",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
  "zeroize",
+]
+
+[[package]]
+name = "crazyagent-bus-gateway"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
+ "crazyagent-sdk",
+ "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
+ "nix",
+ "rustix 1.1.5",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "crazyagent-cap"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+]
+
+[[package]]
+name = "crazyagent-capgen"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-cap",
+ "crazyagent-kernel-plugin-host",
+ "wit-parser",
 ]
 
 [[package]]
@@ -921,10 +972,17 @@ name = "crazyagent-desktop"
 version = "2.4.4"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "bytemuck",
  "crazyagent",
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
+ "crazyagent-kernel-security",
  "getrandom 0.4.3",
  "glyphon",
+ "minisign",
+ "notify",
  "objc2 0.6.5",
  "objc2-app-kit",
  "objc2-foundation 0.3.2",
@@ -949,6 +1007,184 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-host"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-exec-cap",
+ "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
+ "crazyagent-kernel-security",
+ "crazyagent-kernel-storage",
+ "crazyagent-plugin-context",
+ "crazyagent-plugin-model-access",
+ "crazyagent-plugin-projects",
+ "crazyagent-plugin-workflow",
+ "crazyagent-sdk",
+ "crazyagent-sdk-host",
+ "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
+ "rusqlite",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "crazyagent-installers"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-kernel-common"
+version = "2.4.4"
+dependencies = [
+ "rusqlite",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-kernel-cwd-hold"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "rustix 1.1.5",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-kernel-exec-cap"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-cwd-hold",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-kernel-plugin-host"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-security",
+ "crazyagent-win-sandbox",
+ "rusqlite",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.6+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "crazyagent-kernel-processes"
+version = "2.4.4"
+dependencies = [
+ "base64 0.22.1",
+ "crazyagent-kernel-common",
+ "crazyagent-macos-fs",
+ "crazyagent-win-sandbox",
+ "dunce",
+ "getrandom 0.4.3",
+ "minisign",
+ "minisign-verify",
+ "nix",
+ "portable-pty",
+ "rustix 1.1.5",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
+ "url",
+ "vt100",
+]
+
+[[package]]
+name = "crazyagent-kernel-sandbox"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-security",
+ "crazyagent-linux-supervisor",
+ "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
+ "landlock",
+ "libc",
+ "nix",
+ "rustix 1.1.5",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "crazyagent-kernel-security"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+ "crazyagent-kernel-processes",
+ "form_urlencoded",
+ "getrandom 0.4.3",
+ "keyring-core",
+ "memchr",
+ "nix",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "url",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
+]
+
+[[package]]
+name = "crazyagent-kernel-storage"
+version = "2.4.4"
+dependencies = [
+ "base64 0.22.1",
+ "crazyagent-kernel-common",
+ "crazyagent-win-sandbox",
+ "getrandom 0.4.3",
+ "notify",
+ "rusqlite",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "crazyagent-landing"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-common",
+]
+
+[[package]]
 name = "crazyagent-linux-supervisor"
 version = "2.4.4"
 dependencies = [
@@ -961,12 +1197,120 @@ name = "crazyagent-macos-fs"
 version = "2.4.4"
 dependencies = [
  "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-plugin-agent-quit"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-check"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-plugin-host",
+ "proc-macro2",
+ "syn 2.0.119",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "crazyagent-plugin-comms"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-context"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-harnesses"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-model-access"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-projects"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-workflow"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-sdk"
+version = "2.4.4"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crazyagent-sdk-host"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "crazyagent-kernel-plugin-host",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-tui"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-kernel-processes",
+ "crazyagent-kernel-security",
+ "crazyagent-ui",
+ "crossterm",
+ "libc",
+ "ratatui",
+ "rquickjs",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "crazyagent-ui"
+version = "2.4.4"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "crazyagent-win-sandbox"
 version = "2.4.4"
 dependencies = [
+ "crazyagent-kernel-common",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
@@ -2233,6 +2577,20 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+dependencies = [
+ "hashbrown 0.17.1",
+]
 
 [[package]]
 name = "heck"
@@ -2541,6 +2899,12 @@ dependencies = [
  "zerotrie",
  "zerovec",
 ]
+
+[[package]]
+name = "id-arena"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "ident_case"
@@ -4408,6 +4772,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24"
+dependencies = [
+ "hashbrown 0.17.1",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rtoolbox"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4426,6 +4818,7 @@ dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
  "fallible-streaming-iterator",
+ "hashlink",
  "libsqlite3-sys",
  "smallvec",
 ]
@@ -6542,6 +6935,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmparser"
+version = "0.263.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap 2.14.2",
+ "semver",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7386,6 +7790,25 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wit-parser"
+version = "0.263.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "874d6ce9db4261cb66980ab14f3da066b24292497b6f46f988c0d1b9b27913f3"
+dependencies = [
+ "anyhow",
+ "hashbrown 0.17.1",
+ "id-arena",
+ "indexmap 2.14.2",
+ "log",
+ "semver",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "unicode-ident",
+ "wasmparser",
+]
 
 [[package]]
 name = "writeable"

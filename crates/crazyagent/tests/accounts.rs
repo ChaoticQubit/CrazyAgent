@@ -5,6 +5,7 @@ use crazyagent::config::{AccountPool, ModelAccessEdit, ProviderQuotaPolicy};
 use crazyagent::engine::bootstrap::EngineService;
 use crazyagent::engine::owner::*;
 use crazyagent::protocol::{CredentialRef, Cursor, PROTOCOL_VERSION, RequestId};
+use crazyagent::storage::account_keys::farm_gate;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -139,6 +140,20 @@ fn files(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn key_ref(account: &CredentialRef) -> CredentialRef {
+    let named = account.as_str().replacen("-account-", "-key-", 1);
+    assert_ne!(
+        named,
+        account.as_str(),
+        "an account id names its key reference"
+    );
+    CredentialRef::new(named).unwrap()
+}
+
+fn stored(root: &Path, account: &CredentialRef, secret: &str) -> Option<bool> {
+    farm_gate::stored_equals(root, &key_ref(account), secret.as_bytes())
+}
+
 fn holders(root: &Path, secret: &[u8]) -> Vec<PathBuf> {
     files(root)
         .into_iter()
@@ -155,7 +170,9 @@ async fn serve_once(listener: &TcpListener, status: &str, body: &str) -> String 
 
 async fn serve_after(listener: &TcpListener, delay: Duration, status: &str, body: &str) -> String {
     let (mut stream, request) = loop {
-        let (mut stream, _) = crazyagent::spawn_gate::accept_tcp(listener).await.unwrap();
+        let (mut stream, _) = kernel_processes::spawn_gate::accept_tcp(listener)
+            .await
+            .unwrap();
         let mut request = Vec::new();
         let mut buffer = [0; 1024];
         while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -180,19 +197,20 @@ async fn serve_after(listener: &TcpListener, delay: Duration, status: &str, body
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn every_add_path_lists_plain_statuses_and_supports_rename_and_remove() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
     let catalog = client.account_catalog().await.unwrap();
-    assert_eq!(catalog.len(), 7);
+    assert_eq!(catalog.len(), 8);
     assert_eq!(catalog[0].methods[0].label, "Sign in with ChatGPT");
     assert!(all_accounts(&client).await.is_empty());
 
-    let up = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let up = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let up_url = format!("http://127.0.0.1:{}/v1", up.local_addr().unwrap().port());
-    let (_down, down_port) = crazyagent::spawn_gate::refusing_tcp_port().unwrap();
+    let (_down, down_port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let down_url = format!("http://127.0.0.1:{down_port}/v1");
 
     let chatgpt = client
@@ -424,11 +442,12 @@ async fn every_add_path_lists_plain_statuses_and_supports_rename_and_remove() {
 /// not a provider. Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 /// A real 401 needs an approved provider profile and is not covered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_header() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
     let secret = format!("sk-local-{}", std::process::id());
-    let listener = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let url = format!(
@@ -487,23 +506,14 @@ async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_head
         "the saved key survives an engine restart"
     );
     let held = holders(fixture.root.path(), secret.as_bytes());
-    assert_eq!(
-        held.len(),
-        1,
-        "only the private key file may hold the key: {held:?}"
-    );
-    assert!(held[0].parent().unwrap().ends_with("account-keys"));
-    assert_eq!(
-        std::fs::metadata(&held[0]).unwrap().permissions().mode() & 0o777,
-        0o600
+    assert!(
+        held.is_empty(),
+        "no file under the root holds the key: {held:?}"
     );
     assert_eq!(
-        std::fs::metadata(held[0].parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
+        stored(fixture.root.path(), &account.id, &secret),
+        Some(true),
+        "only the store holds the key"
     );
     assert!(
         !std::fs::read_to_string(&fixture.global)
@@ -521,6 +531,11 @@ async fn wiring_api_key_reaches_a_stand_in_server_only_in_the_authorization_head
     assert!(
         holders(fixture.root.path(), secret.as_bytes()).is_empty(),
         "removing the account removes its key"
+    );
+    assert_eq!(
+        stored(fixture.root.path(), &account.id, &secret),
+        Some(false),
+        "removing the account removes its key from the store"
     );
     fixture.stop().await;
 }
@@ -555,7 +570,7 @@ async fn received(listener: &TcpListener) -> Vec<Vec<u8>> {
     let mut requests = Vec::new();
     while let Ok(Ok((mut stream, _))) = tokio::time::timeout(
         Duration::from_millis(300),
-        crazyagent::spawn_gate::accept_tcp(listener),
+        kernel_processes::spawn_gate::accept_tcp(listener),
     )
     .await
     {
@@ -568,11 +583,12 @@ async fn received(listener: &TcpListener) -> Vec<Vec<u8>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_saved_key_never_goes_out_over_plain_http_to_another_host() {
     let mut fixture = Fixture::start().await;
     let client = fixture.client().await;
     let secret = format!("sk-remote-{}", std::process::id());
-    let listener = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -673,6 +689,7 @@ fn reject_sign_in(fixture: &Fixture, id: &CredentialRef) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_rejected_key_shows_in_the_list_until_the_owner_replaces_it() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -712,6 +729,7 @@ async fn a_rejected_key_shows_in_the_list_until_the_owner_replaces_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
@@ -745,15 +763,17 @@ async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
         holders(fixture.root.path(), old.as_bytes()).is_empty(),
         "the old key was replaced"
     );
+    assert!(holders(fixture.root.path(), new.as_bytes()).is_empty());
     assert_eq!(
-        holders(fixture.root.path(), new.as_bytes()).len(),
-        1,
+        stored(fixture.root.path(), &account.id, &new),
+        Some(true),
         "the new key stays saved when only the confirm failed"
     );
     let listed = all_accounts(&client).await;
     assert_eq!(listed[0].status_label, "Key saved", "{listed:?}");
     client.remove_account(account.id.clone()).await.unwrap();
     assert!(holders(fixture.root.path(), new.as_bytes()).is_empty());
+    assert_eq!(stored(fixture.root.path(), &account.id, &new), Some(false));
     fixture.stop().await;
 }
 
@@ -761,12 +781,13 @@ async fn a_replaced_key_survives_a_confirm_the_busy_database_refuses() {
 /// so this checks the key replacement and what the engine sends, not a provider.
 /// Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
     let old = format!("sk-old-{}-leaked", std::process::id());
     let new = format!("sk-new-{}-rotated", std::process::id());
-    let listener = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let url = format!(
@@ -786,7 +807,12 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         )
         .await
         .unwrap();
-    assert_eq!(holders(fixture.root.path(), old.as_bytes()).len(), 1);
+    assert!(holders(fixture.root.path(), old.as_bytes()).is_empty());
+    assert_eq!(
+        stored(fixture.root.path(), &account.id, &old),
+        Some(true),
+        "the added key is in the store"
+    );
 
     let replaced = client
         .replace_account_key(account.id.clone(), key(&new).unwrap())
@@ -804,22 +830,14 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         "the old key is gone from disk"
     );
     let held = holders(fixture.root.path(), new.as_bytes());
-    assert_eq!(
-        held.len(),
-        1,
-        "only the key file holds the new key: {held:?}"
-    );
-    assert!(held[0].parent().unwrap().ends_with("account-keys"));
-    assert_eq!(
-        std::fs::metadata(&held[0]).unwrap().permissions().mode() & 0o777,
-        0o600
+    assert!(
+        held.is_empty(),
+        "no file under the root holds the new key: {held:?}"
     );
     assert_eq!(
-        std::fs::read_dir(held[0].parent().unwrap())
-            .unwrap()
-            .count(),
-        1,
-        "no temporary key file is left behind"
+        stored(fixture.root.path(), &account.id, &new),
+        Some(true),
+        "the store holds the new key, so the old one is gone"
     );
 
     let (request, checked) = tokio::join!(
@@ -867,6 +885,7 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
         holders(fixture.root.path(), new.as_bytes()).is_empty(),
         "a refused replace saves nothing"
     );
+    assert_eq!(stored(fixture.root.path(), &account.id, &new), Some(false));
     fixture.stop().await;
 }
 
@@ -874,10 +893,11 @@ async fn wiring_replacing_a_key_keeps_the_account_and_deletes_the_old_key() {
 /// so this checks the engine's deadline handling; a slow real provider cannot be arranged.
 /// Real model list: an_openai_compatible_account_check_lists_the_real_ollama_models.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "farm only: opens the real secret store"]
 async fn wiring_an_account_check_slower_than_the_owner_wait_still_answers() {
     let fixture = Fixture::start_with(1000).await;
     let client = fixture.client().await;
-    let listener = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let url = format!(
@@ -996,7 +1016,7 @@ async fn an_openai_compatible_account_check_lists_the_real_ollama_models() {
 async fn one_thousand_accounts_are_created_and_listed_within_bounds() {
     let fixture = Fixture::start().await;
     let client = fixture.client().await;
-    let (_held, port) = crazyagent::spawn_gate::refusing_tcp_port().unwrap();
+    let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let url = format!("http://127.0.0.1:{port}/v1");
     let created = Instant::now();
     for index in 0..1000 {

@@ -11,8 +11,6 @@ use crate::provider_retry::{ProviderRetry, ProviderRetryView};
 use crate::quit_settings::{
     HOURS_DEFAULT, HOURS_MAX, HOURS_MIN, LeftRunning, OnQuit, QuitSettings,
 };
-use crate::sandbox::{LinuxSockets, LinuxStrict, LinuxSupervisor};
-use crate::sandbox_settings::{SandboxSettings, StoredSandboxSettings};
 use crate::setup::pack::entry_title;
 use crate::setup::{
     Dependency, DependencyState, PackEntry, PackKind, PackState, RefusedTool, SetupStatus, ToolFix,
@@ -30,6 +28,8 @@ use crate::tui::text::{
 };
 use crate::tui::theme::Role;
 use crate::tui::widgets::{TextField, checkbox};
+use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::settings::{SandboxSettings, StoredSandboxSettings};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -87,12 +87,12 @@ const LEFT_RUNNING_NOTE: &str = "An agent still running when the time is up ends
 const LEFT_CHOICES: [LeftRunning; 2] = [LeftRunning::AfterHours, LeftRunning::Never];
 const HOURS_TEXT: &str = "Enter a whole number of hours from 1 to 168.";
 const STEPS_TEXT: &str = "Master step limit: the most steps a project's master takes in one turn.";
-const STEPS_NOTE: &str = "A step is one round of the master's work in a turn: it uses its tools, reads the results and decides what to do next. A turn that reaches the limit stops and says: Stopped after N steps; reply with 'continue' to go on. Its edits so far are kept. The limit covers Claude and Codex masters with tools on. A master with tools off, and an rcli master, which has no tools, answers each turn in one step, so the limit never stops it.";
+const STEPS_NOTE: &str = "A step is one round of the master's work in a turn: it uses its tools, reads the results and decides what to do next. A turn that reaches the limit stops and says: Stopped after N steps; reply with 'continue' to go on. Its edits so far are kept. The limit covers Claude and Codex masters with tools on. A master with tools off, and an RCLI master, which has no tools, answers each turn in one step, so the limit never stops it.";
 const TIME_TEXT: &str = "Master time limit: the longest a project's master works on one turn.";
-const TIME_NOTE: &str = "A turn that reaches the limit stops and says: Stopped after N minutes; reply with 'continue' to go on. Its edits so far are kept. With no limit a turn runs until the master replies or you stop it. The limit covers every master: Claude, Codex and rcli.";
+const TIME_NOTE: &str = "A turn that reaches the limit stops and says: Stopped after N minutes; reply with 'continue' to go on. Its edits so far are kept. With no limit a turn runs until the master replies or you stop it. The limit covers every master: Claude, Codex and RCLI.";
 const FRAMES_TEXT: &str =
     "Master frame size limit: the largest one message the engine sends a project's master.";
-const FRAMES_NOTE: &str = "A turn whose message to the master is larger than the limit stops and says: One message was larger than the master frame size limit. Raise it here, or at 1 MiB shorten the message or the instructions, then send again. The limit covers Claude and Codex masters; rcli keeps 64 KiB.";
+const FRAMES_NOTE: &str = "A turn whose message to the master is larger than the limit stops and says: One message was larger than the master frame size limit. Raise it here, or at 1 MiB shorten the message or the instructions, then send again. The limit covers Claude and Codex masters; RCLI keeps 64 KiB.";
 const HOURS_DIGITS_MAX: usize = 3;
 
 /// The title of one finished agents option, the same words as the desktop Settings.
@@ -154,53 +154,6 @@ pub(in crate::tui) fn left_running_title(left_running: LeftRunning, hours: u16) 
         LeftRunning::AfterHours if hours == 1 => "1 hour after CrazyAgent quits".to_owned(),
         LeftRunning::AfterHours => format!("{hours} hours after CrazyAgent quits"),
         LeftRunning::Never => "No limit, until CrazyAgent opens again".to_owned(),
-    }
-}
-
-/// The title of one master step limit option and what it does, the same words as the
-/// desktop Settings. Input: the option. Output: the title and the sentence.
-pub(in crate::tui) fn step_limit_words(limit: StepLimit) -> (&'static str, &'static str) {
-    match limit {
-        StepLimit::NoLimit => (
-            "No limit",
-            "A turn runs until the master replies or its time is up.",
-        ),
-        StepLimit::Steps50 => ("50 steps", "A turn stops after 50 steps."),
-        StepLimit::Steps100 => ("100 steps", "A turn stops after 100 steps."),
-        StepLimit::Steps200 => ("200 steps", "A turn stops after 200 steps."),
-    }
-}
-
-/// The title of one master time limit option and what it does, the same words as the
-/// desktop Settings. Input: the option. Output: the title and the sentence.
-pub(in crate::tui) fn time_limit_words(limit: TimeLimit) -> (&'static str, &'static str) {
-    match limit {
-        TimeLimit::NoLimit => (
-            "No limit",
-            "A turn runs until the master replies or you stop it.",
-        ),
-        TimeLimit::Minutes10 => ("10 min", "A turn stops after 10 minutes."),
-        TimeLimit::Minutes30 => ("30 min", "A turn stops after 30 minutes."),
-        TimeLimit::Minutes60 => ("60 min", "A turn stops after 60 minutes."),
-    }
-}
-
-/// The title of one master frame size limit option and what it is for, the same words as
-/// the desktop Settings. Input: the option. Output: the title and the sentence.
-pub(in crate::tui) fn frame_size_words(limit: FrameSize) -> (&'static str, &'static str) {
-    match limit {
-        FrameSize::Kib64 => (
-            "64 KiB",
-            "The engine's own message size; enough for most turns.",
-        ),
-        FrameSize::Kib256 => (
-            "256 KiB",
-            "Room for long instructions and large pasted text.",
-        ),
-        FrameSize::Mib1 => (
-            "1 MiB",
-            "The largest; for a turn that still stops at 256 KiB.",
-        ),
     }
 }
 
@@ -422,23 +375,6 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-fn kind_word(kind: PackKind) -> &'static str {
-    match kind {
-        PackKind::Skill => "Skill",
-        PackKind::McpServer => "MCP server",
-    }
-}
-
-fn pack_word(state: &PackState) -> &'static str {
-    match state {
-        PackState::Available => "Not installed",
-        PackState::Installing => "Installing",
-        PackState::On => "Installed",
-        PackState::Off => "Turned off",
-        PackState::Failed { .. } => "Failed",
-    }
-}
-
 /// What a refused tool's row offers to fix it: the fix key and the folder it changes, or
 /// the command to run when the setting asks for the command only. Inputs: the fix and the
 /// setting. Output: the sentence.
@@ -453,32 +389,6 @@ fn fix_offer(fix: &ToolFix, choice: RefusedTool) -> String {
             "To fix it, run in Terminal: {}",
             printable(fix.command.clone())
         ),
-    }
-}
-
-fn tool_word(state: &DependencyState) -> String {
-    match state {
-        DependencyState::Checking => "Checking".into(),
-        DependencyState::Missing { .. } => "Not installed".into(),
-        DependencyState::Refused { .. } => "Found, not used".into(),
-        DependencyState::Found { version } => format!("Found {}", version.as_str()),
-        DependencyState::Bundled { version } => {
-            format!("Bundled with CrazyAgent {}", version.as_str())
-        }
-        DependencyState::System { version, .. } => format!("Found {}", version.as_str()),
-        DependencyState::Installing => "Installing".into(),
-        DependencyState::Installed { version } => format!("Installed {}", version.as_str()),
-        DependencyState::Failed { .. } => "Failed".into(),
-        DependencyState::Unsupported => "Not supported".into(),
-    }
-}
-
-fn method_words(method: GitHubMethod) -> &'static str {
-    match method {
-        GitHubMethod::Device => "with GitHub sign-in",
-        GitHubMethod::Token => "with a pasted token",
-        GitHubMethod::Cli => "through the gh command",
-        GitHubMethod::None => "",
     }
 }
 
@@ -981,7 +891,8 @@ impl AppSetup {
 
     fn ask_fix(&mut self, ctx: &mut Ctx) {
         if self.refused_tool() == Some(RefusedTool::CommandOnly) {
-            let off = crate::setup::plain_reason(crate::tools::permission_fix::TOOL_FIX_OFF);
+            let off =
+                crate::setup::plain_reason(kernel_processes::finding::permission_fix::TOOL_FIX_OFF);
             ctx.say(Message::warning(off, ""));
             return;
         }
@@ -2928,7 +2839,8 @@ impl Screen for AppSetup {
         match event {
             AppSetupEvent::Status(result) => return self.read_setup(result, ctx),
             AppSetupEvent::Ran(result) => self.ran(result, ctx),
-            AppSetupEvent::Installed(_) => {}
+            AppSetupEvent::Installed(_) | AppSetupEvent::Restored(_) => {}
+            AppSetupEvent::LogCompaction(_) | AppSetupEvent::LogCompactionSet(_) => {}
             AppSetupEvent::SandboxSet(result) => self.changed(result, sandbox_plain, ctx),
             AppSetupEvent::PackChanged(result)
             | AppSetupEvent::HomeSet(result)
@@ -3031,3 +2943,13 @@ impl Screen for AppSetup {
         })
     }
 }
+
+/// The titles and sentences of the master step, time and frame size limit options, the
+/// same words as the desktop Settings.
+mod master_limits;
+use master_limits::{frame_size_words, step_limit_words, time_limit_words};
+
+/// The words a setup row shows for a pack's kind and state, a tool's state and the GitHub
+/// sign-in method. Inputs: the kind, state or method. Outputs: the words.
+mod status_words;
+use status_words::{kind_word, method_words, pack_word, tool_word};

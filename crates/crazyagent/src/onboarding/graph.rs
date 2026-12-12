@@ -2,7 +2,9 @@ use crate::research::runner::RunError;
 #[cfg(unix)]
 use crate::research::runner::{AgentProcess, drain, private_directory};
 #[cfg(unix)]
-use crate::sandbox::{ProjectSandbox, SandboxNetwork};
+use kernel_sandbox::net::SandboxNetwork;
+#[cfg(unix)]
+use kernel_sandbox::profile::ProjectSandbox;
 #[cfg(unix)]
 use std::fs::OpenOptions;
 #[cfg(unix)]
@@ -124,22 +126,23 @@ fn read_roots(graphify: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     (roots, link)
 }
 
-/// Runs the free, AST-only `graphify update .` in `repo` under a sandbox with
-/// no network that may read the project but not its engine files in `.crazyagent/`,
-/// the hidden folders, nor any secret-like or git-ignored path (MAP-2), which stay out
-/// of the graph, and graphify's install, and write only `repo/graphify-out`, its own
-/// home and temp dirs; without git's answer no graph is built, and nothing is made or
+/// Runs the free, AST-only `graphify update .` in `repo` under a sandbox with no network,
+/// guarded against the engine root's secrets, that may read the project but not its engine
+/// files in `.crazyagent/`, the hidden folders, nor any secret-like or git-ignored path,
+/// which stay out of the graph, and graphify's install, and write only `repo/graphify-out`,
+/// its own home and temp dirs; without git's answer no graph is built, and nothing is made or
 /// removed before every check passes. A graph without the current [`KEPT_OUT_MARK`] is
 /// removed first, so it is rebuilt from nothing, and a built graph is marked. Takes the
-/// graphify executable, the project folder, the engine state folder, a unique run name,
-/// the hidden folders, the time limit and `stop`, polled while it runs. Returns how it
-/// ended; its process group is stopped on every path.
+/// graphify executable, the project folder, the engine state folder, the engine root, a
+/// unique run name, the hidden folders, the time limit and `stop`, polled while it runs.
+/// Returns how it ended; its process group is stopped on every path.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     graphify: &Path,
     repo: &Path,
     state: &Path,
+    engine: &kernel_sandbox::engine_root::EngineRoot,
     name: &str,
     hidden: &[std::path::PathBuf],
     limit: Duration,
@@ -155,7 +158,7 @@ pub(crate) fn update(
     else {
         return Ok(GraphEnding::Failed(GRAPHIFY_MISSING));
     };
-    let repo = &crate::projects_home::one_spelling(repo.to_path_buf());
+    let repo = &kernel_sandbox::paths::one_spelling(repo.to_path_buf());
     let out = repo.join(GRAPH_OUT);
     let existing = match std::fs::symlink_metadata(&out) {
         Ok(metadata) if metadata.file_type().is_dir() => true,
@@ -172,11 +175,13 @@ pub(crate) fn update(
             },
         ));
     };
-    if let Err(code) = crate::sandbox::hidden_paths::none_tracked(repo, hidden) {
+    if let Err(code) =
+        kernel_sandbox::hidden_paths::none_tracked(&crate::sandbox::ACCESS_HOOKS, repo, hidden)
+    {
         return Ok(GraphEnding::Failed(code));
     }
     let kept = kept_paths(repo, &kept_out);
-    if kept.len() > crate::sandbox::KEPT_OUT_MAX
+    if kept.len() > kernel_sandbox::profile::consts::KEPT_OUT_MAX
         || !kept.iter().all(|path| ProjectSandbox::keepable(path))
     {
         return Ok(GraphEnding::Failed(GRAPH_KEEP_OUT_REFUSED));
@@ -204,13 +209,20 @@ pub(crate) fn update(
     private_directory(&home)?;
     let tmp = agent.join("tmp");
     private_directory(&tmp)?;
-    let mut sandbox = ProjectSandbox::new(&out, &home, &tmp, SandboxNetwork::Only(Vec::new()))?
-        .allow_read(repo)?;
+    let mut sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
+        &out,
+        &home,
+        &tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )?
+    .guard_engine(engine)?
+    .allow_read(repo)?;
     let (roots, link) = read_roots(&graphify);
     for root in &roots {
         sandbox = sandbox.allow_read(root)?;
     }
-    sandbox = sandbox.hide(&repo.join(crate::projects_home::CRAZYAGENT_DIRECTORY))?;
+    sandbox = sandbox.hide(&repo.join(kernel_common::names::CRAZYAGENT_DIRECTORY))?;
     for folder in hidden {
         sandbox = sandbox.hide(folder)?;
     }
@@ -301,7 +313,7 @@ pub(crate) fn update(
 /// or `None` when the paths to keep out cannot be listed, so no graph is read.
 #[cfg(unix)]
 pub(crate) fn current_mark(repo: &Path, hidden: &[PathBuf]) -> Option<String> {
-    let repo = &crate::projects_home::one_spelling(repo.to_path_buf());
+    let repo = &kernel_sandbox::paths::one_spelling(repo.to_path_buf());
     let kept_out = crate::onboarding::draft::kept_out(repo)?;
     Some(kept_out_mark(&kept_paths(repo, &kept_out), hidden))
 }
@@ -315,7 +327,7 @@ fn kept_paths(repo: &Path, kept_out: &[String]) -> Vec<PathBuf> {
         .iter()
         .filter(|path| {
             let top = path.split('/').next().unwrap_or_default();
-            top != GRAPH_OUT && top != crate::projects_home::CRAZYAGENT_DIRECTORY
+            top != GRAPH_OUT && top != kernel_common::names::CRAZYAGENT_DIRECTORY
         })
         .map(|path| repo.join(path.trim_end_matches('/')))
         .collect()
@@ -392,10 +404,12 @@ pub(super) fn marked(out: &Path) -> Option<String> {
 /// Reports a failed graph build where graphify cannot run in its own stoppable process
 /// group under the sandbox. Takes the build inputs, all unused. Returns a failed ending.
 #[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     _graphify: &Path,
     _repo: &Path,
     _state: &Path,
+    _engine: &kernel_sandbox::engine_root::EngineRoot,
     _name: &str,
     _hidden: &[std::path::PathBuf],
     _limit: Duration,

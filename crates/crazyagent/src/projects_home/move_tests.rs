@@ -21,7 +21,7 @@ const SEAL: &str = "000000000000000000000000000000000000000000000000000000000000
 /// the folder and the arguments. Output: whether git succeeded and its trimmed standard
 /// output.
 fn git_try(dir: &Path, args: &[&str]) -> (bool, String) {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -66,25 +66,25 @@ fn text(path: &Path) -> &str {
 /// One project kept where the owner made it, outside the projects home, with an engine
 /// database beside the home: the temp folder, the home, the engine data folder, its
 /// database, the project's repository and the open connection.
-struct Case {
+pub(super) struct Case {
     _root: tempfile::TempDir,
-    home: PathBuf,
-    engine: PathBuf,
-    database: PathBuf,
-    repo: PathBuf,
-    db: Connection,
+    pub(super) home: PathBuf,
+    pub(super) engine: PathBuf,
+    pub(super) database: PathBuf,
+    pub(super) repo: PathBuf,
+    pub(super) db: Connection,
 }
 
 impl Case {
     /// A committed repository at `<temp>/work/app`, registered and set up as project `app`,
     /// with every engine table made. Output: the case.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(|base| base.join("work"))
     }
 
     /// The same project with its repository made in the folder `parent` picks. Input: the
     /// choice from the temp base. Output: the case.
-    fn at(parent: impl Fn(&Path) -> PathBuf) -> Self {
+    pub(super) fn at(parent: impl Fn(&Path) -> PathBuf) -> Self {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
         let home = base.join("CrazyAgent");
@@ -150,7 +150,7 @@ impl Case {
         }
     }
 
-    fn target(&self) -> PathBuf {
+    pub(super) fn target(&self) -> PathBuf {
         self.home.join(PROJECT)
     }
 
@@ -273,6 +273,7 @@ impl Case {
                 params![worktree, repo],
             )
             .unwrap();
+        crate::landing_log::seed(&self.db);
         crate::landing::owner_edit::record(&self.db, Path::new(worktree), "README", 1).unwrap();
         self.db
             .execute(
@@ -281,8 +282,10 @@ impl Case {
                 params![agent, PROJECT, worktree],
             )
             .unwrap();
-        crate::sandbox::extra_paths::save(&self.db, PROJECT, &[self.repo.join("docs")]).unwrap();
-        crate::sandbox::hidden_paths::save(&self.db, PROJECT, &[self.repo.join("secret")]).unwrap();
+        crate::sandbox::access_store::read::save(&self.db, PROJECT, &[self.repo.join("docs")])
+            .unwrap();
+        crate::sandbox::access_store::hidden::save(&self.db, PROJECT, &[self.repo.join("secret")])
+            .unwrap();
     }
 
     /// Records one research job of the project. Input: its status.
@@ -296,7 +299,7 @@ impl Case {
             .unwrap();
     }
 
-    fn registered(&self) -> Vec<Registered> {
+    pub(super) fn registered(&self) -> Vec<Registered> {
         vec![Registered {
             project_id: ProjectId::new(PROJECT).unwrap(),
             name: PROJECT.into(),
@@ -306,7 +309,7 @@ impl Case {
         }]
     }
 
-    fn stored_folder(&self) -> PathBuf {
+    pub(super) fn stored_folder(&self) -> PathBuf {
         let body: String = self
             .db
             .query_row(
@@ -333,7 +336,7 @@ impl Case {
     /// Plans the move in its own write, as the storage actor does. Inputs: Move or Copy and
     /// the owner's overrides. Output: the plan, with the pending row committed, or the
     /// refusal with nothing written.
-    fn plan(
+    pub(super) fn plan(
         &self,
         mode: AddMode,
         overrides: &[AddOverride],
@@ -359,7 +362,7 @@ impl Case {
 
     /// Finishes the pending move in its own write. Input: whether the disk work reported
     /// success. Output: what the finish found.
-    fn finish(&self, verified: bool) -> Option<Finished> {
+    pub(super) fn finish(&self, verified: bool) -> Option<Finished> {
         let tx = self.db.unchecked_transaction().unwrap();
         let finished = finish(&tx, |pending| pending.exchange == EXCHANGE, verified).unwrap();
         tx.commit().unwrap();
@@ -370,7 +373,7 @@ impl Case {
     /// actor, in one call: plan, disk work with no wait for the team, then the record, or
     /// the settle of a move whose work failed. Output: what the finish found, or the
     /// refusal.
-    fn move_project(
+    pub(super) fn move_project(
         &self,
         mode: AddMode,
         overrides: &[AddOverride],
@@ -1019,7 +1022,7 @@ fn a_long_stored_project_move_reroots_rows_recorded_under_the_short_name() {
         ))
     });
     let short = Path::new("/").join(case.repo.strip_prefix("/System/Volumes/Data").unwrap());
-    crate::sandbox::hidden_paths::save(&case.db, PROJECT, &[short.join("drafts")]).unwrap();
+    crate::sandbox::access_store::hidden::save(&case.db, PROJECT, &[short.join("drafts")]).unwrap();
     assert_eq!(
         case.move_project(AddMode::Move, &[]).unwrap(),
         Finished::Moved { repointed: 0 },
@@ -1027,7 +1030,7 @@ fn a_long_stored_project_move_reroots_rows_recorded_under_the_short_name() {
     );
     assert_eq!(case.stored_folder(), case.target());
     assert_eq!(
-        crate::sandbox::hidden_paths::load(&case.db, PROJECT).unwrap(),
+        crate::sandbox::access_store::hidden::load(&case.db, PROJECT).unwrap(),
         vec![case.target().join("drafts")]
     );
 }
@@ -1533,41 +1536,6 @@ fn work_that_starts_between_the_plan_and_the_disk_work_refuses_the_move() {
     assert_eq!(case.stored_folder(), case.target());
 }
 
-/// While a project move is pending, a master session cannot take a working copy of the
-/// repository in the folder being moved; it can once the move is finished or forgotten.
-#[test]
-fn a_pending_project_move_refuses_a_master_working_copy_of_its_repository() {
-    use crate::protocol::{Outcome, SessionId, TaskId};
-    let case = Case::new();
-    let project = ProjectId::new(PROJECT).unwrap();
-    let reserve = |case: &Case| {
-        let tx = case.db.unchecked_transaction().unwrap();
-        crate::worktrees::reserve_master_bootstrap(
-            &tx,
-            &case.engine,
-            &project,
-            &TaskId::new("task-1").unwrap(),
-            &SessionId::new("session-1").unwrap(),
-            text(&case.repo),
-        )
-        .unwrap()
-    };
-    case.plan(AddMode::Move, &[]).unwrap();
-    assert_eq!(
-        reserve(&case),
-        Outcome::Rejected {
-            code: "move_project_in_progress".into()
-        }
-    );
-    assert_eq!(case.finish(false), Some(Finished::Left));
-    assert_eq!(
-        reserve(&case),
-        Outcome::Rejected {
-            code: "repository_not_admitted".into()
-        }
-    );
-}
-
 #[test]
 fn landing_work_in_flight_holds_the_folder_and_the_move_holds_it_until_its_record() {
     let case = Case::new();
@@ -1641,3 +1609,5 @@ fn a_stop_while_a_move_waits_for_its_agents_ends_it_with_nothing_moved() {
     assert_eq!(case.finish(false), Some(Finished::Left));
     assert_eq!(case.stored_folder(), case.repo);
 }
+
+mod master_copy;

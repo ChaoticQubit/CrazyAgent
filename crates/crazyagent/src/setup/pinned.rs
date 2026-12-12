@@ -1,27 +1,31 @@
-use super::process::{file_sha256, is_sha256, private_folder, run, staging_folder, version_from};
 use super::{
     Dependency, GRAPHIFY_PYTHON, InstallError, Installer, LOCK_FILE, Pin, ToolLock, Version,
     keep_only,
 };
-use crate::tools::permission_fix;
+use kernel_processes::finding::permission_fix;
+use kernel_processes::install::{self, InstallPaths, InstallRecipe, Step};
+use kernel_processes::run::{
+    file_sha256, is_sha256, private_folder, run, staging_folder, version_from,
+};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-const CURL: &str = "/usr/bin/curl";
-const TAR: &str = "/usr/bin/tar";
-const ARCHIVE_BYTES_MAX: u64 = 128 * 1024 * 1024;
 const VERSION_TIME: Duration = Duration::from_secs(10);
-const DOWNLOAD_TIME: Duration = Duration::from_secs(300);
+const DOWNLOAD_TIME: Duration = Duration::from_secs(install::DOWNLOAD_SECS);
 const UV_TOOL_TIME: Duration = Duration::from_secs(900);
 const UV_RECEIPT: &str = "uv-receipt.toml";
 const NAME_BYTES_MAX: usize = 64;
 
 /// A dependency setup found: its entry, its version and why the bundled tmux is not the one
 /// used, if it is not.
-type Chosen = (PathBuf, Version, Option<crate::tools::BundleNote>);
+type Chosen = (
+    PathBuf,
+    Version,
+    Option<kernel_processes::finding::BundleNote>,
+);
 
 /// The folders searched after `setup/bin` on a Unix system: the owner's `~/.local/bin`,
 /// the engine's own absolute `PATH` folders, then the platform's fixed folders.
@@ -46,7 +50,7 @@ pub fn system_folders(fixed: Vec<PathBuf>) -> Vec<PathBuf> {
 pub struct PinnedInstaller {
     setup: PathBuf,
     search: Vec<PathBuf>,
-    places: crate::tools::Places,
+    places: kernel_processes::finding::Places,
 }
 
 impl PinnedInstaller {
@@ -63,7 +67,7 @@ impl PinnedInstaller {
         }
         assert!(!search.is_empty());
         let places =
-            crate::tools::Places::new(search.clone(), std::env::var_os("HOME").map(PathBuf::from));
+            crate::tools::tools_new(search.clone(), std::env::var_os("HOME").map(PathBuf::from));
         Self {
             setup,
             search,
@@ -72,13 +76,13 @@ impl PinnedInstaller {
     }
 
     /// Same as [`PinnedInstaller::with_paths`], finding programs wherever the tool resolver
-    /// looks in `places` ([`crate::tools::resolve`]), so setup finds a tool exactly where a
+    /// looks in `places` ([`kernel_processes::finding::resolve`]), so setup finds a tool exactly where a
     /// launch that needs it does. Inputs: the engine root, the folders the programs setup
     /// starts search after `setup/bin`, and the places. Output: the installer.
     pub fn with_places(
         engine_root: &Path,
         system: Vec<PathBuf>,
-        places: crate::tools::Places,
+        places: kernel_processes::finding::Places,
     ) -> Self {
         Self {
             places,
@@ -108,23 +112,24 @@ impl PinnedInstaller {
             .map(|(entry, version, _)| (entry, version))
     }
 
-    /// Finds a dependency wherever the tool resolver looks ([`crate::tools::resolve`]), the
+    /// Finds a dependency wherever the tool resolver looks ([`kernel_processes::finding::resolve`]), the
     /// file a launch that needs it runs, and reads its version through the same words; tmux
-    /// is the one the terminal uses ([`crate::tools::resolve_tmux`]), with why the bundled
+    /// is the one the terminal uses ([`kernel_processes::finding::resolve_tmux`]), with why the bundled
     /// copy is not, if it is not, and too old when agent terminals do not support its version.
     /// Input: the dependency. Output: its entry, version and note, why it cannot run, or the
     /// version check's code.
     fn resolved(
         &self,
         dep: Dependency,
-    ) -> Result<Result<Chosen, crate::tools::Missing>, InstallError> {
+    ) -> Result<Result<Chosen, kernel_processes::finding::Missing>, InstallError> {
         let found = match dep {
-            Dependency::Tmux => crate::tools::resolve_tmux(
+            Dependency::Tmux => kernel_processes::finding::resolve_tmux(
                 &self.places,
-                crate::tools::SHIPS_BUNDLED_TMUX,
-                crate::terminal::tmux::runs,
+                kernel_processes::finding::SHIPS_BUNDLED_TMUX,
+                kernel_processes::terminal::tmux::runs,
             ),
-            _ => crate::tools::resolve(dep.program(), &self.places).map(|found| (found, None)),
+            _ => kernel_processes::finding::resolve(dep.program(), &self.places)
+                .map(|found| (found, None)),
         };
         let (found, note) = match found {
             Ok(found) => found,
@@ -133,12 +138,12 @@ impl PinnedInstaller {
         let version = self.version(dep, &found.argv())?;
         assert!(found.entry.is_absolute());
         if dep == Dependency::Tmux
-            && crate::terminal::tmux::supported(version.as_str()) != Some(true)
+            && kernel_processes::terminal::tmux::supported(version.as_str()) != Some(true)
         {
-            return Ok(Err(crate::tools::Missing {
+            return Ok(Err(kernel_processes::finding::Missing {
                 tool: dep.program().to_owned(),
-                reason: crate::tools::Reason::WrongVersion,
-                needs: Some(crate::terminal::tmux::version_needed()),
+                reason: kernel_processes::finding::Reason::WrongVersion,
+                needs: Some(kernel_processes::terminal::tmux::version_needed()),
                 found: Some(version.as_str().to_owned()),
                 looked: found
                     .entry
@@ -154,7 +159,7 @@ impl PinnedInstaller {
 
     /// Returns the `PATH` value that puts `setup/bin` first, for programs the engine runs,
     /// with every other folder a lookup on the installer's places would refuse left out
-    /// ([`crate::tools::Places::kept_for_children`]), so a program setup starts never finds an
+    /// ([`kernel_processes::finding::Places::kept_for_children`]), so a program setup starts never finds an
     /// interpreter agents or other users planted. Output: the value.
     pub fn search_path(&self) -> OsString {
         let own = self.setup.join("bin");
@@ -228,15 +233,21 @@ impl PinnedInstaller {
         }
         let bin = self.setup.join("bin");
         private_folder(&bin)?;
-        let staging = staging_folder(&self.setup, "download")?;
+        let id = crate::engine::owner::random_id()
+            .map_err(|_| InstallError("setup_store_unavailable"))?;
+        let staging = staging_folder(&self.setup, "download", &id)?;
         let result = (|| {
             let archive = staging.join("archive.tar.gz");
-            self.download(url, sha256, &archive, &staging)?;
             let out = staging.join("out");
+            let recipe = InstallRecipe::UvRelease {
+                version: version.as_str().to_owned(),
+                target: super::TARGET.to_owned(),
+                sha256: sha256.to_owned(),
+            };
+            let [fetch, unpack] = fetch_steps(&recipe, url, Some(member), &archive, &out)?;
+            self.download(&fetch, sha256, &archive, &staging)?;
             private_folder(&out)?;
-            let mut words = unpack_args(&archive, &out);
-            words.push(member.into());
-            let (unpacked, _) = run(Path::new(TAR), &words, &self.env(), &staging, DOWNLOAD_TIME)?;
+            let (unpacked, _) = ran(&unpack, &self.env(), &staging, DOWNLOAD_TIME)?;
             let program = out.join(member_path);
             let regular = std::fs::symlink_metadata(&program).is_ok_and(|m| m.is_file());
             if !unpacked || !regular {
@@ -254,33 +265,21 @@ impl PinnedInstaller {
         result
     }
 
-    /// Downloads one pinned archive with curl over https (or a local `file:///` source),
-    /// bounded in size and time, and keeps it only when its SHA-256 is the pinned one.
-    /// Inputs: the URL, the SHA-256, where to save it and the staging folder curl runs in.
-    /// Output: Ok, `setup_download_failed` or `setup_checksum_mismatch`.
+    /// Runs the kernel's curl step of one pinned archive, over https or a local `file:///`
+    /// source and bounded in size and time, and keeps the archive only when its SHA-256 is the
+    /// pinned one. Inputs: the curl step, the SHA-256, the archive it saves and the staging
+    /// folder curl runs in. Output: Ok, `setup_download_failed` or `setup_checksum_mismatch`.
     pub(super) fn download(
         &self,
-        url: &str,
+        fetch: &Step,
         sha256: &str,
         archive: &Path,
         staging: &Path,
     ) -> Result<(), InstallError> {
         assert!(is_sha256(sha256));
-        let (fetched, _) = run(
-            Path::new(CURL),
-            &[
-                "-q".into(),
-                "-fsSL".into(),
-                "--proto".into(),
-                "=https,file".into(),
-                "--max-filesize".into(),
-                ARCHIVE_BYTES_MAX.to_string().into(),
-                "--max-time".into(),
-                DOWNLOAD_TIME.as_secs().to_string().into(),
-                "-o".into(),
-                archive.as_os_str().to_owned(),
-                url.into(),
-            ],
+        assert!(fetch.program == Path::new(install::CURL));
+        let (fetched, _) = ran(
+            fetch,
             &self.env(),
             staging,
             DOWNLOAD_TIME + Duration::from_secs(5),
@@ -289,7 +288,7 @@ impl PinnedInstaller {
             .map(|metadata| metadata.is_file().then_some(metadata.len()))
             .ok()
             .flatten();
-        if !fetched || size.is_none_or(|size| size > ARCHIVE_BYTES_MAX) {
+        if !fetched || size.is_none_or(|size| size > install::ARCHIVE_BYTES_MAX) {
             return Err(InstallError("setup_download_failed"));
         }
         if file_sha256(archive)? != sha256 {
@@ -357,7 +356,9 @@ impl PinnedInstaller {
             ("UV_NO_CONFIG", "1".into()),
             ("UV_NO_PROGRESS", "1".into()),
         ]);
-        let staged = staging_folder(&home, "env")?;
+        let id = crate::engine::owner::random_id()
+            .map_err(|_| InstallError("setup_store_unavailable"))?;
+        let staged = staging_folder(&home, "env", &id)?;
         let result = (|| {
             let requirements = staged.join(LOCK_FILE);
             std::fs::OpenOptions::new()
@@ -368,10 +369,21 @@ impl PinnedInstaller {
                 .and_then(|mut file| file.write_all(lock.requirements.as_bytes()))
                 .map_err(|_| InstallError("setup_store_unavailable"))?;
             let venv = staged.join("venv");
-            let commands =
-                super::locked_tool_args(python, &venv, &venv.join("bin/python"), &requirements);
-            for args in &commands {
-                let (ok, _) = run(&uv, args, &env, &self.setup, UV_TOOL_TIME)?;
+            let recipe = InstallRecipe::UvTool {
+                package: lock.package.to_owned(),
+                version: lock.version.to_owned(),
+                python: python.to_owned(),
+                lock: lock.requirements.to_owned(),
+            };
+            let paths = InstallPaths {
+                program: Some(uv.clone()),
+                venv: Some(venv.clone()),
+                venv_python: Some(venv.join("bin/python")),
+                requirements: Some(requirements.clone()),
+                ..InstallPaths::default()
+            };
+            for step in &pinned_steps(&recipe, &paths)? {
+                let (ok, _) = ran(step, &env, &self.setup, UV_TOOL_TIME)?;
                 if !ok {
                     return Err(InstallError("setup_install_failed"));
                 }
@@ -388,7 +400,7 @@ impl PinnedInstaller {
                 return Err(InstallError("setup_install_failed"));
             }
             for tree in [&pythons, &staged] {
-                crate::tools::permission_fix::tighten_setup(&self.setup, tree)
+                kernel_processes::finding::permission_fix::tighten_setup(&self.setup, tree)
                     .map_err(|_| InstallError("setup_install_failed"))?;
             }
             for (program, name) in programs.iter().zip(lock.programs) {
@@ -482,18 +494,49 @@ pub(super) fn link(target: &Path, at: &Path) -> Result<(), InstallError> {
     })
 }
 
-/// The words that make tar unpack one archive into a folder, before any member names, as
-/// this user's files under this user's mode mask, never the archive's owners or modes, which
-/// tar keeps by default for root. Inputs: the archive and the folder. Output: tar's arguments.
-pub(super) fn unpack_args(archive: &Path, into: &Path) -> Vec<OsString> {
-    vec![
-        "--no-same-owner".into(),
-        "--no-same-permissions".into(),
-        "-xzf".into(),
-        archive.into(),
-        "-C".into(),
-        into.into(),
-    ]
+/// The kernel's steps of one recipe over setup's paths, any refusal read as an invalid pin.
+/// Inputs: the recipe and the paths. Output: the steps, or `setup_pin_invalid`.
+pub(super) fn pinned_steps(
+    recipe: &InstallRecipe,
+    paths: &InstallPaths,
+) -> Result<Vec<Step>, InstallError> {
+    install::steps(recipe, paths).map_err(|_| InstallError("setup_pin_invalid"))
+}
+
+/// The kernel's curl and tar steps of one pinned archive: curl saves it to `archive`, tar
+/// unpacks it into `out` as this user's files under this user's mode mask, never the
+/// archive's owners or modes, with the member last when one is named. Inputs: the recipe,
+/// the source, the member, the archive and the folder. Output: the two steps, or
+/// `setup_pin_invalid`.
+pub(super) fn fetch_steps(
+    recipe: &InstallRecipe,
+    source: &str,
+    member: Option<&str>,
+    archive: &Path,
+    out: &Path,
+) -> Result<[Step; 2], InstallError> {
+    let paths = InstallPaths {
+        archive: Some(archive.to_path_buf()),
+        out: Some(out.to_path_buf()),
+        source: Some(source.to_owned()),
+        member: member.map(str::to_owned),
+        ..InstallPaths::default()
+    };
+    <[Step; 2]>::try_from(pinned_steps(recipe, &paths)?)
+        .map_err(|_| InstallError("setup_pin_invalid"))
+}
+
+/// Runs one kernel step with setup's environment, as `run` does. Inputs: the step, the
+/// environment, the working folder and the bound. Output: whether it exited with success and
+/// its bounded output, or the run's code.
+pub(super) fn ran(
+    step: &Step,
+    env: &[(&str, OsString)],
+    cwd: &Path,
+    limit: Duration,
+) -> Result<(bool, Vec<u8>), InstallError> {
+    let result = install::run(step, env, cwd, limit).map_err(InstallError)?;
+    Ok((result.code == 0, result.output))
 }
 
 /// Tells whether a path is a regular file someone may run. Input: the path.
@@ -544,15 +587,18 @@ impl Installer for PinnedInstaller {
         self.lookup_program(name).ok()
     }
 
-    fn lookup_program(&self, name: &str) -> Result<PathBuf, crate::tools::Missing> {
+    fn lookup_program(&self, name: &str) -> Result<PathBuf, kernel_processes::finding::Missing> {
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
             return Err(super::program_not_found(name));
         }
-        crate::tools::resolve(name, &self.places).map(|found| found.entry)
+        kernel_processes::finding::resolve(name, &self.places).map(|found| found.entry)
     }
 
-    fn fix_target(&self, missing: &crate::tools::Missing) -> Option<permission_fix::Target> {
-        if missing.reason != crate::tools::Reason::Refused {
+    fn fix_target(
+        &self,
+        missing: &kernel_processes::finding::Missing,
+    ) -> Option<permission_fix::Target> {
+        if missing.reason != kernel_processes::finding::Reason::Refused {
             return None;
         }
         permission_fix::target(missing.refused.as_deref()?, &self.places)
@@ -564,7 +610,7 @@ impl Installer for PinnedInstaller {
         confirmed: &str,
         recursive: bool,
     ) -> Result<permission_fix::Report, &'static str> {
-        let missing = match crate::tools::resolve(dep.program(), &self.places) {
+        let missing = match kernel_processes::finding::resolve(dep.program(), &self.places) {
             Ok(_) => return Err(permission_fix::TOOL_FIX_NOT_NEEDED),
             Err(missing) => missing,
         };

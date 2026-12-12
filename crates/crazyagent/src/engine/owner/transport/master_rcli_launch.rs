@@ -115,12 +115,11 @@ fn validate_prepared(
     let admitted = {
         let slots = host
             .authority
-            .slots
-            .lock()
+            .registrations()
             .map_err(|_| failure("owner_runtime_stale"))?;
         slots.iter().any(|slot| {
-            let admission = &slot.registration.admission;
-            slot.registration.active
+            let admission = &slot.admission;
+            slot.active
                 && admission.db_instance == identity.db_instance
                 && admission.engine_epoch == identity.engine_epoch
                 && admission.owner_id == session.owner.owner_id
@@ -217,7 +216,7 @@ fallback_allowed = false
     }
 
     fn git(repository: &Path, home: &Path, arguments: &[&str]) {
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/git")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -278,14 +277,12 @@ fallback_allowed = false
     ) {
         let basis = read(client, OwnerRead::Capabilities).await;
         let admission = {
-            let slots = host.authority.slots.lock().unwrap();
+            let slots = host.authority.registrations().unwrap();
             let slot = slots
                 .iter()
-                .find(|slot| {
-                    slot.registration.kind == OwnerClientKind::Tui && slot.registration.active
-                })
+                .find(|slot| slot.kind == OwnerClientKind::Tui && slot.active)
                 .unwrap();
-            slot.registration.admission.clone()
+            slot.admission.clone()
         };
         let request = OwnerRequest {
             protocol_version: PROTOCOL_VERSION,

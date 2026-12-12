@@ -1,11 +1,11 @@
-import "./load-source.mjs";
+import { eachComputer } from "./load-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { App, AppView, EngineOutdatedView, ideFocusRoute, pageUnder } = await import("../src/app.tsx");
+const { App, AppView, EngineOutdatedView, ideFocusMoves, ideFocusRoute, pageUnder } = await import("../src/app.tsx");
 const { formatRoute, parseRoute } = await import("../src/ui/router.ts");
 const state = await import("../src/state.ts");
 const { HomeView, setupSteps, needsYou, cardActivity } = await import("../src/screens/dashboard/index.tsx");
@@ -195,12 +195,11 @@ const toolsRead = (tmux, uv, graphify, patch = {}) => ok({
 const found = { state: "found", version: "3.5a" };
 const toolsReady = toolsRead(found, { state: "installed", version: "0.9.2" }, found);
 
-test("Get set up stays until one account is ready and one pool exists; harnesses never block", () => {
+test("Get set up stays until one account is ready and one pool exists; harnesses never block", async () => {
   const harnesses = ok([harness("codex", "ready"), harness("claude-code", "ready"), harness("pi", "not_installed")]);
   const empty = setupSteps(ok([]), ok([]), harnesses, toolsReady);
   assert.equal(empty.visible, true);
   assert.deepEqual(empty.items.map((item) => [item.id, item.done]), [["accounts", false], ["pools", false], ["harnesses", false], ["tools", true]]);
-  assert.equal(empty.items[2].body, "2 of 3 harnesses ready on this Mac.");
   assert.equal(empty.items[0].href, "#/settings/accounts?action=add");
   assert.equal(empty.items[1].href, "#/settings/pools?action=new");
   assert.equal(setupSteps(ok([account({ status: "not_signed_in" })]), ok([]), harnesses, toolsReady).items[0].done, false);
@@ -209,7 +208,11 @@ test("Get set up stays until one account is ready and one pool exists; harnesses
   assert.equal(setupSteps(ok([account({})]), ok([pool]), harnesses, toolsReady).visible, false);
   const unknown = setupSteps({ kind: "not_ready" }, { kind: "not_ready" }, { kind: "not_ready" }, { kind: "not_ready" });
   assert.equal(unknown.visible, true);
-  assert.equal(unknown.items[2].body, "See which coding agents are installed on this Mac.");
+  await eachComputer("../src/screens/dashboard/index.tsx", (home, { os, computer }) => {
+    assert.equal(home.setupSteps(ok([]), ok([]), harnesses, toolsReady).items[2].body, `2 of 3 harnesses ready on ${computer}.`, os);
+    assert.equal(home.setupSteps({ kind: "not_ready" }, { kind: "not_ready" }, { kind: "not_ready" }, { kind: "not_ready" }).items[2].body,
+      `See which coding agents are installed on ${computer}.`, os);
+  });
 });
 
 test("Get set up stays hidden until every read it uses has settled, so Home never flashes it", () => {
@@ -553,6 +556,18 @@ test("a TUI open in IDE focus opens that project's IDE tab, which the router kee
   assert.deepEqual(route, { name: "project", id: "harbor-notes", tab: "ide" });
   assert.equal(formatRoute(route), "#/projects/harbor-notes/ide");
   assert.deepEqual(parseRoute(formatRoute(route)), route);
+});
+
+test("a focus for a project whose IDE tab already shows does not move the page, so a Go to reveal keeps its answer and no extra history entry", () => {
+  const focus = { project: "harbor-notes", request: "reveal-0123456789abcdef01234567" };
+  const revealing = parseRoute("#/projects/harbor-notes/ide?section=file%3Asrc%2Fcart.ts");
+  assert.equal(ideFocusMoves(revealing, focus), false);
+  assert.equal(ideFocusMoves({ name: "project", id: "harbor-notes", tab: "ide" }, focus), false);
+  assert.equal(ideFocusMoves({ name: "project", id: "harbor-notes", tab: "agents" }, focus), true);
+  assert.equal(ideFocusMoves({ name: "project", id: "other", tab: "ide" }, focus), true);
+  assert.equal(ideFocusMoves({ name: "home" }, focus), true);
+  const app = readFileSync(new URL("../src/app.tsx", import.meta.url), "utf8");
+  assert.match(app, /if \(focus && ideFocusMoves\(parseRoute\(window\.location\.hash\), focus\)\) navigate\(ideFocusRoute\(focus\)\);/);
 });
 
 test("each sidebar row gets its project's working count, beside its unseen count", () => {

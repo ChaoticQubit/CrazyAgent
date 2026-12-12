@@ -255,7 +255,7 @@ fn real_exit_categories_never_qualify_a_provider_reply_or_authentication() {
 /// it could not take back an entry read as a held name, names the sandbox, not the runtime.
 #[test]
 fn an_rcli_master_the_sandbox_stopped_names_the_sandbox() {
-    let named = reason(crate::sandbox::HELD_STOP_CAUSE);
+    let named = reason(kernel_sandbox::profile::consts::HELD_STOP_CAUSE);
     assert_eq!(named, MasterReason::SandboxStopped);
 }
 
@@ -315,6 +315,8 @@ fn an_rcli_instruction_file_holds_the_startup_instruction_and_the_owner_text() {
 /// the owner's text again.
 #[test]
 fn an_rcli_master_turn_after_an_instruction_change_is_given_the_new_text() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
     let data = tempfile::tempdir().unwrap();
     let project = crate::agent_home::AgentProject {
         data: data.path().canonicalize().unwrap(),

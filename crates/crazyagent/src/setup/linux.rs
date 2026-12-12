@@ -1,5 +1,7 @@
-use super::run::run_bounded;
-use super::{Dependency, InstallError, Installer, Pin, Version};
+use super::{Dependency, Installer, Pin};
+use kernel_processes::install::{self, InstallPaths, InstallRecipe, SystemManager, Verb};
+use kernel_processes::run::run_bounded;
+use kernel_processes::run::{InstallError, Version};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -68,31 +70,50 @@ pub fn tmux_command(
         return Err(InstallError("setup_pin_invalid"));
     }
     if let Some(brew) = brew.filter(|_| !root) {
-        if crate::service::changeable_past_sticky(brew).is_some() {
+        if kernel_processes::service::changeable_past_sticky(brew).is_some() {
             return Err(InstallError("setup_homebrew_unsafe"));
         }
-        let mut command = kept_environment(brew);
+        let recipe = InstallRecipe::BrewFormula {
+            name: formula.to_owned(),
+            verb: Verb::Install,
+        };
+        let mut command = kernel_command(&recipe, brew)?;
         command
-            .args(["install", "--formula", formula])
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
             .env("HOMEBREW_NO_ANALYTICS", "1");
         return Ok(command);
     }
-    match (root, manager) {
-        (true, Some(PackageManager::Apt)) => {
-            let mut command = kept_environment(Path::new(APT_GET));
-            command
-                .args(["install", "-y", "--no-install-recommends", formula])
-                .env("DEBIAN_FRONTEND", "noninteractive");
-            Ok(command)
-        }
-        (true, Some(PackageManager::Dnf)) => {
-            let mut command = kept_environment(Path::new(DNF));
-            command.args(["install", "-y", formula]);
-            Ok(command)
-        }
-        _ => Err(InstallError("setup_homebrew_missing")),
+    let (manager, program) = match (root, manager) {
+        (true, Some(PackageManager::Apt)) => (SystemManager::AptGet, APT_GET),
+        (true, Some(PackageManager::Dnf)) => (SystemManager::Dnf, DNF),
+        _ => return Err(InstallError("setup_homebrew_missing")),
+    };
+    let recipe = InstallRecipe::SystemPackage {
+        manager,
+        package: formula.to_owned(),
+    };
+    kernel_command(&recipe, Path::new(program))
+}
+
+/// The command of a recipe's one kernel step, its program and arguments from the kernel's
+/// template and its fixed environment on top of the kept one. Inputs: the recipe and the
+/// installer program. Output: the command, or `setup_pin_invalid` for a recipe the kernel
+/// refuses.
+fn kernel_command(recipe: &InstallRecipe, program: &Path) -> Result<Command, InstallError> {
+    let paths = InstallPaths {
+        program: Some(program.to_path_buf()),
+        ..InstallPaths::default()
+    };
+    let steps = install::steps(recipe, &paths).map_err(|_| InstallError("setup_pin_invalid"))?;
+    let [step] = steps.as_slice() else {
+        return Err(InstallError("setup_pin_invalid"));
+    };
+    let mut command = kept_environment(&step.program);
+    command.args(&step.args);
+    for (name, value) in &step.env {
+        command.env(name, value);
     }
+    Ok(command)
 }
 
 /// A command for one installer with the engine's environment cleared, keeping only a fixed
@@ -142,14 +163,14 @@ impl Installer for LinuxInstaller {
         self.common.program(name)
     }
 
-    fn lookup_program(&self, name: &str) -> Result<PathBuf, crate::tools::Missing> {
+    fn lookup_program(&self, name: &str) -> Result<PathBuf, kernel_processes::finding::Missing> {
         self.common.lookup_program(name)
     }
 
     fn fix_target(
         &self,
-        missing: &crate::tools::Missing,
-    ) -> Option<crate::tools::permission_fix::Target> {
+        missing: &kernel_processes::finding::Missing,
+    ) -> Option<kernel_processes::finding::permission_fix::Target> {
         self.common.fix_target(missing)
     }
 
@@ -158,7 +179,7 @@ impl Installer for LinuxInstaller {
         dep: Dependency,
         confirmed: &str,
         recursive: bool,
-    ) -> Result<crate::tools::permission_fix::Report, &'static str> {
+    ) -> Result<kernel_processes::finding::permission_fix::Report, &'static str> {
         self.common.fix_permissions(dep, confirmed, recursive)
     }
 
@@ -197,7 +218,7 @@ mod tests {
         let installer = LinuxInstaller::new(Box::new(shared));
         assert_eq!(installer.find(Dependency::Uv), Ok(None));
         let uv = root.path().join("setup/bin/uv");
-        crate::setup::process::private_folder(uv.parent().unwrap()).unwrap();
+        kernel_processes::run::private_folder(uv.parent().unwrap()).unwrap();
         std::fs::write(&uv, "#!/bin/sh\necho \"uv 0.13.5 (fixture)\"\n").unwrap();
         std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
@@ -338,15 +359,18 @@ mod tests {
         let home = root.path().join("home");
         let local = home.join(".local/bin");
         std::fs::create_dir_all(&local).unwrap();
-        let places = crate::tools::Places::new(
+        let places = crate::tools::tools_new(
             vec![root.path().join("setup/bin"), local.clone()],
             Some(home),
         );
         let shared = PinnedInstaller::with_places(root.path(), vec![], places.clone());
         let installer = LinuxInstaller::new(Box::new(shared));
         let missing = installer.lookup(Dependency::Tmux).unwrap().unwrap_err();
-        assert_eq!(missing, crate::tools::resolve("tmux", &places).unwrap_err());
-        assert_eq!(missing.line(), crate::tools::TMUX_MISSING);
+        assert_eq!(
+            missing,
+            kernel_processes::finding::resolve("tmux", &places).unwrap_err()
+        );
+        assert_eq!(missing.line(), kernel_processes::finding::TMUX_MISSING);
         assert_eq!(installer.find(Dependency::Tmux), Ok(None));
         let tmux = local.join("tmux");
         std::fs::write(&tmux, "#!/bin/sh\necho 'tmux 3.7a'\n").unwrap();
@@ -371,7 +395,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_resolver_looks_in_linuxbrew_and_the_nixos_profiles() {
-        let places = crate::tools::Places::engine(None, None, None, None);
+        let places = crate::tools::tools_engine(None, None, None, None);
         let folders = places.folders();
         let system = folders
             .iter()
@@ -390,30 +414,63 @@ mod tests {
         }
     }
 
-    /// Setup's tmux row and the live master's start ask the same resolver on this machine:
-    /// setup finds tmux exactly when [`crate::terminal::tmux::installed`] does and names the
-    /// same program, and a missing tmux gives the resolver's tmux line.
+    /// Setup's tmux row and the live master's start ask the same resolver on this machine and
+    /// give the user the same answer: a tmux setup finds is the program the start runs; a tmux
+    /// setup calls too old is one the start does not find, and both lines say too old; a
+    /// missing tmux gives the resolver's tmux line and no program to start.
     #[test]
-    fn setup_finds_tmux_exactly_when_the_live_start_does() {
-        let root = tempfile::tempdir().unwrap();
-        let places = crate::tools::Places::from_environment(Some(root.path()));
+    fn setup_and_the_live_start_agree_on_this_machines_tmux()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let places = crate::tools::tools_places(Some(root.path()));
         let shared = PinnedInstaller::with_places(root.path(), vec![], places);
         let installer = LinuxInstaller::new(Box::new(shared));
         let started = crate::terminal::tmux::installed(root.path());
-        let found = installer.program("tmux");
-        assert_eq!(
-            found.map(|entry| entry.canonicalize().unwrap()),
-            started
-                .as_ref()
-                .map(|program| program.canonicalize().unwrap())
-        );
         match installer.lookup(Dependency::Tmux) {
-            Ok(Ok(_)) => assert!(started.is_some()),
+            Ok(Ok(_)) => {
+                let found = installer.program("tmux");
+                assert!(
+                    found.is_some(),
+                    "setup's lookup found tmux, its program did not"
+                );
+                assert!(
+                    started.is_some(),
+                    "setup found tmux at {found:?}, the start found none"
+                );
+                if let (Some(found), Some(started)) = (found, started) {
+                    assert_eq!(found.canonicalize()?, started.canonicalize()?);
+                }
+            }
+            Ok(Err(missing))
+                if missing.reason == kernel_processes::finding::Reason::WrongVersion =>
+            {
+                assert!(
+                    started.is_none(),
+                    "setup calls tmux too old, the start found it"
+                );
+                let version = missing
+                    .found
+                    .as_deref()
+                    .expect("a too-old tmux names its version");
+                assert_ne!(
+                    kernel_processes::terminal::tmux::supported(version),
+                    Some(true)
+                );
+                assert_eq!(
+                    missing.needs,
+                    Some(kernel_processes::terminal::tmux::version_needed())
+                );
+                assert!(missing.line().contains("too old"));
+                assert!(
+                    crate::terminal::plain_reason("terminal_tmux_unsupported").contains("too old")
+                );
+            }
             Ok(Err(missing)) => {
                 assert!(started.is_none());
-                assert_eq!(missing.line(), crate::tools::TMUX_MISSING);
+                assert_eq!(missing.line(), kernel_processes::finding::TMUX_MISSING);
             }
             Err(code) => assert_eq!(code, InstallError("setup_version_unreadable")),
         }
+        Ok(())
     }
 }

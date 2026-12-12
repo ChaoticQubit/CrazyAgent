@@ -1,10 +1,12 @@
 use super::*;
 use crate::engine::bootstrap::EngineService;
 use crate::harnesses::interactive::{InteractiveCommand, Transcript};
-use crate::terminal::tmux::{SESSION, SOCKET, Tmux, installed};
-use crate::terminal::{FOLDER, Host};
+use crate::terminal::FOLDER;
+use crate::terminal::tmux::installed;
 use crate::tui::terminal_pane::TerminalPane;
 use crate::tui::theme::Depth;
+use kernel_processes::terminal::Host;
+use kernel_processes::terminal::tmux::{SESSION, SOCKET, Tmux};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::os::unix::fs::PermissionsExt;
@@ -21,7 +23,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Process::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -201,8 +203,18 @@ fn spawn_shell(tmux: PathBuf, folder: &Path, root: &Path, agent: &AgentId) -> Tm
         env: vec![("PS1".into(), "ready$ ".into())],
         transcript: Transcript::Unavailable,
     };
-    let launcher = Tmux::open(Some(tmux), folder);
-    launcher.spawn(agent, &command).unwrap();
+    let launcher = Tmux::open(
+        Some(tmux),
+        folder,
+        kernel_sandbox::confinement(),
+        crate::terminal::tmux::tmux_hooks(),
+    );
+    launcher
+        .spawn(
+            agent,
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
     launcher
 }
 
@@ -366,7 +378,7 @@ fn the_tui_types_into_resizes_and_detaches_from_a_live_agent_terminal() {
 }
 
 fn tmux_text(tmux: &Path, socket: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Process::new(tmux)
             .arg("-S")
             .arg(socket)

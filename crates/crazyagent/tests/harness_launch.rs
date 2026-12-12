@@ -9,8 +9,8 @@ use crazyagent::harnesses::launch::{
 };
 use crazyagent::harnesses::leftovers::{LEFT, UNCHECKED, Unstopped};
 use crazyagent::harnesses::{HarnessStatus, Search, catalog};
-use crazyagent::model_gateway::relay::{TOKEN_PREFIX, is_placeholder};
 use crazyagent::protocol::CredentialRef;
+use kernel_common::relay_names::{TOKEN_PREFIX, is_placeholder};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -123,7 +123,7 @@ fn codex_tools_off_command_pins_read_only_config_and_only_the_account_home() {
         "-f".to_owned(),
         work.path().join("project.sb").to_str().unwrap().to_owned(),
     ];
-    start.extend(crazyagent::sandbox::SESSION_SHIM.map(str::to_owned));
+    start.extend(kernel_sandbox::profile::command::SESSION_SHIM.map(str::to_owned));
     start.push(installed("codex").to_str().unwrap().to_owned());
     assert_eq!(args[..start.len()], start);
     let home_text = home.path().to_str().unwrap().to_owned();
@@ -140,10 +140,10 @@ fn codex_tools_off_command_pins_read_only_config_and_only_the_account_home() {
         ),
     ]);
     expected.extend(
-        crazyagent::sandbox::AGENT_GIT_ENV
+        kernel_sandbox::profile::consts::AGENT_GIT_ENV
             .into_iter()
-            .chain(crazyagent::sandbox::AGENT_TLS_ENV)
-            .chain(crazyagent::sandbox::AGENT_HOME_ENV)
+            .chain(kernel_sandbox::profile::consts::AGENT_TLS_ENV)
+            .chain(kernel_sandbox::profile::consts::AGENT_HOME_ENV)
             .map(|(name, value)| (name.to_owned(), value.to_owned())),
     );
     assert_eq!(environment(&built), expected);
@@ -165,8 +165,11 @@ fn a_full_access_agent_starts_without_seatbelt_but_with_the_same_cleared_environ
     };
     let built = command(&full).unwrap();
     assert_ne!(built.get_program(), "/usr/bin/sandbox-exec");
-    assert_eq!(built.get_program(), crazyagent::sandbox::SESSION_SHIM[0]);
-    let mut start: Vec<String> = crazyagent::sandbox::SESSION_SHIM[1..]
+    assert_eq!(
+        built.get_program(),
+        kernel_sandbox::profile::command::SESSION_SHIM[0]
+    );
+    let mut start: Vec<String> = kernel_sandbox::profile::command::SESSION_SHIM[1..]
         .iter()
         .map(|part| (*part).to_owned())
         .collect();
@@ -202,7 +205,8 @@ fn a_real_api_key_never_reaches_the_agent_and_a_routed_launch_reads_its_token_fr
             "launch_environment_refused",
             "{harness}"
         );
-        let (routed, relay) = route(request(harness, home.path(), work.path(), keyed())).unwrap();
+        let (routed, relay, _launching) =
+            route(request(harness, home.path(), work.path(), keyed())).unwrap();
         let relay = relay.unwrap();
         assert!(is_placeholder(relay.token()));
         let built = command(&routed).unwrap();
@@ -237,7 +241,7 @@ fn a_real_api_key_never_reaches_the_agent_and_a_routed_launch_reads_its_token_fr
                 Some(&format!("http://127.0.0.1:{}", relay.port()))
             );
         }
-        let (again, none) = route(routed).unwrap();
+        let (again, none, _again) = route(routed).unwrap();
         assert!(none.is_none());
         assert_eq!(
             environment(&command(&again).unwrap()),
@@ -295,7 +299,7 @@ fn no_launch_command_kind_carries_a_relay_token_or_a_provider_key() {
                 },
             );
             keyed.tools = tools;
-            let (routed, relay) = route(keyed).unwrap();
+            let (routed, relay, _launching) = route(keyed).unwrap();
             let relay = relay.unwrap();
             let piped = command(&routed).unwrap();
             no_key_in(
@@ -394,7 +398,7 @@ fn claude_subscription_sets_both_config_directories_and_switches_tools() {
     assert_eq!(wrapped.get_program(), "/usr/bin/sandbox-exec");
     let args = arguments(&wrapped);
     let mut start = vec!["-f".to_owned(), profile.to_str().unwrap().to_owned()];
-    start.extend(crazyagent::sandbox::SESSION_SHIM.map(str::to_owned));
+    start.extend(kernel_sandbox::profile::command::SESSION_SHIM.map(str::to_owned));
     start.push(on.executable.to_str().unwrap().to_owned());
     assert_eq!(args[..start.len()], start);
     assert!(args.windows(2).any(|pair| pair == ["--tools", "default"]));
@@ -581,7 +585,8 @@ fn sandboxed_stand_in(
     prefix: &str,
     script: &str,
 ) -> (tempfile::TempDir, PathBuf, PathBuf, Session) {
-    use crazyagent::sandbox::{ProjectSandbox, SandboxNetwork, SandboxRemote};
+    use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+    use kernel_sandbox::profile::ProjectSandbox;
 
     let root = private_dir(prefix);
     let project = private_folder(root.path(), "project");
@@ -591,7 +596,7 @@ fn sandboxed_stand_in(
     let harness = bin.join("claude");
     std::fs::write(&harness, script).unwrap();
     std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         std::process::Command::new(&harness)
             .arg("first-exec")
             .current_dir(&bin)
@@ -603,6 +608,7 @@ fn sandboxed_stand_in(
     assert_eq!(first.code(), Some(3));
     let profile = root.path().join("agent.sb");
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &project,
         &home,
         &tmp,
@@ -633,7 +639,7 @@ fn sandboxed_stand_in(
 /// shim itself became the harness. Takes the executable, unique to this test. Returns the
 /// wardens killed, so a caller that expects exactly one can check.
 fn kill_wardens_of(harness: &Path) -> Vec<i32> {
-    let listing = crazyagent::spawn_gate::output(
+    let listing = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/ps")
             .args(["-A", "-ww", "-o", "pid=,uid=,command="])
             .stdin(std::process::Stdio::null())
@@ -730,7 +736,7 @@ impl Drop for Leftover {
 /// Reads a process's parent id with `ps`. Input: the process. Output: the parent, or none
 /// once it has ended.
 fn parent_of(process: rustix::process::Pid) -> Option<i32> {
-    let listing = crazyagent::spawn_gate::output(
+    let listing = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/ps")
             .args(["-o", "ppid=", "-p", &process.as_raw_nonzero().to_string()])
             .stdin(std::process::Stdio::null())
@@ -763,7 +769,7 @@ fn stopping_a_full_access_headless_agent_names_what_it_left_running_and_holds_un
     let harness = bin.join("claude");
     std::fs::write(&harness, LEAVING_AGENT).unwrap();
     std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         std::process::Command::new(&harness)
             .arg("first-exec")
             .current_dir(&bin)
@@ -870,7 +876,7 @@ fn stopping_a_full_access_headless_agent_names_what_left_its_session_and_parent(
     let harness = bin.join("claude");
     std::fs::write(&harness, ORPHANING_AGENT).unwrap();
     std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         std::process::Command::new(&harness)
             .arg("first-exec")
             .current_dir(&bin)
@@ -946,7 +952,7 @@ fn a_full_access_headless_stop_names_a_setsid_child_whose_seen_parent_exited_at_
     let harness = bin.join("claude");
     std::fs::write(&harness, SEEN_PARENT_ORPHANING_AGENT).unwrap();
     std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         std::process::Command::new(&harness)
             .arg("first-exec")
             .current_dir(&bin)
@@ -1022,7 +1028,7 @@ fn a_full_access_headless_stop_names_or_misses_an_orphan_made_between_two_tables
     let harness = bin.join("claude");
     std::fs::write(&harness, FAST_ORPHANING_AGENT).unwrap();
     std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = crazyagent::spawn_gate::status(
+    let first = kernel_processes::spawn_gate::status(
         std::process::Command::new(&harness)
             .arg("first-exec")
             .current_dir(&bin)
@@ -1262,8 +1268,11 @@ fn live_keyed_codex_and_claude_reach_the_model_through_the_relay_with_their_key_
 /// that refuses, so the row needs no model and no network (rv-sec3 engine-hermetic F1).
 #[test]
 fn a_keyed_launch_writes_a_private_placeholder_key_file_that_ends_with_its_session() {
-    let (_refusing, port) = crazyagent::spawn_gate::refusing_tcp_port().unwrap();
-    assert!(!crazyagent::sandbox::OWNER_PORTS.contains(&port), "{port}");
+    let (_refusing, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
+    assert!(
+        !kernel_sandbox::ports::OWNER_PORTS.contains(&port),
+        "{port}"
+    );
     for (harness, name, base_url) in [
         ("codex", "codex", format!("http://127.0.0.1:{port}/v1")),
         ("claude-code", "claude", format!("http://127.0.0.1:{port}")),
@@ -1358,7 +1367,7 @@ fn the_launch_trust_setting_loads_no_mcp_server_from_the_repository() {
     std::fs::write(code_home.join("config.toml"), "project_doc_max_bytes = 0\n").unwrap();
     let repo = private_dir("ca-trust-repo-");
     let root = std::fs::canonicalize(repo.path()).unwrap();
-    let git = crazyagent::spawn_gate::output(
+    let git = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .args(["init", "-q"])
             .current_dir(&root)
@@ -1381,7 +1390,7 @@ fn the_launch_trust_setting_loads_no_mcp_server_from_the_repository() {
         )
     };
     let list = |args: &[&str]| {
-        let output = crazyagent::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             std::process::Command::new(&codex)
                 .args(args)
                 .current_dir(&root)

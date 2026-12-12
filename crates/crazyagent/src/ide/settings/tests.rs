@@ -1,5 +1,5 @@
 use super::*;
-use crate::sandbox::policy::AgentAccess;
+use kernel_sandbox::policy::AgentAccess;
 use serde_json::json;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -164,7 +164,7 @@ fn written_remote_settings_hold_every_locked_key() {
     assert_eq!(
         machine[format!("terminal.integrated.automationProfile.{os}").as_str()]["path"],
         json!(
-            crate::sandbox::ide_shell::owner_shell()
+            kernel_sandbox::ide_shell::owner_shell()
                 .unwrap()
                 .to_string_lossy()
         )
@@ -546,7 +546,9 @@ fn sandboxed(case: &Case, script: &str) -> bool {
     for folder in [&project, &build] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    let tmp = crate::sandbox::toolchains::make_tmp(&case.server_data).unwrap();
+    let tmp =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.server_data)
+            .unwrap();
     let locked = case.folder.join(LOCKED_FILE);
     let machine = machine_folder(&case.server_data);
     let grants = Grants {
@@ -564,9 +566,9 @@ fn sandboxed(case: &Case, script: &str) -> bool {
         &case.folder,
         &grants,
         45_733,
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         &[],
-        crate::sandbox::policy::AgentFilesRule::default(),
+        kernel_sandbox::policy::AgentFilesRule::default(),
     )
     .unwrap();
     let mut shell = command(&profile, Path::new("/bin/sh"));
@@ -577,8 +579,11 @@ fn sandboxed(case: &Case, script: &str) -> bool {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    let ran = crate::spawn_gate::status(&mut shell).unwrap().success();
-    crate::sandbox::toolchains::remove_tmp(&case.server_data).unwrap();
+    let ran = kernel_processes::spawn_gate::status(&mut shell)
+        .unwrap()
+        .success();
+    kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.server_data)
+        .unwrap();
     ran
 }
 
@@ -672,7 +677,7 @@ fn the_server_can_never_change_replace_or_remove_its_remote_settings() {
 /// `env` and git's own PATH. Inputs: the shim, the variables and the arguments. Output:
 /// what it printed and its status.
 fn shim_run(shim: &Path, env: &[(&str, &str)], args: &[&str]) -> std::process::Output {
-    crate::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         std::process::Command::new(shim)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")

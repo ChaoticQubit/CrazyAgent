@@ -2,10 +2,12 @@ use super::flow::{self, ENGINE, hold, pending_ref, verify_objects};
 use super::git::{Repo, failure, object_id};
 use super::owner;
 use super::store::{self, Intent, Record};
+use super::went_back::{Refusal, Why};
 use super::{AfterRegeneration, AgentKind, ChangeSetId, ChangeState, diff};
 use crate::engine::EngineError;
-use crate::sandbox::ProjectSandbox;
-use crate::sandbox::toolchains::{self, ToolHomes, Toolchains};
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::toolchains;
+use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -127,14 +129,17 @@ pub(super) fn major_of(printed: &[u8]) -> Option<u32> {
 }
 
 /// How one regeneration ended: its commit is the set's head and the agent's worktree moved
-/// there, it rewrote nothing and the clash goes to the agent, or the set or main moved
-/// meanwhile and the clash is checked again.
+/// there, it rewrote nothing for a reason and the tool named in the owner's note and the
+/// clash goes to the agent, or the set or main moved meanwhile and the clash is checked again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Regenerated {
     Applied,
-    Refused,
+    Refused(Why, &'static str),
     Stale,
 }
+
+/// What the owner's note names when no single tool ran.
+const PACKAGE_TOOLS: &str = "the package tools";
 
 /// Marks one set's regeneration as running until it is dropped, also when it panics.
 pub(super) struct Running(String);
@@ -243,8 +248,16 @@ pub(super) fn regenerate_later(
             drop(guard);
             match ended {
                 Ok((_, Regenerated::Applied)) => {}
-                Ok((db, Regenerated::Refused)) => after(&db, &id, false, settings.as_ref()),
-                Ok((db, Regenerated::Stale)) => after(&db, &id, true, settings.as_ref()),
+                Ok((db, Regenerated::Refused(why, tool))) => {
+                    eprintln!("landing_regenerate_refused kind={}", why.word());
+                    let refusal = Refusal {
+                        why,
+                        tool,
+                        files: paths,
+                    };
+                    after(&db, &id, Some(&refusal), settings.as_ref());
+                }
+                Ok((db, Regenerated::Stale)) => after(&db, &id, None, settings.as_ref()),
                 Err(error) => eprintln!(
                     "landing_regenerate_failed code={}",
                     crate::protocol::plain_code(&error.0)
@@ -252,6 +265,12 @@ pub(super) fn regenerate_later(
             }
         });
     Ok(spawned.is_ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Why the last [`regenerate`] on this thread rewrote nothing, if it refused.
+    pub(super) static REFUSED: std::cell::Cell<Option<Why>> = const { std::cell::Cell::new(None) };
 }
 
 /// Rewrites the clashing lockfiles of a held set at once, as a regeneration does, for the
@@ -267,6 +286,10 @@ pub(super) fn regenerate(
 ) -> Result<Option<String>, EngineError> {
     let how = regenerated(db, &record.id, paths, settings)?;
     *record = store::load(db, &record.id)?;
+    REFUSED.set(match how {
+        Regenerated::Refused(why, _) => Some(why),
+        Regenerated::Applied | Regenerated::Stale => None,
+    });
     Ok((how == Regenerated::Applied).then(|| record.head.clone()))
 }
 
@@ -275,7 +298,10 @@ pub(super) fn regenerate(
 /// set and merges the tip into its head in the owner repository, refusing an owner merge
 /// driver or filter on any path either side touched. Without the hold it takes the tip's
 /// side of each lockfile, runs each tool confined like an agent in a temporary linked
-/// worktree within one deadline, ends every process of each run, refuses any other path
+/// worktree within one deadline, stops the tools once the project saves a folder hidden
+/// that their sandbox did not hide, which refuses the set with no commit even when the
+/// last tool ended before its stop read the folders again, ends every
+/// process of each run, refuses any other path
 /// the tools changed and reads each lockfile through handles that follow no link. Under
 /// the hold again, unless the set, main, the owner's stop or the team's pause changed, it
 /// saves the commit as the set's head, moves the pending ref and the agent's quiet
@@ -297,11 +323,11 @@ fn regenerated(
         "a regeneration names known lockfiles only"
     );
     if !cfg!(target_os = "macos") {
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::Other, PACKAGE_TOOLS));
     }
     let repository = store::load(db, id)?.repository;
     let Some(runtime) = runtime_of(db) else {
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
     };
     let git_dir = repository.join(".git");
     let owner = Repo::open(&repository, &git_dir, None)?;
@@ -316,20 +342,20 @@ fn regenerated(
             return Ok(Regenerated::Stale);
         }
         if super::subagent::lead_of(db, &record.project, &record.agent, &repository)?.is_some() {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::Other, PACKAGE_TOOLS));
         }
         let Some((_, tip)) = owner::land_on(db, &owner, &record.project)? else {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
         };
         verify_objects(&repository, &[&record.head, &tip], &[&record.base])?;
         let from = owner::measured_from(db, &owner, &record, &tip)?;
         let touched = owner::merge_paths(&owner, &from, &tip, &record.head)?;
         if owner::uses_configured_commands(&owner, &touched, &[&from, &tip, &record.head])? {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::MergeSettings, PACKAGE_TOOLS));
         }
         let (tree, conflicts) = owner::merge(&owner, &from, &tip, &record.head)?;
         if conflicts.is_empty() || conflicts.iter().any(|path| !paths.contains(path)) {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::NotLockfileOnly, PACKAGE_TOOLS));
         }
         (record, tip, tree)
     };
@@ -338,7 +364,7 @@ fn regenerated(
     index.capture(&["read-tree", &tree], 256)?;
     for path in paths {
         let Some((mode, blob)) = tip_blob(&owner, &tip, path)? else {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::NotLockfileOnly, PACKAGE_TOOLS));
         };
         index.capture(&["update-index", "--cacheinfo", &mode, &blob, path], 256)?;
     }
@@ -350,24 +376,29 @@ fn regenerated(
         ENGINE,
     )?;
     let Some(worktree) = scratch.add_worktree(&merged)? else {
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
     };
     let uv_clash = paths.iter().any(|path| program_for(path) == Some("uv"));
-    let (sandbox, _listed) = match confined(
-        db, &record, &root, &runtime, &worktree, &scratch, settings, uv_clash,
-    ) {
-        Ok(confined) => confined,
-        Err(code) => {
-            eprintln!("landing_regenerate_unconfined code={code}");
-            return Ok(Regenerated::Refused);
-        }
-    };
+    let (sandbox, listed) =
+        match confined(db, &record, &root, &worktree, &scratch, settings, uv_clash) {
+            Ok(confined) => confined,
+            Err(code) => {
+                eprintln!("landing_regenerate_unconfined code={code}");
+                return Ok(Regenerated::Refused(Why::Setup, PACKAGE_TOOLS));
+            }
+        };
     let profile = scratch.folder.join("profile.sb");
     let (first, total) = match test_tools(&repository) {
         Some((folder, total)) => (Some(worktree.join(folder)), total),
         None => (None, REGENERATE_TIME),
     };
     let deadline = Instant::now() + total;
+    let stop = crate::sandbox::access_store::hidden::hide_stops(
+        db,
+        record.project.as_str(),
+        Some(&listed),
+        &|| false,
+    );
     let mut majors: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     for path in paths {
         let program = program_for(path).ok_or_else(|| failure("changes_git_failed"))?;
@@ -376,7 +407,7 @@ fn regenerated(
             None => worktree.clone(),
         };
         if !plain_folder(&worktree, &folder) {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::NotLockfileOnly, PACKAGE_TOOLS));
         }
         let major = *majors.entry(program).or_insert_with(|| {
             run(
@@ -387,12 +418,14 @@ fn regenerated(
                 deadline.min(Instant::now() + VERSION_TIME),
                 true,
                 first.as_deref(),
+                &stop,
             )
             .filter(|(code, _)| *code == 0)
             .and_then(|(_, printed)| major_of(&printed))
         });
         let Some(command) = tool_for(path, major) else {
-            return Ok(Regenerated::Refused);
+            let why = if stop() { Why::Hidden } else { Why::Tool };
+            return Ok(Regenerated::Refused(why, program));
         };
         let ran = run(
             &sandbox,
@@ -402,20 +435,35 @@ fn regenerated(
             deadline,
             false,
             first.as_deref(),
+            &stop,
         );
         if ran.map(|(code, _)| code) != Some(0) {
-            return Ok(Regenerated::Refused);
+            let why = if stop() { Why::Hidden } else { Why::Tool };
+            return Ok(Regenerated::Refused(why, program));
         }
     }
+    let named = match majors.len() {
+        1 => paths.iter().find_map(|path| program_for(path)),
+        _ => None,
+    }
+    .unwrap_or(PACKAGE_TOOLS);
+    if crate::sandbox::access_store::hidden::hide_stops(
+        db,
+        record.project.as_str(),
+        Some(&listed),
+        &|| false,
+    )() {
+        return Ok(Regenerated::Refused(Why::Hidden, named));
+    }
     if changed_outside(&repository, &scratch, &worktree, &merged, paths)? {
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::WroteOutside, named));
     }
     for path in paths {
         let Some(bytes) = read_plain(&worktree, path) else {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::WroteOutside, named));
         };
         let Some((mode, _)) = tip_blob(&owner, &tip, path)? else {
-            return Ok(Regenerated::Refused);
+            return Ok(Regenerated::Refused(Why::NotLockfileOnly, named));
         };
         let output = owner.exec(&["hash-object", "-w", "--stdin"], Some(&bytes), &[], 256)?;
         if output.code != 0 || output.overflow {
@@ -442,7 +490,7 @@ fn regenerated(
     }
     let agent = flow::agent(db, &now)?;
     if agent.head()? != now.head || !flow::holds_only(&agent.repo, &now.head)? {
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::Moved, named));
     }
     let before = now.clone();
     now.waiting = false;
@@ -469,7 +517,7 @@ fn regenerated(
             &pending_ref(&before.id),
             Some(&before.head),
         )?;
-        return Ok(Regenerated::Refused);
+        return Ok(Regenerated::Refused(Why::Moved, named));
     }
     now.intent = None;
     store::save(db, &now)?;
@@ -605,46 +653,55 @@ const REGENERATE_CACHE: &str = "regenerate";
 /// tool's PATH finds a uv the engine may run, a tool cache primed for this run in the
 /// scratch folder, so uv's `.git` cache markers are the engine's `/dev/null` links the
 /// SM1-R rule allows (T8); another lockfile's clash never waits on uv priming. Installs its
-/// profile. Inputs: the store, the change set, the owner checkout's canonical root, the
-/// engine runtime folder, the temporary worktree, the scratch folders, the owner's settings
-/// files and whether a uv.lock clashes. Output: the sandbox with the hidden folders list's
-/// guard, held while the tools run (SA-VID14-R2-N2), or the plain code of what refused it.
+/// profile. Inputs: the store, whose engine database names the engine root the sandbox is
+/// guarded against, the change set, the owner checkout's canonical root, the temporary
+/// worktree, the scratch folders, the owner's settings files and whether a uv.lock clashes.
+/// Output: the sandbox with the hidden folders list's guard, held while the tools run
+/// (SA-VID14-R2-N2), or the plain code of what refused it.
 #[allow(clippy::too_many_arguments)]
 fn confined(
     db: &Connection,
     record: &Record,
     root: &Path,
-    runtime: &Path,
     worktree: &Path,
     scratch: &Scratch,
     settings: Option<&(PathBuf, PathBuf)>,
     uv_clash: bool,
-) -> Result<(ProjectSandbox, crate::sandbox::hidden_paths::HiddenRun), &'static str> {
+) -> Result<(ProjectSandbox, kernel_sandbox::hidden_paths::HiddenRun), &'static str> {
+    let engine = crate::sandbox::engine_of(db).ok_or("sandbox_refused")?;
     let kept = match settings {
         Some((global, project)) => crate::sandbox::settings_owner_ports(global, project)?,
         None => Vec::new(),
     };
     let project = record.project.as_str();
-    let policy = crate::sandbox::policy::load(db, project).map_err(|_| "agent_access_unread")?;
-    let listed = crate::sandbox::hidden_paths::starting(
-        crate::sandbox::hidden_paths::RunKind::Lockfiles,
+    let policy =
+        crate::sandbox::policy_store::load(db, project).map_err(|_| "agent_access_unread")?;
+    let listed = kernel_sandbox::hidden_paths::starting(
+        kernel_sandbox::hidden_paths::RunKind::Lockfiles,
         project,
     )
     .ok_or("hidden_paths_unread")?;
-    let hidden =
-        crate::sandbox::hidden_paths::load(db, project).map_err(|_| "hidden_paths_unread")?;
+    let hidden = crate::sandbox::access_store::hidden::load(db, project)
+        .map_err(|_| "hidden_paths_unread")?;
     listed.hid(&hidden);
     let homes = ToolHomes::owner().map_err(|_| "tool_homes_unread")?;
-    let tmp = toolchains::make_tmp(&scratch.home).map_err(|_| "tmp_unmade")?;
-    toolchains::prepare_cargo_home(&scratch.home, &homes).map_err(|_| "cargo_home_unmade")?;
+    let tmp = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &scratch.home)
+        .map_err(|_| "tmp_unmade")?;
+    kernel_sandbox::toolchains::prepare_cargo_home(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &scratch.home,
+        &homes,
+    )
+    .map_err(|_| "cargo_home_unmade")?;
     let mut sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         root,
         &scratch.home,
         &scratch.tmp,
         policy.network.sandbox(None),
     )
     .and_then(|sandbox| sandbox.keep_ports(&kept))
-    .and_then(|sandbox| sandbox.guard_engine(runtime))
+    .and_then(|sandbox| sandbox.guard_engine(&engine))
     .and_then(|sandbox| sandbox.allow_tools(&Toolchains::grant(&homes, &policy.allowed(root))))
     .and_then(|sandbox| sandbox.allow_scratch(&tmp))
     .and_then(|sandbox| sandbox.confine_to_worktree(worktree))
@@ -654,7 +711,8 @@ fn confined(
     #[cfg(target_os = "macos")]
     if uv_clash && let Some(uv) = sandbox.tool_program("uv") {
         let project = root.to_str().ok_or("tool_cache_project_name")?;
-        let cache = crate::sandbox::tool_cache::prepare(
+        let cache = kernel_sandbox::tool_cache::prepare(
+            &crate::sandbox::TOOL_CACHE_HOOKS,
             &scratch.folder,
             project,
             REGENERATE_CACHE,
@@ -675,12 +733,14 @@ fn confined(
 
 /// Runs one program through `/usr/bin/env` in the tool sandbox, from a folder of the
 /// temporary worktree, until `until`, stops its whole process group when it ends or runs
-/// past that, and fires the sandbox's warden so no process of the run outlives it. Its
-/// output is waited for until `until` only, never past it. Inputs: the sandbox, its
-/// profile, the program and its arguments, the folder, the time it must end by, whether
-/// to keep at most `VERSION_BYTES_MAX` bytes of its output and a folder to put first on
-/// its PATH. Output: the exit code and the kept output, or None when it could not start,
-/// was stopped by a signal, ran past the time or its processes were not all ended.
+/// past that or once `stop` says so, and fires the sandbox's warden so no process of the
+/// run outlives it. Its output is waited for until `until` only, never past it. Inputs: the
+/// sandbox, its profile, the program and its arguments, the folder, the time it must end
+/// by, whether to keep at most `VERSION_BYTES_MAX` bytes of its output, a folder to put
+/// first on its PATH and the stop. Output: the exit code and the kept output, or None when
+/// it could not start, was stopped by a signal or by `stop`, ran past the time or its
+/// processes were not all ended.
+#[allow(clippy::too_many_arguments)]
 fn run(
     sandbox: &ProjectSandbox,
     profile: &Path,
@@ -689,6 +749,7 @@ fn run(
     until: Instant,
     keep: bool,
     first: Option<&Path>,
+    stop: &dyn Fn() -> bool,
 ) -> Option<(i32, Vec<u8>)> {
     let mut command: Command = sandbox.command(profile, Path::new(ENV));
     command
@@ -709,7 +770,7 @@ fn run(
         joined.push(path);
         command.env("PATH", joined);
     }
-    let (mut child, warden) = crate::sandbox::warden::spawn(&mut command).ok()?;
+    let (mut child, warden) = kernel_sandbox::profile::warden::spawn(&mut command).ok()?;
     let group = child.id();
     let (sent, printed) = std::sync::mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
@@ -726,7 +787,7 @@ fn run(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+            Ok(None) if Instant::now() < until && !stop() => std::thread::sleep(POLL),
             _ => {
                 stop_group(group);
                 let _ = child.kill();
@@ -736,7 +797,8 @@ fn run(
         }
     };
     stop_group(group);
-    let ended = crate::sandbox::warden::fire_reported(warden, "landing_regenerate").is_ok();
+    let ended =
+        kernel_sandbox::profile::warden::fire_reported(warden, "landing_regenerate").is_ok();
     let printed = printed
         .recv_timeout(until.saturating_duration_since(Instant::now()))
         .unwrap_or_default();
@@ -887,7 +949,7 @@ impl<'a> Scratch<'a> {
         }
         let _ = std::fs::remove_dir_all(&self.worktree);
         let _ = std::fs::remove_dir_all(&self.admin);
-        let _ = toolchains::remove_tmp(&self.home);
+        let _ = toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.home);
         let _ = std::fs::remove_dir_all(&self.folder);
         if let Some(parent) = self.folder.parent() {
             let _ = std::fs::remove_dir(parent);

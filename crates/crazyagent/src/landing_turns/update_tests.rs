@@ -20,7 +20,7 @@ struct Case {
 /// Runs git as the owner would in a test: an isolated home, no system config, in `dir`.
 /// Inputs: the owner home, the folder and the arguments. Output: standard output.
 fn git_in(home: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -101,6 +101,7 @@ impl Case {
         };
         let project = ProjectId::new("project-1").unwrap();
         let db = landing::open(&engine).unwrap();
+        crate::landing_log::seed(&db);
         crate::team::initialize(&db).unwrap();
         if clone {
             landing::record_worktree_start(&db, &repo, &worktree, &git_dir).unwrap();

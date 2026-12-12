@@ -42,7 +42,7 @@ pub(crate) fn install_fixture(root: &Path) {
     let child = root.join("agent_child.py");
     std::fs::write(&child, CHILD).unwrap();
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let first = crate::spawn_gate::first_run(
+    let first = kernel_processes::spawn_gate::first_run(
         std::process::Command::new(&child)
             .arg("first-exec")
             .current_dir(root),
@@ -90,7 +90,37 @@ pub(crate) fn spec(root: &Path, name: &str, prompt: Option<&str>) -> AgentSpec {
     }
 }
 
-pub(crate) fn until(what: &str, mut check: impl FnMut() -> bool) {
+/// Each team agent the store holds as "id status worktree problem", so a row whose agent
+/// did not start names why. Input: the engine connection. Output: the agents led by ": "
+/// and joined by "; ".
+#[cfg(target_os = "macos")]
+pub(crate) fn agent_rows(connection: &rusqlite::Connection) -> String {
+    let mut read = connection
+        .prepare(
+            "SELECT id||' '||status||' '||ifnull(worktree,'-')||' '||ifnull(error,'-') FROM team_agents ORDER BY id",
+        )
+        .unwrap();
+    let rows: Vec<String> = read
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    format!(": {}", rows.join("; "))
+}
+
+/// What a wait is for, written with [`agent_rows`] read when the wait times out, so a wait
+/// for an agent names why none started. Fields: the awaited thing and the engine store.
+#[cfg(target_os = "macos")]
+pub(crate) struct Waiting<'a>(pub(crate) &'a str, pub(crate) &'a rusqlite::Connection);
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for Waiting<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.0, agent_rows(self.1))
+    }
+}
+
+pub(crate) fn until(what: impl std::fmt::Display, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !check() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -174,7 +204,7 @@ fn escaping_engine_process() {
 
 #[cfg(target_os = "macos")]
 fn crash(root: &Path, test: &str) -> Vec<String> {
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--ignored", "--test-threads", "1"])
             .env(CRASH_ROOT, root)
@@ -268,7 +298,7 @@ fn stopping_a_reattached_agent_ends_what_holds_its_log_and_never_a_foreign_group
     let case = Case::new();
     let root = case.path();
     let (id, escaped) = escaped_after_crash(&root);
-    let mut foreign = crate::spawn_gate::spawn(
+    let mut foreign = kernel_processes::spawn_gate::spawn(
         std::process::Command::new("/bin/sleep")
             .arg("300")
             .process_group(0)
@@ -714,8 +744,8 @@ fn a_run_the_sandbox_stopped_for_a_held_name_shows_why() {
         .view(None, false)
         .status
     };
-    let stopped = ended(crate::sandbox::HELD_NOT_PUT_BACK_EXIT);
-    assert_eq!(stopped, crate::sandbox::HELD_NOT_PUT_BACK);
+    let stopped = ended(kernel_sandbox::lines::HELD_NOT_PUT_BACK_EXIT);
+    assert_eq!(stopped, kernel_sandbox::profile::consts::HELD_NOT_PUT_BACK);
     assert_eq!(ended(125), "Exited with code 125");
     assert_eq!(ended(3), "Exited with code 3");
 }
@@ -813,7 +843,7 @@ fn wiring_a_keyed_agent_cannot_restart_once_its_key_is_gone() {
 fn wiring_after_an_engine_crash_live_agents_are_reattached_and_dead_ones_are_marked_closed() {
     let case = Case::new();
     let root = case.path();
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1172,8 +1202,10 @@ fn an_output_log_that_is_a_fifo_is_no_probe_and_is_not_waited_on() {
     std::fs::write(&plain, "line\n").unwrap();
     assert!(log_probe(&plain).is_some());
     let fifo = folder.path().join("planted.log");
-    let made = crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(&fifo))
-        .unwrap();
+    let made = kernel_processes::spawn_gate::status(
+        std::process::Command::new("/usr/bin/mkfifo").arg(&fifo),
+    )
+    .unwrap();
     assert!(made.success());
     let (sent, probed) = std::sync::mpsc::channel();
     let path = fifo.clone();

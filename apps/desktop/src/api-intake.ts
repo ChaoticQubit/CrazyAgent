@@ -1,8 +1,8 @@
 import { classifyFailure, namedFailure, nextGeneration, plainError, type Result } from "./api";
-import { formatBytes } from "./screens/new-project/wizard";
 import { failureCopy } from "./api-projects";
-import { githubPublishPrompt, githubPublishPromptSet } from "./engine-client";
-import type { GitHubPromptAnswer } from "./engine-client";
+import { HOME_PICK_COPY, permissionRefusal, WINDOWS_COPY_COPY } from "./api-intake-words";
+import { isMac, signInStore, thisComputer } from "./ui/keys";
+import { githubPublishPrompt, githubPublishPromptSet, type GitHubPromptAnswer } from "./engine-client";
 import {
   addExistingFolder as addFolder, cloneRepo as clone, folderSize, foundProjects, githubOwners, githubPublishApprove, githubPublishContinue, githubPublishDiscard, githubPublishExclude, githubPublishRecheck, githubPublishStart, githubPublishStatus, githubRepos, githubSignIn, githubSignOut, githubStatus, githubToken,
   githubUseCli, intakeDismiss, intakeStart, intakeStatus, intakeStop, reinstallDismiss, reinstallOffer, moveProjectsHome as moveHome, onboarding, projectsHome, removePackEntry as removeEntry, runSetup as startSetup, installDependency as startInstall, setPackEntry as switchEntry,
@@ -16,6 +16,7 @@ import type {
 } from "./engine-client";
 import { githubRuleDefaults, githubRuleDefaultsSet, githubRules, githubRuleSet } from "./engine-client";
 import type { GitHubRepoRules } from "./engine-client";
+export { measuredLine } from "./api-intake-size";
 
 export const FOUND_PROJECTS_MAX = 500;
 export const GITHUB_TOKEN_CHARS_MAX = 255;
@@ -48,7 +49,7 @@ const COPY: Record<string, string> = {
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
   home_move_source_left: "The folder was added, but part of the original couldn't be removed. What's left there may be newer than the copy, so check it before you delete anything.",
   home_move_same: "This is already your projects folder.",
-  home_move_nested: "Choose a projects folder that isn't inside the current one.",
+  ...HOME_PICK_COPY, ...WINDOWS_COPY_COPY,
   home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
   home_move_worktrees: "This folder has git worktrees linked to it, so moving it would break them. Use it where it is or copy it.",
   home_move_project: "This folder holds or sits inside a project you already added. Use it where it is or copy it.",
@@ -74,7 +75,6 @@ const COPY: Record<string, string> = {
   home_override_invalid: "CrazyAgent couldn't match what you agreed to with this folder. Choose the folder again.",
   home_record_invalid: "CrazyAgent's record of your projects folder can't be read.",
   home_icloud_not_downloaded: "Some files are still only in iCloud, so the folder wasn't added. Nothing was removed. Download them and try again.",
-  home_permission_denied: "macOS didn't let CrazyAgent read or move this folder. Allow CrazyAgent in System Settings > Privacy & Security > Files and Folders, check the folder's permissions, then try again. Nothing was removed.",
   icloud_download_busy: "Too many iCloud downloads are running at once. Wait for one to finish.",
   icloud_folder_missing: "That folder isn't there anymore. Choose it again.",
   icloud_folder_unsafe: "That folder can't be downloaded.",
@@ -120,12 +120,13 @@ const COPY: Record<string, string> = {
   github_cli_not_signed_in: "The GitHub CLI isn't signed in. Run gh auth login first.",
   github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
   github_reply_invalid: "GitHub sent a reply CrazyAgent couldn't read. Try again.",
+  github_address_refused: "GitHub resolved to a private or local address, so CrazyAgent sent nothing.",
   github_config_unsafe: "CrazyAgent's GitHub settings file can't be read safely. Sign in again.",
   github_config_invalid: "CrazyAgent's GitHub settings file can't be read safely. Sign in again.",
   github_state_invalid: "The saved GitHub sign-in can't be read. Sign in again.",
   github_state_unavailable: "The saved GitHub sign-in can't be read. Sign in again.",
-  credential_missing: "The saved GitHub sign-in is gone from your keychain. Sign in again.",
-  credential_store_unavailable: "Your system keychain can't be used right now.",
+  credential_missing: `The saved GitHub sign-in is gone from ${isMac() ? "your keychain" : signInStore()}. Sign in again.`,
+  credential_store_unavailable: `${isMac() ? "Your system keychain" : signInStore().replace(/^y/, "Y")} can't be used right now.`,
   github_repo_name_invalid: "That repository name isn't valid. Pick it from the list.",
   github_repo_name_unsupported: "CrazyAgent can't clone a repository whose name starts with a dot or dash, ends in .git or uses characters other than letters, digits, dots, dashes and underscores.",
   github_repo_page_invalid: "That page of repositories doesn't exist.",
@@ -230,9 +231,9 @@ const COPY: Record<string, string> = {
 export const ADD_WARNINGS = {
   close_apps: "Close editors, terminals and apps that use this folder first. Files saved while it moves can be lost.",
   old_place: "Anything that points at the old place (terminals, editors, scripts, shortcuts) stops working.",
-  across_disks: "This copies every file to the other disk, then removes the original. It can take a long time and needs as much free space again. If the Mac sleeps, loses power or the disk fills while it copies, your original stays whole and a part copy may be left in your projects folder to delete. If it stops while it removes the original, the full copy stays in your projects folder (keep it) and part of the original is left.",
+  across_disks: `This copies every file to the other disk, then removes the original. It can take a long time and needs as much free space again. If ${thisComputer()} sleeps, loses power or the disk fills while it copies, your original stays whole and a part copy may be left in your projects folder to delete. If it stops while it removes the original, the full copy stays in your projects folder (keep it) and part of the original is left.`,
   same_disk: "This is a rename on the same disk; it is quick.",
-  copy_all: "This copies every file into your projects folder. It can take a long time and needs as much free space again. If the Mac sleeps, loses power or the disk fills, the copy stops: your original stays, and a part copy may be left in your projects folder to delete.",
+  copy_all: `This copies every file into your projects folder. It can take a long time and needs as much free space again. If ${thisComputer()} sleeps, loses power or the disk fills, the copy stops: your original stays, and a part copy may be left in your projects folder to delete.`,
   large: "This folder is very large.",
   unmeasured: "CrazyAgent couldn't measure it.",
   too_many: "The folder is deeper or bigger than CrazyAgent checks, so the copy check can take a long time.",
@@ -246,12 +247,6 @@ export const ADD_WARNINGS = {
   no_git: "This folder has no git history. Agents' changes can't be shown or undone with git until you run git init here.",
   git_unread: "CrazyAgent couldn't read this folder's git setup, so it can't tell what moving or copying it breaks.",
 } as const;
-
-/** The size line of the very large warning once the folder was measured. Input: its bytes.
- * Output: one sentence, such as "It is about 42 GB.". */
-export function measuredLine(bytes: number): string {
-  return `It is about ${formatBytes(bytes)}.`;
-}
 
 const MOVE_COPY: Record<string, string> = {
   move_project_busy: "The team is still stopping, or research or a change is still running. Move again in a few seconds.",
@@ -272,8 +267,9 @@ const MOVE_COPY: Record<string, string> = {
  * Input: the code, or the failure with the engine cause behind it. Output: the intake copy, then
  * the project move copy, then the project and app copy, then the fallback naming the code; a
  * different cause is named after. */
-export function intakeCopy(failure: string | { code: string; cause?: string }): string {
+export function intakeCopy(failure: string | { code: string; cause?: string }, mac?: boolean): string {
   const { code, cause } = typeof failure === "string" ? { code: failure, cause: undefined } : failure;
+  if (code === "home_permission_denied") return namedFailure(permissionRefusal(mac), code, cause);
   if (Object.hasOwn(COPY, code)) return namedFailure(COPY[code], code, cause);
   return Object.hasOwn(MOVE_COPY, code) ? namedFailure(MOVE_COPY[code], code, cause) : failureCopy({ code, cause });
 }

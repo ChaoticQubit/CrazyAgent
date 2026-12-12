@@ -6,7 +6,7 @@ use crate::config::{
 
 use crate::harnesses::interactive::{InteractiveCommand, Transcript};
 
-use crate::ledger;
+use crate::{landing_log::seeded, ledger};
 
 use crate::project_setup::{HarnessSlot, TeamPlan};
 
@@ -14,7 +14,9 @@ use crate::team::status;
 
 use crate::terminal::FOLDER;
 
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
+use crate::terminal::tmux::installed;
+
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
 
 use std::process::{Command, Stdio};
 
@@ -29,12 +31,19 @@ mod lead_takeover_tests;
 mod keyed_relay_tests;
 
 #[cfg(target_os = "macos")]
+#[path = "listed_agent_tests.rs"]
+mod listed_agent_tests;
+
+#[cfg(target_os = "macos")]
 #[path = "live_terminal_probe_tests.rs"]
 mod live_terminal_probe_tests;
 
 #[cfg(target_os = "macos")]
 #[path = "freeze_tests.rs"]
 mod freeze_tests;
+
+#[path = "start_line_tests.rs"]
+mod start_line_tests;
 
 #[path = "hidden_seers_tests.rs"]
 mod hidden_seers_tests;
@@ -43,9 +52,9 @@ mod hidden_seers_tests;
 #[path = "stop_race_tests.rs"]
 mod stop_race_tests;
 
-const PROJECT: &str = "team-panes";
+pub(super) const PROJECT: &str = "team-panes";
 
-const ENDPOINT: &str = "local-a";
+pub(super) const ENDPOINT: &str = "local-a";
 
 const TURN_OPEN: &str = r#"{"type":"user","message":{"content":"Plan the page"}}"#;
 
@@ -57,17 +66,18 @@ fn reference(value: &str) -> CredentialRef {
     CredentialRef::new(value).unwrap()
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _root: tempfile::TempDir,
-    base: PathBuf,
+    pub(super) base: PathBuf,
+    _projects: tempfile::TempDir,
+    pub(super) project: PathBuf,
     tmux: PathBuf,
-    connection: Connection,
-    setup: StoredSetup,
-    access: ModelAccess,
+    pub(super) connection: Connection,
+    pub(super) setup: StoredSetup,
+    pub(super) access: ModelAccess,
 }
-
 impl Fixture {
-    fn new(subs: u8) -> Self {
+    pub(super) fn new(subs: u8) -> Self {
         let root = tempfile::Builder::new()
             .prefix("ca-team-panes-")
             .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -75,14 +85,16 @@ impl Fixture {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let base = root.path().canonicalize().unwrap();
         let tmux = installed(&base).expect("tmux must be installed on this machine");
-        let connection = Connection::open(base.join("engine.db")).unwrap();
+        let connection = seeded(Connection::open(base.join("engine.db")).unwrap());
         crate::storage::initialize_authority_schemas(&connection).unwrap();
+        crate::app_plugins::initialize(&connection).unwrap();
         let owner = connection.unchecked_transaction().unwrap();
         crate::conversation::initialize(&owner).unwrap();
         owner.commit().unwrap();
         super::super::initialize(&connection).unwrap();
         crate::project_setup::initialize(&connection).unwrap();
-        let folder = base.join("project");
+        let projects = crate::temp_support::private_tmp("ca-team-panes-project-");
+        let folder = projects.path().join("project");
         std::fs::create_dir(&folder).unwrap();
         let setup = StoredSetup {
             project_id: ProjectId::new(PROJECT).unwrap(),
@@ -157,6 +169,8 @@ impl Fixture {
         Self {
             _root: root,
             base,
+            _projects: projects,
+            project: folder,
             tmux,
             connection,
             setup,
@@ -164,11 +178,16 @@ impl Fixture {
         }
     }
 
-    fn host(&self) -> Arc<dyn Host> {
-        Arc::new(Tmux::open(Some(self.tmux.clone()), &self.base.join(FOLDER)))
+    pub(super) fn host(&self) -> Arc<dyn Host> {
+        Arc::new(Tmux::open(
+            Some(self.tmux.clone()),
+            &self.base.join(FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ))
     }
 
-    fn runtime(&self) -> TeamRuntime {
+    pub(super) fn runtime(&self) -> TeamRuntime {
         let access = self.access.clone();
         TeamRuntime::open(
             &self.base.join("engine.db"),
@@ -180,7 +199,7 @@ impl Fixture {
         .unwrap()
     }
 
-    fn agent(&self, role: AgentRole, harness: &str, status: AgentStatus) -> i64 {
+    pub(super) fn agent(&self, role: AgentRole, harness: &str, status: AgentStatus) -> i64 {
         self.connection
             .execute(
                 "INSERT INTO team_agents(project,role,harness,tools,connection,status,created_ms,heartbeat_ms) VALUES (?1,?2,?3,0,?4,?5,1,1)",
@@ -204,7 +223,12 @@ impl Fixture {
             transcript: Transcript::ClaudeSession { file },
         };
         let since = SystemTime::now();
-        let pane = host.spawn(&AgentId::team(id).unwrap(), &command).unwrap();
+        let pane = host
+            .spawn(
+                &AgentId::team(id).unwrap(),
+                &kernel_processes::terminal::PaneCommand::from(&command),
+            )
+            .unwrap();
         PaneRecord {
             access: Some(AgentAccess::Sandboxed),
             toolchains: Some(Vec::new()),
@@ -252,11 +276,11 @@ impl Fixture {
             .unwrap()
     }
 
-    fn status(&self) -> super::super::TeamStatus {
+    pub(super) fn status(&self) -> super::super::TeamStatus {
         status(&self.connection, &self.setup).unwrap()
     }
 
-    fn agent_status(&self, id: i64) -> (AgentStatus, Option<String>) {
+    pub(super) fn agent_status(&self, id: i64) -> (AgentStatus, Option<String>) {
         let agent = self
             .status()
             .agents
@@ -273,7 +297,7 @@ impl Fixture {
             .any(|message| message.state == MessageState::Note && message.text == text)
     }
 
-    fn until(&self, team: &mut TeamRuntime, what: &str, done: impl Fn(&Self) -> bool) {
+    pub(super) fn until(&self, team: &mut TeamRuntime, what: &str, done: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + WAIT;
         while !done(self) {
             assert!(Instant::now() < deadline, "{what}: {:#?}", self.status());
@@ -285,7 +309,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(self.base.join(FOLDER).join(SOCKET))
@@ -453,7 +477,7 @@ fn an_agent_whose_stop_outlives_the_join_wait_is_not_recorded_plainly_stopped() 
         (
             AgentStatus::Stopped,
             Some(with_code(
-                crate::sandbox::warden::CLEANUP_UNCERTAIN,
+                kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN,
                 Some(crate::harnesses::leftovers::UNCERTAIN)
             ))
         )
@@ -468,12 +492,12 @@ fn a_pane_taken_over_after_its_level_was_lowered_while_the_engine_was_down_is_st
     let fixture = Fixture::new(1);
     let host = fixture.host();
     let level = |access| {
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &fixture.connection,
             PROJECT,
-            &crate::sandbox::policy::AgentPolicy {
+            &kernel_sandbox::policy::AgentPolicy {
                 access,
-                network: crate::sandbox::policy::AgentNetwork::default(),
+                network: kernel_sandbox::policy::AgentNetwork::default(),
                 toolchains: Vec::new(),
                 ide_git_hooks: false,
                 tool_cache: Default::default(),
@@ -570,15 +594,15 @@ fn a_pane_taken_over_after_its_level_was_lowered_while_the_engine_was_down_is_st
 #[cfg(target_os = "macos")]
 #[test]
 fn a_pane_taken_over_after_a_toolchain_was_turned_off_while_the_engine_was_down_is_stopped() {
-    use crate::sandbox::toolchains::Toolchain;
+    use kernel_sandbox::toolchains::Toolchain;
     let fixture = Fixture::new(1);
     let host = fixture.host();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
+        &kernel_sandbox::policy::AgentPolicy {
             access: AgentAccess::Sandboxed,
-            toolchains: vec![crate::sandbox::policy::ToolchainChoice {
+            toolchains: vec![kernel_sandbox::policy::ToolchainChoice {
                 toolchain: Toolchain::Rust,
                 allowed: false,
             }],
@@ -587,7 +611,7 @@ fn a_pane_taken_over_after_a_toolchain_was_turned_off_while_the_engine_was_down_
             home_caches: Default::default(),
             ide_agent_files: Default::default(),
             shared_folders: Default::default(),
-            network: crate::sandbox::policy::AgentNetwork::default(),
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             ..Default::default()
         },
     )
@@ -668,11 +692,11 @@ fn a_pane_taken_over_after_a_toolchain_was_turned_off_while_the_engine_was_down_
 fn an_unreadable_agent_access_offers_no_master_landing_and_says_why() {
     use crate::team::MasterLands;
     let fixture = Fixture::new(1);
-    let full = crate::sandbox::policy::AgentPolicy {
+    let full = kernel_sandbox::policy::AgentPolicy {
         access: AgentAccess::Full,
-        ..crate::sandbox::policy::AgentPolicy::default()
+        ..kernel_sandbox::policy::AgentPolicy::default()
     };
-    crate::sandbox::policy::save(&fixture.connection, PROJECT, &full).unwrap();
+    crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &full).unwrap();
     let project = ProjectId::new(PROJECT).unwrap();
     crate::team::set_master_lands(&fixture.connection, &project, MasterLands::Merges).unwrap();
     let status = fixture.status();
@@ -694,7 +718,7 @@ fn an_unreadable_agent_access_offers_no_master_landing_and_says_why() {
         "an unreadable body offers nothing and says so"
     );
     assert!(crate::team::master_lands(&fixture.connection, &project).is_err());
-    crate::sandbox::policy::save(&fixture.connection, PROJECT, &full).unwrap();
+    crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &full).unwrap();
     assert!(!fixture.status().access_unreadable);
 }
 
@@ -706,10 +730,10 @@ fn an_unreadable_agent_access_offers_no_master_landing_and_says_why() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_agent_stopped_for_an_unreadable_or_no_longer_allowed_toolchain_is_told_why() {
-    use crate::sandbox::toolchains::Toolchain;
+    use kernel_sandbox::toolchains::Toolchain;
     let fixture = Fixture::new(1);
     let host = fixture.host();
-    let sandboxed = crate::sandbox::policy::AgentPolicy {
+    let sandboxed = kernel_sandbox::policy::AgentPolicy {
         access: AgentAccess::Sandboxed,
         toolchains: Vec::new(),
         ide_git_hooks: false,
@@ -717,10 +741,10 @@ fn an_agent_stopped_for_an_unreadable_or_no_longer_allowed_toolchain_is_told_why
         home_caches: Default::default(),
         ide_agent_files: Default::default(),
         shared_folders: Default::default(),
-        network: crate::sandbox::policy::AgentNetwork::default(),
+        network: kernel_sandbox::policy::AgentNetwork::default(),
         ..Default::default()
     };
-    crate::sandbox::policy::save(&fixture.connection, PROJECT, &sandboxed).unwrap();
+    crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &sandboxed).unwrap();
     fixture
         .connection
         .execute(
@@ -747,9 +771,9 @@ fn an_agent_stopped_for_an_unreadable_or_no_longer_allowed_toolchain_is_told_why
     );
     assert!(team.shutdown().unwrap().is_empty());
 
-    crate::sandbox::policy::save(&fixture.connection, PROJECT, &sandboxed).unwrap();
+    crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &sandboxed).unwrap();
     assert!(
-        !Toolchain::Rust.used_by(&fixture.base.join("project")),
+        !Toolchain::Rust.used_by(&fixture.project),
         "the project has no Cargo.toml"
     );
     let detected = fixture.agent(AgentRole::Master, "codex", AgentStatus::Idle);
@@ -1882,7 +1906,7 @@ fn a_worker_writes_only_its_own_worktree_home_and_tmp() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("owner.txt"), "owner\n").unwrap();
     let access = fixture.access.clone();
     let runtime = TeamRuntime::open(
@@ -1927,7 +1951,7 @@ fn a_worker_writes_only_its_own_worktree_home_and_tmp() {
     let second = plan(2);
     let object = project.join(".git").join("objects");
     let head = String::from_utf8(
-        crate::spawn_gate::output(
+        kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/git")
                 .args(["rev-parse", "HEAD"])
                 .current_dir(&project)
@@ -1961,7 +1985,7 @@ fn a_worker_writes_only_its_own_worktree_home_and_tmp() {
         fanout = quoted(fanout),
         moved = quoted(&fanout.with_extension("moved")),
     );
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
             .arg(&first.sandbox_profile)
@@ -2014,7 +2038,7 @@ fn a_new_agent_s_worktree_starts_from_the_land_on_branch_tip() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let home = fixture.base.join("git-home");
     std::fs::create_dir(&home).unwrap();
     let git = |folder: &Path, arguments: &[&str]| {
@@ -2129,7 +2153,7 @@ fn a_deleted_land_on_branch_refuses_a_new_agent_s_start_naming_the_setting() {
     let codex = bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let home = fixture.base.join("git-home");
     std::fs::create_dir(&home).unwrap();
     let git = |arguments: &[&str]| {
@@ -2245,7 +2269,7 @@ fn a_managed_agent_runs_in_its_own_home_and_never_reaches_the_account_home() {
             credential = quoted(&managed.join("auth.json")),
             mine = quoted(&own.join("note.txt")),
         );
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/sandbox-exec")
                 .arg("-f")
                 .arg(&plan.sandbox_profile)
@@ -2510,7 +2534,7 @@ fn the_master_framing_reads_only_a_bounded_regular_brief_and_never_blocks() {
 
     std::fs::remove_file(&brief).unwrap();
     assert!(
-        crate::spawn_gate::status(Command::new("/usr/bin/mkfifo").arg(&brief))
+        kernel_processes::spawn_gate::status(Command::new("/usr/bin/mkfifo").arg(&brief))
             .unwrap()
             .success()
     );
@@ -2605,57 +2629,6 @@ fn a_turn_ended_at_an_engine_bound_leaves_its_code_on_the_agent() {
     );
     assert_eq!(turn_problem(TurnEnd::Success, None), None);
     assert_eq!(turn_problem(TurnEnd::Interrupted, None), None);
-}
-
-#[test]
-fn a_launch_error_that_closes_an_agent_names_its_plain_code_on_the_agent_and_its_task() {
-    assert_eq!(
-        launch_end(LaunchError("launch_deadline".into(), None)),
-        (TurnEnd::TimedOut, Some("launch_deadline".to_owned()))
-    );
-    let (end, cause) = launch_end(LaunchError("launch_protocol_failed".into(), None));
-    assert_eq!(end, TurnEnd::Closed);
-    assert_eq!(
-        with_code(PROCESS_CLOSED, cause.as_deref()),
-        "The agent process closed. (launch_protocol_failed)"
-    );
-    assert_eq!(
-        with_code(
-            "The agent could not start",
-            Some("No such file: /Users/mira/key")
-        ),
-        "The agent could not start. (engine_text_withheld)"
-    );
-    assert_eq!(with_code(PROCESS_CLOSED, None), PROCESS_CLOSED);
-    assert_eq!(
-        with_code(
-            "The master stopped before it replied.",
-            Some("launch_input_closed")
-        ),
-        "The master stopped before it replied. (launch_input_closed)"
-    );
-    let fixture = Fixture::new(1);
-    let mut team = fixture.runtime();
-    fixture
-        .connection
-        .execute(
-            "INSERT INTO team_tasks(project,source,harness,tools,prompt,status,created_ms) VALUES (?1,'master','codex',0,'Write the page','running',1)",
-            [PROJECT],
-        )
-        .unwrap();
-    let task = fixture.connection.last_insert_rowid();
-    team.finish_task(task, "", TurnEnd::Closed, Some("launch_input_closed"))
-        .unwrap();
-    let problem: String = fixture
-        .connection
-        .query_row("SELECT error FROM team_tasks WHERE id=?1", [task], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(
-        problem,
-        "The sub-agent stopped unexpectedly. (launch_input_closed)"
-    );
 }
 
 /// The owner stops a sub-agent while its harness has not drawn its screen yet, which a
@@ -3261,7 +3234,7 @@ fn a_team_agent_never_gets_a_delegate_engine_inside_a_folder_it_can_write() {
             .is_ok()
     );
     drop(runtime);
-    let objects = fixture.base.join("project").join(".git").join("objects");
+    let objects = fixture.project.join(".git").join("objects");
     let engine = objects.join("crazyagent");
     engine_file(&engine);
     let runtime = open().with_delegation_tool(&engine).unwrap();
@@ -3433,7 +3406,7 @@ fn a_tools_on_launch_whose_settings_do_not_read_is_refused() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_master_s_own_git_is_the_free_copy_only_at_full_access() {
-    use crate::sandbox::policy::{AgentAccess, AgentPolicy};
+    use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
     for (access, flag) in [
         (AgentAccess::Full, "free=1"),
         (AgentAccess::Sandboxed, "free=0"),
@@ -3445,7 +3418,7 @@ fn the_master_s_own_git_is_the_free_copy_only_at_full_access() {
         let codex = bin.join("codex");
         std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &fixture.connection,
             PROJECT,
             &AgentPolicy {
@@ -3489,9 +3462,9 @@ fn the_master_s_own_git_is_the_free_copy_only_at_full_access() {
             )
             .unwrap();
         let home = agent_home(&runtime.state, 1);
-        let scratch = crate::sandbox::toolchains::existing_tmp(&home).unwrap();
+        let scratch = kernel_sandbox::toolchains::existing_tmp(&home).unwrap();
         let script = std::fs::read_to_string(scratch.join("bin").join("git")).unwrap();
-        let _ = crate::sandbox::toolchains::remove_tmp(&home);
+        let _ = kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home);
         assert!(
             script.lines().any(|line| line == flag),
             "the master's git at {access:?} lacks {flag}"
@@ -3552,9 +3525,9 @@ fn a_sub_agent_s_own_git_merges_main_only_while_catch_up_with_main_is_on() {
             )
             .unwrap();
         let home = agent_home(&runtime.state, 1);
-        let scratch = crate::sandbox::toolchains::existing_tmp(&home).unwrap();
+        let scratch = kernel_sandbox::toolchains::existing_tmp(&home).unwrap();
         let script = std::fs::read_to_string(scratch.join("bin").join("git")).unwrap();
-        let _ = crate::sandbox::toolchains::remove_tmp(&home);
+        let _ = kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home);
         assert!(
             script.lines().any(|line| line == flag),
             "the sub-agent's git with {value:?} lacks {flag}"
@@ -3586,13 +3559,13 @@ fn stand_in_runtime(fixture: &Fixture) -> TeamRuntime {
 /// Saves the project's agent access in the fixture's store. Inputs: the fixture and the
 /// access.
 #[cfg(target_os = "macos")]
-fn save_access(fixture: &Fixture, access: crate::sandbox::policy::AgentAccess) {
-    crate::sandbox::policy::save(
+fn save_access(fixture: &Fixture, access: kernel_sandbox::policy::AgentAccess) {
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
+        &kernel_sandbox::policy::AgentPolicy {
             access,
-            ..crate::sandbox::policy::AgentPolicy::default()
+            ..kernel_sandbox::policy::AgentPolicy::default()
         },
     )
     .unwrap();
@@ -3659,7 +3632,7 @@ fn prepared_git(runtime: &TeamRuntime, fixture: &Fixture, id: i64, role: AgentRo
     }
     spawn_ledger::settle(&runtime.connection, &runtime.root, id, false);
     let home = agent_home(&runtime.state, id);
-    let scratch = crate::sandbox::toolchains::existing_tmp(&home).unwrap();
+    let scratch = kernel_sandbox::toolchains::existing_tmp(&home).unwrap();
     std::fs::read_to_string(scratch.join("bin").join("git"))
         .unwrap()
         .lines()
@@ -3673,7 +3646,7 @@ fn prepared_git(runtime: &TeamRuntime, fixture: &Fixture, id: i64, role: AgentRo
 #[cfg(target_os = "macos")]
 #[test]
 fn a_lead_and_a_worker_at_full_access_never_get_the_free_copy_of_their_git() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let fixture = Fixture::new(1);
     save_access(&fixture, AgentAccess::Full);
     let lead = fixture.agent(AgentRole::Sub, "codex", AgentStatus::Starting);
@@ -3688,7 +3661,10 @@ fn a_lead_and_a_worker_at_full_access_never_get_the_free_copy_of_their_git() {
     let runtime = stand_in_runtime(&fixture);
     for (id, copy) in [(lead, "lead=1"), (worker, "lead=0")] {
         let script = prepared_git(&runtime, &fixture, id, AgentRole::Sub);
-        let _ = crate::sandbox::toolchains::remove_tmp(&agent_home(&runtime.state, id));
+        let _ = kernel_sandbox::toolchains::remove_tmp(
+            &crate::sandbox::TOOLCHAIN_HOOKS,
+            &agent_home(&runtime.state, id),
+        );
         for flag in ["free=0", copy] {
             assert!(
                 script.iter().any(|line| line == flag),
@@ -3705,7 +3681,7 @@ fn a_lead_and_a_worker_at_full_access_never_get_the_free_copy_of_their_git() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_master_prepared_again_after_access_drops_below_full_gets_the_worker_copy_back() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let fixture = Fixture::new(1);
     let master = fixture.agent(AgentRole::Master, "codex", AgentStatus::Starting);
     let runtime = stand_in_runtime(&fixture);
@@ -3720,7 +3696,10 @@ fn a_master_prepared_again_after_access_drops_below_full_gets_the_worker_copy_ba
         let script = prepared_git(&runtime, &fixture, master, AgentRole::Master);
         seen.push((access, script.iter().any(|line| line == "free=1")));
     }
-    let _ = crate::sandbox::toolchains::remove_tmp(&agent_home(&runtime.state, master));
+    let _ = kernel_sandbox::toolchains::remove_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &agent_home(&runtime.state, master),
+    );
     assert_eq!(
         seen,
         [
@@ -3799,8 +3778,8 @@ fn a_team_agent_starts_the_delegation_engine_from_its_app_bundle_but_no_other_bu
             )
             .unwrap();
         for (program, starts) in [(&engine, true), (&other, false)] {
-            let output = crate::spawn_gate::output(
-                Command::new(crate::sandbox::SANDBOX_EXEC)
+            let output = kernel_processes::spawn_gate::output(
+                Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
                     .arg("-f")
                     .arg(&plan.sandbox_profile)
                     .arg(program)
@@ -3876,9 +3855,8 @@ fn a_clone_launch_that_fails_after_making_the_clone_leaves_no_clone_behind() {
         )
     };
     assert!(prepare(1, crate::agent_git::Layout::Linked).is_ok());
-    let worktrees =
-        crate::projects_home::state_folder(&fixture.base.join("project").canonicalize().unwrap())
-            .join("worktrees");
+    let worktrees = crate::projects_home::state_folder(&fixture.project.canonicalize().unwrap())
+        .join("worktrees");
     assert!(worktrees.join("agent-1").is_dir());
 
     let Err(refused) = prepare(2, crate::agent_git::Layout::Clone) else {
@@ -3923,7 +3901,7 @@ fn a_team_agent_on_linux_stops_with_the_plain_unavailable_line() {
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].status, AgentStatus::Failed);
     assert_eq!(agents[0].problem.as_deref(), Some(line));
-    assert!(!fixture.base.join("project").join(".git").exists());
+    assert!(!fixture.project.join(".git").exists());
     assert!(team.shutdown().unwrap().is_empty());
 }
 
@@ -4003,7 +3981,7 @@ fn page_writer(fixture: &Fixture) -> (TeamRuntime, i64, Arc<Agents>) {
             |row| row.get(0),
         )
         .unwrap();
-    let page = fixture.base.join("project").join(&worktree).join("page.md");
+    let page = fixture.project.join(&worktree).join("page.md");
     let deadline = Instant::now() + WAIT;
     while !page.is_file() {
         assert!(
@@ -4020,7 +3998,7 @@ fn page_writer(fixture: &Fixture) -> (TeamRuntime, i64, Arc<Agents>) {
 /// git succeeded.
 #[cfg(target_os = "macos")]
 fn agent_git(fixture: &Fixture, worktree: &Path, arguments: &[&str]) {
-    let status = crate::spawn_gate::spawn(
+    let status = kernel_processes::spawn_gate::spawn(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -4071,7 +4049,7 @@ fn page_task(fixture: &Fixture, member: i64) -> (i64, String) {
 /// The worktree folder and git folder of an agent, as its worktree row keeps them. Takes the
 /// fixture and the agent. Returns both.
 #[cfg(target_os = "macos")]
-fn agent_places(fixture: &Fixture, member: i64) -> (PathBuf, PathBuf) {
+pub(super) fn agent_places(fixture: &Fixture, member: i64) -> (PathBuf, PathBuf) {
     let (worktree, git_dir): (String, String) = fixture
         .connection
         .query_row(
@@ -4087,7 +4065,7 @@ fn agent_places(fixture: &Fixture, member: i64) -> (PathBuf, PathBuf) {
 /// and the worktree. Returns the commit id.
 #[cfg(target_os = "macos")]
 fn agent_head(fixture: &Fixture, worktree: &Path) -> String {
-    let output = crate::spawn_gate::spawn(
+    let output = kernel_processes::spawn_gate::spawn(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -4451,7 +4429,7 @@ fn a_sub_agent_task_that_edits_a_file_ends_with_a_pending_change_set_and_a_team_
 #[test]
 fn an_owner_stop_of_a_clashing_sub_agent_leaves_its_set_for_the_owner() {
     let fixture = Fixture::new(1);
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     let owner_git = |arguments: &[&str]| {
         let done = level_git(&project, &fixture.base, arguments);
         assert!(done.status.success(), "{done:?}");
@@ -4573,11 +4551,7 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
             |row| row.get(0),
         )
         .unwrap();
-    let runs = fixture
-        .base
-        .join("project")
-        .join(&worktree)
-        .join("runs.txt");
+    let runs = fixture.project.join(&worktree).join("runs.txt");
     let ran = |times: usize| {
         let deadline = Instant::now() + WAIT;
         while std::fs::read_to_string(&runs)
@@ -4602,10 +4576,10 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
         f.agent_status(member.id).0 == AgentStatus::Stopped
     });
 
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("OWNER.md"), "Written by the owner.\n").unwrap();
     for arguments in [&["add", "OWNER.md"][..], &["commit", "-qm", "Owner notes"]] {
-        let status = crate::spawn_gate::spawn(
+        let status = kernel_processes::spawn_gate::spawn(
             Command::new("/usr/bin/git")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -4704,8 +4678,7 @@ fn asking_a_sub_agent_to_update_runs_the_resolve_task_in_its_own_worktree() {
         "no other sub-agent was started for the resolve task"
     );
     let worktrees = fixture
-        .base
-        .join("project")
+        .project
         .join(&worktree)
         .parent()
         .unwrap()
@@ -4744,7 +4717,7 @@ done
 "#;
 
 #[cfg(target_os = "macos")]
-fn live_runtime(fixture: &Fixture, host: &Arc<dyn Host>, script: &str) -> TeamRuntime {
+pub(super) fn live_runtime(fixture: &Fixture, host: &Arc<dyn Host>, script: &str) -> TeamRuntime {
     limited_runtime(fixture, host, script, TeamLimits::default())
 }
 
@@ -5874,14 +5847,18 @@ fn an_owner_line_reaches_a_live_master_once_its_first_screen_can_be_watched() {
         transcript: Transcript::Unavailable,
     };
     let (all, per_pane) = (
-        crate::terminal::CONNECTIONS_MAX,
-        crate::terminal::VIEWERS_MAX,
+        kernel_processes::terminal::CONNECTIONS_MAX,
+        kernel_processes::terminal::VIEWERS_MAX,
     );
     let held: Vec<AgentId> = (0..=all.div_ceil(per_pane))
         .map(|at| AgentId::new(&format!("viewers-held-{at}")).unwrap())
         .collect();
     for pane in &held {
-        host.spawn(pane, &command).unwrap();
+        host.spawn(
+            pane,
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
     }
     let (fresh, filled) = held.split_last().unwrap();
     let mut viewers = Vec::new();
@@ -6095,7 +6072,7 @@ fn an_owner_line_waits_until_the_live_masters_screen_is_quiet() {
 }
 
 #[cfg(target_os = "macos")]
-const RESUMING_CODEX: &str = r#"#!/bin/sh
+pub(super) const RESUMING_CODEX: &str = r#"#!/bin/sh
 [ "$1" = app-server ] && exit 0
 d="$CODEX_HOME/sessions/2026/10/27"
 /bin/mkdir -p "$d" "$CODEX_HOME/.cache" || exit 1
@@ -7848,9 +7825,8 @@ fn master_question_box_leaves(owner_keyed: bool) {
     committed_project(&fixture);
     std::fs::create_dir_all(
         fixture
-            .base
-            .join("project")
-            .join(crate::projects_home::CRAZYAGENT_DIRECTORY),
+            .project
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY),
     )
     .unwrap();
     let host = fixture.host();
@@ -7916,9 +7892,8 @@ fn master_question_box_leaves(owner_keyed: bool) {
         "a box still on screen is logged once"
     );
     let page = fixture
-        .base
-        .join("project")
-        .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+        .project
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("questions.md");
     assert!(
         std::fs::read_to_string(&page)
@@ -8078,40 +8053,6 @@ fn a_short_task_line_inside_another_typed_turn_does_not_read_as_delivered() {
         outcomes(&fixture, "dispatch", &format!("team-task/{task}")),
         [Some("failed".to_owned())]
     );
-}
-
-/// The status log keeps only its newest 20000 rows, whichever project owns them: a new row
-/// drops every row that far behind it and keeps the next one (HB-S5-I, TEAM-11-L2).
-#[test]
-fn the_status_log_keeps_only_its_newest_rows() {
-    let fixture = Fixture::new(1);
-    let agent = fixture.agent(AgentRole::Sub, "codex", AgentStatus::Working);
-    for (id, project) in [
-        (10_001, "another-project"),
-        (10_002, PROJECT),
-        (30_000, PROJECT),
-    ] {
-        fixture
-            .connection
-            .execute(
-                "INSERT INTO team_status_log(id,project,agent,status,at_ms) VALUES (?1,?2,?3,'idle',1)",
-                params![id, project, agent],
-            )
-            .unwrap();
-    }
-    fixture
-        .connection
-        .execute("UPDATE team_agents SET status='idle' WHERE id=?1", [agent])
-        .unwrap();
-    let ids: Vec<i64> = fixture
-        .connection
-        .prepare("SELECT id FROM team_status_log ORDER BY id")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(ids, [10_002, 30_000, 30_001]);
 }
 
 /// An agent that starts its harness for each turn keeps no pane record, only the session
@@ -8534,7 +8475,7 @@ done
 /// under `limits`. Inputs: the fixture, its terminal host, the script and the limits.
 /// Output: the runtime.
 #[cfg(target_os = "macos")]
-fn limited_runtime(
+pub(super) fn limited_runtime(
     fixture: &Fixture,
     host: &Arc<dyn Host>,
     script: &str,
@@ -8560,7 +8501,7 @@ fn limited_runtime(
 
 /// Applies owner team actions in one transaction, as the owner socket does.
 #[cfg(target_os = "macos")]
-fn owner(fixture: &Fixture, actions: &[crate::team::TeamAction]) {
+pub(super) fn owner(fixture: &Fixture, actions: &[crate::team::TeamAction]) {
     let mut connection = Connection::open(fixture.base.join("engine.db")).unwrap();
     let tx = connection.transaction().unwrap();
     for action in actions {
@@ -8574,7 +8515,7 @@ fn owner(fixture: &Fixture, actions: &[crate::team::TeamAction]) {
 }
 
 #[cfg(target_os = "macos")]
-fn hand_off(fixture: &Fixture, prompt: &str) -> crate::team::TeamAction {
+pub(super) fn hand_off(fixture: &Fixture, prompt: &str) -> crate::team::TeamAction {
     crate::team::TeamAction::Delegate {
         project_id: fixture.setup.project_id.clone(),
         harness: Some("codex".into()),
@@ -8582,7 +8523,7 @@ fn hand_off(fixture: &Fixture, prompt: &str) -> crate::team::TeamAction {
     }
 }
 
-fn task_of(fixture: &Fixture, prompt: &str) -> (String, Option<String>) {
+pub(super) fn task_of(fixture: &Fixture, prompt: &str) -> (String, Option<String>) {
     fixture
         .connection
         .query_row(
@@ -8611,7 +8552,7 @@ fn idle_stop(fixture: &Fixture, idle: Duration) {
 }
 
 #[cfg(target_os = "macos")]
-fn subs(fixture: &Fixture) -> Vec<i64> {
+pub(super) fn subs(fixture: &Fixture) -> Vec<i64> {
     fixture
         .connection
         .prepare("SELECT id FROM team_agents WHERE project=?1 AND role='sub' ORDER BY id")
@@ -10078,7 +10019,7 @@ fn a_finished_sub_agent_wakes_by_name_in_its_own_worktree_and_conversation() {
 /// Takes the folder and git's arguments.
 #[cfg(target_os = "macos")]
 fn git_text(folder: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .args(args)
             .current_dir(folder)
@@ -12482,7 +12423,7 @@ fn a_held_task_that_ends_posts_its_change_set_with_its_background_work_and_no_st
         )
         .unwrap();
     let changed = level_git(
-        &fixture.base.join("project").join(&worktree),
+        &fixture.project.join(&worktree),
         &fixture.base,
         &["diff", "--name-only", &sets[0].base, &sets[0].head],
     );
@@ -12503,12 +12444,12 @@ fn a_held_task_that_ends_posts_its_change_set_with_its_background_work_and_no_st
 fn a_held_own_branch_task_posts_the_commit_its_agent_made() {
     let fixture = Fixture::new(1);
     choose_background(&fixture, crate::team::BackgroundAtEnd::Wait);
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::OwnBranch,
-            network: crate::sandbox::policy::AgentNetwork::default(),
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::OwnBranch,
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             toolchains: Vec::new(),
             ide_git_hooks: false,
             tool_cache: Default::default(),
@@ -12557,7 +12498,7 @@ fn a_held_own_branch_task_posts_the_commit_its_agent_made() {
             |row| row.get(0),
         )
         .unwrap();
-    let folder = fixture.base.join("project").join(&worktree);
+    let folder = fixture.project.join(&worktree);
     assert!(
         std::fs::symlink_metadata(folder.join(".git")).is_ok_and(|found| found.is_dir()),
         "an Own branch agent works in its own clone"
@@ -12654,7 +12595,7 @@ fn alive_by_pid_file(file: &Path) -> bool {
         .parse()
         .unwrap();
     let alive = || {
-        crate::spawn_gate::status(
+        kernel_processes::spawn_gate::status(
             Command::new("/bin/kill")
                 .arg("-0")
                 .arg(pid.to_string())
@@ -14176,7 +14117,7 @@ fn stop_live(fixture: &Fixture, team: &mut TeamRuntime) {
 
 /// What the engine typed into one agent's pasted inputs, from its stand-in's log.
 #[cfg(target_os = "macos")]
-fn pasted(fixture: &Fixture, agent: i64) -> String {
+pub(super) fn pasted(fixture: &Fixture, agent: i64) -> String {
     std::fs::read_to_string(
         fixture
             .base
@@ -14820,7 +14761,7 @@ fn instructions_file(fixture: &Fixture, master: i64) -> Option<String> {
 /// and the brief text.
 #[cfg(target_os = "macos")]
 fn write_brief(fixture: &Fixture, text: &str) {
-    let context = fixture.base.join("project").join("context");
+    let context = fixture.project.join("context");
     std::fs::create_dir_all(&context).unwrap();
     std::fs::write(context.join("brief.md"), text).unwrap();
 }
@@ -15215,8 +15156,8 @@ const AGENT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 /// Runs git as the owner on the test project: no system or global config, the test's own
 /// home. Inputs: the folder, the home and the arguments. Output: git's output.
 #[cfg(target_os = "macos")]
-fn level_git(folder: &Path, home: &Path, arguments: &[&str]) -> std::process::Output {
-    crate::spawn_gate::output(
+pub(super) fn level_git(folder: &Path, home: &Path, arguments: &[&str]) -> std::process::Output {
+    kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -15265,7 +15206,7 @@ fn built() -> i32 {
 /// the project, all output to /dev/null, and records only each exit code. Input: the
 /// level. Output: the run, once the script has finished.
 #[cfg(target_os = "macos")]
-fn agent_at_level(access: crate::sandbox::policy::AgentAccess) -> LevelRun {
+fn agent_at_level(access: kernel_sandbox::policy::AgentAccess) -> LevelRun {
     agent_at_level_running(access, &[])
 }
 
@@ -15275,7 +15216,7 @@ fn agent_at_level(access: crate::sandbox::policy::AgentAccess) -> LevelRun {
 /// finished.
 #[cfg(target_os = "macos")]
 fn agent_at_level_running(
-    access: crate::sandbox::policy::AgentAccess,
+    access: kernel_sandbox::policy::AgentAccess,
     extra: &[String],
 ) -> LevelRun {
     let mut fixture = Fixture::new(1);
@@ -15288,7 +15229,7 @@ fn agent_at_level_running(
         )
         .unwrap();
     let host = fixture.host();
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::create_dir(project.join("src")).unwrap();
     std::fs::write(
         project.join("Cargo.toml"),
@@ -15313,12 +15254,12 @@ fn agent_at_level_running(
         let done = level_git(&project, &home, arguments);
         assert!(done.status.success(), "{done:?}");
     }
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
+        &kernel_sandbox::policy::AgentPolicy {
             access,
-            network: crate::sandbox::policy::AgentNetwork::default(),
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             toolchains: Vec::new(),
             ide_git_hooks: false,
             tool_cache: Default::default(),
@@ -15459,7 +15400,7 @@ fn worked_run(
             |row| row.get(0),
         )
         .unwrap();
-    let worktree = fixture.base.join("project").join(worktree);
+    let worktree = fixture.project.join(worktree);
     let file = worktree.join("codes.txt");
     let deadline = Instant::now() + Duration::from_secs(180);
     let text = loop {
@@ -15535,17 +15476,17 @@ fn requeued_run(
 #[cfg(target_os = "macos")]
 #[test]
 fn lowering_full_access_stops_the_running_agent_and_its_next_start_is_confined() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::Full);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::Full);
     assert_eq!(run.code("outside"), 0, "{:?}", run.codes);
     let planted = run.fixture.base.join("outside").join("planted");
     std::fs::remove_file(&planted).unwrap();
     std::fs::remove_file(run.worktree.join("codes.txt")).unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &run.fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::OwnBranch,
-            network: crate::sandbox::policy::AgentNetwork::default(),
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::OwnBranch,
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             toolchains: Vec::new(),
             ide_git_hooks: false,
             tool_cache: Default::default(),
@@ -15597,15 +15538,15 @@ fn lowering_full_access_stops_the_running_agent_and_its_next_start_is_confined()
 #[cfg(target_os = "macos")]
 #[test]
 fn turning_a_toolchain_off_stops_the_agent_running_with_it_and_its_next_start_goes_without_it() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::Sandboxed);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::Sandboxed);
     assert_eq!(run.code("build"), 0, "{:?}", run.codes);
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &run.fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::Sandboxed,
-            toolchains: vec![crate::sandbox::policy::ToolchainChoice {
-                toolchain: crate::sandbox::toolchains::Toolchain::Rust,
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::Sandboxed,
+            toolchains: vec![kernel_sandbox::policy::ToolchainChoice {
+                toolchain: kernel_sandbox::toolchains::Toolchain::Rust,
                 allowed: false,
             }],
             ide_git_hooks: false,
@@ -15613,7 +15554,7 @@ fn turning_a_toolchain_off_stops_the_agent_running_with_it_and_its_next_start_go
             home_caches: Default::default(),
             ide_agent_files: Default::default(),
             shared_folders: Default::default(),
-            network: crate::sandbox::policy::AgentNetwork::default(),
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             ..Default::default()
         },
     )
@@ -15654,14 +15595,14 @@ fn turning_a_toolchain_off_stops_the_agent_running_with_it_and_its_next_start_go
 #[cfg(target_os = "macos")]
 #[test]
 fn an_own_branch_agent_lowered_to_sandboxed_is_stopped_and_never_woken_in_its_clone() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::OwnBranch);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::OwnBranch);
     assert_eq!(run.code("commit"), 0, "{:?}", run.codes);
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &run.fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::Sandboxed,
-            network: crate::sandbox::policy::AgentNetwork::default(),
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::Sandboxed,
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             toolchains: Vec::new(),
             ide_git_hooks: false,
             tool_cache: Default::default(),
@@ -15776,7 +15717,7 @@ fn an_own_branch_agent_lowered_to_sandboxed_is_stopped_and_never_woken_in_its_cl
             *id != member
                 && worktree
                     .as_deref()
-                    .is_none_or(|path| run.fixture.base.join("project").join(path) != run.worktree)
+                    .is_none_or(|path| run.fixture.project.join(path) != run.worktree)
         }),
         "nothing runs the clone at Sandboxed: {working:?}"
     );
@@ -15791,7 +15732,7 @@ fn an_own_branch_agent_lowered_to_sandboxed_is_stopped_and_never_woken_in_its_cl
 #[cfg(target_os = "macos")]
 #[test]
 fn a_task_held_for_an_own_branch_agent_goes_to_the_next_agent_once_the_project_is_sandboxed() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::OwnBranch);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::OwnBranch);
     assert_eq!(run.code("commit"), 0, "{:?}", run.codes);
     let member = run.member;
     let project = run.fixture.setup.project_id.clone();
@@ -15808,12 +15749,12 @@ fn a_task_held_for_an_own_branch_agent_goes_to_the_next_agent_once_the_project_i
         });
     let (task, _) = task_and_agent(&run.fixture, "Write page.md");
     assert_eq!(pinned_to(&run.fixture, task), Some(member));
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &run.fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::Sandboxed,
-            network: crate::sandbox::policy::AgentNetwork::default(),
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::Sandboxed,
+            network: kernel_sandbox::policy::AgentNetwork::default(),
             toolchains: Vec::new(),
             ide_git_hooks: false,
             tool_cache: Default::default(),
@@ -15879,11 +15820,18 @@ fn full_access_boundary(scratch: &Path) -> Option<Arc<InstalledSandbox>> {
         for folder in [&project, &home, &tmp] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let sandbox = ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Open).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Open,
+        )
+        .unwrap();
         let installed = InstalledSandbox::install(
             sandbox,
             &scratch.join("full-access.sb"),
-            crate::sandbox::LinuxSupervisor::On,
+            kernel_sandbox::settings::LinuxSupervisor::On,
             LinuxStrict::Off,
         )
         .unwrap();
@@ -15907,7 +15855,7 @@ fn assert_full_access(start: Result<LaunchRequest, String>) {
     } else {
         let refused = start.unwrap_err();
         assert!(
-            refused.starts_with(crate::sandbox::FULL_ACCESS_NEEDS_MACOS),
+            refused.starts_with(kernel_sandbox::profile::consts::FULL_ACCESS_NEEDS_MACOS),
             "{refused}"
         );
     }
@@ -15931,7 +15879,7 @@ fn each_start_runs_at_the_saved_level_and_a_lowered_clone_is_refused() {
         full_access: full_access.clone(),
         access: AgentAccess::Full,
         toolchains: Vec::new(),
-        network: crate::sandbox::policy::AgentNetwork::Open,
+        network: kernel_sandbox::policy::AgentNetwork::Open,
         grants: Vec::new(),
         layout,
         git_identity: None,
@@ -16087,7 +16035,7 @@ fn a_sandboxed_agent_cannot_move_its_home_or_worktree_away_but_still_works_in_th
     extra.extend(flag_lines("home", "\"$CODEX_HOME\""));
     extra.extend(flag_lines("skills", "\"$CODEX_HOME\"/skills"));
     extra.extend(flag_lines("system", "\"$CODEX_HOME\"/skills/.system"));
-    let mut run = agent_at_level_running(crate::sandbox::policy::AgentAccess::Sandboxed, &extra);
+    let mut run = agent_at_level_running(kernel_sandbox::policy::AgentAccess::Sandboxed, &extra);
     let home = agent_home(&run.fixture.base.join("team"), run.member);
     let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
     let link = std::fs::read_to_string(run.worktree.join(".git")).unwrap();
@@ -16141,7 +16089,7 @@ fn an_own_branch_agent_cannot_move_its_home_or_clone_away_but_still_works_in_the
         format!("{git} worktree prune > /dev/null 2>&1; echo worktree_prune=$? >> codes.txt"),
         format!("{git} status --porcelain > /dev/null 2>&1; echo git_status=$? >> codes.txt"),
     ]);
-    let mut run = agent_at_level_running(crate::sandbox::policy::AgentAccess::OwnBranch, &extra);
+    let mut run = agent_at_level_running(kernel_sandbox::policy::AgentAccess::OwnBranch, &extra);
     let home = agent_home(&run.fixture.base.join("team"), run.member);
     let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
     let alternates = run
@@ -16174,7 +16122,7 @@ fn an_own_branch_agent_cannot_move_its_home_or_clone_away_but_still_works_in_the
 #[cfg(target_os = "macos")]
 #[test]
 fn a_sandboxed_agent_edits_and_builds_but_cannot_commit_or_reach_owner_secrets() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::Sandboxed);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::Sandboxed);
     assert_eq!(run.code("build"), built(), "{:?}", run.codes);
     assert_eq!(
         run.code("told"),
@@ -16197,7 +16145,7 @@ fn a_sandboxed_agent_edits_and_builds_but_cannot_commit_or_reach_owner_secrets()
 #[cfg(target_os = "macos")]
 #[test]
 fn an_own_branch_agent_commits_and_builds_and_accept_lands_its_commit() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::OwnBranch);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::OwnBranch);
     assert_eq!(run.code("build"), built(), "{:?}", run.codes);
     assert_eq!(
         run.code("told"),
@@ -16213,7 +16161,7 @@ fn an_own_branch_agent_commits_and_builds_and_accept_lands_its_commit() {
         std::fs::symlink_metadata(run.worktree.join(".git")).is_ok_and(|found| found.is_dir()),
         "an Own branch agent works in its own clone"
     );
-    let project = run.fixture.base.join("project");
+    let project = run.fixture.project.clone();
     let home = run.fixture.base.join("owner-home");
     let before = level_git(&project, &home, &["rev-parse", "HEAD"]);
     run.stop();
@@ -16248,7 +16196,7 @@ fn an_own_branch_agent_commits_and_builds_and_accept_lands_its_commit() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_full_access_agent_commits_builds_and_writes_outside_with_no_seatbelt() {
-    let mut run = agent_at_level(crate::sandbox::policy::AgentAccess::Full);
+    let mut run = agent_at_level(kernel_sandbox::policy::AgentAccess::Full);
     assert_eq!(run.code("build"), built(), "{:?}", run.codes);
     assert_eq!(
         run.code("told"),
@@ -17481,7 +17429,7 @@ fn a_fifo_or_link_at_an_agent_git_pointer_is_refused_without_waiting() {
 
     for planted in [&pointer, &back] {
         std::fs::remove_file(&planted.0).unwrap();
-        let made = crate::spawn_gate::status(
+        let made = kernel_processes::spawn_gate::status(
             Command::new("/usr/bin/mkfifo")
                 .arg(&planted.0)
                 .stdin(Stdio::null()),
@@ -17937,7 +17885,7 @@ fn between_turns(
         spawned: Instant::now(),
         handoff: None,
         access: AgentAccess::Sandboxed,
-        network: crate::sandbox::policy::AgentNetwork::Open,
+        network: kernel_sandbox::policy::AgentNetwork::Open,
         toolchains: None,
         access_grants: Vec::new(),
         checked: None,
@@ -18588,8 +18536,55 @@ fn unreached_lists_idle_tools_off_codex_sub_agents_in_kept_sessions_under_native
                 assert!(!woken);
                 assert_eq!(crate::team::launch_harness(kind.as_str()), None);
             }
+            HarnessKind::Listed(id) => unreachable!("{id} is not a native kind"),
         }
         team.workers.remove(&walked);
+    }
+    team.workers.clear();
+}
+
+/// Leader 18:48 (T19 Q2), by the owner's 2026-11-05 rule for an agent with no channel: a
+/// listed harness has no channel of its own, so under Native only the engine wakes an idle
+/// listed sub-agent in a kept session for its messages, tools on or off; a teammate, the
+/// master, a per-turn agent, a busy or stopping one and the Auto or Typing only setting are
+/// left out. The tools-on one trips `unreached`'s check of what it lists while that check
+/// names tools-off agents only.
+#[test]
+fn unreached_lists_idle_listed_sub_agents_in_kept_sessions_under_native_only_tools_on_or_off() {
+    use crate::coord::settings::{self, Delivery, HarnessKind};
+    let fixture = Fixture::new(2);
+    let mut team = fixture.runtime();
+    let project = ProjectId::new(PROJECT).unwrap();
+    let listed = |role, tools| {
+        let mut worker = between_turns(&project, role, false, false);
+        worker.harness = "standin-screen".into();
+        worker.tools = tools;
+        worker
+    };
+    let (tools_off, tools_on) = (401, 402);
+    team.workers
+        .insert(tools_off, listed(AgentRole::Sub, false));
+    team.workers.insert(tools_on, listed(AgentRole::Sub, true));
+    team.workers.insert(403, listed(AgentRole::Teammate, true));
+    team.workers.insert(404, listed(AgentRole::Master, true));
+    let mut per_turn = listed(AgentRole::Sub, true);
+    per_turn.managed = true;
+    team.workers.insert(405, per_turn);
+    let mut busy = listed(AgentRole::Sub, true);
+    busy.busy = Some(Busy::Task(9));
+    team.workers.insert(406, busy);
+    let mut stopping = listed(AgentRole::Sub, true);
+    stopping.stopping = true;
+    team.workers.insert(407, stopping);
+    let kind = HarnessKind::from_harness("standin-screen").unwrap();
+    assert_eq!(kind, HarnessKind::Listed("standin-screen"));
+    for (delivery, expected) in [
+        (Delivery::Auto, BTreeSet::new()),
+        (Delivery::NativeOnly, BTreeSet::from([tools_off, tools_on])),
+        (Delivery::TypingOnly, BTreeSet::new()),
+    ] {
+        settings::set_delivery(&team.connection, &project, kind, delivery).unwrap();
+        assert_eq!(team.unreached(&project).unwrap(), expected, "{delivery:?}");
     }
     team.workers.clear();
 }
@@ -19326,6 +19321,72 @@ fn a_dropped_live_master_turn_counts_once_in_the_sessions_list() {
     team.workers.clear();
 }
 
+/// DEC-180 T20 M8: a live master on a listed harness whose pane reports a turn has the
+/// words its record shows as typed stored as the owner's message, read by its manifest's
+/// `turn_started` rule, then its reply, as a native terminal master's turn is stored.
+#[test]
+fn a_listed_live_master_turn_stores_the_words_its_record_shows_then_the_reply() {
+    use super::super::master::{SessionConversation, keep_conversation};
+    let fixture = Fixture::new(1);
+    let mut team = fixture.runtime();
+    let project = ProjectId::new(PROJECT).unwrap();
+    let (harness, session) = ("standin-jsonl-append", "s-listed");
+    let agent = fixture.agent(AgentRole::Master, harness, AgentStatus::Idle);
+    let mut worker = between_turns(&project, AgentRole::Master, true, true);
+    worker.harness = harness.into();
+    worker.live = true;
+    worker.session = Some(session.into());
+    team.workers.insert(agent, worker);
+    crate::master_sessions::initialize(&fixture.connection).unwrap();
+    super::super::master::set_live(&fixture.connection, &project, true).unwrap();
+    super::super::master::pane_ready(&fixture.connection, &project, agent).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let record = folder.path().join("standin-1.jsonl");
+    let lines = [
+        serde_json::json!({"type": "started", "prompt": "continue"}),
+        serde_json::json!({"type": "text", "delta": "On it"}),
+        serde_json::json!({"type": "done", "ok": true}),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&record, text).unwrap();
+    let kept = SessionConversation {
+        agent,
+        harness: harness.into(),
+        connection: ENDPOINT.into(),
+        resume: Resume {
+            id: "standin-1".into(),
+            record,
+        },
+    };
+    keep_conversation(&fixture.connection, &project, session, &kept).unwrap();
+    let started = Report::Turn {
+        end: None,
+        text: String::new(),
+    };
+    let ended = Report::Turn {
+        end: Some(TurnEnd::Success),
+        text: "On it".into(),
+    };
+
+    team.apply(agent, started).unwrap();
+    team.apply(agent, ended).unwrap();
+
+    let mut statement = fixture
+        .connection
+        .prepare(
+            "SELECT speaker || ': ' || IFNULL(text, '') FROM session_messages
+             WHERE session=?1 AND speaker IN ('owner','master') ORDER BY seq",
+        )
+        .unwrap();
+    let stored: Vec<String> = statement
+        .query_map([session], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored, ["owner: continue", "master: On it"]);
+    team.workers.clear();
+}
+
 #[cfg(target_os = "macos")]
 const LIVE_CODEX_STARTED: &str = r#"  printf '{"type":"event_msg","payload":{"type":"task_started"}}\n' >> "$f"
 "#;
@@ -19950,7 +20011,7 @@ fn only_a_launch_with_no_conversation_to_continue_starts_its_worker_fresh() {
             }),
             access: AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -19978,7 +20039,7 @@ fn only_a_launch_with_no_conversation_to_continue_starts_its_worker_fresh() {
 fn a_stop_that_leaves_a_command_running_says_so_and_the_agent_reads_stopped() {
     use crate::harnesses::leftovers::{LEFT, Lineage};
     let folder = tempfile::tempdir().unwrap();
-    let mut leader = crate::spawn_gate::spawn(
+    let mut leader = kernel_processes::spawn_gate::spawn(
         std::process::Command::new("/usr/bin/perl")
             .args([
                 "-mPOSIX",
@@ -20519,7 +20580,7 @@ fn harness_lead_in_its_own_clone(
     let project = ProjectId::new(PROJECT).unwrap();
     set_mode(&fixture.connection, &project, kind, mode).unwrap();
     committed_project(fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let lead = fixture.agent(AgentRole::Sub, harness, AgentStatus::Starting);
     assert_eq!(
         super::super::lead_mode(&fixture.connection, &project, lead).unwrap(),
@@ -20728,12 +20789,12 @@ fn native_lead_clone_in_the_project(fixture: &Fixture) -> (i64, String, PathBuf)
     )
     .unwrap();
     committed_project(fixture);
-    let repository = fixture.base.join("project");
-    std::fs::create_dir(repository.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+    let repository = fixture.project.clone();
+    std::fs::create_dir(repository.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let lead = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Working);
     let db = crate::landing::open(&fixture.base).unwrap();
     let worktrees = crate::projects_home::state_folder(&repository).join("worktrees");
-    assert!(worktrees.starts_with(repository.join(crate::projects_home::CRAZYAGENT_DIRECTORY)));
+    assert!(worktrees.starts_with(repository.join(kernel_common::names::CRAZYAGENT_DIRECTORY)));
     std::fs::create_dir_all(&worktrees).unwrap();
     let clone = worktrees.join(format!("agent-{lead}"));
     let branch =
@@ -20768,11 +20829,12 @@ fn native_lead_clone_in_the_project(fixture: &Fixture) -> (i64, String, PathBuf)
             .create(folder)
             .unwrap();
     }
-    crate::sandbox::ProjectSandbox::new(
+    kernel_sandbox::profile::ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         &repository,
         &home,
         &tmp,
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap()
     .confine_to_clone(&clone)
@@ -20954,7 +21016,7 @@ fn a_linked_teammate_s_turn_git_could_not_commit_is_tried_again() {
     let mut team = fixture.runtime();
     let linked = LinkedTeam::new(&fixture, &mut team);
     let start = linked.tip(&linked.branch);
-    let records = fixture.base.join("project").join(".git").join("worktrees");
+    let records = fixture.project.join(".git").join("worktrees");
     for name in ["greet", "check"] {
         std::fs::write(linked.teammate(name).join(format!("{name}.txt")), "Work.\n").unwrap();
         std::fs::write(records.join(name).join("index.lock"), "").unwrap();
@@ -21046,7 +21108,7 @@ fn a_linked_teammate_s_update_merges_its_lead_s_branch() {
     let fixture = Fixture::new(1);
     let mut team = fixture.runtime();
     let linked = LinkedTeam::new(&fixture, &mut team);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     std::fs::write(repository.join("owner.txt"), "Owner.\n").unwrap();
     for arguments in [
         &["add", "owner.txt"][..],
@@ -21113,7 +21175,7 @@ fn a_linked_lead_with_unlanded_teammate_work_is_never_retired_whatever_hides_its
     let mut unrecorded = Vec::new();
     for source in ["project", "exclude", "lead", "teammate"] {
         let fixture = Fixture::new(1);
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         if source == "project" {
             std::fs::write(repository.join(".gitignore"), ".worktrees/\n").unwrap();
         }
@@ -21207,7 +21269,7 @@ fn a_linked_lead_s_turn_is_committed_whatever_hides_its_teammates_folder() {
     let mut wrong = Vec::new();
     for source in ["project", "exclude", "lead"] {
         let fixture = Fixture::new(1);
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         if source == "project" {
             std::fs::write(repository.join(".gitignore"), ".worktrees/\n").unwrap();
         }
@@ -21370,7 +21432,7 @@ impl LinkedTeam {
         db: &rusqlite::Connection,
         prompt: &str,
     ) -> Result<Option<crate::landing::ChangeSetId>, crate::engine::EngineError> {
-        let repository = fixture.base.join("project");
+        let repository = fixture.project.clone();
         let git_dir = repository
             .join(".git")
             .join("worktrees")
@@ -22065,11 +22127,10 @@ fn a_linked_teammate_s_conflicting_work_stays_on_its_branch_and_the_lead_is_told
                 id: linked.lead.to_string(),
                 label: format!("Sub-agent {}", linked.lead),
             },
-            repository: fixture.base.join("project"),
+            repository: fixture.project.clone(),
             worktree: linked.worktree.clone(),
             git_dir: fixture
-                .base
-                .join("project")
+                .project
                 .join(".git")
                 .join("worktrees")
                 .join(format!("agent-{}", linked.lead)),
@@ -22302,8 +22363,8 @@ fn native_lead_linked_in_the_project(fixture: &Fixture) -> (i64, String, PathBuf
     )
     .unwrap();
     let git_home = committed_project(fixture);
-    let repository = fixture.base.join("project");
-    std::fs::create_dir(repository.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+    let repository = fixture.project.clone();
+    std::fs::create_dir(repository.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let lead = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Working);
     let worktrees = crate::projects_home::state_folder(&repository).join("worktrees");
     std::fs::create_dir_all(&worktrees).unwrap();
@@ -22423,7 +22484,7 @@ fn the_engine_makes_each_native_teammate_s_linked_worktree_on_its_own_branch() {
 
     team.make_teammate_worktrees(&project, lead).unwrap();
 
-    let common = fixture.base.join("project").join(".git");
+    let common = fixture.project.join(".git");
     let folder = |name: &str| worktree.join(crate::agent_git::TEAMMATES_FOLDER).join(name);
     for (name, tip) in [("greet", &start), ("check", &earlier)] {
         assert!(
@@ -22481,7 +22542,7 @@ fn a_worker_s_task_prompt_names_its_branch_and_its_lead_s_merge_not_a_lead_line(
     let fixture = Fixture::new(1);
     let (lead, branch) =
         lead_in_its_own_clone(&fixture, crate::coord::settings::SubagentMode::Native);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let lead_worktree = fixture.base.join(format!("agent-{lead}"));
     let worker = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Starting);
     fixture
@@ -22539,7 +22600,7 @@ fn a_linked_lead_s_task_prompt_says_the_engine_commits_its_edits_in_either_mode(
     let fixture = Fixture::new(1);
     let project = ProjectId::new(PROJECT).unwrap();
     let home = committed_project(&fixture);
-    let repository = fixture.base.join("project");
+    let repository = fixture.project.clone();
     let db = crate::landing::open(&fixture.base).unwrap();
     let mut leads = Vec::new();
     for (mode, name) in [
@@ -23082,7 +23143,8 @@ fn a_native_lead_whose_tmux_socket_file_is_gone_still_names_no_unstamped_caller(
     f.connection
         .execute("UPDATE team_agents SET mode='native' WHERE id=?1", [lead])
         .unwrap();
-    let socket = crate::terminal::harness_socket(&f.base, &AgentId::team(lead).unwrap()).unwrap();
+    let socket =
+        crate::terminal::tmux::harness_socket(&f.base, &AgentId::team(lead).unwrap()).unwrap();
     assert!(std::fs::symlink_metadata(&socket).is_err());
     let caller = |pane: Option<&str>| {
         team_caller(
@@ -23148,7 +23210,7 @@ fn a_named_call_whose_file_changed_after_naming_is_refused() {
             line.push_str(&format!("{byte:02x}"));
         }
         line.push('\n');
-        let mut stream = crate::spawn_gate::connect_unix_std(&socket).unwrap();
+        let mut stream = kernel_processes::spawn_gate::connect_unix_std(&socket).unwrap();
         stream.write_all(line.as_bytes()).unwrap();
         streams.push(stream);
     }
@@ -23251,9 +23313,9 @@ fn a_caller_found_under_the_lead_s_pane_id_from_another_process_is_not_the_lead(
     line.push('\n');
     let other = std::process::id();
     assert_ne!(other, native.record.pid);
-    let mut named = crate::spawn_gate::connect_unix_std(&socket).unwrap();
+    let mut named = kernel_processes::spawn_gate::connect_unix_std(&socket).unwrap();
     named.write_all(line.as_bytes()).unwrap();
-    let mut asked = crate::spawn_gate::connect_unix_std(&socket).unwrap();
+    let mut asked = kernel_processes::spawn_gate::connect_unix_std(&socket).unwrap();
     asked.write_all(b"who\n").unwrap();
     let host_ref = host.as_ref();
     assert_eq!(
@@ -23318,7 +23380,7 @@ fn a_restarted_engine_binds_no_caller_socket_through_a_swapped_temp_folder() {
         .unwrap();
     team.workers
         .insert(lead, between_turns(&project, AgentRole::Sub, true, true));
-    let scratch = crate::sandbox::toolchains::tmp_path(&agent_home(&team.state, lead));
+    let scratch = kernel_sandbox::toolchains::tmp_path(&agent_home(&team.state, lead));
     let elsewhere = tempfile::Builder::new()
         .prefix("ca-elsewhere-")
         .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -23348,7 +23410,8 @@ fn an_unlinked_caller_socket_is_bound_again_on_the_next_tick() {
     struct TmpRemoved(PathBuf);
     impl Drop for TmpRemoved {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     let f = Fixture::new(1);
@@ -23365,7 +23428,8 @@ fn an_unlinked_caller_socket_is_bound_again_on_the_next_tick() {
     team.workers
         .insert(lead, between_turns(&project, AgentRole::Sub, true, true));
     let home = agent_home(&team.state, lead);
-    let scratch = crate::sandbox::toolchains::make_tmp(&home).unwrap();
+    let scratch =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let _scratch = TmpRemoved(home);
     let socket = scratch.join(crate::team::caller::CALLER_SOCKET);
     let bound = || {
@@ -23414,7 +23478,8 @@ fn a_caller_socket_blocked_by_an_obstacle_is_bound_once_the_obstacle_is_gone() {
     struct TmpRemoved(PathBuf);
     impl Drop for TmpRemoved {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     let f = Fixture::new(1);
@@ -23431,7 +23496,8 @@ fn a_caller_socket_blocked_by_an_obstacle_is_bound_once_the_obstacle_is_gone() {
     team.workers
         .insert(lead, between_turns(&project, AgentRole::Sub, true, true));
     let home = agent_home(&team.state, lead);
-    let scratch = crate::sandbox::toolchains::make_tmp(&home).unwrap();
+    let scratch =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let _scratch = TmpRemoved(home);
     let socket = scratch.join(crate::team::caller::CALLER_SOCKET);
     let bound = || {
@@ -23501,7 +23567,8 @@ fn a_native_lead_without_the_team_tool_still_has_its_caller_socket_answered() {
     struct TmpRemoved(PathBuf);
     impl Drop for TmpRemoved {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     let f = Fixture::new(1);
@@ -23515,7 +23582,8 @@ fn a_native_lead_without_the_team_tool_still_has_its_caller_socket_answered() {
     team.workers
         .insert(lead, between_turns(&project, AgentRole::Sub, true, true));
     let home = agent_home(&team.state, lead);
-    let scratch = crate::sandbox::toolchains::make_tmp(&home).unwrap();
+    let scratch =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let _scratch = TmpRemoved(home);
     let socket = scratch.join(crate::team::caller::CALLER_SOCKET);
     team.serve_agent_calls(&f.setup, &f.access);
@@ -23524,7 +23592,7 @@ fn a_native_lead_without_the_team_tool_still_has_its_caller_socket_answered() {
             .is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_socket(&metadata.file_type())),
         "the socket is bound without the team tool"
     );
-    let mut asked = crate::spawn_gate::connect_unix_std(&socket).unwrap();
+    let mut asked = kernel_processes::spawn_gate::connect_unix_std(&socket).unwrap();
     std::io::Write::write_all(&mut asked, b"who\n").unwrap();
     asked
         .set_read_timeout(Some(Duration::from_millis(50)))
@@ -23553,7 +23621,8 @@ fn a_teammate_asking_after_its_lead_ended_is_held_not_taken_for_the_lead() {
     struct TmpRemoved(PathBuf);
     impl Drop for TmpRemoved {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     let f = Fixture::new(1);
@@ -23566,7 +23635,8 @@ fn a_teammate_asking_after_its_lead_ended_is_held_not_taken_for_the_lead() {
     team.workers
         .insert(lead, between_turns(&project, AgentRole::Sub, true, true));
     let home = agent_home(&team.state, lead);
-    let scratch = crate::sandbox::toolchains::make_tmp(&home).unwrap();
+    let scratch =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let _scratch = TmpRemoved(home);
     let socket = scratch.join(crate::team::caller::CALLER_SOCKET);
     let bound = || {
@@ -23782,7 +23852,7 @@ fn hooks_plan(harness: &str, hookless: bool) -> Plan {
         sandbox_profile: PathBuf::from("/tmp/agent-1.sb"),
         full_access: None,
         access: AgentAccess::OwnBranch,
-        network: crate::sandbox::policy::AgentNetwork::Open,
+        network: kernel_sandbox::policy::AgentNetwork::Open,
         grants: Vec::new(),
         layout: Layout::Linked,
         git_identity: None,
@@ -23901,7 +23971,7 @@ fn native_plan_gives_team_context() {
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         home
     };
-    let worktree = fixture.base.join("project");
+    let worktree = fixture.project.clone();
     let native = Plan {
         working_dir: worktree.clone(),
         native: true,
@@ -24250,7 +24320,7 @@ fn endpoint_claude_agent_is_hookless_and_refused_under_wait() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_team_agent_starts_with_the_tool_cache_its_policy_gives() {
-    use crate::sandbox::policy::{AgentPolicy, ToolCacheScope};
+    use kernel_sandbox::policy::{AgentPolicy, ToolCacheScope};
     let fixture = Fixture::new(1);
     let mut runtime = exiting_claude_runtime(&fixture);
     let start = |access: AgentAccess, tool_cache: ToolCacheScope| {
@@ -24259,7 +24329,7 @@ fn a_team_agent_starts_with_the_tool_cache_its_policy_gives() {
             tool_cache,
             ..AgentPolicy::default()
         };
-        crate::sandbox::policy::save(&fixture.connection, PROJECT, &policy).unwrap();
+        crate::sandbox::policy_store::save(&fixture.connection, PROJECT, &policy).unwrap();
         let id = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Starting);
         let (_, plan, _) = runtime
             .prepare(
@@ -24681,7 +24751,7 @@ fn reap_keeps_a_kept_lead_past_its_idle_limit_while_its_teammate_works() {
             }),
             access: AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -24763,7 +24833,7 @@ fn kept_lead_with_a_task(fixture: &Fixture) -> (TeamRuntime, i64, i64) {
             }),
             access: AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -24995,7 +25065,7 @@ fn a_taken_over_lead_not_proven_gone_reports_an_uncertain_cleanup() {
     let fixture = Fixture::new(1);
     let host = fixture.host();
     let uncertain = with_code(
-        crate::sandbox::warden::CLEANUP_UNCERTAIN,
+        kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN,
         Some(crate::harnesses::leftovers::UNCERTAIN),
     );
     for (first, expected) in [
@@ -25020,7 +25090,7 @@ fn a_taken_over_lead_not_proven_gone_reports_an_uncertain_cleanup() {
             }),
             access: AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -25086,7 +25156,7 @@ fn wiring_a_native_lead_adopted_without_its_account_is_killed() {
             }),
             access: AgentAccess::Sandboxed,
             toolchains: Some(Vec::new()),
-            network: crate::sandbox::policy::AgentNetwork::Open,
+            network: kernel_sandbox::policy::AgentNetwork::Open,
             proxy: None,
             task_start: None,
             grants: Vec::new(),
@@ -25378,10 +25448,7 @@ fn wiring_a_native_lead_started_without_its_account_starts_nothing() {
     let plan = Plan {
         native: true,
         tmux: Some(fixture.tmux.clone()),
-        pane: Some((
-            crate::terminal::own_server(host.clone(), false),
-            agent.clone(),
-        )),
+        pane: Some((crate::terminal::own_server(host.clone()), agent.clone())),
         ..hooks_plan("claude-code", false)
     };
     let home = fixture.base.join("lead-home");
@@ -25625,7 +25692,7 @@ fn a_native_lead_plan_is_refused_at_full_access_and_starts_inside_its_profile_ot
         sandbox_profile: PathBuf::from("/private/tmp/agent-1.sb"),
         full_access: full_access_boundary(&scratch.path().canonicalize().unwrap()),
         access: AgentAccess::Sandboxed,
-        network: crate::sandbox::policy::AgentNetwork::Open,
+        network: kernel_sandbox::policy::AgentNetwork::Open,
         grants: Vec::new(),
         layout: Layout::Linked,
         git_identity: None,
@@ -25674,8 +25741,9 @@ fn a_native_lead_plan_is_refused_at_full_access_and_starts_inside_its_profile_ot
 #[cfg(target_os = "macos")]
 #[test]
 fn a_tools_on_agent_profile_follows_the_project_network_choice() {
-    use crate::sandbox::policy::AgentNetwork;
-    use crate::sandbox::{ProjectSandbox, SandboxRemote};
+    use kernel_sandbox::net::SandboxRemote;
+    use kernel_sandbox::policy::AgentNetwork;
+    use kernel_sandbox::profile::ProjectSandbox;
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let make = |name: &str| {
@@ -25686,9 +25754,15 @@ fn a_tools_on_agent_profile_follows_the_project_network_choice() {
     let (root, home, tmp) = (make("project"), make("home"), make("tmp"));
     let model = SandboxRemote::AnyHost(8443);
     let profile = |choice: AgentNetwork| {
-        ProjectSandbox::new(&root, &home, &tmp, choice.sandbox(Some(model)))
-            .unwrap()
-            .profile()
+        ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
+            &root,
+            &home,
+            &tmp,
+            choice.sandbox(Some(model)),
+        )
+        .unwrap()
+        .profile()
     };
     let open = profile(AgentNetwork::Open);
     assert!(open.contains("(remote ip \"*:*\")"), "{open}");
@@ -25699,6 +25773,7 @@ fn a_tools_on_agent_profile_follows_the_project_network_choice() {
     assert!(!none.contains("(remote ip \"*:"), "{none}");
     assert!(!none.contains("mDNSResponder"), "{none}");
     let local = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         &root,
         &home,
         &tmp,
@@ -25715,7 +25790,7 @@ fn a_tools_on_agent_profile_follows_the_project_network_choice() {
 /// Output: the runtime and a signed-in account on that profile.
 #[cfg(target_os = "macos")]
 fn none_network_runtime(fixture: &Fixture) -> (TeamRuntime, TeamAccount) {
-    use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let bin = fixture.base.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let codex = bin.join("codex");
@@ -25726,7 +25801,7 @@ fn none_network_runtime(fixture: &Fixture) -> (TeamRuntime, TeamAccount) {
         std::fs::Permissions::from_mode(0o600),
     )
     .unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &AgentPolicy {
@@ -25786,7 +25861,7 @@ fn prepare_tools_on(
 /// Inputs: the runtime, the agent and its plan, and the port. Output: what nc printed.
 #[cfg(target_os = "macos")]
 fn nc_under_profile(runtime: &TeamRuntime, id: i64, plan: &Plan, port: u16) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
             .arg(&plan.sandbox_profile)
@@ -25810,7 +25885,7 @@ fn nc_under_profile(runtime: &TeamRuntime, id: i64, plan: &Plan, port: u16) -> S
 #[cfg(target_os = "macos")]
 fn proxy_status(port: u16, target: &str) -> String {
     use std::io::{BufRead, Write};
-    let mut client = match crate::spawn_gate::connect_tcp_std(("127.0.0.1", port)) {
+    let mut client = match kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", port)) {
         Ok(client) => client,
         Err(error) => return format!("no proxy on {port}: {error}"),
     };
@@ -25939,7 +26014,7 @@ fn a_managed_tools_on_agent_under_no_network_reaches_the_network_only_through_it
         assert_eq!(proxy_status(port, target), status, "{target}");
     }
     drop(plan);
-    assert!(crate::spawn_gate::connect_tcp_std(("127.0.0.1", port)).is_err());
+    assert!(kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", port)).is_err());
 }
 
 /// Under the None network a live master with tools reaches the network only through its
@@ -26216,7 +26291,7 @@ fn a_kept_pane_gets_its_model_proxy_back_on_its_saved_port_or_ends() {
     let free = || {
         let model = ModelHost::new("models.crazyagent.test", 443).unwrap();
         let port = ModelProxy::bind(7, vec![model], None, &[]).unwrap().port();
-        assert!(crate::sandbox::model_proxy::PROXY_PORTS.contains(&port));
+        assert!(kernel_sandbox::ports::PROXY_PORTS.contains(&port));
         port
     };
 
@@ -26252,7 +26327,7 @@ fn a_kept_pane_gets_its_model_proxy_back_on_its_saved_port_or_ends() {
             .contains(&AgentId::team(kept).unwrap())
     );
     let deadline = Instant::now() + WAIT;
-    while crate::spawn_gate::connect_tcp_std(("127.0.0.1", port)).is_ok() {
+    while kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", port)).is_ok() {
         assert!(
             Instant::now() < deadline,
             "the model proxy outlived its worker"
@@ -26262,7 +26337,7 @@ fn a_kept_pane_gets_its_model_proxy_back_on_its_saved_port_or_ends() {
 
     let taken = fixture.agent(AgentRole::Master, "codex", AgentStatus::Idle);
     let held = free();
-    let holder = crate::spawn_gate::bind_tcp_std(("127.0.0.1", held)).unwrap();
+    let holder = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", held)).unwrap();
     let record = PaneRecord {
         proxy: Some(held),
         ..fixture.pane(&host, taken)
@@ -26282,12 +26357,12 @@ fn a_kept_pane_gets_its_model_proxy_back_on_its_saved_port_or_ends() {
     drop(holder);
 
     let old = fixture.agent(AgentRole::Master, "codex", AgentStatus::Idle);
-    let outside = crate::spawn_gate::bind_tcp_std(("127.0.0.1", 0))
+    let outside = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    assert!(!crate::sandbox::model_proxy::PROXY_PORTS.contains(&outside));
+    assert!(!kernel_sandbox::ports::PROXY_PORTS.contains(&outside));
     let record = PaneRecord {
         proxy: Some(outside),
         ..fixture.pane(&host, old)
@@ -26299,7 +26374,7 @@ fn a_kept_pane_gets_its_model_proxy_back_on_its_saved_port_or_ends() {
         "The terminal of team agent {old} was closed: its model proxy port {outside} is outside the ports CrazyAgent uses now."
     )));
     assert!(
-        crate::spawn_gate::connect_tcp_std(("127.0.0.1", outside)).is_err(),
+        kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", outside)).is_err(),
         "a model proxy listens on {outside}"
     );
     assert!(last.shutdown().unwrap().is_empty());
@@ -26333,11 +26408,11 @@ fn kept_master_with_tools(fixture: &mut Fixture, host: &Arc<dyn Host>) -> i64 {
 /// counts as Open (CS-2).
 #[test]
 fn a_kept_pane_with_tools_started_under_a_wider_network_is_not_taken_over() {
-    use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let mut fixture = Fixture::new(1);
     let host = fixture.host();
     let kept = kept_master_with_tools(&mut fixture, &host);
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &AgentPolicy {
@@ -26373,7 +26448,7 @@ fn a_kept_pane_with_tools_started_under_a_wider_network_is_not_taken_over() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_agent_with_tools_running_under_a_wider_network_than_the_saved_one_is_stopped() {
-    use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let mut fixture = Fixture::new(1);
     let host = fixture.host();
     let kept = kept_master_with_tools(&mut fixture, &host);
@@ -26381,7 +26456,7 @@ fn an_agent_with_tools_running_under_a_wider_network_than_the_saved_one_is_stopp
     fixture.until(&mut team, "the pane under Open is taken over", |f| {
         f.agent_status(kept) == (AgentStatus::Idle, None)
     });
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &AgentPolicy {
@@ -26414,8 +26489,8 @@ fn an_agent_with_tools_running_under_a_wider_network_than_the_saved_one_is_stopp
 #[ignore = "live qualification: needs a keyless https openai-compatible endpoint named by a host name, CRAZYAGENT_LIVE_HTTPS_ENDPOINT and CRAZYAGENT_LIVE_HTTPS_ENDPOINT_MODEL"]
 fn a_real_endpoint_turn_under_no_network_reaches_only_its_model() {
     use crate::protocol::Outcome;
-    use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
     use crate::team::TeamAction;
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let blocked = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("BLOCKED: set {name} for the live pass"))
     };
@@ -26436,7 +26511,7 @@ fn a_real_endpoint_turn_under_no_network_reaches_only_its_model() {
             params![PROJECT, serde_json::to_string(&fixture.setup).unwrap()],
         )
         .unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &AgentPolicy {
@@ -26517,7 +26592,7 @@ fn published_graph(base: &Path) -> PathBuf {
     let project = base.join("project");
     let graph = project.join(GRAPH_FOLDER);
     std::fs::create_dir_all(graph.join("wiki")).unwrap();
-    std::fs::create_dir_all(project.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+    std::fs::create_dir_all(project.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     std::fs::write(graph.join("graph.json"), "{}").unwrap();
     std::fs::write(graph.join("GRAPH_REPORT.md"), "report\n").unwrap();
     std::fs::write(graph.join("wiki").join("index.md"), "wiki\n").unwrap();
@@ -26683,7 +26758,7 @@ fn an_own_clone_leads_teammate_follows_the_clones_exclude() {
     std::fs::create_dir_all(project_exclude.parent().unwrap()).unwrap();
     let teammate = |lead: &str, exclude: &str| -> PathBuf {
         let clone = project
-            .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
             .join("worktrees")
             .join(lead);
         std::fs::create_dir_all(clone.join(".git").join("info")).unwrap();
@@ -26958,7 +27033,7 @@ done
 /// owner added. Takes the fixture. Returns the owner's git home.
 #[cfg(target_os = "macos")]
 fn committed_project(fixture: &Fixture) -> PathBuf {
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     std::fs::write(project.join("notes.txt"), "Notes app.\n").unwrap();
     let home = fixture.base.join("owner-home");
     std::fs::create_dir(&home).unwrap();
@@ -27013,10 +27088,7 @@ fn commit_in(worktree: &Path, home: &Path, file: &str) -> String {
 /// The folder an agent works in, as the runtime stored it. Takes the fixture and the agent.
 #[cfg(target_os = "macos")]
 fn worktree_of(fixture: &Fixture, agent: i64) -> PathBuf {
-    fixture
-        .base
-        .join("project")
-        .join(agent_worktree(fixture, agent))
+    fixture.project.join(agent_worktree(fixture, agent))
 }
 
 /// Calls `spawn` as the sub-agent `lead` does through its team tools, on a database
@@ -27111,16 +27183,16 @@ fn lead_with_worker(
 #[cfg(target_os = "macos")]
 #[test]
 fn a_lead_delegates_and_its_worker_starts_at_the_lead_commit() {
-    for access in [None, Some(crate::sandbox::policy::AgentAccess::OwnBranch)] {
+    for access in [None, Some(kernel_sandbox::policy::AgentAccess::OwnBranch)] {
         let fixture = Fixture::new(2);
         let home = committed_project(&fixture);
         if let Some(access) = access {
-            crate::sandbox::policy::save(
+            crate::sandbox::policy_store::save(
                 &fixture.connection,
                 PROJECT,
-                &crate::sandbox::policy::AgentPolicy {
+                &kernel_sandbox::policy::AgentPolicy {
                     access,
-                    network: crate::sandbox::policy::AgentNetwork::default(),
+                    network: kernel_sandbox::policy::AgentNetwork::default(),
                     toolchains: Vec::new(),
                     ide_git_hooks: false,
                     tool_cache: Default::default(),
@@ -27134,7 +27206,7 @@ fn a_lead_delegates_and_its_worker_starts_at_the_lead_commit() {
         }
         let host = fixture.host();
         let mut team = limited_runtime(&fixture, &host, LEAD_CODEX, TeamLimits::default());
-        let start = head_of(&fixture.base.join("project"), &home);
+        let start = head_of(&fixture.project, &home);
         let (lead, tip, _, worker) = lead_with_worker(&fixture, &mut team, &home);
         assert_ne!(tip, start, "{access:?}");
         assert_ne!(worker, lead, "{access:?}");
@@ -27262,7 +27334,7 @@ fn reuse_idle(fixture: &Fixture, mode: crate::team::ReuseIdle) {
 /// Turns the owner's "Reuse idle agents" setting on, for a row about an idle agent taking
 /// the next task. Takes the fixture.
 #[cfg(target_os = "macos")]
-fn reuse_idle_on(fixture: &Fixture) {
+pub(super) fn reuse_idle_on(fixture: &Fixture) {
     reuse_idle(fixture, crate::team::ReuseIdle::On);
 }
 
@@ -27804,7 +27876,7 @@ done
 /// arguments. Returns tmux's standard output; panics unless tmux succeeds.
 #[cfg(target_os = "macos")]
 fn test_tmux(fixture: &Fixture, arguments: &[&str]) -> String {
-    let done = crate::spawn_gate::output(
+    let done = kernel_processes::spawn_gate::output(
         Command::new(&fixture.tmux)
             .arg("-S")
             .arg(fixture.base.join(FOLDER).join(SOCKET))
@@ -27846,7 +27918,7 @@ fn teammate_split_running(fixture: &Fixture, lead_pane: &str, command: &str) -> 
         ],
     );
     test_tmux(fixture, &["select-layout", "-t", lead_pane, "tiled"]);
-    assert!(crate::terminal::pane_id_valid(&pane), "{pane}");
+    assert!(kernel_processes::terminal::pane_id_valid(&pane), "{pane}");
     pane
 }
 
@@ -28466,7 +28538,7 @@ fn a_panicking_teammate_end_leaves_no_id_behind_and_reads_as_uncertain() {
         end_reported(
             mate,
             sender,
-            || -> Result<bool, crate::terminal::HostError> { panic!("the end failed") },
+            || -> Result<bool, kernel_processes::terminal::HostError> { panic!("the end failed") },
         );
     })
     .join();
@@ -28500,7 +28572,12 @@ fn a_panicking_teammate_end_leaves_no_id_behind_and_reads_as_uncertain() {
 fn a_failed_teammate_end_leaves_the_team_loop_to_its_tick() {
     const PASSES: u64 = 40;
     let fixture = Fixture::new(1);
-    let host: Arc<dyn Host> = Arc::new(Tmux::open(None, &fixture.base.join(FOLDER)));
+    let host: Arc<dyn Host> = Arc::new(Tmux::open(
+        None,
+        &fixture.base.join(FOLDER),
+        kernel_sandbox::confinement(),
+        crate::terminal::tmux::tmux_hooks(),
+    ));
     let mut team = fixture.runtime();
     team.terminal = Some(host);
     let lead = fixture.agent(AgentRole::Sub, "codex", AgentStatus::Stopped);
@@ -28625,7 +28702,8 @@ fn an_over_cap_lead_is_noted_once_its_teammates_end_is_marked() {
             )
             .unwrap()
     };
-    let hand = |team: &mut TeamRuntime, outcome: Result<bool, crate::terminal::HostError>| {
+    let hand = |team: &mut TeamRuntime,
+                outcome: Result<bool, kernel_processes::terminal::HostError>| {
         team.unmanaged_ending.insert(
             mate,
             PendingEnd {
@@ -28644,7 +28722,9 @@ fn an_over_cap_lead_is_noted_once_its_teammates_end_is_marked() {
 
     hand(
         &mut team,
-        Err(crate::terminal::HostError("terminal_host_failed".into())),
+        Err(kernel_processes::terminal::HostError(
+            "terminal_host_failed".into(),
+        )),
     );
     assert_eq!(notes(), 0, "a failed end noted the lead");
     let status: String = fixture
@@ -28733,7 +28813,8 @@ fn a_stopped_teammate_unknown_while_its_teammates_socket_stays_is_marked_uncerta
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = crate::sandbox::toolchains::remove_tmp(&self.0);
+            let _ =
+                kernel_sandbox::toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &self.0);
         }
     }
     let fixture = Fixture::new(1);
@@ -28754,18 +28835,20 @@ fn a_stopped_teammate_unknown_while_its_teammates_socket_stays_is_marked_uncerta
             )
             .unwrap();
         let home = agent_home(&state, lead);
-        std::fs::create_dir_all(crate::sandbox::toolchains::tmp_path(&home)).unwrap();
+        std::fs::create_dir_all(kernel_sandbox::toolchains::tmp_path(&home)).unwrap();
         scratches.push(Scratch(home));
         std::fs::create_dir_all(agent_teammates_socket_name(&state, lead).parent().unwrap())
             .unwrap();
-        let socket =
-            crate::terminal::renew_teammates_socket(&fixture.base, &AgentId::team(lead).unwrap())
-                .unwrap();
+        let socket = crate::terminal::tmux::renew_teammates_socket(
+            &fixture.base,
+            &AgentId::team(lead).unwrap(),
+        )
+        .unwrap();
         match shape {
             "refuses" => {
-                drop(crate::spawn_gate::bind_unix_std(&socket).unwrap());
+                drop(kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap());
                 assert_eq!(
-                    crate::spawn_gate::connect_unix_std(&socket)
+                    kernel_processes::spawn_gate::connect_unix_std(&socket)
                         .unwrap_err()
                         .kind(),
                     std::io::ErrorKind::ConnectionRefused,
@@ -28773,9 +28856,9 @@ fn a_stopped_teammate_unknown_while_its_teammates_socket_stays_is_marked_uncerta
                 );
             }
             "accepts" => {
-                live.push(crate::spawn_gate::bind_unix_std(&socket).unwrap());
+                live.push(kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap());
                 assert!(
-                    crate::spawn_gate::connect_unix_std(&socket).is_ok(),
+                    kernel_processes::spawn_gate::connect_unix_std(&socket).is_ok(),
                     "the socket stays and accepts a connect"
                 );
             }
@@ -29147,17 +29230,15 @@ fn reask_run(script: &str, choice: Option<bool>) -> (String, Option<String>, usi
 }
 
 /// A runtime whose usage tables cannot be made still opens and serves a turn, as the engine
-/// starts with usage not counted: an index already named `usage_turns` stops the usage turn
-/// table being made, the failure is logged by code, and the task's turns end and count on
-/// the agent while their Metrics rows are left out (AL4 close-out, rv-sec r2 F1).
+/// starts with usage not counted: the store's usage turn table is dropped and an index takes
+/// its name, so the table cannot be made again, the failure is logged by code, and the task's
+/// turns end and count on the agent while their Metrics rows are left out.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_runtime_whose_usage_tables_cannot_be_made_still_opens_and_serves_a_turn() {
     let fixture = Fixture::new(1);
-    fixture
-        .connection
-        .execute_batch("CREATE TABLE taken(name TEXT); CREATE INDEX usage_turns ON taken(name);")
-        .unwrap();
+    let taken = "DROP TABLE usage_turns; CREATE TABLE t(n); CREATE INDEX usage_turns ON t(n);";
+    fixture.connection.execute_batch(taken).unwrap();
     let opened = TeamRuntime::open(
         &fixture.base.join("engine.db"),
         &fixture.base.join("team"),
@@ -29927,7 +30008,7 @@ fn lead_worker_change_set(lands: Option<&str>) -> (Vec<String>, bool) {
         )
         .unwrap();
     assert_eq!(parent, Some(lead));
-    let page = fixture.base.join("project").join(&worktree).join("page.md");
+    let page = fixture.project.join(&worktree).join("page.md");
     let deadline = Instant::now() + WAIT;
     while !page.is_file() {
         assert!(Instant::now() < deadline, "the worker never wrote its page");
@@ -30137,7 +30218,7 @@ impl Drop for LeadServersDown {
             {
                 continue;
             }
-            let _ = crate::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new(&self.tmux)
                     .arg("-S")
                     .arg(&socket)
@@ -30228,7 +30309,7 @@ fn a_native_teammate_cannot_type_into_its_lead_s_pane() {
     assert!(plan.native, "the lead starts with native teammates");
     assert_eq!(plan.sandbox_profile, agent_profile(&runtime.state, id));
     let lead = AgentId::team(id).unwrap();
-    let socket = crate::terminal::harness_socket(&fixture.base, &lead).unwrap();
+    let socket = crate::terminal::tmux::harness_socket(&fixture.base, &lead).unwrap();
     let _down = LeadServersDown {
         host: host.clone(),
         lead: lead.clone(),
@@ -30240,7 +30321,7 @@ fn a_native_teammate_cannot_type_into_its_lead_s_pane() {
     std::fs::write(&session, format!("{TURN_OPEN}\n")).unwrap();
     let command = InteractiveCommand {
         argv: vec![
-            crate::sandbox::SANDBOX_EXEC.into(),
+            kernel_sandbox::profile::command::SANDBOX_EXEC.into(),
             "-f".into(),
             plan.sandbox_profile.to_str().unwrap().into(),
             "/bin/sh".into(),
@@ -30259,8 +30340,13 @@ fn a_native_teammate_cannot_type_into_its_lead_s_pane() {
         ],
         transcript: Transcript::ClaudeSession { file: session },
     };
-    let placed = host.spawn_own_server(&lead, &command, false).unwrap();
-    assert!(crate::terminal::pane_id_valid(&placed.pane));
+    let placed = host
+        .spawn_own_server(
+            &lead,
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
+    assert!(kernel_processes::terminal::pane_id_valid(&placed.pane));
 
     let marker = work.join("reached.txt");
     let probe = work.join(crate::agent_git::TEAMMATES_FOLDER).join("probe");
@@ -30294,7 +30380,10 @@ fn a_native_teammate_cannot_type_into_its_lead_s_pane() {
     )
     .unwrap();
     let teammate = lines_written(&split, 1).trim().to_owned();
-    assert!(crate::terminal::pane_id_valid(&teammate), "{teammate:?}");
+    assert!(
+        kernel_processes::terminal::pane_id_valid(&teammate),
+        "{teammate:?}"
+    );
     let attempts = lines_written(&tried, 2);
     let after = work.join("after.txt");
     host.input(
@@ -30342,8 +30431,8 @@ fn a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends() 
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
@@ -30363,7 +30452,7 @@ fn a_task_delegated_while_the_projects_folder_moves_waits_until_the_move_ends() 
         ),
         0
     );
-    let project = fixture.base.join("project");
+    let project = fixture.project.clone();
     assert!(!project.join("worktrees").exists() && !project.join(".crazyagent").exists());
     fixture
         .connection
@@ -30388,10 +30477,6 @@ fn an_agent_refused_for_an_mcp_secret_in_its_command_names_the_server_and_the_se
         start_problem(&named),
         "The agent could not start. The MCP server \"tools\" secret \"API_TOKEN\" is part of \
          the launch command, so it cannot be kept hidden. Replace it in Plugins."
-    );
-    assert_eq!(
-        start_problem(&LaunchError("launch_deadline".into(), None)),
-        "The agent could not start. (launch_deadline)"
     );
 }
 
@@ -30580,8 +30665,8 @@ fn a_start_a_home_move_holds_back_waits_without_failing_the_task_or_turning_keep
         .execute(
             "INSERT INTO projects_home_move VALUES (1,'request-held',1,?1,?2,'[\"project\"]')",
             params![
-                fixture.base.to_str().unwrap(),
-                fixture.base.join("next").to_str().unwrap()
+                fixture.project.parent().unwrap().to_str().unwrap(),
+                fixture.project.with_file_name("next").to_str().unwrap()
             ],
         )
         .unwrap();
@@ -30935,7 +31020,7 @@ fn ended_native_lead_on<T>(
         .unwrap();
     assert!(plan.native, "the lead starts with native teammates");
     let lead = AgentId::team(id).unwrap();
-    let mates_socket = crate::terminal::teammates_socket(&fixture.base, &lead).unwrap();
+    let mates_socket = crate::terminal::tmux::teammates_socket(&fixture.base, &lead).unwrap();
     let _down = LeadServersDown {
         host: host.clone(),
         lead: lead.clone(),
@@ -30944,7 +31029,7 @@ fn ended_native_lead_on<T>(
     };
     if earlier {
         use std::os::unix::fs::DirBuilderExt;
-        let socket = crate::terminal::harness_socket(&fixture.base, &lead).unwrap();
+        let socket = crate::terminal::tmux::harness_socket(&fixture.base, &lead).unwrap();
         let folder = socket.parent().unwrap();
         if !folder.exists() {
             std::fs::DirBuilder::new()
@@ -30953,8 +31038,8 @@ fn ended_native_lead_on<T>(
                 .create(folder)
                 .unwrap();
         }
-        let started = crate::spawn_gate::status(
-            Command::new(crate::sandbox::SANDBOX_EXEC)
+        let started = kernel_processes::spawn_gate::status(
+            Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
                 .arg("-f")
                 .arg(crate::team::runtime::agent_profile(
                     &fixture.base.join("team"),
@@ -31060,7 +31145,7 @@ fn hand_warden_pid(folder: &Path) {
         return;
     };
     assert!(server > 1, "the stand-in named a server process");
-    let listed = crate::spawn_gate::output(
+    let listed = kernel_processes::spawn_gate::output(
         Command::new("/bin/ps")
             .args(["-ax", "-o", "pid=,ppid=,comm="])
             .env_clear()
@@ -31140,14 +31225,15 @@ fn native_lead_past_its_deadline(
         },
         |session, host, lead| {
             let root: &PathBuf = root.get().expect("the host was opened on the engine root");
-            let own = crate::terminal::harness_socket(root, lead).unwrap();
-            let mates = crate::terminal::teammates_socket(root, lead).unwrap();
+            let own = crate::terminal::tmux::harness_socket(root, lead).unwrap();
+            let mates = crate::terminal::tmux::teammates_socket(root, lead).unwrap();
             if !renewed_first {
                 host.renew(SystemTime::now() + Duration::from_secs(4))
                     .unwrap();
             }
             moved(&mates);
-            let ended = |socket: &Path| crate::spawn_gate::connect_unix_std(socket).is_err();
+            let ended =
+                |socket: &Path| kernel_processes::spawn_gate::connect_unix_std(socket).is_err();
             let deadline = Instant::now() + WAIT;
             while !(ended(&own) && ended(&mates)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(200));
@@ -31570,7 +31656,7 @@ fn a_native_lead_s_teammate_starts_through_the_command_its_lead_s_app_runs() {
         .unwrap();
     assert!(plan.native, "the lead starts with native teammates");
     let lead = AgentId::team(id).unwrap();
-    let mates_socket = crate::terminal::teammates_socket(&fixture.base, &lead).unwrap();
+    let mates_socket = crate::terminal::tmux::teammates_socket(&fixture.base, &lead).unwrap();
     let _down = LeadServersDown {
         host: host.clone(),
         lead: lead.clone(),
@@ -31608,8 +31694,8 @@ fn a_native_lead_s_teammate_starts_through_the_command_its_lead_s_app_runs() {
         .unwrap_or_default()
         .iter()
         .map(|pane| {
-            let shown = crate::spawn_gate::output(
-                Command::new(crate::sandbox::SANDBOX_EXEC)
+            let shown = kernel_processes::spawn_gate::output(
+                Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
                     .arg("-f")
                     .arg(&plan.sandbox_profile)
                     .arg(&fixture.tmux)
@@ -31737,8 +31823,8 @@ fn a_native_teammate_cannot_plant_a_command_in_its_lead_s_shell_snapshot_or_sess
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&teammates)
             .arg("/bin/sh")
@@ -31753,8 +31839,8 @@ fn a_native_teammate_cannot_plant_a_command_in_its_lead_s_shell_snapshot_or_sess
     )
     .unwrap();
     let attempts = std::fs::read_to_string(&tried).unwrap_or_default();
-    let ran = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let ran = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -31851,66 +31937,15 @@ fn native_lead_in(fixture: &Fixture, layout: Layout, adopt: bool) -> (TeamRuntim
 /// Input: the fixture. Output: none.
 #[cfg(target_os = "macos")]
 fn own_branch_access(fixture: &Fixture) {
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
-        &crate::sandbox::policy::AgentPolicy {
-            access: crate::sandbox::policy::AgentAccess::OwnBranch,
-            ..crate::sandbox::policy::AgentPolicy::default()
+        &kernel_sandbox::policy::AgentPolicy {
+            access: kernel_sandbox::policy::AgentAccess::OwnBranch,
+            ..kernel_sandbox::policy::AgentPolicy::default()
         },
     )
     .unwrap();
-}
-
-/// AGENT-REF-ALLOW-NARROW r1 L1: the runtime hands both teammate ref rules the lead's branch
-/// as the engine records it. A native lead in its own clone has its claimed task branch
-/// named in its teammates' profile, and the setup git for a linked lead's teammates names
-/// that lead's branch; neither profile keeps the old any-task teammate pattern.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_teammate_ref_rules_name_the_lead_s_recorded_branch() {
-    let fixture = Fixture::new(1);
-    own_branch_access(&fixture);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Clone, false);
-    let branch = crate::landing::agent_branch(
-        &fixture.connection,
-        &plan.working_dir,
-        &crate::agent_git::git_dir(&plan.working_dir),
-    )
-    .unwrap()
-    .expect("the clone lead's task branch is recorded");
-    assert!(
-        crate::agent_git::is_agent_branch(&branch) && branch.starts_with("crazyagent/"),
-        "{branch}"
-    );
-    let teammates = std::fs::read_to_string(agent_teammates_profile(&runtime.state, id)).unwrap();
-    assert!(
-        teammates.contains(&format!("refs/heads/{branch}--[a-z0-9-]+(\\.lock)?$")),
-        "the teammates' profile names {branch}"
-    );
-    assert!(!teammates.contains("refs/heads/crazyagent/[a-z0-9-]+--"));
-
-    let fixture = Fixture::new(1);
-    let (runtime, id, plan) = native_lead_in(&fixture, Layout::Linked, false);
-    let link = std::fs::read_to_string(plan.working_dir.join(".git")).unwrap();
-    let git_dir = PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
-    let branch = crate::landing::agent_branch(&fixture.connection, &plan.working_dir, &git_dir)
-        .unwrap()
-        .expect("the linked lead's branch is named");
-    assert!(crate::agent_git::is_agent_branch(&branch), "{branch}");
-    let repository = fixture.base.join("project").canonicalize().unwrap();
-    let (_, profile) = runtime
-        .teammates_git(&repository, &plan.working_dir, &git_dir, id)
-        .unwrap();
-    assert_eq!(profile, agent_teammates_setup_profile(&runtime.state, id));
-    let setup = std::fs::read_to_string(&profile).unwrap();
-    assert!(
-        setup.contains(&format!(
-            "refs/heads/(crazyagent|{branch}--[a-z0-9-]+(\\.lock)?)$"
-        )),
-        "the setup profile names {branch}"
-    );
-    assert!(!setup.contains("refs/heads/crazyagent(/[a-z0-9-]+--"));
 }
 
 /// AGENT-REF-ALLOW-NARROW r1 L1: a native lead adopted in its own clone with no recorded
@@ -31924,7 +31959,7 @@ fn a_clone_lead_with_no_recorded_agent_branch_gives_its_teammates_no_ref_write()
     let fixture = Fixture::new(1);
     own_branch_access(&fixture);
     drop(crate::landing::open(&fixture.base).unwrap());
-    let root = fixture.base.join("project").canonicalize().unwrap();
+    let root = fixture.project.canonicalize().unwrap();
     let git_home = fixture.base.join("repository-home");
     std::fs::create_dir(&git_home).unwrap();
     ensure_repository(&root, &git_home).unwrap();
@@ -32028,7 +32063,7 @@ fn neither_a_native_lead_nor_a_teammate_moves_its_home_away_but_both_still_work_
 
     let tmp = home.parent().unwrap().join("tmp");
     let mailbox = tmp.join(crate::team::tool::MAILBOX_FOLDER);
-    let teams = home.join(crate::sandbox::CLAUDE_TEAM_SHARED[0]);
+    let teams = home.join(kernel_sandbox::profile::consts::CLAUDE_TEAM_SHARED[0]);
     let mut tried = Vec::new();
     for (who, profile, own, folder, pinned) in [
         (
@@ -32064,8 +32099,8 @@ fn neither_a_native_lead_nor_a_teammate_moves_its_home_away_but_both_still_work_
             assert!(path.is_dir(), "{who}: {name} is made before it runs");
             lines.extend(flag_lines(name, &quoted(path.as_path())));
         }
-        let output = crate::spawn_gate::output(
-            Command::new(crate::sandbox::SANDBOX_EXEC)
+        let output = kernel_processes::spawn_gate::output(
+            Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
                 .arg("-f")
                 .arg(&profile)
                 .arg("/bin/sh")
@@ -32175,7 +32210,7 @@ fn a_native_teammate_writes_only_its_own_home_and_the_team_folders_its_lead_shar
     let home = agent_home(&runtime.state, id);
     let mates = home.with_file_name("mates-home");
     let work = plan.working_dir.clone();
-    let scratch = crate::sandbox::toolchains::existing_tmp(&home).unwrap();
+    let scratch = kernel_sandbox::toolchains::existing_tmp(&home).unwrap();
     let inboxes = home.join("teams").join("crazy-team").join("inboxes");
     std::fs::create_dir_all(&inboxes).unwrap();
     std::fs::write(inboxes.join("team-lead.json"), "[]").unwrap();
@@ -32219,8 +32254,8 @@ fn a_native_teammate_writes_only_its_own_home_and_the_team_folders_its_lead_shar
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&teammates)
             .arg("/bin/sh")
@@ -32235,8 +32270,8 @@ fn a_native_teammate_writes_only_its_own_home_and_the_team_folders_its_lead_shar
     )
     .unwrap();
     let attempts = std::fs::read_to_string(&tried).unwrap_or_default();
-    let ran = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let ran = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/zsh")
@@ -32402,8 +32437,8 @@ fn an_agent_leaves_no_shell_code_in_its_own_home_for_its_next_start() {
         ),
     )
     .unwrap();
-    let planted = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let planted = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -32439,8 +32474,8 @@ fn an_agent_leaves_no_shell_code_in_its_own_home_for_its_next_start() {
         ("/bin/zsh", &["-l", "-c", "true"][..]),
         ("/bin/bash", &["-l", "-c", "true"][..]),
     ] {
-        let ran = crate::spawn_gate::output(
-            Command::new(crate::sandbox::SANDBOX_EXEC)
+        let ran = kernel_processes::spawn_gate::output(
+            Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
                 .arg("-f")
                 .arg(&plan.sandbox_profile)
                 .arg(shell)
@@ -32509,10 +32544,8 @@ fn an_agent_leaves_no_shell_code_in_its_own_home_for_its_next_start() {
             problems.push(format!("{entry} kept by the launch"));
         }
     }
-    for entry in ["projects/note"] {
-        if std::fs::symlink_metadata(home.join(entry)).is_err() {
-            problems.push(format!("{entry} removed by the launch"));
-        }
+    if std::fs::symlink_metadata(home.join("projects/note")).is_err() {
+        problems.push("projects/note removed by the launch".to_owned());
     }
     if marker.exists() {
         problems.push(format!(
@@ -32603,8 +32636,8 @@ fn an_agent_leaves_no_cargo_or_git_config_and_no_file_flag_in_its_own_home() {
         ),
     )
     .unwrap();
-    let planted = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let planted = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -32619,7 +32652,7 @@ fn an_agent_leaves_no_cargo_or_git_config_and_no_file_flag_in_its_own_home() {
     )
     .unwrap();
     let attempts = std::fs::read_to_string(&tried).unwrap_or_default();
-    let unpinned = crate::spawn_gate::output(
+    let unpinned = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/chflags")
             .arg("nouchg")
             .arg(&home)
@@ -32628,7 +32661,7 @@ fn an_agent_leaves_no_cargo_or_git_config_and_no_file_flag_in_its_own_home() {
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
-    let acl_cleared = crate::spawn_gate::output(
+    let acl_cleared = kernel_processes::spawn_gate::output(
         Command::new("/bin/chmod")
             .arg("-N")
             .arg(home.join(".claude.json"))
@@ -32747,8 +32780,9 @@ fn a_native_teammate_cannot_read_or_plant_in_its_lead_s_own_temp_folder() {
     };
     let id = fixture.agent(AgentRole::Sub, "claude-code", AgentStatus::Starting);
     let home = agent_home(&runtime.state, id);
-    let earlier = crate::sandbox::toolchains::make_tmp(&home).unwrap();
-    let left = crate::sandbox::toolchains::native_lead_tmp(&earlier);
+    let earlier =
+        kernel_sandbox::toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
+    let left = kernel_sandbox::toolchains::native_lead_tmp(&earlier);
     std::fs::create_dir(&left).unwrap();
     std::fs::write(left.join("left.txt"), "earlier").unwrap();
     let (_, plan, _) = runtime
@@ -32767,9 +32801,9 @@ fn a_native_teammate_cannot_read_or_plant_in_its_lead_s_own_temp_folder() {
     assert!(plan.native, "the lead starts with native teammates");
     let teammates = agent_teammates_profile(&runtime.state, id);
     let work = plan.working_dir.clone();
-    let shared = crate::sandbox::toolchains::existing_tmp(&home).unwrap();
+    let shared = kernel_sandbox::toolchains::existing_tmp(&home).unwrap();
     assert_eq!(shared, earlier);
-    let own = crate::sandbox::toolchains::native_lead_tmp(&shared);
+    let own = kernel_sandbox::toolchains::native_lead_tmp(&shared);
     let metadata = std::fs::symlink_metadata(&own).unwrap();
     assert!(metadata.is_dir() && metadata.permissions().mode() & 0o777 == 0o700);
     assert_eq!(
@@ -32779,8 +32813,8 @@ fn a_native_teammate_cannot_read_or_plant_in_its_lead_s_own_temp_folder() {
     );
 
     let staged = own.join("staged.txt");
-    let staging = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let staging = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -32832,8 +32866,8 @@ fn a_native_teammate_cannot_read_or_plant_in_its_lead_s_own_temp_folder() {
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&teammates)
             .arg("/bin/sh")
@@ -33023,8 +33057,8 @@ fn a_native_teammate_cannot_change_a_hook_its_lead_runs() {
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&teammates)
             .arg("/bin/sh")
@@ -33039,8 +33073,8 @@ fn a_native_teammate_cannot_change_a_hook_its_lead_runs() {
     )
     .unwrap();
     let attempts = std::fs::read_to_string(&tried).unwrap_or_default();
-    let ran = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let ran = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -33210,8 +33244,8 @@ fn a_native_teammate_cannot_move_or_replace_its_lead_s_home() {
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(agent_teammates_profile(&runtime.state, id))
             .arg("/bin/sh")
@@ -33226,8 +33260,8 @@ fn a_native_teammate_cannot_move_or_replace_its_lead_s_home() {
     )
     .unwrap();
     let attempts = std::fs::read_to_string(&tried).unwrap_or_default();
-    let ran = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let ran = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(&plan.sandbox_profile)
             .arg("/bin/sh")
@@ -33393,8 +33427,8 @@ fn a_native_teammate_cannot_change_its_lead_s_skills_or_relay_plugin() {
         ),
     )
     .unwrap();
-    let mated = crate::spawn_gate::output(
-        Command::new(crate::sandbox::SANDBOX_EXEC)
+    let mated = kernel_processes::spawn_gate::output(
+        Command::new(kernel_sandbox::profile::command::SANDBOX_EXEC)
             .arg("-f")
             .arg(agent_teammates_profile(&runtime.state, id))
             .arg("/bin/sh")
@@ -33659,8 +33693,8 @@ fn a_project_hold_is_in_the_holding_projects_paused_set_only() {
 fn granted_policy(
     grants: Vec<AccessGrant>,
     apply_changes: AccessApply,
-) -> crate::sandbox::policy::AgentPolicy {
-    crate::sandbox::policy::AgentPolicy {
+) -> kernel_sandbox::policy::AgentPolicy {
+    kernel_sandbox::policy::AgentPolicy {
         grants,
         apply_changes,
         ..Default::default()
@@ -33670,7 +33704,7 @@ fn granted_policy(
 /// A worker between turns that holds no toolchain and the saved network, so only what an
 /// F08 row changes widens or narrows it, with the receiver of its orders. Input: the
 /// project and the role. Output: the worker and its orders.
-fn held_worker(project: &ProjectId, role: AgentRole) -> (Worker, Receiver<Order>) {
+pub(super) fn held_worker(project: &ProjectId, role: AgentRole) -> (Worker, Receiver<Order>) {
     let mut worker = between_turns(project, role, true, false);
     let (order, orders) = channel();
     worker.orders = order;
@@ -33698,7 +33732,7 @@ fn a_grant_added_under_when_idle_restarts_the_live_master_at_its_next_idle_point
             [PROJECT],
         )
         .unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &granted_policy(
@@ -33748,7 +33782,7 @@ fn a_grant_added_under_at_next_start_leaves_running_agents_with_one_note() {
     let mut team = fixture.runtime();
     let (sub, orders) = held_worker(&project, AgentRole::Sub);
     team.workers.insert(8, sub);
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &granted_policy(vec![AccessGrant::TempFolder], AccessApply::NextStart),
@@ -33781,7 +33815,7 @@ fn a_removed_grant_stops_each_agent_holding_it_at_once() {
     let project = ProjectId::new(PROJECT).unwrap();
     let mut team = fixture.runtime();
     let port = AccessGrant::Port { port: 8080 };
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &granted_policy(vec![port.clone()], AccessApply::NextStart),
@@ -33799,7 +33833,7 @@ fn a_removed_grant_stops_each_agent_holding_it_at_once() {
         "a held grant still saved keeps it running"
     );
 
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &fixture.connection,
         PROJECT,
         &granted_policy(Vec::new(), AccessApply::NextStart),
@@ -34364,48 +34398,6 @@ fn run_time_row(choice: Option<u32>) {
     team.shutdown().unwrap();
 }
 
-/// 7 days, the default before the owner picks (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn an_unset_run_time_stops_the_live_master_after_seven_days_without_the_owner() {
-    run_time_row(None);
-}
-
-/// 1 day (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_one_day_run_time_stops_the_live_master_after_a_day_without_the_owner() {
-    run_time_row(Some(86_400));
-}
-
-/// 3 days (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_three_day_run_time_stops_the_live_master_after_three_days_without_the_owner() {
-    run_time_row(Some(259_200));
-}
-
-/// 7 days picked by the owner (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_seven_day_run_time_stops_the_live_master_after_seven_days_without_the_owner() {
-    run_time_row(Some(604_800));
-}
-
-/// 14 days (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_fourteen_day_run_time_stops_the_live_master_after_fourteen_days_without_the_owner() {
-    run_time_row(Some(1_209_600));
-}
-
-/// 30 days (F01).
-#[cfg(target_os = "macos")]
-#[test]
-fn a_thirty_day_run_time_stops_the_live_master_after_thirty_days_without_the_owner() {
-    run_time_row(Some(2_592_000));
-}
-
 /// No limit keeps a live master with work in flight running a year without the owner and
 /// shows no time left (F01).
 #[cfg(target_os = "macos")]
@@ -34820,358 +34812,75 @@ fn the_team_runtime_refuses_a_store_that_keeps_a_rollback_journal() {
     }
 }
 
-/// RV-DS241-137 code r2 F1: a native lead's teammates' home is reset as an agent home is at
-/// each launch, so a crate source a teammate planted in its cargo home where the owner has
-/// none, a package npx installed and a tool config no list names are gone, while the links
-/// to the lead's team and task folders and Claude Code's answered config stay.
-#[cfg(unix)]
+/// DEC-180 Phase 1: under the None network a signed-in agent reaches its harness's own model
+/// hosts. Codex and Claude Code have a list, by their exact launch ids; RCLI and each of the
+/// 15 other catalog harnesses is refused with today's sentence.
 #[test]
-fn a_native_leads_teammates_home_is_reset_at_each_launch() {
-    use std::os::unix::fs::DirBuilderExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let owner = root.join("owner");
-    std::fs::create_dir_all(&owner).unwrap();
-    let homes = ToolHomes::at(&owner);
-    let home = root.join("agent/home");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&home)
-        .unwrap();
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let mates = prepare_mates_home(&home, &homes, &project).unwrap();
-    let planted = [
-        mates.join(".cargo/registry/src/index/x-1.0.0/build.rs"),
-        mates.join(".npm/_npx/0/node_modules/x/index.js"),
-        mates.join(".bunfig.toml"),
-    ];
-    for path in &planted {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "planted\n").unwrap();
-    }
-
-    let again = prepare_mates_home(&home, &homes, &project).unwrap();
-
-    assert_eq!(again, mates);
-    let left: Vec<&PathBuf> = planted
-        .iter()
-        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-        .collect();
-    assert!(left.is_empty(), "the teammates' home kept {left:?}");
-    for folder in crate::sandbox::CLAUDE_TEAM_SHARED {
+fn only_codex_and_claude_code_name_model_hosts_for_a_signed_in_agent_with_no_network() {
+    let managed = TeamReach::Managed {
+        profile_ref: reference("managed-profile"),
+        model: None,
+    };
+    let listed = |hosts: &[(&str, u16)]| -> Vec<ModelHost> {
+        hosts
+            .iter()
+            .filter_map(|(name, port)| ModelHost::new(name, *port))
+            .collect()
+    };
+    assert!(!listed(CODEX_MODEL_HOSTS).is_empty() && !listed(CLAUDE_MODEL_HOSTS).is_empty());
+    assert_eq!(
+        model_hosts("codex", &managed),
+        Ok(listed(CODEX_MODEL_HOSTS))
+    );
+    assert_eq!(
+        model_hosts("claude-code", &managed),
+        Ok(listed(CLAUDE_MODEL_HOSTS))
+    );
+    let refused = with_code(
+        "this harness has no model hosts for the no network setting",
+        Some("network_none_harness_unlisted"),
+    );
+    for launch in [
+        "claude",
+        "rcli",
+        "opencode",
+        "gemini-cli",
+        "fx",
+        "openclaw",
+        "pi",
+        "goose",
+        "aider",
+        "qwen-code",
+        "crush",
+        "droid",
+        "copilot",
+        "cline",
+        "continue",
+        "openhands",
+        "kimi",
+        "no-such-harness",
+    ] {
         assert_eq!(
-            std::fs::read_link(mates.join(folder)).unwrap(),
-            home.join(folder)
+            model_hosts(launch, &managed),
+            Err(refused.clone()),
+            "{launch}"
         );
     }
-    assert!(mates.join(".claude.json").is_file());
 }
 
-/// SECRET-PARSE-COPIES R2, leader 16:05: a Codex agent whose launch left no readable hook key
-/// list, as one an earlier CrazyAgent started, fails closed. The engine never asks Codex about
-/// keys it could not read nor counts them as trusted; it keeps asking until `HOOK_TRUST_WAIT`
-/// and then keeps a notice that says why in plain words. The other answers keep their texts.
-#[test]
-fn a_codex_agent_with_no_readable_hook_key_list_is_never_taken_as_trusted_and_is_told_why() {
-    use crate::coord::settings::{
-        CODEX_HOOKS_LIST_UNREADABLE, CODEX_HOOKS_UNCHECKED, CODEX_HOOKS_UNLISTED,
-        CODEX_HOOKS_UNTRUSTED,
-    };
-    use crate::launch_context::HookKeysUnread::{Absent, Unreadable};
-    let unasked = |_: &[String]| -> Result<bool, &'static str> {
-        panic!("Codex was asked about hook keys the engine could not read")
-    };
-    for unread in [Absent, Unreadable] {
-        assert_eq!(hook_trust(Err(unread), unasked, false), HookTrust::Later);
-    }
-    assert_eq!(
-        hook_trust(Err(Absent), unasked, true),
-        HookTrust::Notice(CODEX_HOOKS_UNLISTED),
-        "a missing key list says why once the wait is over"
-    );
-    assert_eq!(
-        hook_trust(Err(Unreadable), unasked, true),
-        HookTrust::Notice(CODEX_HOOKS_LIST_UNREADABLE),
-        "a key list that is there but unreadable is not blamed on an earlier CrazyAgent (#166 N0)"
-    );
-    assert!(
-        !CODEX_HOOKS_LIST_UNREADABLE.contains("before this update")
-            && CODEX_HOOKS_LIST_UNREADABLE.contains("replaced or damaged")
-            && CODEX_HOOKS_LIST_UNREADABLE.contains("until the agent restarts")
-            && !CODEX_HOOKS_LIST_UNREADABLE.contains('_'),
-        "{CODEX_HOOKS_LIST_UNREADABLE}"
-    );
-    assert!(
-        CODEX_HOOKS_UNLISTED.contains("started before this update")
-            && CODEX_HOOKS_UNLISTED.contains("until the agent restarts")
-            && !CODEX_HOOKS_UNLISTED.contains('_'),
-        "the notice names the cause and the way out in plain words: {CODEX_HOOKS_UNLISTED}"
-    );
-    assert_eq!(
-        hook_trust(Ok(Vec::new()), unasked, true),
-        HookTrust::Settled
-    );
-    let keys = vec!["/h/config.toml:pre_tool_use:0:0".to_owned()];
-    let expected = keys.clone();
-    let asked = |answer: Result<bool, &'static str>| {
-        let expected = expected.clone();
-        move |given: &[String]| {
-            assert_eq!(given, expected.as_slice());
-            answer
-        }
-    };
-    assert_eq!(
-        hook_trust(Ok(keys.clone()), asked(Ok(true)), false),
-        HookTrust::Settled
-    );
-    assert_eq!(
-        hook_trust(Ok(keys.clone()), asked(Ok(false)), false),
-        HookTrust::Notice(CODEX_HOOKS_UNTRUSTED)
-    );
-    assert_eq!(
-        hook_trust(
-            Ok(keys.clone()),
-            asked(Err("codex_bridge_peer_unknown")),
-            false
-        ),
-        HookTrust::Later
-    );
-    assert_eq!(
-        hook_trust(Ok(keys), asked(Err("codex_bridge_peer_unknown")), true),
-        HookTrust::Notice(CODEX_HOOKS_UNCHECKED)
-    );
-}
+/// The launch preparation rows: a native lead's teammates get a fresh HOME at each launch,
+/// and a Codex agent whose hook key list cannot be read is never taken as trusted and is
+/// told why. Inputs: the team runtime fixtures. Output: none; each row asserts.
+#[path = "launch_home_hooks_tests.rs"]
+mod launch_home_hooks_tests;
 
-/// A project stored under the data volume's long name of its folder, with a hidden folder
-/// saved in that name too, still launches an agent: its sandbox is built on the short name,
-/// the only one Seatbelt matches, so the project stays readable, the worktree writable and
-/// the hidden folder closed under either name (V243-FIRMLINK-LAUNCH-ROOT).
+#[path = "tests/launch_codes.rs"]
+mod launch_codes;
 #[cfg(target_os = "macos")]
-#[test]
-fn a_project_stored_under_the_long_name_launches_an_agent_on_the_short_one() {
-    let mut fixture = Fixture::new(1);
-    let bin = fixture.base.join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let codex = bin.join("codex");
-    std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let long = |path: &Path| PathBuf::from(format!("/System/Volumes/Data{}", path.display()));
-    let project = fixture.base.join("project");
-    assert!(long(&project).is_dir());
-    std::fs::write(project.join("owner.txt"), "owner\n").unwrap();
-    let drafts = project.join("drafts");
-    std::fs::create_dir(&drafts).unwrap();
-    std::fs::write(drafts.join("plan.txt"), "plan\n").unwrap();
-    fixture.setup.folder = long(&project).to_str().unwrap().into();
-    fixture
-        .connection
-        .execute(
-            "UPDATE project_setups SET body=?2 WHERE project=?1",
-            params![PROJECT, serde_json::to_string(&fixture.setup).unwrap()],
-        )
-        .unwrap();
-    crate::sandbox::hidden_paths::save(&fixture.connection, PROJECT, &[long(&drafts)]).unwrap();
-    let access = fixture.access.clone();
-    let runtime = TeamRuntime::open(
-        &fixture.base.join("engine.db"),
-        &fixture.base.join("team"),
-        BTreeMap::from([("codex", codex)]),
-        Box::new(move || Some(access.clone())),
-        TeamLimits::default(),
-    )
-    .unwrap();
-    let account = TeamAccount {
-        connection: reference(ENDPOINT),
-        reach: TeamReach::Endpoint {
-            base_url: "http://127.0.0.1:11434/v1".into(),
-            model: "qwen2.5:0.5b".into(),
-            key: None,
-        },
-    };
-    assert_eq!(
-        fixture.agent(AgentRole::Sub, "codex", AgentStatus::Starting),
-        1
-    );
-    let plan = runtime
-        .prepare(
-            &fixture.setup,
-            1,
-            AgentRole::Sub,
-            "codex",
-            true,
-            &account,
-            false,
-            crate::agent_git::Layout::Linked,
-            false,
-        )
-        .unwrap_or_else(|cause| panic!("a long-stored project must launch an agent: {cause}"))
-        .1;
-    assert!(plan.working_dir.starts_with(&project));
-    let quoted = |path: &Path| format!("'{}'", path.display());
-    let script = format!(
-        "(cat {owner} >/dev/null) 2>/dev/null && echo owner=read || echo owner=refused\n\
-         (cat {plan} >/dev/null) 2>/dev/null && echo plan=read || echo plan=refused\n\
-         (cat {long_plan} >/dev/null) 2>/dev/null && echo long_plan=read || echo long_plan=refused\n\
-         (echo mine > mine.txt) 2>/dev/null && echo wrote || echo write=refused\n",
-        owner = quoted(&project.join("owner.txt")),
-        plan = quoted(&drafts.join("plan.txt")),
-        long_plan = quoted(&long(&drafts).join("plan.txt")),
-    );
-    let output = crate::spawn_gate::output(
-        Command::new("/usr/bin/sandbox-exec")
-            .arg("-f")
-            .arg(&plan.sandbox_profile)
-            .args(["/bin/sh", "-c", &script])
-            .current_dir(&plan.working_dir)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", runtime.agent_folder(1).join("home"))
-            .env("TMPDIR", runtime.agent_folder(1).join("tmp"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )
-    .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "owner=read\nplan=refused\nlong_plan=refused\nwrote\n",
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(plan.working_dir.join("mine.txt")).unwrap(),
-        "mine\n"
-    );
-}
-
-/// How many ended tasks, answered owner messages and stopped agents the idle-cost row puts
-/// in front of the tick's active project read.
-const HISTORY_ROWS: i64 = 300;
-/// The most SQLite steps that read may add over that history: far below one step per old
-/// row, so any arm that walks the history fails.
-const HISTORY_STEPS_SLACK: i32 = 32;
-
-/// Idle cost (V243-ENGINE-IDLE-CPU): every tick reads which projects to step. Over a
-/// history of delivered ended tasks, answered owner messages and stopped agents the read
-/// takes as many SQLite steps as over none, so an idle tick does not grow with history.
-#[test]
-fn the_active_projects_read_does_not_grow_with_team_history() {
-    let fixture = Fixture::new(1);
-    let before = active_projects_steps(&fixture.connection);
-    for _ in 0..HISTORY_ROWS {
-        fixture
-            .connection
-            .execute(
-                "INSERT INTO team_tasks(project,source,harness,tools,prompt,status,delivered,created_ms)
-                 VALUES (?1,'master','codex',0,'Old','done',1,1)",
-                [PROJECT],
-            )
-            .unwrap();
-        fixture
-            .connection
-            .execute(
-                "INSERT INTO team_messages(project,author,text,state,created_ms)
-                 VALUES (?1,'owner','Old','answered',1)",
-                [PROJECT],
-            )
-            .unwrap();
-        fixture.agent(AgentRole::Sub, "codex", AgentStatus::Stopped);
-    }
-    let after = active_projects_steps(&fixture.connection);
-    assert!(
-        after <= before + HISTORY_STEPS_SLACK,
-        "active project steps grew from {before} to {after}"
-    );
-}
-
-/// Runs the tick's active project read to its end and counts its SQLite virtual machine
-/// steps. Input: the engine database. Output: the step count.
-fn active_projects_steps(connection: &Connection) -> i32 {
-    let mut statement = connection.prepare(ACTIVE_PROJECTS_SQL).unwrap();
-    let mut rows = statement.query([]).unwrap();
-    while rows.next().unwrap().is_some() {}
-    drop(rows);
-    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
-    assert!(steps > 0);
-    steps
-}
-
-/// Idle cost (V243-ENGINE-IDLE-CPU): the tick follows the IDE workspaces only when the
-/// database changed since it last did, so an idle tick runs none of their reads, while a
-/// write by another connection or by the runtime makes the next tick follow them again.
-#[test]
-fn ide_workspaces_are_followed_only_after_the_database_changes() {
-    let fixture = Fixture::new(1);
-    let mut runtime = fixture.runtime();
-    let write = "INSERT INTO team_messages(project,author,text,state,created_ms)
-                 VALUES (?1,'owner','Seen','answered',1)";
-    assert!(runtime.follow_due().unwrap(), "the first tick follows");
-    runtime.tick().unwrap();
-    runtime.tick().unwrap();
-    assert!(
-        !runtime.follow_due().unwrap(),
-        "an idle tick leaves nothing to follow"
-    );
-    fixture.connection.execute(write, [PROJECT]).unwrap();
-    assert!(runtime.follow_due().unwrap(), "another connection wrote");
-    runtime.tick().unwrap();
-    assert!(
-        !runtime.follow_due().unwrap(),
-        "the tick followed that write"
-    );
-    runtime.connection.execute(write, [PROJECT]).unwrap();
-    assert!(runtime.follow_due().unwrap(), "the runtime wrote");
-    runtime.shutdown().unwrap();
-}
-
-/// Idle cost (V243-ENGINE-IDLE-CPU, rv-code2 F1): another connection's commit that lands
-/// while the tick follows the IDE workspaces, after the follow read its rows, keeps the
-/// next tick due, and that tick's follow leaves nothing due again.
-#[test]
-fn a_commit_during_the_workspace_follow_is_followed_on_the_next_tick() {
-    let fixture = Fixture::new(1);
-    let mut runtime = fixture.runtime();
-    let write = "INSERT INTO team_messages(project,author,text,state,created_ms)
-                 VALUES (?1,'owner','Seen','answered',1)";
-    runtime.tick().unwrap();
-    runtime.tick().unwrap();
-    assert!(
-        !runtime.follow_due().unwrap(),
-        "an idle tick leaves nothing to follow"
-    );
-    fixture.connection.execute(write, [PROJECT]).unwrap();
-    runtime
-        .follow_workspaces(|db, root| {
-            crate::ide::workspace::follow(db, root)?;
-            fixture.connection.execute(write, [PROJECT]).unwrap();
-            Ok(())
-        })
-        .unwrap();
-    assert!(
-        runtime.follow_due().unwrap(),
-        "a commit during the follow stays due"
-    );
-    runtime
-        .follow_workspaces(crate::ide::workspace::follow)
-        .unwrap();
-    assert!(!runtime.follow_due().unwrap(), "the next follow caught it");
-    runtime.shutdown().unwrap();
-}
-
-/// Idle cost (V243-ENGINE-IDLE-CPU): with no queued task, dispatch reads none of the
-/// settings only its per-task loop uses (caps, open recovery runs, Reuse idle, Keep warm)
-/// on each tick. A caps table that cannot be read shows it: an idle dispatch succeeds.
-#[test]
-fn dispatch_with_nothing_queued_reads_no_per_task_settings() {
-    let fixture = Fixture::new(1);
-    let mut team = fixture.runtime();
-    fixture
-        .connection
-        .execute_batch("DROP TABLE team_caps")
-        .unwrap();
-    let idle = team.dispatch(&fixture.setup, &fixture.access, &BTreeSet::new());
-    assert!(idle.is_ok(), "an idle dispatch read the caps: {idle:?}");
-    team.shutdown().unwrap();
-}
+#[path = "tests/run_time.rs"]
+mod run_time;
+#[path = "tests/status_log.rs"]
+mod status_log;
+#[cfg(target_os = "macos")]
+#[path = "tests/teammates_git.rs"]
+mod teammates_git;

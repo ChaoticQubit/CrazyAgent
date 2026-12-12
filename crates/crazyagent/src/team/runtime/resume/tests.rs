@@ -375,8 +375,10 @@ mod failed {
     use crate::protocol::{CredentialRef, ProjectId};
     use crate::recovery::{self, Interrupted, RunState};
     use crate::team::runtime::{TeamLimits, TeamRuntime};
-    use crate::terminal::tmux::{SOCKET, Tmux, installed};
-    use crate::terminal::{AgentId, FOLDER, Host};
+    use crate::terminal::FOLDER;
+    use crate::terminal::tmux::installed;
+    use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+    use kernel_processes::terminal::{AgentId, Host};
     use rusqlite::{Connection, OptionalExtension, params};
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
@@ -465,7 +467,7 @@ done
     /// A project with one Codex sub-agent slot on a local endpoint account, its engine
     /// database and the tmux server its agents' panes run in.
     struct Team {
-        _root: tempfile::TempDir,
+        _root: (tempfile::TempDir, tempfile::TempDir),
         base: PathBuf,
         tmux: PathBuf,
         connection: Connection,
@@ -476,15 +478,15 @@ done
         fn new() -> Self {
             let (root, base) = temporary("ca-resume-team-");
             let tmux = installed(&base).expect("tmux must be installed on this machine");
-            let connection = Connection::open(base.join("engine.db")).unwrap();
+            let connection =
+                crate::landing_log::seeded(Connection::open(base.join("engine.db")).unwrap());
             crate::storage::initialize_authority_schemas(&connection).unwrap();
             let owner = connection.unchecked_transaction().unwrap();
             crate::conversation::initialize(&owner).unwrap();
             owner.commit().unwrap();
             crate::team::initialize(&connection).unwrap();
             crate::project_setup::initialize(&connection).unwrap();
-            let folder = base.join("project");
-            std::fs::create_dir(&folder).unwrap();
+            let (project, folder) = temporary("ca-resume-project-");
             let setup = StoredSetup {
                 project_id: ProjectId::new(PROJECT).unwrap(),
                 name: "Resume".into(),
@@ -561,7 +563,7 @@ done
             std::fs::write(&codex, RESUMING_CODEX).unwrap();
             std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
             Self {
-                _root: root,
+                _root: (root, project),
                 base,
                 tmux,
                 connection,
@@ -574,7 +576,12 @@ done
         }
 
         fn host(&self) -> Arc<dyn Host> {
-            Arc::new(Tmux::open(Some(self.tmux.clone()), &self.base.join(FOLDER)))
+            Arc::new(Tmux::open(
+                Some(self.tmux.clone()),
+                &self.base.join(FOLDER),
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            ))
         }
 
         fn runtime(&self, host: &Arc<dyn Host>) -> TeamRuntime {
@@ -594,7 +601,7 @@ done
         fn until(&self, team: &mut TeamRuntime, what: &str, done: impl Fn(&Self) -> bool) {
             let deadline = Instant::now() + WAIT;
             while !done(self) {
-                assert!(Instant::now() < deadline, "{what}: {:#?}", self.runs());
+                assert!(Instant::now() < deadline, "{what}: {}", self.state());
                 team.tick().unwrap();
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -607,6 +614,10 @@ done
             }
         }
 
+        fn state(&self) -> String {
+            let rows = crate::agents::tests::agent_rows(&self.connection);
+            format!("{:#?}{rows}", self.runs())
+        }
         fn runs(&self) -> Vec<Interrupted> {
             let listed = recovery::list(&self.base, &self.project()).unwrap();
             let mut runs = [listed.waiting, listed.settled].concat();
@@ -756,7 +767,7 @@ done
 
     impl Drop for Team {
         fn drop(&mut self) {
-            let _ = crate::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new(&self.tmux)
                     .arg("-S")
                     .arg(self.base.join(FOLDER).join(SOCKET))
@@ -1195,12 +1206,12 @@ done
     #[test]
     fn a_kept_pane_whose_takeover_cleanup_is_unconfirmed_holds_its_task() {
         let fixture = Team::new();
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &fixture.connection,
             PROJECT,
-            &crate::sandbox::policy::AgentPolicy {
-                access: crate::sandbox::policy::AgentAccess::Full,
-                ..crate::sandbox::policy::AgentPolicy::default()
+            &kernel_sandbox::policy::AgentPolicy {
+                access: kernel_sandbox::policy::AgentAccess::Full,
+                ..kernel_sandbox::policy::AgentPolicy::default()
             },
         )
         .unwrap();
@@ -1247,8 +1258,10 @@ mod live {
         AGENT, ManagedAgent, PROJECT, SignedIn, claude, codex,
     };
     use crate::team::runtime::{Grant, Order, Plan, Report, TurnEnd, TurnRules, per_turn};
-    use crate::terminal::tmux::{Tmux, installed};
-    use crate::terminal::{AgentId, FOLDER, Host};
+    use crate::terminal::FOLDER;
+    use crate::terminal::tmux::installed;
+    use kernel_processes::terminal::tmux::Tmux;
+    use kernel_processes::terminal::{AgentId, Host};
     use rusqlite::{Connection, params};
     use std::path::Path;
     use std::sync::Arc;
@@ -1330,7 +1343,7 @@ mod live {
                 Some(Box::new(Grant {
                     profile: signed_in.acquire(launch),
                     context,
-                    access: crate::sandbox::policy::AgentAccess::Sandboxed,
+                    access: kernel_sandbox::policy::AgentAccess::Sandboxed,
                 })),
                 TurnRules {
                     limit: Some(TURN_TIME),
@@ -1368,7 +1381,12 @@ mod live {
     ) {
         let agent = ManagedAgent::new(harness, executable);
         let tmux = installed(&agent.base).expect("tmux must be installed on this machine");
-        let host: Arc<dyn Host> = Arc::new(Tmux::open(Some(tmux), &agent.base.join(FOLDER)));
+        let host: Arc<dyn Host> = Arc::new(Tmux::open(
+            Some(tmux),
+            &agent.base.join(FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ));
         let counter = agent.working_dir.join("ran.txt");
         let prompt = "Run this exact shell command once with your shell tool and wait for it to finish: printf 'ran\\n' >> ran.txt && sleep 300\nThen reply with the word DONE.".to_owned();
 

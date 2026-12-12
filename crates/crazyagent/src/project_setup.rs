@@ -2,7 +2,7 @@ use crate::config::{EffectiveConfig, ModelAuthentication};
 use crate::engine::EngineError;
 use crate::protocol::{CredentialRef, Outcome, ProjectId, ProjectSpec};
 use crate::research::jobs::RUN_AGAIN;
-use crate::sandbox::policy::LevelView;
+use kernel_sandbox::policy::LevelView;
 use retry::retry_research;
 pub use retry::{RESEARCH_UNAVAILABLE_HERE, retryable};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -55,8 +55,6 @@ pub const RESEARCH_LOG_BYTES_MAX: usize = 24 * 1024;
 const RESEARCH_LOG_TAIL_BYTES: u64 = 64 * 1024;
 #[cfg(unix)]
 const RESEARCH_LOG_FILES: [&str; 3] = ["events.jsonl", "output.md", "stderr.log"];
-#[cfg(unix)]
-const RESEARCH_RUNS_SCANNED_MAX: usize = 4096;
 const SECRET_MARKERS: [&str; 13] = [
     "api_key",
     "api-key",
@@ -444,14 +442,14 @@ pub struct ReadPaths {
 /// The folders a project's agents are kept out of in saved order, with the version the
 /// owner's screen sends back when it changes them, and the kinds of engine runs still
 /// running that started before one of them was hidden (SA-VID14-R2-N2), and whether this
-/// system's boundary cannot hold hidden folders at all ([`crate::sandbox::HIDDEN_UNHELD`]).
+/// system's boundary cannot hold hidden folders at all ([`kernel_sandbox::profile::consts::HIDDEN_UNHELD`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HiddenPaths {
     pub paths: Vec<String>,
     pub version: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub runs: Vec<crate::sandbox::hidden_paths::RunKind>,
+    pub runs: Vec<kernel_sandbox::hidden_paths::RunKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
 }
@@ -520,7 +518,7 @@ impl StoredSetup {
 /// recorded folder. Output: the project folder.
 pub(crate) fn project_folder_of(folder: &Path) -> PathBuf {
     match folder.parent() {
-        Some(parent) if folder.ends_with(crate::projects_home::CRAZYAGENT_DIRECTORY) => {
+        Some(parent) if folder.ends_with(kernel_common::names::CRAZYAGENT_DIRECTORY) => {
             parent.to_path_buf()
         }
         _ => folder.to_path_buf(),
@@ -816,7 +814,7 @@ pub enum SetupView {
     Context(ProjectContext),
     ReadPaths(ReadPaths),
     HiddenPaths(HiddenPaths),
-    AgentPolicy(crate::sandbox::policy::PolicyView),
+    AgentPolicy(kernel_sandbox::policy::PolicyView),
     Item(ContextChunk),
     Log(Vec<String>),
     Changed(crate::engine::owner::OwnerResult),
@@ -903,7 +901,7 @@ pub enum SetupAction {
     SetAgentPolicy {
         project_id: ProjectId,
         version: u64,
-        policy: crate::sandbox::policy::AgentPolicy,
+        policy: kernel_sandbox::policy::AgentPolicy,
     },
 }
 
@@ -948,7 +946,7 @@ impl SetupAction {
                 Ok(())
             }
             Self::SetReadPaths { paths, .. } => {
-                if paths.len() > crate::sandbox::extra_paths::EXTRA_PATHS_MAX
+                if paths.len() > kernel_sandbox::extra_paths::EXTRA_PATHS_MAX
                     || paths
                         .iter()
                         .any(|path| path.len() > 1024 || path.chars().any(char::is_control))
@@ -958,7 +956,7 @@ impl SetupAction {
                 Ok(())
             }
             Self::SetHiddenPaths { paths, .. } => {
-                if paths.len() > crate::sandbox::hidden_paths::HIDDEN_PATHS_MAX
+                if paths.len() > kernel_sandbox::hidden_paths::HIDDEN_PATHS_MAX
                     || paths
                         .iter()
                         .any(|path| path.len() > 1024 || path.chars().any(char::is_control))
@@ -1092,7 +1090,7 @@ pub fn catalog(
     pool: Option<&CredentialRef>,
     research: &[ResearchKind],
     signed_in: &BTreeSet<CredentialRef>,
-    calls: Option<crate::sandbox::LinuxSupervisor>,
+    calls: Option<kernel_sandbox::settings::LinuxSupervisor>,
 ) -> Result<ProjectCatalog, &'static str> {
     if pool.is_some_and(|pool| !pool_exists(config, pool)) {
         return Err("pool_missing");
@@ -1129,7 +1127,7 @@ pub fn catalog(
         project_document_bytes_max: PROJECT_DOCUMENT_BYTES_MAX,
         default_team: default_team(config, pool, signed_in),
         default_team_status: default_team_status(config, pool, signed_in).map(str::to_owned),
-        agent_access: LevelView::all(calls),
+        agent_access: LevelView::all(kernel_sandbox::host::linux_host_kept(), calls),
     };
     assert!(catalog.default_team.validate().is_ok());
     Ok(catalog)
@@ -1167,7 +1165,7 @@ pub fn signed_in_connections(
         let ModelAuthentication::NativeManaged { profile_ref } = &connection.auth else {
             continue;
         };
-        let key = crate::memory::hash(profile_ref.as_str().as_bytes());
+        let key = kernel_common::hash(profile_ref.as_str().as_bytes());
         let phase: Option<String> = tx
             .query_row(
                 "SELECT phase FROM native_auth_operations WHERE profile_key=?1
@@ -2020,7 +2018,7 @@ fn stage_in_home(
             .create(context.join(directory))
             .map_err(io_failed)?;
     }
-    assert!(state.ends_with(crate::projects_home::CRAZYAGENT_DIRECTORY));
+    assert!(state.ends_with(kernel_common::names::CRAZYAGENT_DIRECTORY));
     copy_counted(
         documents,
         &context.join("documents"),
@@ -2096,14 +2094,16 @@ pub(crate) fn execute(
                 Ok(text) => text,
                 Err(code) => return Ok(rejected(code)),
             };
-            crate::memory::propose_research(
-                tx,
-                config,
-                project_id,
-                research.name(),
-                &text,
-                revision,
-            )
+            crate::memory::log::atomic(tx, || {
+                crate::memory::propose_research(
+                    tx,
+                    config,
+                    project_id,
+                    research.name(),
+                    &text,
+                    revision,
+                )
+            })
         }
     }
 }
@@ -2657,7 +2657,7 @@ pub(crate) fn forget_removed(db: &Connection, tables: &[&str]) -> Result<usize, 
 }
 
 /// Saves a project's extra read-only folders once each passes
-/// [`crate::sandbox::extra_paths::checked`] and the owner's screen showed the current ones.
+/// [`kernel_sandbox::extra_paths::checked`] and the owner's screen showed the current ones.
 /// Takes the transaction, project, the version the screen showed and the typed paths.
 /// Returns Applied, or a plain rejection for an unknown project, a refused path or
 /// `stale_revision` when the folders changed since.
@@ -2680,7 +2680,11 @@ fn set_read_paths(
     let Some(data_root) = tx.path().map(Path::new).and_then(Path::parent) else {
         return Ok(rejected("read_path_refused"));
     };
-    let checked = match crate::sandbox::extra_paths::checked_all(paths, data_root) {
+    let checked = match kernel_sandbox::extra_paths::checked_all(
+        &crate::sandbox::ACCESS_HOOKS,
+        paths,
+        data_root,
+    ) {
         Ok(checked) => checked,
         Err(code) => return Ok(rejected(code)),
     };
@@ -2688,14 +2692,14 @@ fn set_read_paths(
     if crate::storage::versioned::owner_write(tx, &item, version)?.is_err() {
         return Ok(rejected(crate::storage::versioned::STALE_CODE));
     }
-    crate::sandbox::extra_paths::save(tx, project_id.as_str(), &checked).map_err(error)?;
+    crate::sandbox::access_store::read::save(tx, project_id.as_str(), &checked).map_err(error)?;
     Ok(Outcome::Applied)
 }
 
-/// Saves a project's hidden folders once each passes [`crate::sandbox::hidden_paths::checked`]
+/// Saves a project's hidden folders once each passes [`kernel_sandbox::hidden_paths::checked`]
 /// against the project's folder and the screen showed the current ones. Takes the transaction,
 /// project, the version shown and the typed paths. Returns Applied, or a plain rejection for an
-/// unknown project, a refused path, any folder where [`crate::sandbox::HIDDEN_UNHELD`], or
+/// unknown project, a refused path, any folder where [`kernel_sandbox::profile::consts::HIDDEN_UNHELD`], or
 /// `stale_revision` when the folders changed since, so a stale screen never un-hides a folder.
 fn set_hidden_paths(
     tx: &Transaction<'_>,
@@ -2706,22 +2710,24 @@ fn set_hidden_paths(
     let Some(setup) = load_setup(tx, project_id)? else {
         return Ok(rejected("invalid_project"));
     };
-    if crate::sandbox::HIDDEN_UNHELD && !paths.is_empty() {
+    if kernel_sandbox::profile::consts::HIDDEN_UNHELD && !paths.is_empty() {
         return Ok(rejected("hidden_paths_need_macos"));
     }
     let folder = setup.project_folder();
-    let checked = match crate::sandbox::hidden_paths::checked_all(paths, &folder) {
+    let checked = match kernel_sandbox::hidden_paths::checked_all(paths, &folder) {
         Ok(checked) => checked,
         Err(code) => return Ok(rejected(code)),
     };
-    if let Err(code) = crate::sandbox::hidden_paths::none_tracked(&folder, &checked) {
+    if let Err(code) =
+        kernel_sandbox::hidden_paths::none_tracked(&crate::sandbox::ACCESS_HOOKS, &folder, &checked)
+    {
         return Ok(rejected(code));
     }
     let item = crate::storage::versioned::hidden_paths_item(project_id);
     if crate::storage::versioned::owner_write(tx, &item, version)?.is_err() {
         return Ok(rejected(crate::storage::versioned::STALE_CODE));
     }
-    crate::sandbox::hidden_paths::save(tx, project_id.as_str(), &checked).map_err(error)?;
+    crate::sandbox::access_store::hidden::save(tx, project_id.as_str(), &checked).map_err(error)?;
     Ok(Outcome::Applied)
 }
 
@@ -2735,7 +2741,7 @@ fn set_agent_policy(
     tx: &Transaction<'_>,
     project_id: &ProjectId,
     version: u64,
-    policy: &crate::sandbox::policy::AgentPolicy,
+    policy: &kernel_sandbox::policy::AgentPolicy,
 ) -> Result<Outcome, EngineError> {
     let exists: bool = tx
         .query_row(
@@ -2753,22 +2759,22 @@ fn set_agent_policy(
     if let Some((_, code)) = policy.access.refusal() {
         return Ok(rejected(code));
     }
-    let before = crate::sandbox::policy::load(tx, project_id.as_str())
+    let before = crate::sandbox::policy_store::load(tx, project_id.as_str())
         .map(|saved| saved.grants)
         .unwrap_or_default();
-    let data = crate::sandbox::grants::data_root(tx).unwrap_or_default();
+    let data = crate::sandbox::grants_store::data_root(tx).unwrap_or_default();
     let mut kept = Vec::with_capacity(policy.grants.len());
     for grant in &policy.grants {
         if before.contains(grant) {
             kept.push(grant.clone());
             continue;
         }
-        match crate::sandbox::grants::checked(grant, &data) {
+        match kernel_sandbox::grants::checked(&crate::sandbox::GRANT_HOOKS, grant, &data) {
             Ok(grant) => kept.push(grant),
             Err(code) => return Ok(rejected(code)),
         }
     }
-    let policy = crate::sandbox::policy::AgentPolicy {
+    let policy = kernel_sandbox::policy::AgentPolicy {
         grants: kept,
         ..policy.clone()
     };
@@ -2779,8 +2785,8 @@ fn set_agent_policy(
     if crate::storage::versioned::owner_write(tx, &item, version)?.is_err() {
         return Ok(rejected(crate::storage::versioned::STALE_CODE));
     }
-    crate::sandbox::policy::save(tx, project_id.as_str(), &policy).map_err(error)?;
-    crate::sandbox::grants::log_changes(
+    crate::sandbox::policy_store::save(tx, project_id.as_str(), &policy).map_err(error)?;
+    crate::sandbox::grants_store::log_changes(
         tx,
         project_id.as_str(),
         &before,
@@ -2808,8 +2814,10 @@ fn set_agent_policy(
 /// instructions, team settings and project wake rule move on once more, so a project added
 /// again under the same id refuses a save from a screen read before the removal (V2V-1,
 /// V2SYNC-2); agent ids are never reused, so its agents' instruction versions are dropped
-/// and their wake rule versions need no move. Takes the transaction, the project, the
-/// revision and whether its notes are kept. Returns `invalid_project` for an unknown project.
+/// and their wake rule versions need no move. The rows [`removed::event::apply`] clears go
+/// with the `ProjectRemoved` event the owner request appends next, in this transaction (v2.5
+/// L14a). Takes the transaction, the project, the revision and whether its notes are kept.
+/// Returns `invalid_project` for an unknown project.
 fn remove(
     tx: &Transaction<'_>,
     project_id: &ProjectId,
@@ -2828,21 +2836,17 @@ fn remove(
     }
     let folder = load_setup(tx, project_id)?.map(|stored| stored.project_folder());
     crate::storage::close_master_for_removal(tx, project_id, revision)?;
-    for table in REMOVED_WITH_PROJECT {
+    for table in REMOVED_WITH_PROJECT
+        .iter()
+        .filter(|table| !removed::event::TABLES.contains(*table))
+    {
         tx.execute(
             &format!("DELETE FROM {table} WHERE project=?1"),
             [project_id.as_str()],
         )
         .map_err(error)?;
     }
-    crate::sandbox::extra_paths::save(tx, project_id.as_str(), &[]).map_err(error)?;
-    crate::storage::agent_text::forget_project(tx, project_id)?;
-    crate::questions::forget_project(tx, project_id)?;
-    crate::sandbox::hidden_paths::save(tx, project_id.as_str(), &[]).map_err(error)?;
-    crate::sandbox::hidden_paths::forget_seers(tx, project_id.as_str()).map_err(error)?;
-    crate::sandbox::policy::remove(tx, project_id.as_str()).map_err(error)?;
-    crate::sandbox::grants::forget_project(tx, project_id.as_str()).map_err(error)?;
-    crate::github::proposals::forget_project(tx, project_id)?;
+    crate::sandbox::access_store::read::save(tx, project_id.as_str(), &[]).map_err(error)?;
     for item in [
         crate::storage::versioned::read_paths_item(project_id),
         crate::storage::versioned::hidden_paths_item(project_id),
@@ -2854,38 +2858,13 @@ fn remove(
     ] {
         crate::storage::versioned::retire(tx, &item)?;
     }
-    crate::scheduling::forget_project(tx, project_id.as_str())?;
-    crate::coord::forget_project(tx, project_id)?;
-    crate::activity::forget_project(tx, project_id)?;
-    crate::usage::forget_project(tx, project_id.as_str())?;
-    crate::ide::bridge::run_command::forget_project(tx, project_id)?;
     finish_removed_agent_notices(tx, project_id)?;
-    tx.execute(
-        "DELETE FROM team_panes WHERE agent IN
-         (SELECT id FROM team_agents WHERE project=?1 AND status IN ('stopped','failed'))",
-        [project_id.as_str()],
-    )
-    .map_err(error)?;
-    tx.execute(
-        "DELETE FROM team_agents WHERE project=?1 AND status IN ('stopped','failed')",
-        [project_id.as_str()],
-    )
-    .map_err(error)?;
-    tx.execute(
-        "DELETE FROM onboarding WHERE project=?1",
-        [project_id.as_str()],
-    )
-    .map_err(error)?;
     crate::projects_home::delete_mark::forget(tx, project_id)?;
     let removed = tx
         .execute("DELETE FROM projects WHERE id=?1", [project_id.as_str()])
         .map_err(error)?;
     assert_eq!(removed, 1);
-    crate::memory::library::forget_orphan_agent_memories(tx)?;
-    if !kept {
-        crate::memory::library::forget_project_memories(tx, project_id)?;
-    }
-    crate::memory::forget_project(tx, project_id)?;
+    crate::memory::log::forget_removed(tx, project_id, kept)?;
     crate::storage::plugins::remove_project(tx, project_id)?;
     if let Some(folder) = folder.as_deref() {
         crate::storage::reinstall::forget(tx, folder)?;
@@ -2935,11 +2914,11 @@ fn finish_removed_agent_notices(
 
 /// Records a Delete everything once the owner transport finished its disk work: the
 /// project's records go as in Remove from dashboard when every folder reached the Trash,
-/// with its answer to the GitHub publish question and its GitHub publish job too, which
-/// Remove keeps (DEC-178 add.1), the caller recording the exact names and folder identities of its engine files in the
-/// same write, and otherwise the refusal is kept with nothing removed. Inputs: the
-/// transaction, the action, the transport's outcome and the revision. Output: the outcome
-/// to record.
+/// with its GitHub publish job too and, through its ProjectRemoved event, its publish answer,
+/// which Remove keeps (DEC-178 add.1, V250-L9), the caller recording its engine files' names
+/// and folder identities in the same write, and otherwise the refusal is kept with nothing
+/// removed. Inputs: the transaction, the action, the transport's outcome and the revision.
+/// Output: the outcome to record.
 pub(crate) fn record_delete(
     tx: &Transaction<'_>,
     action: &SetupAction,
@@ -2960,11 +2939,10 @@ pub(crate) fn record_delete(
         }
     };
     let removed = remove(tx, project_id, revision, false)?;
-    if matches!(removed, Outcome::Applied) {
-        crate::github::forget_prompt(tx, project_id)?;
-        if let Some(folder) = &folder {
-            crate::github::forget_job(tx, folder);
-        }
+    if matches!(removed, Outcome::Applied)
+        && let Some(folder) = &folder
+    {
+        crate::github::forget_job(tx, folder);
     }
     Ok(removed)
 }
@@ -3158,17 +3136,17 @@ impl NewProjectPlan {
 /// Records a New Project whose folder the owner transport built, with a first agent
 /// policy that records the toolchains the owner has installed (F26), and forgets any
 /// reinstall offer still kept at that path for a folder that is gone (#419 sec F2).
-/// Takes the transaction, configuration, the Create action, the staged result and whether
-/// the request is Create demo, which clears what an earlier demo left first. Returns
-/// Applied once the rows are written, the brief is in place and the folder is moved into
-/// the home, else the refusal; the checks run again because other changes may have landed
-/// while the folder was built.
+/// Takes the transaction, configuration, the Create action, the staged result and, for
+/// Create demo, the owner's fence under which it clears what an earlier demo left first.
+/// Returns Applied once the rows are written, the brief is in place and the folder is moved
+/// into the home, else the refusal; the checks run again because other changes may have
+/// landed while the folder was built.
 pub(crate) fn record_new(
     tx: &Transaction<'_>,
     config: &EffectiveConfig,
     action: &SetupAction,
     staged: &Result<Staged, String>,
-    demo: bool,
+    demo: Option<&crate::state_log::fence::Fence>,
 ) -> Result<Outcome, EngineError> {
     let SetupAction::Create {
         project_id,
@@ -3182,15 +3160,15 @@ pub(crate) fn record_new(
         Ok(staged) => staged,
         Err(code) => return Ok(rejected(code)),
     };
-    let checked = match check_new(tx, config, project_id, spec, setup, demo)? {
+    let checked = match check_new(tx, config, project_id, spec, setup, demo.is_some())? {
         Ok(checked) => checked,
         Err(code) => return Ok(rejected(&code)),
     };
     if checked.folder != staged.folder {
         return Ok(rejected("home_new_project_failed"));
     }
-    if demo {
-        removed::clear(tx, project_id)?;
+    if let Some(fence) = demo {
+        removed::clear(tx, project_id, fence)?;
     }
     let outcome = record(
         tx,
@@ -3205,16 +3183,16 @@ pub(crate) fn record_new(
     if outcome == Outcome::Applied {
         crate::storage::reinstall::forget(tx, &staged.folder)?;
         let stored = load_setup(tx, project_id)?.ok_or_else(|| failure("project_setup_missing"))?;
-        if !crate::sandbox::policy::saved(tx, project_id.as_str()).map_err(error)? {
-            let homes = crate::sandbox::toolchains::ToolHomes::owner().ok();
-            let policy = crate::sandbox::policy::AgentPolicy {
-                toolchains: crate::sandbox::policy::recorded_toolchains(
+        if !crate::sandbox::policy_store::saved(tx, project_id.as_str()).map_err(error)? {
+            let homes = kernel_sandbox::toolchains::ToolHomes::owner().ok();
+            let policy = kernel_sandbox::policy::AgentPolicy {
+                toolchains: kernel_sandbox::policy::recorded_toolchains(
                     &staged.staging,
                     homes.as_ref(),
                 ),
                 ..Default::default()
             };
-            crate::sandbox::policy::save(tx, project_id.as_str(), &policy).map_err(error)?;
+            crate::sandbox::policy_store::save(tx, project_id.as_str(), &policy).map_err(error)?;
         }
         let state = crate::projects_home::state_folder(&staged.staging);
         assert_ne!(state, staged.staging);
@@ -3711,178 +3689,10 @@ pub fn read_context(
     Ok(text_chunk(path, size, offset, bytes))
 }
 
-/// Reads the last plain lines of one research job's agent output, with secrets hidden.
-/// Takes the engine database path, whose folder holds the research runner's agent state,
-/// and the job id. Returns the newest lines within RESEARCH_LOG_LINES_MAX and
-/// RESEARCH_LOG_BYTES_MAX, so the reply fits one owner frame; none before the first run.
-#[cfg(unix)]
-pub fn research_log(database: &Path, job: i64) -> Result<Vec<String>, EngineError> {
-    assert!(job > 0);
-    let agents = database
-        .parent()
-        .ok_or_else(|| failure("runtime_parent_missing"))?
-        .join("research")
-        .join("agents");
-    let Ok(directory) = rustix::fs::open(
-        agents.as_path(),
-        open_flags() | OFlags::DIRECTORY,
-        Mode::empty(),
-    ) else {
-        return Ok(Vec::new());
-    };
-    let Some(run) = latest_run(&agents, job)? else {
-        return Ok(Vec::new());
-    };
-    let Ok(run) = open_directory(&directory, &run) else {
-        return Ok(Vec::new());
-    };
-    let mut lines = Vec::new();
-    for name in RESEARCH_LOG_FILES {
-        let Ok(fd) = rustix::fs::openat(&run, name, open_flags(), Mode::empty()) else {
-            continue;
-        };
-        let Ok((mut file, bytes)) = regular(fd, "research_log_unreadable") else {
-            continue;
-        };
-        let start = bytes.saturating_sub(RESEARCH_LOG_TAIL_BYTES);
-        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start)).map_err(error)?;
-        let mut tail = Vec::new();
-        file.take(RESEARCH_LOG_TAIL_BYTES)
-            .read_to_end(&mut tail)
-            .map_err(error)?;
-        let text = String::from_utf8_lossy(&tail);
-        let mut rows = text.lines();
-        if start > 0 {
-            rows.next();
-        }
-        lines.extend(rows.filter_map(plain_log_line));
-    }
-    let mut kept = 0;
-    let mut bytes = 0;
-    for line in lines.iter().rev() {
-        if kept == RESEARCH_LOG_LINES_MAX || bytes + line.len() > RESEARCH_LOG_BYTES_MAX {
-            break;
-        }
-        kept += 1;
-        bytes += line.len();
-    }
-    let lines = lines.split_off(lines.len() - kept);
-    assert!(lines.len() <= RESEARCH_LOG_LINES_MAX);
-    assert!(lines.iter().map(String::len).sum::<usize>() <= RESEARCH_LOG_BYTES_MAX);
-    Ok(lines)
-}
-
-/// Refuses research job output where no directory-relative no-follow read exists.
-/// Takes the engine database path and job id, both unused.
-/// Returns `research_log_unavailable`.
-#[cfg(not(unix))]
-pub fn research_log(_database: &Path, _job: i64) -> Result<Vec<String>, EngineError> {
-    Err(failure("research_log_unavailable"))
-}
-
-/// Names the newest run folder of a research job in the runner's agent state.
-/// Takes the agents folder and the job id; run folders are named job-<id>-<attempt> with an
-/// optional -<launch>. Returns the highest attempt and launch, or none before any run.
-#[cfg(unix)]
-fn latest_run(agents: &Path, job: i64) -> Result<Option<String>, EngineError> {
-    let prefix = format!("job-{job}-");
-    let mut latest: Option<((u32, u32), String)> = None;
-    for entry in std::fs::read_dir(agents)
-        .map_err(error)?
-        .take(RESEARCH_RUNS_SCANNED_MAX)
-    {
-        let Ok(name) = entry.map_err(error)?.file_name().into_string() else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix(prefix.as_str()) else {
-            continue;
-        };
-        let mut parts = rest.split('-');
-        let attempt = parts.next().and_then(|part| part.parse::<u32>().ok());
-        let launch = parts
-            .next()
-            .map_or(Some(0), |part| part.parse::<u32>().ok());
-        let (Some(attempt), Some(launch), None) = (attempt, launch, parts.next()) else {
-            continue;
-        };
-        if latest
-            .as_ref()
-            .is_none_or(|(order, _)| (attempt, launch) > *order)
-        {
-            latest = Some(((attempt, launch), name));
-        }
-    }
-    Ok(latest.map(|(_, name)| name))
-}
-
-/// Turns one raw agent log line into plain text with likely secrets hidden.
-/// Takes the raw line; a JSON event gives its message text and textless events are skipped.
-/// Returns the bounded plain line, or none for an empty or textless line.
-#[cfg(unix)]
-fn plain_log_line(raw: &str) -> Option<String> {
-    let text = match serde_json::from_str::<serde_json::Value>(raw.trim()) {
-        Ok(event) if event.is_object() => event_text(&event)?,
-        _ => raw.to_owned(),
-    };
-    let text: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let line = redact(text);
-    if line.chars().count() <= RESEARCH_LOG_LINE_CHARS_MAX {
-        return Some(line);
-    }
-    let mut cut: String = line.chars().take(RESEARCH_LOG_LINE_CHARS_MAX).collect();
-    cut.push_str("...");
-    Some(cut)
-}
-
-#[cfg(unix)]
-fn event_text(event: &serde_json::Value) -> Option<String> {
-    [Some(event), event.get("item"), event.get("msg")]
-        .into_iter()
-        .flatten()
-        .find_map(|scope| {
-            ["text", "message", "command"]
-                .into_iter()
-                .find_map(|key| scope.get(key)?.as_str().map(str::to_owned))
-        })
-}
-
-/// Hides words and lines that look like credentials before text leaves the engine: a
-/// research log line, or a past conversation's message, tool input or tool output. Takes
-/// the text, one line or many. Returns it with the same line breaks and white space: each
-/// line naming a credential field, and each line of a private key block from its BEGIN line
-/// to its END line, a fixed notice; each credential-like word, the value after a key named
-/// like a credential, a URL's user part and a wrapped token's tail replaced. This masks
-/// known shapes, not every secret: one in another shape, a short value under a key not
-/// named like a credential or one split across messages stays.
-pub(crate) fn redact(text: &str) -> String {
-    let mut key_block = false;
-    let mut wrapped = false;
-    text.split('\n')
-        .map(|line| {
-            let lower = line.to_ascii_lowercase();
-            key_block |= lower.contains(KEY_BLOCK_BEGIN);
-            let hidden = key_block || SECRET_MARKERS.iter().any(|marker| lower.contains(marker));
-            if key_block && lower.contains(KEY_BLOCK_END) {
-                key_block = false;
-            }
-            if hidden {
-                wrapped = false;
-                return HIDDEN_LINE.to_owned();
-            }
-            let (kept, ends_hidden) = redact_words(line, wrapped);
-            wrapped = ends_hidden;
-            kept
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+mod redaction;
+mod research_logs;
+pub(crate) use redaction::redact;
+pub use research_logs::research_log;
 
 /// Where the value of a key named like a credential sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3989,17 +3799,6 @@ fn secret_key(word: &str) -> Option<KeyValue> {
     None
 }
 
-/// Whether a word at a line's start can be the wrapped tail of a token masked at the end of
-/// the line before: at least `WRAPPED_TAIL_MIN` bytes of the token and base64 alphabets,
-/// holding a digit. Takes the word.
-fn wrapped_tail(word: &str) -> bool {
-    word.len() >= WRAPPED_TAIL_MIN
-        && word.bytes().any(|b| b.is_ascii_digit())
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
-}
-
 /// Appends a word with the user part of each URL in it, `scheme://user:password@host`,
 /// replaced by the hidden mark, keeping the scheme, host and path. Takes the text to extend
 /// and the word.
@@ -4085,7 +3884,7 @@ fn secret_like(word: &str) -> bool {
 }
 
 /// Whether a word names a credential file or folder the sandbox guards
-/// ([`crate::sandbox::credential_places`]) as a whole part of a path, in any ASCII case.
+/// ([`kernel_sandbox::profile::seatbelt::credential_places`]) as a whole part of a path, in any ASCII case.
 /// Takes the word.
 fn credential_path(word: &str) -> bool {
     if !word.contains(['.', '/']) {
@@ -4096,12 +3895,13 @@ fn credential_path(word: &str) -> bool {
     (0..bytes.len())
         .filter(|&at| at == 0 || !part(bytes[at - 1]))
         .any(|at| {
-            crate::sandbox::credential_places().any(|place| {
-                let end = at + place.len();
-                end <= bytes.len()
-                    && bytes[at..end].eq_ignore_ascii_case(place.as_bytes())
-                    && bytes.get(end).is_none_or(|&b| b == b'/' || !part(b))
-            })
+            kernel_sandbox::profile::seatbelt::credential_places(&crate::sandbox::PROFILE_HOOKS)
+                .any(|place| {
+                    let end = at + place.len();
+                    end <= bytes.len()
+                        && bytes[at..end].eq_ignore_ascii_case(place.as_bytes())
+                        && bytes.get(end).is_none_or(|&b| b == b'/' || !part(b))
+                })
         })
 }
 
@@ -4114,3 +3914,6 @@ pub(crate) mod removed;
 mod retry;
 #[cfg(all(test, unix))]
 mod tests;
+
+mod wrapped_tail;
+use wrapped_tail::wrapped_tail;

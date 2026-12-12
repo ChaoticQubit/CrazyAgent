@@ -1,1 +1,16 @@
 * text=auto eol=lf
+apps/desktop/src-tauri/e2e_bridge/routes.rs linguist-generated
+crates/sdk/rust/src/generated/** linguist-generated
+crates/sdk/host/src/generated/** linguist-generated
+crates/sdk/ts/src/generated/** linguist-generated
+crates/sdk/wit/sdk.wit linguist-generated
+crates/kernel/plugin_host/src/generated/permissions.rs linguist-generated
+apps/host/src/generated_served/served.rs linguist-generated
+crates/sdk/rust/src/fixture_generated.rs linguist-generated
+crates/sdk/rust/src/fixture_served/** linguist-generated
+crates/sdk/rust/src/fixture_two/** linguist-generated
+crates/sdk/rust/src/fixture_wire/** linguist-generated
+crates/sdk/host/src/fixture_served/** linguist-generated
+crates/sdk/ts/src/fixture/** linguist-generated
+crates/sdk/ts/src/fixture_two/** linguist-generated
+crates/sdk/ts/src/fixture_wire/** linguist-generated

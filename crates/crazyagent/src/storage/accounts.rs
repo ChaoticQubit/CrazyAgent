@@ -11,10 +11,12 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS accounts (
 )";
 const REGISTRY_MAX: i64 = 1_000_000;
 
-/// Creates the saved accounts table, so the start sweep can check a key against it.
-/// Input: the engine connection. Output: any SQLite failure.
+/// Creates the saved accounts table, so the start sweep can check a key against it, and the
+/// usage tables each account's limits and extras live in, so a usage read finds them made and
+/// commits nothing. Input: the engine connection. Output: any SQLite or usage schema failure.
 pub(crate) fn initialize(db: &Connection) -> Result<(), EngineError> {
-    db.execute_batch(SCHEMA).map_err(error)
+    db.execute_batch(SCHEMA).map_err(error)?;
+    crate::usage::initialize(db)
 }
 
 pub(crate) enum Command {
@@ -47,7 +49,7 @@ pub(crate) enum ResultValue {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+pub(crate) struct Record {
     connection: ModelConnection,
     details: AccountDetails,
 }
@@ -56,60 +58,23 @@ struct Record {
 /// named by its credential reference.
 pub(crate) const ACCOUNT_KEYS: &str = "account-keys";
 
-/// Deletes one account key file from the engine root's W1 private key folder on Windows, for
-/// the start sweep of keys a committed removal left behind; the folder is held while the
-/// file goes. Inputs: the engine root and the key's credential reference. Output: Ok when the
-/// file is gone, including when it or the folder was already missing;
-/// `account_key_store_unsafe` for a folder W1's check refuses.
-#[cfg(windows)]
-pub(crate) fn remove_key_file(root: &Path, name: &str) -> Result<(), EngineError> {
-    let Some((_held, folder)) = key_folder(root, name, false)? else {
-        return Ok(());
-    };
-    match std::fs::remove_file(folder.join(name)) {
-        Ok(()) => Ok(()),
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(error("account_key_store_unavailable")),
-    }
-}
+/// The folder beside the engine database that holds the keys the owner entered for app
+/// plugins, one 0600 file per key named by its reference.
+pub(crate) const PLUGIN_KEYS: &str = "plugin-keys";
 
-/// Opens the engine root's key folder on Windows as a W1 secret store folder for one key
-/// name, refusing a name that is not a plain credential reference or holds a colon, which
-/// Windows reads as a stream of another file; a trailing dot or space and a device name are
-/// never a reference (`protocol::single_component`). Inputs: the engine root, the key name
-/// and whether to make a missing folder, with the store's label. Output: the held folder and
-/// its path, none when it does not exist and `create` is false,
-/// `account_key_reference_invalid`, or `account_key_store_unsafe` for a folder W1 refuses.
+/// The owner-only key folders beside the engine database, which no agent sandbox may read:
+/// account keys and app plugin keys.
+pub(crate) const KEY_FOLDERS: [&str; 2] = [ACCOUNT_KEYS, PLUGIN_KEYS];
+
 #[cfg(windows)]
-fn key_folder(
-    root: &Path,
-    name: &str,
-    create: bool,
-) -> Result<Option<(std::fs::File, std::path::PathBuf)>, EngineError> {
-    if CredentialRef::new(name).is_err() || name.starts_with('.') || name.contains(':') {
-        return Err(error("account_key_reference_invalid"));
-    }
-    assert!(crate::protocol::single_component(name));
-    let path = root.join(ACCOUNT_KEYS);
-    match std::fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound && !create => {
-            return Ok(None);
-        }
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(error("account_key_store_unavailable")),
-    }
-    match crazyagent_win_sandbox::private::store_dir(
-        &path,
-        crazyagent_win_sandbox::private::Store::Secret,
-    ) {
-        Ok(held) => Ok(Some((held, path))),
-        Err(problem) if problem.kind() == std::io::ErrorKind::PermissionDenied => {
-            Err(error("account_key_store_unsafe"))
-        }
-        Err(_) => Err(error("account_key_store_unavailable")),
-    }
-}
+mod windows_keys;
+#[cfg(windows)]
+pub(crate) use windows_keys::{
+    key_file_len, key_file_names, key_saved_in, read_key_file, read_key_in, remove_key_file,
+    remove_key_in, remove_key_synced, remove_staged_in, remove_unkept_in, replace_key_in,
+};
+#[cfg(all(windows, test))]
+pub(crate) use windows_keys::{replace_key_file, store_key_file};
 
 /// Deletes one account key file from the engine root's owner-only key folder, for the start
 /// sweep of keys a committed removal left behind. Inputs: the engine root and the key's
@@ -118,8 +83,17 @@ fn key_folder(
 /// directory.
 #[cfg(unix)]
 pub(crate) fn remove_key_file(root: &Path, name: &str) -> Result<(), EngineError> {
+    remove_key_in(root, ACCOUNT_KEYS, name)
+}
+
+/// Deletes one key file from one of the engine root's owner-only key folders. Inputs: the
+/// engine root, a folder from [`KEY_FOLDERS`] and the key name. Output: Ok when the file is
+/// gone, including when it or the folder was already missing; `account_key_store_unsafe`
+/// for a folder that is not this user's 0700 directory.
+#[cfg(unix)]
+pub(crate) fn remove_key_in(root: &Path, folder: &str, name: &str) -> Result<(), EngineError> {
     use rustix::fs::AtFlags;
-    let Some(directory) = key_folder(root, name)? else {
+    let Some(directory) = key_folder_in(root, folder, name)? else {
         return Ok(());
     };
     match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
@@ -128,19 +102,101 @@ pub(crate) fn remove_key_file(root: &Path, name: &str) -> Result<(), EngineError
     }
 }
 
-/// Opens the engine root's key folder for one key name, refusing a name that is not a plain
-/// credential reference. Inputs: the engine root and the key name. Output: the folder, none
-/// when it does not exist, `account_key_reference_invalid`, or `account_key_store_unsafe`
-/// for a folder that is not this user's 0700 directory.
+/// Deletes one account key file and syncs its folder, so the removal reaches the disk before
+/// the key counts as moved. Inputs: the engine root and the key name. Output: Ok once the
+/// file is gone and the folder synced, the folder's refusal, or
+/// `account_key_store_unavailable`, after which the file may already be gone.
 #[cfg(unix)]
-fn key_folder(root: &Path, name: &str) -> Result<Option<std::fs::File>, EngineError> {
-    use rustix::fs::{Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
+pub(crate) fn remove_key_synced(root: &Path, name: &str) -> Result<(), EngineError> {
+    use rustix::fs::AtFlags;
+    let Some(directory) = key_folder_in(root, ACCOUNT_KEYS, name)? else {
+        return Ok(());
+    };
+    match rustix::fs::unlinkat(&directory, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => synced(&directory),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
+/// The plain key names in the engine root's account key folder, at most [`KEY_SWEEP_MAX`]
+/// entries read, a staged copy or a name that is no plain reference left out. Input: the
+/// engine root. Output: the names, none when the folder is missing, or the folder's refusal.
+#[cfg(unix)]
+pub(crate) fn key_file_names(root: &Path) -> Result<Vec<String>, EngineError> {
+    let Some(directory) = open_key_folder(root, ACCOUNT_KEYS)? else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    let mut read = 0;
+    for entry in rustix::fs::Dir::read_from(&directory)
+        .map_err(|_| error("account_key_store_unavailable"))?
+    {
+        if read == KEY_SWEEP_MAX {
+            break;
+        }
+        read += 1;
+        let entry = entry.map_err(|_| error("account_key_store_unavailable"))?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !name.starts_with('.') && CredentialRef::new(name).is_ok() {
+            names.push(name.to_owned());
+        }
+    }
+    assert!(names.len() <= read && read <= KEY_SWEEP_MAX);
+    Ok(names)
+}
+
+/// The length of one account key file, read without following a link and without opening
+/// the file. Inputs: the engine root and the key's reference. Output: the length, none when
+/// it or the folder is missing, or the folder's refusal.
+#[cfg(unix)]
+pub(crate) fn key_file_len(
+    root: &Path,
+    credential: &CredentialRef,
+) -> Result<Option<u64>, EngineError> {
+    let Some(directory) = key_folder_in(root, ACCOUNT_KEYS, credential.as_str())? else {
+        return Ok(None);
+    };
+    match rustix::fs::statat(
+        &directory,
+        credential.as_str(),
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(stat) => Ok(Some(u64::try_from(stat.st_size).unwrap_or(u64::MAX))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
+}
+
+/// Opens one of the engine root's key folders for one key name, refusing a name that is not
+/// a plain credential reference. Inputs: the engine root, a folder from [`KEY_FOLDERS`] and
+/// the key name. Output: the folder, none when it does not exist,
+/// `account_key_reference_invalid`, or `account_key_store_unsafe` for a folder that is not
+/// this user's 0700 directory.
+#[cfg(unix)]
+fn key_folder_in(
+    root: &Path,
+    folder: &str,
+    name: &str,
+) -> Result<Option<std::fs::File>, EngineError> {
     if CredentialRef::new(name).is_err() || name.starts_with('.') {
         return Err(error("account_key_reference_invalid"));
     }
+    open_key_folder(root, folder)
+}
+
+/// Opens one of the key folders of the engine root or of a restore's dated copy. Inputs: the
+/// engine root or the copy, and a folder from [`KEY_FOLDERS`]. Output: the folder, none when
+/// it does not exist, or `account_key_store_unsafe` for a folder that is not this user's 0700
+/// directory.
+#[cfg(unix)]
+fn open_key_folder(root: &Path, folder: &str) -> Result<Option<std::fs::File>, EngineError> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+    assert!(KEY_FOLDERS.contains(&folder), "a known key folder");
     let directory = match rustix::fs::open(
-        root.join(ACCOUNT_KEYS),
+        root.join(folder),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
@@ -168,33 +224,16 @@ pub(crate) const KEY_BYTES_MAX: u64 = 8192;
 fn key_text(
     file: std::fs::File,
     len: u64,
-) -> Result<crate::credentials::SecretString, EngineError> {
+) -> Result<kernel_security::secret::SecretString, EngineError> {
     use std::io::Read;
     assert!(len <= KEY_BYTES_MAX);
     let mut bytes = Vec::with_capacity(len as usize);
     let read = file.take(KEY_BYTES_MAX + 1).read_to_end(&mut bytes);
     if read.is_err() || bytes.len() as u64 > KEY_BYTES_MAX {
-        crate::credentials::wipe(&mut bytes);
+        kernel_security::secret::wipe(&mut bytes);
         return Err(error("account_key_store_unavailable"));
     }
-    crate::credentials::SecretString::new(bytes).map_err(|_| error("account_key_store_unsafe"))
-}
-
-/// Reads one saved account key on Windows so the engine can hand it to its key relay, never
-/// to an agent (DEC-141 PA-4), as a W1 private file read without delete sharing, so it is not
-/// renamed or replaced while read. Inputs: the engine root and the key's credential
-/// reference. Output: the key, none when it was never saved, or `account_key_store_unsafe`
-/// for a key file or folder W1's check refuses.
-#[cfg(windows)]
-pub(crate) fn read_key_file(
-    root: &Path,
-    credential: &CredentialRef,
-) -> Result<Option<crate::credentials::SecretString>, EngineError> {
-    let Some(file) = open_key_file(root, credential)? else {
-        return Ok(None);
-    };
-    let len = file.metadata().map_err(error)?.len();
-    key_text(file, len).map(Some)
+    kernel_security::secret::SecretString::new(bytes).map_err(|_| error("account_key_store_unsafe"))
 }
 
 /// Reads one saved account key so the engine can hand it to its key relay, never to an agent
@@ -205,10 +244,23 @@ pub(crate) fn read_key_file(
 pub(crate) fn read_key_file(
     root: &Path,
     credential: &CredentialRef,
-) -> Result<Option<crate::credentials::SecretString>, EngineError> {
+) -> Result<Option<kernel_security::secret::SecretString>, EngineError> {
+    read_key_in(root, ACCOUNT_KEYS, credential)
+}
+
+/// Reads one saved key from one of the engine root's owner-only key folders into engine
+/// memory only. Inputs: the engine root, a folder from [`KEY_FOLDERS`] and the key's
+/// reference. Output: the key, none when it was never saved, or the refusals of
+/// [`read_key_file`].
+#[cfg(unix)]
+pub(crate) fn read_key_in(
+    root: &Path,
+    folder: &str,
+    credential: &CredentialRef,
+) -> Result<Option<kernel_security::secret::SecretString>, EngineError> {
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::fs::MetadataExt;
-    let Some(directory) = key_folder(root, credential.as_str())? else {
+    let Some(directory) = key_folder_in(root, folder, credential.as_str())? else {
         return Ok(None);
     };
     let file = match rustix::fs::openat(
@@ -233,102 +285,295 @@ pub(crate) fn read_key_file(
     key_text(file, metadata.len()).map(Some)
 }
 
-/// Saves an account key on Windows as a new W1 secret file in the engine root's key folder,
-/// made with its store label when missing, the twin of the Unix 0600 `O_EXCL` write.
-/// Inputs: the engine root, the key's credential reference and the key, 1 to
-/// `KEY_BYTES_MAX` bytes. Output: the folder synced; `account_key_store_unavailable` when a
-/// key is already saved under that reference or the write fails, which leaves no file.
-#[cfg(windows)]
-pub(crate) fn store_key_file(
+/// Whether a key is saved in one of the engine root's owner-only key folders, without
+/// reading it. Inputs: the engine root, a folder from [`KEY_FOLDERS`] and the key's
+/// reference. Output: true for a regular file, false when it or the folder is missing, or
+/// the folder's refusal.
+#[cfg(unix)]
+pub(crate) fn key_saved_in(
     root: &Path,
+    folder: &str,
     credential: &CredentialRef,
-    key: &[u8],
-) -> Result<(), EngineError> {
-    let (_held, folder) = key_folder(root, credential.as_str(), true)?
-        .ok_or_else(|| error("account_key_store_unavailable"))?;
-    write_secret(&folder.join(credential.as_str()), key)?;
-    crazyagent_win_sandbox::private::sync_folder(&folder)
-        .map_err(|_| error("account_key_store_unavailable"))
+) -> Result<bool, EngineError> {
+    let Some(directory) = key_folder_in(root, folder, credential.as_str())? else {
+        return Ok(false);
+    };
+    match rustix::fs::statat(
+        &directory,
+        credential.as_str(),
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(stat) => {
+            Ok(rustix::fs::FileType::from_raw_mode(stat.st_mode)
+                == rustix::fs::FileType::RegularFile)
+        }
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(_) => Err(error("account_key_store_unavailable")),
+    }
 }
 
-/// Swaps the saved key of one credential for a new one on Windows: the new key is written to
-/// a staged W1 secret file in the held key folder, then renamed over the old file, so the
-/// file never holds a partial key and keeps the secret file's own list and label. A reader
-/// holding the old key shares no delete, so the rename then fails. Inputs: the engine root,
-/// the credential reference and the new key, 1 to `KEY_BYTES_MAX` bytes. Output: the folder
-/// synced; on `account_key_store_unavailable` the old key stays and nothing is staged.
-#[cfg(windows)]
-pub(crate) fn replace_key_file(
+/// Saves or replaces one key in one of the engine root's owner-only key folders, creating
+/// the 0700 folder when missing. The key goes to a staged 0600 file renamed over the old
+/// one, so no file ever holds a partial key. Inputs: the engine root, a folder from
+/// [`KEY_FOLDERS`], the key's reference and the key bytes, which are wiped. Output: Ok with
+/// the folder synced, or a refusal with nothing staged: before the rename the old key stays;
+/// after it the new key may be in place, and a retry writes it again.
+#[cfg(unix)]
+pub(crate) fn replace_key_in(
     root: &Path,
+    folder: &str,
+    credential: &CredentialRef,
+    mut key: Vec<u8>,
+) -> Result<(), EngineError> {
+    let saved = replace_staged(root, folder, credential, &key);
+    kernel_security::secret::wipe(&mut key);
+    saved
+}
+
+/// The disk work of [`replace_key_in`]: checks the key's length, makes the folder, writes
+/// and syncs a staged file and renames it over the key. Inputs: as there, with the key
+/// borrowed. Output: Ok once the folder is synced; a failed write or rename removes the
+/// staged file and is `account_key_store_unavailable`, as is a failed folder sync after the
+/// rename, which leaves the new key in place.
+#[cfg(unix)]
+fn replace_staged(
+    root: &Path,
+    folder: &str,
     credential: &CredentialRef,
     key: &[u8],
 ) -> Result<(), EngineError> {
-    let (_held, folder) = key_folder(root, credential.as_str(), true)?
-        .ok_or_else(|| error("account_key_store_unavailable"))?;
-    let mut nonce = [0_u8; 8];
-    getrandom::fill(&mut nonce).map_err(|_| error("account_key_store_unavailable"))?;
-    let staged = folder.join(format!(".replace-{:016x}", u64::from_le_bytes(nonce)));
-    write_secret(&staged, key)?;
-    if std::fs::rename(&staged, folder.join(credential.as_str())).is_err() {
-        let _ = std::fs::remove_file(&staged);
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    if key.is_empty() || key.len() as u64 > KEY_BYTES_MAX {
         return Err(error("account_key_store_unavailable"));
     }
-    crazyagent_win_sandbox::private::sync_folder(&folder)
+    assert!(KEY_FOLDERS.contains(&folder), "a known key folder");
+    match rustix::fs::mkdir(root.join(folder), Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(_) => return Err(error("account_key_store_unavailable")),
+    }
+    let directory = key_folder_in(root, folder, credential.as_str())?
+        .ok_or_else(|| error("account_key_store_unavailable"))?;
+    let staged = format!("{STAGED_KEY}{}", crate::engine::owner::random_id()?);
+    let mut file = std::fs::File::from(
+        rustix::fs::openat(
+            &directory,
+            staged.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|_| error("account_key_store_unavailable"))?,
+    );
+    let written = std::io::Write::write_all(&mut file, key).and_then(|()| file.sync_all());
+    if written.is_err()
+        || rustix::fs::renameat(&directory, staged.as_str(), &directory, credential.as_str())
+            .is_err()
+    {
+        let _ = rustix::fs::unlinkat(&directory, staged.as_str(), AtFlags::empty());
+        return Err(error("account_key_store_unavailable"));
+    }
+    synced(&directory)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next key folder sync on this thread fails, as a lost disk makes it; the
+    /// sync that reads it sets it back to false.
+    static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes a test's next key folder sync on this thread fail. Input: none. Output: none.
+#[cfg(test)]
+pub(crate) fn fail_next_sync() {
+    FAIL_SYNC.with(|fail| fail.set(true));
+}
+
+/// Whether a test asked this sync to fail, which clears the ask. Input: none. Output: true
+/// once per [`fail_next_sync`].
+#[cfg(test)]
+fn sync_refused() -> bool {
+    FAIL_SYNC.with(|fail| fail.replace(false))
+}
+
+/// Syncs one owner-only key folder so a rename or removal in it reaches the disk. Input:
+/// the open folder. Output: Ok, or `account_key_store_unavailable`.
+#[cfg(unix)]
+pub(crate) fn synced(directory: &std::fs::File) -> Result<(), EngineError> {
+    #[cfg(test)]
+    if sync_refused() {
+        return Err(error("account_key_store_unavailable"));
+    }
+    directory
+        .sync_all()
         .map_err(|_| error("account_key_store_unavailable"))
 }
 
-/// Writes a key into a new W1 secret file, which carries the medium no-read-up label from
-/// creation, syncs it and closes it; on a failed write the file is closed, then removed.
-/// Inputs: a path in the held key folder that must not exist, and the key. Output: Ok, or
-/// `account_key_store_unavailable`.
-#[cfg(windows)]
-fn write_secret(path: &Path, key: &[u8]) -> Result<(), EngineError> {
-    assert!(!key.is_empty());
-    assert!(key.len() as u64 <= KEY_BYTES_MAX);
-    let mut file = crazyagent_win_sandbox::private::secret_file(path)
-        .map_err(|_| error("account_key_store_unavailable"))?;
-    let written = std::io::Write::write_all(&mut file, key)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| file.metadata());
-    match written {
-        Ok(metadata) => {
-            assert_eq!(metadata.len(), key.len() as u64);
-            Ok(())
-        }
-        Err(_) => {
-            drop(file);
-            let _ = std::fs::remove_file(path);
-            Err(error("account_key_store_unavailable"))
+/// The name prefix of a key copy a replace stages before renaming it over its key; the
+/// account key writer stages under the same prefix.
+const STAGED_KEY: &str = ".replace-";
+
+/// The most staged key copies one engine start deletes from one key folder; any more wait
+/// for the next start.
+const STAGED_SWEEP_MAX: usize = 64;
+
+/// Deletes the staged key copies a crash between a replace's write and its rename left in
+/// one of the engine root's owner-only key folders, at most [`STAGED_SWEEP_MAX`]. The engine
+/// runs it at start, before any replace can stage one. Inputs: the engine root and a folder
+/// from [`KEY_FOLDERS`]. Output: Ok once those found are gone or the folder is missing, the
+/// folder's refusal, or `account_key_store_unavailable`.
+#[cfg(unix)]
+pub(crate) fn remove_staged_in(root: &Path, folder: &str) -> Result<(), EngineError> {
+    let Some(directory) = open_key_folder(root, folder)? else {
+        return Ok(());
+    };
+    let mut staged = Vec::new();
+    for entry in rustix::fs::Dir::read_from(&directory)
+        .map_err(|_| error("account_key_store_unavailable"))?
+    {
+        let entry = entry.map_err(|_| error("account_key_store_unavailable"))?;
+        if entry
+            .file_name()
+            .to_bytes()
+            .starts_with(STAGED_KEY.as_bytes())
+        {
+            staged.push(entry.file_name().to_owned());
+            if staged.len() == STAGED_SWEEP_MAX {
+                break;
+            }
         }
     }
+    assert!(staged.len() <= STAGED_SWEEP_MAX);
+    for name in &staged {
+        match rustix::fs::unlinkat(&directory, name.as_c_str(), rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(_) => return Err(error("account_key_store_unavailable")),
+        }
+    }
+    directory
+        .sync_all()
+        .map_err(|_| error("account_key_store_unavailable"))
 }
 
-/// Opens one saved account key on Windows as a W1 private file read without delete sharing,
-/// so it is not renamed or replaced while read, for the key relay and the owner transport.
-/// Inputs: the engine root and the key's credential reference. Output: the open file, none
-/// when it was never saved, or `account_key_store_unsafe` for a key file or folder W1
-/// refuses or a file longer than `KEY_BYTES_MAX`.
-#[cfg(windows)]
-pub(crate) fn open_key_file(
+/// The most entries one restore reads from one key folder; any more stay, and the restore
+/// logs `restore_key_sweep_bounded`.
+const KEY_SWEEP_MAX: usize = 10_000;
+
+/// Settles, after a restore to a 2.4 copy (V250-L5-N5), every key in one of the engine
+/// root's owner-only key folders that `kept` does not keep: one `copied` says a row of the
+/// restore's dated copy names moves into the same-named new 0700 folder of that copy, so the
+/// copy holds the keys its data names (DEC-192), and one no row names, left by a removal, is
+/// deleted through `remove`, as that folder's key removal deletes it. The staged copies are
+/// deleted. It reads at most [`KEY_SWEEP_MAX`] entries and leaves a name that is no plain
+/// reference alone. A key whose move or removal fails stays where it is and does not stop the
+/// others; a failed test stops the sweep before any key changes. Inputs: the engine root, a
+/// folder from [`KEY_FOLDERS`], the dated copy's folder, the two tests and the removal by key
+/// name. Output: how many keys were settled, or the folder's refusal, a test's failure or the
+/// first failed change.
+#[cfg(unix)]
+pub(crate) fn settle_unkept_in(
     root: &Path,
-    credential: &CredentialRef,
-) -> Result<Option<std::fs::File>, EngineError> {
-    let Some((_held, folder)) = key_folder(root, credential.as_str(), false)? else {
-        return Ok(None);
+    folder: &str,
+    copy: &Path,
+    kept: impl Fn(&str) -> Result<bool, EngineError>,
+    copied: impl Fn(&str) -> Result<bool, EngineError>,
+    remove: impl Fn(&str) -> Result<(), EngineError>,
+) -> Result<usize, EngineError> {
+    let mut failed = remove_staged_in(root, folder).err();
+    let Some(directory) = open_key_folder(root, folder)? else {
+        return failed.map_or(Ok(0), Err);
     };
-    let file = match crazyagent_win_sandbox::private::read_only(&folder.join(credential.as_str())) {
-        Ok(file) => file,
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(problem) if problem.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(error("account_key_store_unsafe"));
+    let mut names = Vec::new();
+    let mut read = 0;
+    for entry in rustix::fs::Dir::read_from(&directory)
+        .map_err(|_| error("account_key_store_unavailable"))?
+    {
+        if read == KEY_SWEEP_MAX {
+            eprintln!("restore_key_sweep_bounded folder={folder}");
+            break;
         }
-        Err(_) => return Err(error("account_key_store_unavailable")),
-    };
-    let metadata = file.metadata().map_err(error)?;
-    if !metadata.is_file() || metadata.len() > KEY_BYTES_MAX {
-        return Err(error("account_key_store_unsafe"));
+        read += 1;
+        let entry = entry.map_err(|_| error("account_key_store_unavailable"))?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !name.starts_with('.') && CredentialRef::new(name).is_ok() {
+            names.push(name.to_owned());
+        }
     }
-    Ok(Some(file))
+    assert!(names.len() <= read && read <= KEY_SWEEP_MAX);
+    let mut unkept = Vec::new();
+    for name in names {
+        if !kept(name.as_str())? {
+            let to_copy = copied(name.as_str())?;
+            unkept.push((name, to_copy));
+        }
+    }
+    if unkept.is_empty() {
+        return failed.map_or(Ok(0), Err);
+    }
+    let into = if unkept.iter().any(|(_, to_copy)| *to_copy) {
+        match copy_key_folder(copy, folder) {
+            Ok(made) => Some(made),
+            Err(cause) => return Err(failed.unwrap_or(cause)),
+        }
+    } else {
+        None
+    };
+    let mut settled = 0;
+    for (name, to_copy) in &unkept {
+        let gone = match (&into, to_copy) {
+            (Some(into), true) => {
+                rustix::fs::renameat(&directory, name.as_str(), into, name.as_str())
+                    .map_err(|_| error("account_key_store_unavailable"))
+            }
+            _ => remove(name),
+        };
+        match gone {
+            Ok(()) => settled += 1,
+            Err(cause) => {
+                failed.get_or_insert(cause);
+            }
+        }
+    }
+    assert!(settled <= unkept.len());
+    let synced =
+        into.as_ref().is_none_or(|into| into.sync_all().is_ok()) && directory.sync_all().is_ok();
+    if settled > 0 && !synced {
+        failed.get_or_insert(error("account_key_store_unavailable"));
+    }
+    failed.map_or(Ok(settled), Err)
+}
+
+/// Makes and opens one key folder in a restore's dated copy, which must not hold it yet, as
+/// this user's 0700 directory, with the copy synced so the new folder lasts. Inputs: the
+/// dated copy's folder and a folder from [`KEY_FOLDERS`]. Output: the new folder, the
+/// [`open_key_folder`] refusals, or `account_key_store_unavailable`.
+#[cfg(unix)]
+fn copy_key_folder(copy: &Path, folder: &str) -> Result<std::fs::File, EngineError> {
+    rustix::fs::mkdir(copy.join(folder), rustix::fs::Mode::from_raw_mode(0o700))
+        .map_err(|_| error("account_key_store_unavailable"))?;
+    let made =
+        open_key_folder(copy, folder)?.ok_or_else(|| error("account_key_store_unavailable"))?;
+    std::fs::File::open(copy)
+        .and_then(|parent| parent.sync_all())
+        .map_err(|_| error("account_key_store_unavailable"))?;
+    Ok(made)
+}
+
+/// The display name and API-key reference of one saved account, for an app plugin secret
+/// bound to that account's key. Inputs: the engine connection and the account id. Output:
+/// none for an unknown account; the key reference is none for an account that does not
+/// sign in with an API key.
+pub(crate) fn api_key_account(
+    db: &Connection,
+    id: &CredentialRef,
+) -> Result<Option<(String, Option<CredentialRef>)>, EngineError> {
+    Ok(registered(db, id)?.map(|(_, record)| {
+        let key = match record.connection.auth {
+            ModelAuthentication::ApiKey { credential_ref } => Some(credential_ref),
+            _ => None,
+        };
+        (record.details.name, key)
+    }))
 }
 
 #[cfg(all(test, unix))]
@@ -339,12 +584,60 @@ mod account_key_tests;
 #[path = "account_key_windows_tests.rs"]
 mod account_key_windows_tests;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "accounts_perf_tests.rs"]
+mod accounts_perf_tests;
+
+#[cfg(test)]
+#[path = "accounts_list_tests.rs"]
+mod accounts_list_tests;
+
 fn encode(record: &Record) -> Result<Vec<u8>, EngineError> {
     let body = serde_json::to_vec(record).map_err(error)?;
     if body.len() > 16384 {
         return Err(error("account_record_bounds"));
     }
     Ok(body)
+}
+
+/// The generated SDK homes and native sign-ins the saved accounts of a database name, for a
+/// restore's sweep of what only the replaced 2.5 data held (V250-L5-N5B), read from at most
+/// [`KEY_SWEEP_MAX`] rows; a row that does not decode names nothing. Input: the database.
+/// Output: each trash kind with its reference, none without an `accounts` table.
+#[cfg(unix)]
+pub(crate) fn profile_files(db: &Connection) -> Result<Vec<(&'static str, String)>, EngineError> {
+    if !registry_exists(db)? {
+        return Ok(Vec::new());
+    }
+    let limit = i64::try_from(KEY_SWEEP_MAX).map_err(error)?;
+    let rows = db
+        .prepare("SELECT id, body FROM accounts ORDER BY seq LIMIT ?1")
+        .map_err(error)?
+        .query_map([limit], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    assert!(rows.len() <= KEY_SWEEP_MAX);
+    let mut files = Vec::new();
+    for (id, body) in rows {
+        let Ok(record) = decode(&id, &body) else {
+            continue;
+        };
+        files.extend(
+            account_files(&record.connection.auth)
+                .into_iter()
+                .filter(|(kind, _)| {
+                    matches!(
+                        *kind,
+                        super::trash::GENERATED_HOME | super::trash::NATIVE_SIGN_IN
+                    )
+                })
+                .map(|(kind, name)| (kind, name.to_owned())),
+        );
+    }
+    Ok(files)
 }
 
 fn decode(id: &str, body: &[u8]) -> Result<Record, EngineError> {
@@ -365,7 +658,10 @@ fn registry_exists(db: &Connection) -> Result<bool, EngineError> {
     .map_err(error)
 }
 
-fn registered(db: &Connection, id: &CredentialRef) -> Result<Option<(i64, Record)>, EngineError> {
+pub(crate) fn registered(
+    db: &Connection,
+    id: &CredentialRef,
+) -> Result<Option<(i64, Record)>, EngineError> {
     if !registry_exists(db)? {
         return Ok(None);
     }
@@ -631,7 +927,9 @@ pub(super) fn settle_removed(
         .path()
         .and_then(|path| std::path::Path::new(path).parent())
         .ok_or_else(|| error("account_file_root_unknown"))
-        .and_then(|root| super::trash::settle(db, root, catalog, kind, name));
+        .and_then(|root| {
+            super::trash::settle(db, root, catalog, &std::cell::OnceCell::new(), kind, name)
+        });
     if let Err(problem) = settled {
         eprintln!("file_trash_not_removed kind={kind} cause={}", problem.0);
     }
@@ -864,27 +1162,10 @@ fn list(
         )?);
     }
     let wanted = limit - items.len();
-    let mut statement = tx
-        .prepare("SELECT id, body FROM accounts WHERE seq>?1 ORDER BY seq LIMIT ?2")
-        .map_err(error)?;
-    let rows = statement
-        .query_map(params![after_seq, wanted as i64 + 1], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })
-        .map_err(error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
-    let more = skip + items.len() < unregistered.len() || rows.len() > wanted;
-    for (id, body) in rows.into_iter().take(wanted) {
-        let record = decode(&id, &body)?;
-        let connection = catalog
-            .connections
-            .iter()
-            .find(|c| c.id == record.connection.id)
-            .cloned()
-            .unwrap_or(record.connection);
-        items.push(listed(&tx, admission, connection, record.details)?);
-    }
+    assert!(wanted <= crate::accounts::ACCOUNTS_PAGE_MAX);
+    let (page, registered_more) = registered_page(&tx, admission, &catalog, after_seq, wanted)?;
+    let more = skip + items.len() < unregistered.len() || registered_more;
+    items.extend(page.into_iter().map(|(_, listed)| listed));
     let next = if more {
         items.last().map(|item| item.connection.id.clone())
     } else {
@@ -892,6 +1173,79 @@ fn list(
     };
     assert!(items.len() <= limit);
     Ok(ResultValue::Page(items, next))
+}
+
+/// Reads registered accounts in `seq` order past `after_seq`, the one read both the
+/// desktop list and the bus account page take. Inputs: the transaction, the seq to read
+/// past (0 for the first) and how many rows at most. Output: (seq, id, body) per row.
+fn registered_after(
+    tx: &Transaction<'_>,
+    after_seq: i64,
+    count: usize,
+) -> Result<Vec<(i64, String, Vec<u8>)>, EngineError> {
+    assert!(count <= crate::accounts::ACCOUNTS_PAGE_MAX + 1);
+    let mut statement = tx
+        .prepare("SELECT seq, id, body FROM accounts WHERE seq>?1 ORDER BY seq LIMIT ?2")
+        .map_err(error)?;
+    let rows = statement
+        .query_map(params![after_seq, count as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    assert!(rows.len() <= count);
+    assert!(
+        rows.windows(2)
+            .all(|pair: &[(i64, String, Vec<u8>)]| pair[0].0 < pair[1].0)
+    );
+    Ok(rows)
+}
+
+/// One page of registered accounts in `seq` order past `after_seq`, each listed with the
+/// catalog's copy of its connection when the catalog holds one: the read the desktop list
+/// and the bus account page both take. Inputs: the transaction, the admitted owner, the
+/// catalog, the seq to read past (0 for the first) and the page size, at most the list's
+/// page cap. Output: (seq, listed) per account and whether more follow.
+pub(crate) fn registered_page(
+    tx: &Transaction<'_>,
+    admission: &Admission,
+    catalog: &crate::config::ModelAccess,
+    after_seq: i64,
+    limit: usize,
+) -> Result<(Vec<(u64, Listed)>, bool), EngineError> {
+    assert!(limit <= crate::accounts::ACCOUNTS_PAGE_MAX && after_seq >= 0);
+    let rows = registered_after(tx, after_seq, limit + 1)?;
+    let more = rows.len() > limit;
+    let mut page = Vec::with_capacity(limit);
+    for (seq, id, body) in rows.into_iter().take(limit) {
+        let record = decode(&id, &body)?;
+        let connection = catalog
+            .connections
+            .iter()
+            .find(|c| c.id == record.connection.id)
+            .cloned()
+            .unwrap_or(record.connection);
+        let seq = u64::try_from(seq).map_err(|_| error("accounts_seq"))?;
+        page.push((seq, listed(tx, admission, connection, record.details)?));
+    }
+    assert!(page.len() <= limit);
+    Ok((page, more))
+}
+
+/// The connection id of a registered account seq. Inputs: the transaction and the seq.
+/// Output: the id, or none for a seq no row holds. Its first caller outside the tests is
+/// the bus usage read a T2 plugin's `model.usage` reaches (phase 4).
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn id_of(tx: &Transaction<'_>, seq: u64) -> Result<Option<String>, EngineError> {
+    let Ok(seq) = i64::try_from(seq) else {
+        return Ok(None);
+    };
+    tx.query_row("SELECT id FROM accounts WHERE seq=?1", [seq], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map_err(error)
 }
 
 /// Lists one account: its latest sign-in, a provider rejection, the launch check every turn
@@ -905,18 +1259,11 @@ fn listed(
     connection: ModelConnection,
     details: AccountDetails,
 ) -> Result<Listed, EngineError> {
-    let sign_in = match &connection.auth {
-        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
-        _ => None,
-    };
-    let rejected = crate::model_gateway::sign_in_rejected(tx, &connection)?;
+    let (sign_in, rejected, launchable) = launch_state(tx, admission, &connection)?;
     let host = HostStamp {
         db_instance: admission.db_instance.clone(),
         engine_epoch: admission.engine_epoch.clone(),
     };
-    let launchable = sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
-        && !rejected
-        && crate::storage::native_sign_in(tx, &host, &connection, None).is_ok();
     assert!(!launchable || sign_in == Some(NativeAuthPhase::AuthenticatedObserved));
     let rechecking = sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
         && !launchable
@@ -927,7 +1274,7 @@ fn listed(
         (ModelAuthentication::NativeManaged { profile_ref }, Some(_)) => {
             super::native_auth::unfinished_sign_out(
                 tx,
-                &crate::memory::hash(profile_ref.as_str().as_bytes()),
+                &kernel_common::hash(profile_ref.as_str().as_bytes()),
             )?
         }
         _ => None,
@@ -944,6 +1291,46 @@ fn listed(
     })
 }
 
+/// Whether a sign-in passes the launch check every turn uses on this run: observed
+/// authenticated, not rejected by the provider, and proved for this engine run. Inputs:
+/// the transaction, the host, the connection, its latest sign-in phase and whether the
+/// provider rejected it. Output: the answer.
+fn launch_passes(
+    tx: &Transaction<'_>,
+    host: &HostStamp,
+    connection: &ModelConnection,
+    sign_in: Option<NativeAuthPhase>,
+    rejected: bool,
+) -> bool {
+    sign_in == Some(NativeAuthPhase::AuthenticatedObserved)
+        && !rejected
+        && crate::storage::native_sign_in(tx, host, connection, None).is_ok()
+}
+
+/// A connection's launch state as the launch check reads it from stored state: its latest
+/// sign-in phase (none unless managed), whether the provider rejected it and whether it
+/// passes the check every turn uses on this run. The account list and the bus choice both
+/// read it. Inputs: the transaction, the admitted owner and the connection. Output: the
+/// three values.
+pub(crate) fn launch_state(
+    tx: &Transaction<'_>,
+    admission: &Admission,
+    connection: &ModelConnection,
+) -> Result<(Option<NativeAuthPhase>, bool, bool), EngineError> {
+    let sign_in = match &connection.auth {
+        ModelAuthentication::NativeManaged { profile_ref } => latest_sign_in(tx, profile_ref)?,
+        _ => None,
+    };
+    let rejected = crate::model_gateway::sign_in_rejected(tx, connection)?;
+    let host = HostStamp {
+        db_instance: admission.db_instance.clone(),
+        engine_epoch: admission.engine_epoch.clone(),
+    };
+    let launchable = launch_passes(tx, &host, connection, sign_in, rejected);
+    assert!(!launchable || sign_in.is_some());
+    Ok((sign_in, rejected, launchable))
+}
+
 fn latest_sign_in(
     tx: &Connection,
     profile_ref: &CredentialRef,
@@ -954,7 +1341,7 @@ fn latest_sign_in(
     if !exists {
         return Ok(None);
     }
-    let key = crate::memory::hash(profile_ref.as_str().as_bytes());
+    let key = kernel_common::hash(profile_ref.as_str().as_bytes());
     let row: Option<Vec<u8>> = tx
         .query_row(
             "SELECT fact FROM native_auth_operations WHERE profile_key=?1 ORDER BY generation DESC LIMIT 1",

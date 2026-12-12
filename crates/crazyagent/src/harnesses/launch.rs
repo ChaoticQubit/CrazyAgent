@@ -1,18 +1,25 @@
+use super::accounts::Handover;
+use super::drivers::acp::Acp;
+use super::drivers::{self, Piped};
 use super::interactive::KEY_FILE;
-use super::leftovers::{Follower, LINEAGE_VARIABLE, LineageToken, Unstopped};
+use super::leftovers::{Follower, Unstopped};
 use super::terminal_session::{KeyFile, write_key_file};
 use crate::adapters::claude::{ClaudeProtocol, State as ClaudeState};
 use crate::adapters::codex::{CodexProtocol, Event as CodexEvent, State as CodexState, TurnStatus};
-use crate::adapters::events::{EventKind, RateLimitStatus, TurnOutcome};
+use crate::adapters::events::{EventKind, TurnOutcome};
 use crate::adapters::{NativeAction, NativeHarness};
-use crate::credentials::SecretString;
-use crate::launch_context::{AgentContext, Installed};
-use crate::model_gateway::relay::{Relay, is_placeholder};
+use crate::launch_context::{AgentContext, EngineServer, Installed};
 use crate::protocol::{CredentialRef, RequestId, SessionId};
-use crate::sandbox::InstalledSandbox;
-#[cfg(not(windows))]
-use crate::sandbox::toolchains::{self, ToolHomes};
 use crate::usage::capture::Tokens;
+#[cfg(unix)]
+use kernel_processes::group::Ending;
+use kernel_sandbox::profile::env::{Handed, LINEAGE_VARIABLE, LineageToken};
+use kernel_sandbox::profile::installed::InstalledSandbox;
+#[cfg(not(windows))]
+use kernel_sandbox::toolchains;
+#[cfg(not(windows))]
+use kernel_sandbox::toolchains::ToolHomes;
+use kernel_security::secret::SecretString;
 #[cfg(unix)]
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use serde::Serialize;
@@ -29,16 +36,25 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
+use {crate::model_gateway::relay::Relay, kernel_common::relay_names::is_placeholder};
 
 pub(super) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const LINE_BYTES_MAX: usize = crate::adapters::LINE_BYTES_MAX;
 /// The longest prompt a launch sends: half of one outbound Codex frame, which leaves room
 /// for the JSON-RPC envelope around it.
 pub(crate) const PROMPT_BYTES_MAX: usize = crate::adapters::codex::FRAME_BYTES_MAX / 2;
+/// The most input bytes a session keeps for a harness that has not taken them yet: room for
+/// the largest prompt frame with every byte escaped to six, its envelope and an interrupt, so
+/// only a harness that stopped reading reaches it (T20 sec r1 F1).
+const INPUT_PENDING_MAX: usize = 8 * PROMPT_BYTES_MAX;
+const _: () = assert!(6 * PROMPT_BYTES_MAX + 8192 <= INPUT_PENDING_MAX);
+/// How long `next_event` waits on output between tries to hand a harness the input it has
+/// not taken yet.
+const INPUT_RETRY: Duration = Duration::from_millis(20);
 pub(super) const TOOLS_OFF_PATH: &str = "/usr/bin:/bin";
 pub(super) const TOOLS_ON_PATH: &str =
     "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-pub(super) const LOCAL_PLACEHOLDER_KEY: &str = crate::model_gateway::relay::LOCAL_PLACEHOLDER;
+pub(super) const LOCAL_PLACEHOLDER_KEY: &str = kernel_common::relay_names::LOCAL_PLACEHOLDER;
 const CODEX_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const CLAUDE_DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const DURABLE_INPUT: &str = "input";
@@ -161,7 +177,7 @@ impl Secret {
                 .chars()
                 .any(|character| character.is_control() || character.is_whitespace())
         {
-            crate::credentials::wipe(&mut value.into_bytes());
+            kernel_security::secret::wipe(&mut value.into_bytes());
             return Err(failure("launch_secret_invalid"));
         }
         Ok(Self(value))
@@ -178,7 +194,7 @@ impl Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        crate::credentials::wipe(&mut std::mem::take(&mut self.0).into_bytes());
+        kernel_security::secret::wipe(&mut std::mem::take(&mut self.0).into_bytes());
     }
 }
 
@@ -312,9 +328,9 @@ impl LaunchBoundary {
     /// What a stop checks of the processes a run left outside its group: the installed
     /// sandbox's own check, or nothing for a Seatbelt profile, which ends them all. Output:
     /// the check.
-    pub fn lineage_check(&self) -> crate::sandbox::LineageCheck {
+    pub fn lineage_check(&self) -> kernel_sandbox::profile::command::LineageCheck {
         match self {
-            Self::Profile(_) => crate::sandbox::LineageCheck::Unneeded,
+            Self::Profile(_) => kernel_sandbox::profile::command::LineageCheck::Unneeded,
             Self::Installed(boundary) => boundary.lineage_check(),
         }
     }
@@ -375,62 +391,6 @@ pub enum LaunchEvent {
     LateOutput { lines: u64 },
 }
 
-/// Tells whether a provider error message says the account hit a rate or usage limit.
-/// Takes the provider's error text, which is never stored or shown.
-/// Returns true for rate limit, usage limit, quota and HTTP 429 wording, and for the
-/// limit lines Claude Code writes itself.
-pub fn rate_limited(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    [
-        "rate limit",
-        "rate_limit",
-        "usage limit",
-        "usage_limit",
-        "quota",
-        "429",
-        "too many requests",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-        || claude_limit_line(message.trim_start())
-}
-
-/// Tells whether a line is one of Claude Code's own limit lines, by the check Claude
-/// Code 2.1.309 ships (`Bii`): one of its limit prefixes, or a model family, an optional
-/// name of 1 to 40 characters without a middle dot or line break, then
-/// ` requires usage credits.`. Takes the line. Returns true for a limit line.
-fn claude_limit_line(line: &str) -> bool {
-    const PREFIXES: [&str; 12] = [
-        "You've hit your",
-        "You've reached your",
-        "You're out of usage credits",
-        "Your org is out of usage \u{b7} add funds to continue",
-        "Your org is out of usage \u{b7} contact your admin",
-        "Your seat type doesn't include usage credits",
-        "Your seat type doesn't include usage",
-        "Your usage allocation has been disabled by your admin",
-        "Your group's usage limit is set to $0",
-        "Fable 5 requires usage credits",
-        "You're out of extra usage",
-        "Your seat type doesn't include extra usage",
-    ];
-    const FAMILIES: [&str; 5] = ["Fable", "Haiku", "Mythos", "Opus", "Sonnet"];
-    const CREDITS: &str = " requires usage credits.";
-    PREFIXES.iter().any(|prefix| line.starts_with(prefix))
-        || FAMILIES.iter().any(|family| {
-            line.strip_prefix(family).is_some_and(|rest| {
-                rest.starts_with(CREDITS)
-                    || rest
-                        .strip_prefix(' ')
-                        .and_then(|tail| tail.find(CREDITS).map(|end| &tail[..end]))
-                        .is_some_and(|name| {
-                            (1..=40).contains(&name.chars().count())
-                                && !name.contains(['\u{b7}', '\n'])
-                        })
-            })
-        })
-}
-
 /// A plain failure code from a launch adapter. It never carries secrets or raw output; a
 /// `launch_secret_in_command` refusal also names the MCP server and secret, never the value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,73 +420,6 @@ pub(crate) fn kill_group(group: u32) {
     };
     assert!(pid.as_raw_nonzero().get() > 1);
     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-}
-
-/// How long a group its holder saw end stays refused to every later claim: past
-/// `GROUP_FRESH` and the keeper's wait, so a session that saw its pane alive just before
-/// another path ended the group finds the number refused and only watches it (CB-2 r1 F1).
-const ENDED_REFUSED: Duration = Duration::from_secs(10);
-
-/// The process groups some path is ending now, with no time, and those a holder saw end,
-/// with the time it saw that, so a pane's stop and the terminal host's close never both
-/// signal one group (CB-2 one signal) and no later path claims a number that may lead a
-/// new group by then (CB-2 r1 F1).
-static ENDING: std::sync::Mutex<std::collections::BTreeMap<u32, Option<Instant>>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// One path's hold on ending a process group: while it lives every other path leaves the
-/// group alone. Dropping it frees the number, or, once its holder saw the group answer
-/// ESRCH, keeps it refused for `ENDED_REFUSED`, as it may lead a new group by then.
-pub(crate) struct Ending {
-    group: u32,
-    gone: bool,
-}
-
-impl Ending {
-    /// Takes the hold on a process group. Input: the group id, a pid above 1. Output: the
-    /// hold, or none while another path holds that group or a holder saw it end within
-    /// `ENDED_REFUSED`.
-    pub(crate) fn claim(group: u32) -> Option<Self> {
-        assert!(group > 1 && i32::try_from(group).is_ok());
-        let mut ending = ENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ending.retain(|_, ended| ended.is_none_or(|at| at.elapsed() < ENDED_REFUSED));
-        if ending.contains_key(&group) {
-            return None;
-        }
-        ending.insert(group, None);
-        Some(Self { group, gone: false })
-    }
-
-    /// The group this hold names. Output: its id as a pid.
-    #[cfg(unix)]
-    pub(crate) fn pid(&self) -> rustix::process::Pid {
-        i32::try_from(self.group)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-            .expect("a held group id is a pid above 1")
-    }
-
-    /// Records that the group answered ESRCH, so dropping this hold keeps its number
-    /// refused for `ENDED_REFUSED` instead of freeing it.
-    #[cfg(unix)]
-    pub(crate) fn gone(&mut self) {
-        self.gone = true;
-    }
-}
-
-impl Drop for Ending {
-    fn drop(&mut self) {
-        let mut ending = ENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.gone {
-            ending.insert(self.group, Some(Instant::now()));
-        } else {
-            ending.remove(&self.group);
-        }
-    }
 }
 
 /// Ends a pane's process group once its pane is gone, from the one path that holds it
@@ -617,25 +510,29 @@ pub(crate) fn group_alive(group: u32) -> bool {
         .is_some_and(|pid| rustix::process::test_kill_process_group(pid).is_ok())
 }
 
+type Routed = (LaunchRequest, Option<Relay>, super::update::Launching);
 /// Routes a launch that carries a real provider key through an engine-owned key relay on
-/// 127.0.0.1: the relay keeps the key in engine memory and the returned request names the
-/// relay's base URL and a random placeholder token instead, so the key never reaches the
-/// agent's environment, arguments or files. Keyless, subscription and already routed
-/// launches come back unchanged. Input: the request. Output: the request to launch and
-/// the relay, which must live as long as the agent; `launch_key_relay_unsupported` for a
-/// harness whose model protocol the relay does not carry (only Codex and Claude Code).
-pub fn route(mut request: LaunchRequest) -> Result<(LaunchRequest, Option<Relay>), LaunchError> {
+/// 127.0.0.1 that keeps the key in engine memory; the returned request names the relay and a
+/// random placeholder token, so the key never reaches the agent. Keyless, subscription and
+/// routed launches come back unchanged. Input: the request. Output: the request, the relay,
+/// which must live as long as the agent, and the update hold ([`super::update::launchable`]),
+/// kept until the process started; `harness_launch_updating` first while its update runs, or
+/// `launch_key_relay_unsupported` for a harness the relay does not carry (Codex, Claude only).
+pub fn route(mut request: LaunchRequest) -> Result<Routed, LaunchError> {
+    let launching = super::update::launchable(&request.harness, cfg!(windows)).map_err(failure)?;
     let Some(key) = request
         .account
         .key()
         .filter(|key| !is_placeholder(key.reveal()))
     else {
-        return Ok((request, None));
+        return Ok((request, None, launching));
     };
-    let default = match harness_id(&request) {
-        "codex" => CODEX_DEFAULT_BASE_URL,
-        "claude-code" => CLAUDE_DEFAULT_BASE_URL,
-        _ => return Err(failure("launch_key_relay_unsupported")),
+    let default = match drivers::piped(&request.harness) {
+        Ok(Piped::Codex) => CODEX_DEFAULT_BASE_URL,
+        Ok(Piped::Claude) => CLAUDE_DEFAULT_BASE_URL,
+        Ok(Piped::Acp | Piped::JsonlTurn | Piped::JsonlRpc | Piped::TextTurn) | Err(_) => {
+            return Err(failure("launch_key_relay_unsupported"));
+        }
     };
     let upstream = request.account.base_url().unwrap_or(default).to_owned();
     let secret = SecretString::new(key.reveal().as_bytes().to_vec())
@@ -653,7 +550,110 @@ pub fn route(mut request: LaunchRequest) -> Result<(LaunchRequest, Option<Relay>
             .key()
             .is_some_and(|key| is_placeholder(key.reveal()))
     );
-    Ok((request, Some(relay)))
+    Ok((request, Some(relay), launching))
+}
+
+/// Routes a launch of a listed harness on a ChatGPT sign-in through a ChatGPT relay on
+/// 127.0.0.1: the relay holds the sign-in's access token in engine memory and forwards
+/// only Responses requests to the ChatGPT backend, and the returned request names the
+/// relay's base URL and a random placeholder instead. The launch runs in the harness's own
+/// private home made in the agent's home, never in the sign-in's managed home, where the
+/// engine hands Codex the sign-in's own copy, and its sandbox is made after routing, for
+/// that home. Codex and Claude Code keep their own sign-in paths. Inputs: the request bound
+/// to the sign-in, with no boundary made yet (an empty `LaunchBoundary::Profile`, which
+/// [`validate`] refuses, so a request never routed onward cannot start), the harness, the stored sign-in, the
+/// agent's own 0700 home and the sign-in source. Output: the request to launch and the
+/// relay, which must live as long as the agent. A source read from another sign-in than
+/// the stored one is a wiring fault and stops on an assertion before any relay starts.
+/// Refusals: `launch_chatgpt_unsupported` for an own adapter, a harness that does not list
+/// `openai-responses`, another account or a request not bound to a sign-in,
+/// `launch_chatgpt_sandbox_premade` for a request that already carries a boundary,
+/// `launch_chatgpt_home_is_managed` for an agent home that is the sign-in's managed home,
+/// lies inside it or holds it, `launch_account_home_holds_sign_in` where a sign-in's record
+/// lies, or the private home's refusal.
+pub fn route_chatgpt(
+    mut request: LaunchRequest,
+    harness: &super::registry::Harness,
+    connection: &crate::config::ModelConnection,
+    base: &Path,
+    source: std::sync::Arc<crate::model_gateway::relay::chatgpt::ChatGptSource>,
+) -> Result<(LaunchRequest, Relay), LaunchError> {
+    let AccountBinding::Subscription { home: managed } = &request.account else {
+        return Err(failure("launch_chatgpt_unsupported"));
+    };
+    let routed = harness.takes_chatgpt_sign_in()
+        && harness.named(&request.harness)
+        && super::registry::is_chatgpt_sign_in(connection);
+    if !routed {
+        return Err(failure("launch_chatgpt_unsupported"));
+    }
+    if !matches!(&request.boundary, LaunchBoundary::Profile(profile) if profile.as_os_str().is_empty())
+    {
+        return Err(failure("launch_chatgpt_sandbox_premade"));
+    }
+    let crate::config::ModelAuthentication::NativeManaged { profile_ref } = &connection.auth else {
+        return Err(failure("launch_chatgpt_unsupported"));
+    };
+    assert!(
+        source.profile() == profile_ref,
+        "a ChatGPT relay serves only the sign-in it was read from"
+    );
+    if overlaps(base, managed) {
+        return Err(failure("launch_chatgpt_home_is_managed"));
+    }
+    let home = chatgpt_home(base, harness, &connection.id)?;
+    let relay = Relay::start_chatgpt(source).map_err(|error| LaunchError(error.0, None))?;
+    request.account = AccountBinding::Url {
+        home,
+        base_url: relay.base_url(),
+        key: Some(Secret::new(relay.token().to_owned())?),
+    };
+    assert!(relay.is_chatgpt());
+    assert!(request.account.home().starts_with(base));
+    assert!(
+        request
+            .account
+            .key()
+            .is_some_and(|key| is_placeholder(key.reveal()))
+    );
+    Ok((request, relay))
+}
+
+/// Whether two folders overlap: one is the other or lies inside it, as written or as their
+/// real paths where they exist, so neither a link nor a folder made later hides it.
+/// Inputs: the two folders. Output: the answer.
+fn overlaps(left: &Path, right: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let within = |left: &Path, right: &Path| left.starts_with(right) || right.starts_with(left);
+    within(left, right) || within(&real(left), &real(right))
+}
+
+/// Makes the private home a ChatGPT launch runs in, `<agent home>/<harness id>/<account>`
+/// (T18), refusing an agent home or a private home that holds a sign-in's record.
+/// Inputs: the agent's own 0700 home, the harness and the account. Output: the home,
+/// `launch_account_home_holds_sign_in`, or the private home's refusal.
+#[cfg(unix)]
+fn chatgpt_home(
+    base: &Path,
+    harness: &super::registry::Harness,
+    account: &crate::protocol::CredentialRef,
+) -> Result<PathBuf, LaunchError> {
+    holds_no_sign_in(base)?;
+    let home = super::home::private_home(base, &harness.manifest().id, account)?;
+    holds_no_sign_in(&home)?;
+    Ok(home)
+}
+
+/// Refuses a private home where its Unix owner and 0700 mode cannot be checked. Inputs:
+/// unused. Output: `launch_account_home_unavailable`.
+#[cfg(not(unix))]
+fn chatgpt_home(
+    base: &Path,
+    harness: &super::registry::Harness,
+    account: &crate::protocol::CredentialRef,
+) -> Result<PathBuf, LaunchError> {
+    let _ = (base, harness, account);
+    Err(failure("launch_account_home_unavailable"))
 }
 
 /// Builds the exact command a launch would spawn, without spawning it.
@@ -661,6 +661,17 @@ pub fn route(mut request: LaunchRequest) -> Result<(LaunchRequest, Option<Relay>
 /// input is unsafe or the harness has no launch adapter.
 pub fn command(request: &LaunchRequest) -> Result<Command, LaunchError> {
     build(request, None)
+}
+
+/// Builds a context-less durable launch's command under its agent home's lock
+/// ([`crate::launch_context::lock_only`]), on the home that lock holds: a listed harness's
+/// with the variables its home block sets, Codex's and Claude Code's with the empty MCP list
+/// [`command`] builds them with. Input: the routed request. Output: the command and the
+/// lock guard, or the refusal.
+fn lone_command(request: &LaunchRequest) -> Result<(Command, Installed), LaunchError> {
+    let installed = crate::launch_context::lock_only(request.account.home(), &request.harness)?;
+    let command = build(request, Some(&installed))?;
+    Ok((command, installed))
 }
 
 /// Builds the command for an agent of one project: writes the project's approved skills,
@@ -699,17 +710,147 @@ fn build(request: &LaunchRequest, installed: Option<&Installed>) -> Result<Comma
         .key()
         .map(|_| key_file_text(&home.join(KEY_FILE)))
         .transpose()?;
-    let (arguments, environment) = match harness_id(request) {
-        "codex" => codex_invocation(request, installed, key_file.as_deref())?,
-        "claude-code" => claude_invocation(request, installed, key_file.as_deref()),
-        _ => return Err(failure("launch_harness_unsupported")),
+    let (arguments, environment) = match drivers::piped(&request.harness)? {
+        Piped::Codex => codex_invocation(request, installed, key_file.as_deref())?,
+        Piped::Claude => claude_invocation(request, installed, key_file.as_deref()),
+        Piped::Acp => acp_invocation(request)?,
+        Piped::JsonlTurn | Piped::JsonlRpc | Piped::TextTurn => {
+            return Err(failure("launch_harness_unsupported"));
+        }
     };
+    sandboxed(request, installed, &arguments, &environment)
+}
+
+/// The command line of an ACP agent: its manifest's arguments filled for this launch, and no
+/// variable of its own, since the installed context gives its home block's variables.
+/// Input: the request. Output: the arguments and variables, or the refusal
+/// [`drivers::acp::arguments`] gives.
+fn acp_invocation(request: &LaunchRequest) -> Result<Invocation, LaunchError> {
+    let listed = super::registry::registry()
+        .get(&request.harness)
+        .ok_or_else(|| failure("launch_harness_unsupported"))?;
+    let arguments = drivers::acp::arguments(
+        listed.manifest(),
+        request.account.home(),
+        &request.working_dir,
+        request.model.as_deref(),
+        request.tools,
+    )?;
+    Ok((
+        arguments.into_iter().map(OsString::from).collect(),
+        Vec::new(),
+    ))
+}
+
+/// Wraps a harness command line in the launch's sandbox, with the agent's own environment:
+/// its home, temporary folder, tool path, plain locale, the model proxy and git identity of
+/// an installed context, whose tool home, if any, holds the temporary folder, own `git` and
+/// cargo home in place of the binding's home (rv-code4 T19b F2), the harness's own variables, those a listed harness's home block
+/// sets and those of its account hand-over (T19b 19b-2), whose placeholder goes through the
+/// one exception to the variable guard, as a listed master's does. Inputs: the checked
+/// request, the installed context, if any, the harness arguments and variables. Output: the
+/// command with piped standard streams in the working folder, or
+/// `launch_sandbox_unavailable` off macOS, Linux and Windows, `launch_account_handover_mismatch` for a
+/// hand-over of another account than the binding's and `launch_environment_refused` when
+/// the environment cannot be built, which includes a hand-over at Full access.
+fn sandboxed(
+    request: &LaunchRequest,
+    installed: Option<&Installed>,
+    arguments: &[OsString],
+    environment: &[(&'static str, OsString)],
+) -> Result<Command, LaunchError> {
+    let handover = installed.and_then(Installed::handover);
+    if let Some(handover) = handover {
+        handover_fits(request, handover)?;
+    }
+    let listed = installed.map(Installed::environment).unwrap_or_default();
+    let handed_env = handover.map(Handover::env).unwrap_or_default();
+    let harness_env = environment
+        .iter()
+        .map(|(name, value)| (OsStr::new(*name), Some(value.as_os_str())))
+        .chain(
+            listed
+                .iter()
+                .map(|(name, value)| (name.as_os_str(), Some(value.as_os_str()))),
+        )
+        .chain(
+            handed_env
+                .iter()
+                .map(|(name, value)| (OsStr::new(name), Some(OsStr::new(value)))),
+        );
+    let names: Vec<&str> = handed_env
+        .iter()
+        .filter(|(_, value)| handover.is_some_and(|handover| value == handover.token()))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let handed = handover
+        .map(|handover| Handed::new(&names, handover.token()))
+        .transpose()
+        .map_err(|_| failure("launch_environment_refused"))?;
+    assert_eq!(handed.is_some(), handover.is_some());
+    confined(request, installed, arguments, harness_env, handed)
+}
+
+/// Refuses an account hand-over made for another account than the launch is bound to: its
+/// address must be the binding's and its placeholder the binding's relay token, or the
+/// local placeholder for a keyless binding. The terminal path checks its hand-over with it
+/// too. Inputs: the request and the hand-over. Output: Ok, or
+/// `launch_account_handover_mismatch`.
+pub(super) fn handover_fits(
+    request: &LaunchRequest,
+    handover: &Handover,
+) -> Result<(), LaunchError> {
+    let address = request
+        .account
+        .base_url()
+        .map(|url| url.trim_end_matches('/'));
+    let token = request
+        .account
+        .key()
+        .map_or(LOCAL_PLACEHOLDER_KEY, Secret::reveal);
+    if address != Some(handover.base_url().trim_end_matches('/')) || token != handover.token() {
+        return Err(failure("launch_account_handover_mismatch"));
+    }
+    Ok(())
+}
+
+/// Builds the command one listed master turn spawns (DEC-180 Task 20): the request's sandbox
+/// and base variables as [`command`] gives them, the manifest's arguments, and the harness
+/// variables with the launch's exception to the variable guard. Inputs: the request, the
+/// arguments, the variables and the exception. Output: the command, or the refusals of
+/// [`command`].
+pub fn listed_command(
+    request: &LaunchRequest,
+    arguments: &[OsString],
+    environment: &[(OsString, OsString)],
+    handed: Handed<'_>,
+) -> Result<Command, LaunchError> {
+    validate(request)?;
+    let harness_env = environment
+        .iter()
+        .map(|(name, value)| (name.as_os_str(), Some(value.as_os_str())));
+    confined(request, None, arguments, harness_env, Some(handed))
+}
+
+/// Wraps a harness command line as [`sandboxed`] says, with the launch's exception to the
+/// variable guard, if any, which only a confined launch may carry. Inputs: the checked
+/// request, the installed context, the harness arguments and variables and the exception.
+/// Output: the command, or the refusals of [`sandboxed`].
+fn confined<'a>(
+    request: &LaunchRequest,
+    installed: Option<&Installed>,
+    arguments: &[OsString],
+    harness_env: impl IntoIterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+    handed: Option<Handed<'_>>,
+) -> Result<Command, LaunchError> {
+    let home = Installed::home_or(installed, request.account.home());
+    let tool_home = installed.and_then(Installed::tool_home).unwrap_or(home);
     if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         return Err(failure("launch_sandbox_unavailable"));
     }
-    let mut owned = launch_base(home, request.tools)?;
+    let mut owned = launch_base(home, tool_home, request.tools)?;
     let proxy = installed.and_then(Installed::model_proxy);
-    let proxy = proxy.map(crate::sandbox::model_proxy::variables);
+    let proxy = proxy.map(kernel_sandbox::model_proxy::variables);
     owned.extend(
         proxy
             .into_iter()
@@ -722,15 +863,8 @@ fn build(request: &LaunchRequest, installed: Option<&Installed>) -> Result<Comma
         .iter()
         .map(|(name, value)| (*name, value.as_os_str()))
         .collect();
-    let harness_env = environment
-        .iter()
-        .map(|(name, value)| (OsStr::new(*name), Some(value.as_os_str())));
     let words = super::interactive::launch_words(&request.executable)?;
-    let (program, script) = words
-        .split_first()
-        .ok_or_else(|| failure("launch_environment_refused"))?;
-    let program = Path::new(program);
-    let mut command = bounded(request, program, script, &arguments, &base, harness_env)?;
+    let mut command = bounded(request, home, &words, arguments, &base, harness_env, handed)?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -741,7 +875,7 @@ fn build(request: &LaunchRequest, installed: Option<&Installed>) -> Result<Comma
     );
     #[cfg(target_os = "macos")]
     assert_eq!(
-        crate::sandbox::starts_at_boundary(command.get_program()),
+        kernel_sandbox::profile::command::starts_at_boundary(command.get_program()),
         !request.boundary.is_unconfined()
     );
     assert!(command.get_args().all(|argument| {
@@ -753,25 +887,37 @@ fn build(request: &LaunchRequest, installed: Option<&Installed>) -> Result<Comma
     Ok(command)
 }
 
-/// Builds the harness command inside the request's boundary, in its working folder: on
-/// macOS the confined profile through [`crate::sandbox::agent_command`] or the Full access
-/// session shim; on Linux and Windows an installed sandbox with the account's home, through
-/// [`InstalledSandbox::wrap`], on Windows once [`home_containers`] passes; anything else is
-/// `launch_sandbox_unavailable`. Inputs: the request, program, script words, arguments, base
-/// and harness variables. Output: the command.
+/// Builds the harness command inside the request's boundary, in its working folder: on macOS
+/// the confined profile or the Full access shim, on Linux and Windows the installed sandbox
+/// whose home is `home`, the held place on Windows, once [`home_containers`] passes there;
+/// anything else is `launch_sandbox_unavailable`. Inputs: the request, the home, the program
+/// and script words, arguments, base and harness variables and the exception. Output: the command.
 fn bounded<'a>(
     request: &LaunchRequest,
-    program: &Path,
-    script: &[String],
+    home: &Path,
+    words: &[String],
     arguments: &[OsString],
     base: &[(&str, &OsStr)],
     harness_env: impl IntoIterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+    handed: Option<Handed<'_>>,
 ) -> Result<Command, LaunchError> {
+    assert!(home.is_absolute());
+    let (program, script) = words
+        .split_first()
+        .ok_or_else(|| failure("launch_environment_refused"))?;
+    let program = Path::new(program);
     #[cfg(target_os = "macos")]
     {
-        let mut command = match request.boundary.confined_profile() {
-            Some(profile) => crate::sandbox::agent_command(profile, program, base, harness_env),
-            None => crate::sandbox::unconfined_command(program, base, harness_env),
+        use kernel_sandbox::profile::env::{
+            agent_command, agent_command_handing, unconfined_command,
+        };
+        let mut command = match (request.boundary.confined_profile(), handed) {
+            (Some(profile), Some(handed)) => {
+                agent_command_handing(profile, program, base, harness_env, handed)
+            }
+            (Some(profile), None) => agent_command(profile, program, base, harness_env),
+            (None, None) => unconfined_command(program, base, harness_env),
+            (None, Some(_)) => return Err(failure("launch_environment_refused")),
         }
         .map_err(|_| failure("launch_environment_refused"))?;
         command
@@ -785,11 +931,11 @@ fn bounded<'a>(
         let LaunchBoundary::Installed(boundary) = &request.boundary else {
             return Err(failure("launch_sandbox_unavailable"));
         };
-        if request.account.home() != boundary.sandbox().agent_home() {
+        if home != boundary.sandbox().agent_home() {
             return Err(failure("launch_environment_refused"));
         }
         #[cfg(windows)]
-        home_containers(request.account.home(), boundary.sandbox())?;
+        home_containers(home, boundary.sandbox())?;
         let mut bare = Command::new(program);
         bare.args(script)
             .args(arguments)
@@ -803,10 +949,16 @@ fn bounded<'a>(
                 None => bare.env_remove(name),
             };
         }
-        let command = boundary.wrap(&bare).map_err(|error| match error {
-            crate::sandbox::SandboxError::Invalid(_) => failure("launch_environment_refused"),
+        let wrapped = match handed {
+            Some(handed) => boundary.wrap_handing(&bare, handed),
+            None => boundary.wrap(&bare),
+        };
+        let command = wrapped.map_err(|error| match error {
+            kernel_sandbox::error::SandboxError::Invalid(_) => {
+                failure("launch_environment_refused")
+            }
             error => failure(
-                crate::sandbox::refusal_code(&error).unwrap_or("launch_sandbox_unavailable"),
+                kernel_sandbox::lines::refusal_code(&error).unwrap_or("launch_sandbox_unavailable"),
             ),
         })?;
         assert_eq!(command.get_program(), boundary.launcher().as_os_str());
@@ -814,28 +966,35 @@ fn bounded<'a>(
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        let _ = (request, program, script, arguments, base);
+        let _ = (request, program, script, arguments, base, handed);
         let _ = harness_env.into_iter().count();
         Err(failure("launch_sandbox_unavailable"))
     }
 }
 
 /// The variables a launch starts with before the model proxy and the git identity, from one
-/// function per OS (ANSWER-0405 condition 3): the agent's home and temp folder, the PATH
-/// with the agent's git, the C locale and, with tools on, the tool homes. Inputs: the
-/// agent's home and whether tools are on. Output: the variables, or the refusal.
+/// function per OS (ANSWER-0405 condition 3): the agent's home as HOME, the temp folder,
+/// the PATH with the agent's git, the C locale and, with tools on, the tool homes, the last
+/// three from the tool home an installed context names (rv-code4 T19b F2), the agent's home
+/// otherwise. Inputs: the agent's home, the tool home and whether tools are on. Output: the
+/// variables, or the refusal.
 #[cfg(not(windows))]
-fn launch_base(home: &Path, tools: bool) -> Result<Vec<(&'static str, OsString)>, LaunchError> {
+fn launch_base(
+    home: &Path,
+    tool_home: &Path,
+    tools: bool,
+) -> Result<Vec<(&'static str, OsString)>, LaunchError> {
     let homes = ToolHomes::owner().map_err(|_| failure("launch_environment_refused"))?;
     let path = toolchains::with_agent_git(
-        home,
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        tool_home,
         if tools {
-            toolchains::agent_path(&homes, TOOLS_ON_PATH)
+            kernel_sandbox::toolchains::agent_path(&homes, TOOLS_ON_PATH)
         } else {
             TOOLS_OFF_PATH.to_owned()
         },
     );
-    let tmp = toolchains::existing_tmp(home).unwrap_or_else(|| home.to_path_buf());
+    let tmp = toolchains::existing_tmp(tool_home).unwrap_or_else(|| home.to_path_buf());
     let mut base = vec![
         ("HOME", home.as_os_str().to_owned()),
         ("TMPDIR", tmp.into_os_string()),
@@ -844,7 +1003,7 @@ fn launch_base(home: &Path, tools: bool) -> Result<Vec<(&'static str, OsString)>
         ("LC_ALL", OsString::from("C")),
     ];
     if tools {
-        base.extend(toolchains::agent_env(home, &homes));
+        base.extend(kernel_sandbox::toolchains::agent_env(tool_home, &homes));
     }
     assert_eq!(base[0].0, "HOME");
     assert_eq!(base[2].0, "PATH");
@@ -854,10 +1013,16 @@ fn launch_base(home: &Path, tools: bool) -> Result<Vec<(&'static str, OsString)>
 /// The variables a Windows launch starts with before the model proxy and the git identity:
 /// none, as the boundary's own base sets the home, temp folders and System32 PATH, and a
 /// Windows toolchain PATH waits for group E (H3-Q1, V244-WIN-TOOLS-ON-PATH), so tools on
-/// adds nothing yet. Inputs: the agent's home and whether tools are on. Output: no variables.
+/// adds nothing yet. Inputs: the agent's home, the tool home and whether tools are on.
+/// Output: no variables.
 #[cfg(windows)]
-fn launch_base(home: &Path, _tools: bool) -> Result<Vec<(&'static str, OsString)>, LaunchError> {
+fn launch_base(
+    home: &Path,
+    tool_home: &Path,
+    _tools: bool,
+) -> Result<Vec<(&'static str, OsString)>, LaunchError> {
     assert!(home.is_absolute());
+    assert!(tool_home.is_absolute());
     Ok(Vec::new())
 }
 
@@ -868,7 +1033,7 @@ fn launch_base(home: &Path, _tools: bool) -> Result<Vec<(&'static str, OsString)
 #[cfg(windows)]
 fn home_containers(
     home: &Path,
-    sandbox: &crate::sandbox::ProjectSandbox,
+    sandbox: &kernel_sandbox::profile::ProjectSandbox,
 ) -> Result<(), LaunchError> {
     use crate::platform::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
     use std::os::windows::fs::OpenOptionsExt;
@@ -876,7 +1041,7 @@ fn home_containers(
     const FILE_SHARE_WRITE: u32 = 0x2;
     let unsafe_home = || failure("launch_account_home_unsafe");
     let unavailable = |_| failure("launch_account_home_unavailable");
-    let name = crate::sandbox::windows::container_name(sandbox);
+    let name = kernel_sandbox::windows::profile::container_name(sandbox);
     let expected = crazyagent_win_sandbox::container_sid(&name)
         .map_err(|_| failure("launch_sandbox_unavailable"))?;
     assert!(app_container(&expected));
@@ -908,8 +1073,8 @@ fn codex_invocation(
     installed: Option<&Installed>,
     key_file: Option<&str>,
 ) -> Result<Invocation, LaunchError> {
-    let home = request.account.home().as_os_str().to_owned();
-    let environment = vec![("CODEX_HOME", home)];
+    let home = Installed::home_or(installed, request.account.home());
+    let environment = vec![("CODEX_HOME", home.into())];
     let folder = request
         .working_dir
         .canonicalize()
@@ -951,7 +1116,11 @@ pub(super) fn codex_launch_settings(
 ) -> Vec<String> {
     let native = installed.is_some_and(Installed::native_threads);
     assert!(!native || request.tools);
-    let mut settings = codex_configuration(request, installed.is_some(), key_file);
+    let mut settings = codex_configuration(
+        request,
+        installed.is_some_and(Installed::wrote_context),
+        key_file,
+    );
     if native {
         settings.retain(|setting| setting != CODEX_MULTI_AGENT_V2_OFF);
     }
@@ -1087,7 +1256,7 @@ fn claude_invocation(
     key_file: Option<&str>,
 ) -> Invocation {
     assert_eq!(request.account.key().is_some(), key_file.is_some());
-    let home = request.account.home().as_os_str().to_owned();
+    let home = Installed::home_or(installed, request.account.home());
     let settings = claude_settings(key_file, installed.is_some_and(Installed::runs_hooks));
     let keep = installed.is_some_and(Installed::keeps_transcript);
     let mut arguments: Vec<OsString> = CLAUDE_COMMON
@@ -1101,7 +1270,7 @@ fn claude_invocation(
             }
         })
         .collect();
-    match installed {
+    match installed.filter(|installed| installed.wrote_context()) {
         Some(installed) => arguments.extend(installed.arguments().iter().cloned()),
         None => arguments.extend(CLAUDE_NO_MCP.iter().map(OsString::from)),
     }
@@ -1127,9 +1296,9 @@ fn claude_invocation(
         arguments.extend(denied.into_iter().map(OsString::from));
     }
     let mut environment = vec![
-        ("CLAUDE_CONFIG_DIR", home.clone()),
-        ("CLAUDE_SECURESTORAGE_CONFIG_DIR", home.clone()),
-        ("CLAUDE_CODE_TMPDIR", home),
+        ("CLAUDE_CONFIG_DIR", home.into()),
+        ("CLAUDE_SECURESTORAGE_CONFIG_DIR", home.into()),
+        ("CLAUDE_CODE_TMPDIR", home.into()),
         ("TERM", OsString::from("dumb")),
         ("DISABLE_TELEMETRY", OsString::from("1")),
         (
@@ -1230,8 +1399,9 @@ pub(super) fn validate(request: &LaunchRequest) -> Result<(), LaunchError> {
 }
 
 /// Checks that an account home is safe to launch in: an absolute 0700 directory owned by
-/// this user that is neither the owner's HOME nor their real `~/.codex` or `~/.claude`.
-/// Input: the home. Output: Ok, or a plain `launch_account_home_*` refusal code.
+/// this user that is neither the owner's HOME nor a folder any harness manifest names as
+/// the owner's own (`home.owner_folders`, such as `~/.codex`). Input: the home. Output: Ok,
+/// or a plain `launch_account_home_*` refusal code.
 #[cfg(unix)]
 pub(crate) fn validate_home(home: &Path) -> Result<(), LaunchError> {
     let owner = std::env::var_os("HOME").map(PathBuf::from);
@@ -1239,7 +1409,7 @@ pub(crate) fn validate_home(home: &Path) -> Result<(), LaunchError> {
 }
 
 /// Checks an account home against a given owner HOME, as [`validate_home`] does with this
-/// process's, comparing both in their [`crate::sandbox::canonical`] spelling, so neither
+/// process's, comparing both in their [`kernel_sandbox::paths::canonical`] spelling, so neither
 /// can pass the other through the macOS data volume's name. Inputs: the home and the
 /// owner's HOME, none when unset. Output: Ok, or a plain `launch_account_home_*` refusal
 /// code.
@@ -1254,15 +1424,15 @@ fn validate_home_for(home: &Path, owner: Option<&Path>) -> Result<(), LaunchErro
     {
         return Err(failure("launch_account_home_unsafe"));
     }
-    let canonical =
-        crate::sandbox::canonical(home).map_err(|_| failure("launch_account_home_unavailable"))?;
+    let canonical = kernel_sandbox::paths::canonical(home)
+        .map_err(|_| failure("launch_account_home_unavailable"))?;
     if let Some(owner) = owner {
-        for forbidden in [
-            owner.to_path_buf(),
-            owner.join(".codex"),
-            owner.join(".claude"),
-        ] {
-            if crate::sandbox::canonical(&forbidden).is_ok_and(|forbidden| forbidden == canonical)
+        let folders = crate::sandbox::harness_folders()
+            .into_iter()
+            .map(|folder| owner.join(folder));
+        for forbidden in std::iter::once(owner.to_path_buf()).chain(folders) {
+            if kernel_sandbox::paths::canonical(&forbidden)
+                .is_ok_and(|forbidden| forbidden == canonical)
                 || forbidden == home
             {
                 return Err(failure("launch_account_home_forbidden"));
@@ -1333,7 +1503,7 @@ pub(crate) fn validate_held_home(home: &Path, held: &std::fs::File) -> Result<()
 /// Checks a held account home against a given owner profile folder. Its kind, owner, access
 /// list and label are read from the held handle. The profile folder and its `.codex` and
 /// `.claude` are each opened and refused when they are the held folder itself, read from
-/// both handles, and also when their [`crate::sandbox::canonical`] spelling names the home,
+/// both handles, and also when their [`kernel_sandbox::paths::canonical`] spelling names the home,
 /// ignoring letter case. Inputs: the home, the held folder and the profile folder, none
 /// when unknown. Output: Ok, or a plain `launch_account_home_*` refusal code.
 #[cfg(windows)]
@@ -1353,7 +1523,7 @@ fn validate_held_for(
     if !folder || judge_home(&facts, &user).is_err() {
         return Err(failure("launch_account_home_unsafe"));
     }
-    let canonical = crate::sandbox::canonical(home).map_err(unavailable)?;
+    let canonical = kernel_sandbox::paths::canonical(home).map_err(unavailable)?;
     assert!(canonical.is_absolute());
     if let Some(owner) = owner {
         for forbidden in [
@@ -1369,7 +1539,7 @@ fn validate_held_for(
             {
                 return Err(forbidden_home());
             }
-            let named = crate::sandbox::canonical(&forbidden).unwrap_or(forbidden);
+            let named = kernel_sandbox::paths::canonical(&forbidden).unwrap_or(forbidden);
             if named
                 .as_os_str()
                 .eq_ignore_ascii_case(canonical.as_os_str())
@@ -1399,7 +1569,7 @@ fn validate_home_for(home: &Path, owner: Option<&Path>) -> Result<(), LaunchErro
 /// check cannot read, and no label a lower integrity process may write through.
 /// Inputs: the facts and the user's SID. Output: Ok, or the reason the home is refused.
 #[cfg(windows)]
-fn judge_home(
+pub(crate) fn judge_home(
     facts: &crazyagent_win_sandbox::private::Facts,
     user: &[u8],
 ) -> Result<(), &'static str> {
@@ -1487,20 +1657,26 @@ enum Driver {
         interrupt: Option<String>,
         late: u64,
     },
+    Acp {
+        protocol: Box<Acp>,
+    },
 }
 
 impl Driver {
     /// Starts the protocol driver of one headless launch: a Codex native lead (PA-7) keeps
-    /// the sub-agent threads its Codex starts, any other Codex launch interrupts each one.
-    /// Inputs: the request and whether it is a Codex native lead. Output: the driver and its
-    /// first frames, or a plain refusal code.
+    /// the sub-agent threads its Codex starts, any other Codex launch interrupts each one,
+    /// and an ACP launch opens its session with the engine's own MCP servers.
+    /// Inputs: the request, whether it is a Codex native lead and the engine's servers.
+    /// Output: the driver and its first frames, or a plain refusal code.
     fn new(
         request: &LaunchRequest,
         native_threads: bool,
+        servers: &[EngineServer],
     ) -> Result<(Self, Vec<Vec<u8>>), LaunchError> {
-        assert!(!native_threads || (harness_id(request) == "codex" && request.tools));
-        match harness_id(request) {
-            "codex" => {
+        let piped = drivers::piped(&request.harness);
+        assert!(!native_threads || (matches!(piped, Ok(Piped::Codex)) && request.tools));
+        match piped? {
+            Piped::Codex => {
                 let mut protocol = CodexProtocol::new();
                 let start = protocol
                     .initialize()
@@ -1516,7 +1692,7 @@ impl Driver {
                 };
                 Ok((driver, vec![start]))
             }
-            "claude-code" => {
+            Piped::Claude => {
                 let local = |name: &str| format!("launch-{name}-{}", std::process::id());
                 let action = NativeAction::Launch {
                     session_id: SessionId::new(local("session"))
@@ -1541,7 +1717,16 @@ impl Driver {
                     Vec::new(),
                 ))
             }
-            _ => Err(failure("launch_harness_unsupported")),
+            Piped::Acp => {
+                let (protocol, start) = Acp::new(&request.working_dir, request.tools, None)?;
+                let driver = Self::Acp {
+                    protocol: Box::new(protocol.with_servers(servers)),
+                };
+                Ok((driver, vec![start]))
+            }
+            Piped::JsonlTurn | Piped::JsonlRpc | Piped::TextTurn => {
+                Err(failure("launch_harness_unsupported"))
+            }
         }
     }
 
@@ -1586,6 +1771,7 @@ impl Driver {
                     .map(Some)
                     .map_err(|_| failure("launch_busy"))
             }
+            Self::Acp { protocol } => protocol.prompt(text),
         }
     }
 
@@ -1625,6 +1811,7 @@ impl Driver {
                 *interrupt = Some(id);
                 Ok(Some(bytes))
             }
+            Self::Acp { protocol } => protocol.cancel(),
         }
     }
 
@@ -1716,11 +1903,11 @@ impl Driver {
                             );
                             events.push(LaunchEvent::ApprovalDenied);
                         }
-                        CodexEvent::TurnError { message, .. } => {
-                            events.push(LaunchEvent::TurnError {
-                                rate_limited: rate_limited(&message),
-                            });
-                        }
+                        CodexEvent::TurnError {
+                            message,
+                            will_retry: false,
+                            ..
+                        } => events.push(claude_limit::turn_error(&message)),
                         CodexEvent::RequestFailed {
                             method: "turn/interrupt",
                             ..
@@ -1778,14 +1965,13 @@ impl Driver {
                                     events.push(LaunchEvent::ToolUse { name })
                                 }
                                 EventKind::AssistantError { code } => {
-                                    events.push(LaunchEvent::TurnError {
-                                        rate_limited: rate_limited(&code),
-                                    })
+                                    events.push(claude_limit::turn_error(&code))
                                 }
                                 EventKind::RateLimitObserved {
-                                    status: RateLimitStatus::Rejected,
+                                    status,
+                                    overage_status,
                                     ..
-                                } => events.push(LaunchEvent::TurnError { rate_limited: true }),
+                                } => events.extend(claude_limit::refusal(status, overage_status)),
                                 EventKind::TurnFinished { outcome, usage, .. } => {
                                     *interrupt = None;
                                     let tokens = Tokens::reported(&usage);
@@ -1802,6 +1988,11 @@ impl Driver {
                     }
                 }
             }
+            Self::Acp { protocol } => {
+                let (decoded, answers) = protocol.receive(line)?;
+                events.extend(decoded);
+                writes.extend(answers);
+            }
         }
         Ok((events, writes))
     }
@@ -1814,10 +2005,11 @@ impl Driver {
 /// engine's lifeline, so its group ends with the engine (b6 r2 F1), released once stopped.
 pub struct Session {
     child: Child,
-    warden: Option<crate::sandbox::warden::Warden>,
+    warden: Option<kernel_sandbox::profile::warden::Warden>,
     uncertain: bool,
     follower: Option<Follower>,
     stdin: Option<File>,
+    pending: Vec<u8>,
     lines: Receiver<Line>,
     driver: Driver,
     queue: VecDeque<LaunchEvent>,
@@ -1837,10 +2029,24 @@ impl Session {
     /// through [`route`]. Input: the launch request. Output: a running session, or a plain
     /// refusal code.
     pub fn start(request: LaunchRequest) -> Result<Self, LaunchError> {
-        let (request, relay) = route(request)?;
+        let (request, relay, _launching) = route(request)?;
         let key = write_key_file(&request)?;
         let command = command(&request)?;
-        Self::spawn(request, command, None, None, (relay, key))
+        Self::spawn(request, command, None, None, None, (relay, key), &[])
+    }
+
+    /// Spawns one listed master turn's harness from the command [`listed_command`] built, its
+    /// ACP session opened with the given engine servers, holding the relay of a keyed account
+    /// and with it the engine's lifeline while the session lives (DEC-180 Task 20, T20 r1 F2).
+    /// Inputs: the checked request, the command, the relay, if any, and the servers. Output:
+    /// a running session, or a plain refusal code.
+    pub fn start_listed(
+        request: LaunchRequest,
+        command: Command,
+        relay: Option<Relay>,
+        servers: &[EngineServer],
+    ) -> Result<Self, LaunchError> {
+        Self::spawn(request, command, None, None, None, (relay, None), servers)
     }
 
     /// Spawns the harness for an agent of one project with the project's approved skills,
@@ -1851,11 +2057,41 @@ impl Session {
         request: LaunchRequest,
         context: AgentContext,
     ) -> Result<Self, LaunchError> {
-        let (request, relay) = route(request)?;
+        Self::start_context(request, context, None)
+    }
+
+    /// Spawns the harness as [`Self::start_with_context`] does and keeps its raw output in
+    /// the run's logs, as a research run on pipes keeps it (T19b 19b-4, QUESTION-0151).
+    /// Inputs: the launch request, the project context and the logs. Output: a running
+    /// session, or a plain refusal code.
+    pub fn start_logged(
+        request: LaunchRequest,
+        context: AgentContext,
+        logs: RunLogs,
+    ) -> Result<Self, LaunchError> {
+        Self::start_context(request, context, Some(logs))
+    }
+
+    /// [`Self::start_with_context`] with the run's logs, if any. Inputs: the request, the
+    /// context and the logs. Output: a running session, or a plain refusal code.
+    fn start_context(
+        request: LaunchRequest,
+        context: AgentContext,
+        logs: Option<RunLogs>,
+    ) -> Result<Self, LaunchError> {
+        let (request, relay, _launching) = route(request)?;
         let (command, installed) = command_with_context(&request, &context)?;
         drop(context);
         let key = write_key_file(&request)?;
-        Self::spawn(request, command, Some(installed), None, (relay, key))
+        Self::spawn(
+            request,
+            command,
+            Some(installed),
+            None,
+            logs,
+            (relay, key),
+            &[],
+        )
     }
 
     /// Spawns a harness that outlives the engine, unless it is on an engine key relay it needs
@@ -1868,22 +2104,24 @@ impl Session {
         context: Option<AgentContext>,
         state: &Path,
     ) -> Result<Self, LaunchError> {
-        let (request, relay) = route(request)?;
+        let (request, relay, _launching) = route(request)?;
         let (command, installed) = match &context {
-            Some(context) => {
-                let (command, installed) = command_with_context(&request, context)?;
-                (command, Some(installed))
-            }
-            None => {
-                let installed =
-                    crate::launch_context::lock_only(request.account.home(), &request.harness)?;
-                (command(&request)?, Some(installed))
-            }
+            Some(context) => command_with_context(&request, context)?,
+            None => lone_command(&request)?,
         };
         drop(context);
         let io = DurableIo::create(state)?;
         let key = write_key_file(&request)?;
-        Self::spawn(request, command, installed, Some(io), (relay, key))
+        let installed = Some(installed);
+        Self::spawn(
+            request,
+            command,
+            installed,
+            Some(io),
+            None,
+            (relay, key),
+            &[],
+        )
     }
 
     fn spawn(
@@ -1891,10 +2129,15 @@ impl Session {
         mut command: Command,
         context: Option<Installed>,
         durable: Option<DurableIo>,
+        logs: Option<RunLogs>,
         (relay, key): (Option<Relay>, Option<KeyFile>),
+        listed: &[EngineServer],
     ) -> Result<Self, LaunchError> {
+        assert!(context.is_none() || listed.is_empty());
+        assert!(durable.is_none() || logs.is_none());
         let native_threads = context.as_ref().is_some_and(Installed::native_threads);
-        let (driver, startup) = Driver::new(&request, native_threads)?;
+        let servers = context.as_ref().map_or(listed, Installed::engine_servers);
+        let (driver, startup) = Driver::new(&request, native_threads, servers)?;
         let token = LineageToken::new().ok_or_else(|| failure("launch_spawn_failed"))?;
         command.env(LINEAGE_VARIABLE, token.as_str());
         let (sender, lines) = sync_channel(LINES_AHEAD_MAX);
@@ -1907,7 +2150,7 @@ impl Session {
                     .stdin(Stdio::from(io.child_input))
                     .stdout(Stdio::from(io.child_output))
                     .stderr(Stdio::null());
-                child = crate::spawn_gate::spawn(&mut command)
+                child = kernel_processes::spawn_gate::spawn(&mut command)
                     .map_err(|_| failure("launch_spawn_failed"))?;
                 drop(command);
                 stdin = Some(io.input);
@@ -1918,7 +2161,7 @@ impl Session {
                     .map_err(|_| failure("launch_reader_unavailable"))?;
             }
             None => {
-                (child, warden) = crate::sandbox::warden::spawn(&mut command)
+                (child, warden) = kernel_sandbox::profile::warden::spawn(&mut command)
                     .map_err(|_| failure("launch_spawn_failed"))?;
                 stdin = child.stdin.take().map(stdin_file);
                 let stdout = child
@@ -1929,28 +2172,49 @@ impl Session {
                     .stderr
                     .take()
                     .ok_or_else(|| failure("launch_stdio_unavailable"))?;
+                let (events, mut errors) = match logs {
+                    Some(logs) => (
+                        Some(Capped::new(logs.events, logs.bytes_max)),
+                        Some(Capped::new(logs.errors, logs.bytes_max)),
+                    ),
+                    None => (None, None),
+                };
                 std::thread::Builder::new()
                     .name("harness-stdout".into())
-                    .spawn(move || forward(stdout, sender))
+                    .spawn(move || forward_logged(stdout, sender, events))
                     .map_err(|_| failure("launch_reader_unavailable"))?;
                 std::thread::Builder::new()
                     .name("harness-stderr".into())
                     .spawn(move || {
                         let mut stderr = stderr;
                         let mut buffer = [0_u8; 4096];
-                        while matches!(stderr.read(&mut buffer), Ok(count) if count > 0) {}
+                        while let Ok(count) = stderr.read(&mut buffer) {
+                            if count == 0 {
+                                break;
+                            }
+                            if let Some(errors) = errors.as_mut() {
+                                errors.write(&buffer[..count]);
+                            }
+                        }
                     })
                     .map_err(|_| failure("launch_reader_unavailable"))?;
             }
         }
         let check = request.boundary.lineage_check();
         let follower = Follower::start(child.id(), Some(token), check);
+        #[cfg(unix)]
+        let relayed = relay.is_some()
+            || request
+                .account
+                .key()
+                .is_some_and(|key| kernel_common::relay_names::is_relay_token(key.reveal()));
         let mut session = Self {
             child,
             warden,
             uncertain: false,
             follower,
             stdin,
+            pending: Vec::new(),
             lines,
             driver,
             queue: VecDeque::new(),
@@ -1965,14 +2229,14 @@ impl Session {
             lifeline: None,
         };
         #[cfg(unix)]
-        if request
-            .account
-            .key()
-            .is_some_and(|key| crate::model_gateway::relay::is_relay_token(key.reveal()))
-        {
+        if relayed {
             let lifeline = crate::research::runner::Lifeline::watch(session.child.id())
                 .map_err(|_| failure("launch_spawn_failed"))?;
             session.lifeline = Some(lifeline);
+        }
+        #[cfg(unix)]
+        if let Some(input) = &session.stdin {
+            never_waits(input)?;
         }
         for bytes in startup {
             session.write(&bytes)?;
@@ -1984,6 +2248,12 @@ impl Session {
     /// Returns the process group id that `stop` signals.
     pub fn process_group(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Returns how long a stop waits for the harness before it is killed, the request's
+    /// stop grace, which a turn asked to stop also waits on for the harness to end it.
+    pub fn stop_grace(&self) -> Duration {
+        self.limits.stop_grace
     }
 
     /// Sends one prompt. A prompt sent before the harness is ready is held until it is.
@@ -2023,10 +2293,17 @@ impl Session {
                 self.stop_group();
                 return Err(failure("launch_deadline"));
             }
+            self.flush_input()?;
             if now >= until {
                 return Ok(None);
             }
-            match self.lines.recv_timeout(until.min(self.deadline) - now) {
+            let wait = until.min(self.deadline) - now;
+            let wait = if self.pending.is_empty() {
+                wait
+            } else {
+                wait.min(INPUT_RETRY)
+            };
+            match self.lines.recv_timeout(wait) {
                 Ok(Line::Bytes(line)) => {
                     let (events, writes) = match self.driver.receive(&line) {
                         Ok(result) => result,
@@ -2080,15 +2357,45 @@ impl Session {
         Ok(())
     }
 
+    /// Hands bytes to the harness's input without ever waiting on it: what its pipe has room
+    /// for goes now and the rest is kept, in order, for the next write and each pass of
+    /// `next_event`, so a harness that stops reading never holds the engine past a stop or the
+    /// run clock (T20 sec r1 F1). Input: the bytes. Output: Ok, `launch_input_closed`, or
+    /// `launch_input_full` once more than `INPUT_PENDING_MAX` bytes would wait.
     fn write(&mut self, bytes: &[u8]) -> Result<(), LaunchError> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| failure("launch_input_closed"))?;
-        stdin
-            .write_all(bytes)
-            .and_then(|()| stdin.flush())
-            .map_err(|_| failure("launch_input_closed"))
+        if self.stdin.is_none() {
+            return Err(failure("launch_input_closed"));
+        }
+        if self.pending.len() + bytes.len() > INPUT_PENDING_MAX {
+            return Err(failure("launch_input_full"));
+        }
+        self.pending.extend_from_slice(bytes);
+        self.flush_input()
+    }
+
+    /// Writes as much of the input the harness has not taken yet as its pipe has room for
+    /// now, never waiting. Output: Ok, also with bytes still kept or with the input a stop
+    /// closed, or `launch_input_closed` once the harness's end of the pipe is gone, the kept
+    /// bytes dropped with it, so that call fails and later event passes do not.
+    fn flush_input(&mut self) -> Result<(), LaunchError> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Ok(());
+        };
+        while !self.pending.is_empty() {
+            match stdin.write(&self.pending) {
+                Ok(taken) if taken > 0 => {
+                    assert!(taken <= self.pending.len());
+                    self.pending.drain(..taken);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Ok(_) | Err(_) => {
+                    self.pending.clear();
+                    return Err(failure("launch_input_closed"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn reap(&mut self, wait: Duration) -> Option<i32> {
@@ -2139,7 +2446,7 @@ impl Session {
             lifeline.release();
         }
         self.uncertain =
-            crate::sandbox::warden::fire_reported(self.warden.take(), "harness").is_err();
+            kernel_sandbox::profile::warden::fire_reported(self.warden.take(), "harness").is_err();
         assert!(self.stdin.is_none());
         assert!(self.warden.is_none());
         code.or_else(|| status.and_then(|status| status.code()))
@@ -2179,7 +2486,7 @@ impl DurableIo {
                 _ => return Err(failure("launch_state_in_use")),
             }
         }
-        let made = crate::spawn_gate::status(
+        let made = kernel_processes::spawn_gate::status(
             Command::new(MKFIFO)
                 .arg("-m")
                 .arg("600")
@@ -2304,6 +2611,17 @@ pub fn trim_unread_output(output: &Path, probe: &File) -> bool {
     same && log.set_len(0).is_ok()
 }
 
+/// Makes the engine's own open of a harness's input never wait on the harness: a write takes
+/// what the pipe has room for now and reports would-block for the rest. The harness's end of
+/// the pipe is an open of its own and stays as it was. Input: the file. Output: Ok, or
+/// `launch_stdio_unavailable`.
+#[cfg(unix)]
+fn never_waits(input: &File) -> Result<(), LaunchError> {
+    let unavailable = |_: rustix::io::Errno| failure("launch_stdio_unavailable");
+    let flags = rustix::fs::fcntl_getfl(input).map_err(unavailable)?;
+    rustix::fs::fcntl_setfl(input, flags | OFlags::NONBLOCK).map_err(unavailable)
+}
+
 /// Turns a child's stdin pipe into the file the session writes prompts to.
 /// Takes the pipe. Returns a file owning the same descriptor.
 #[cfg(unix)]
@@ -2318,108 +2636,62 @@ fn stdin_file(pipe: std::process::ChildStdin) -> File {
     File::from(std::os::windows::io::OwnedHandle::from(pipe))
 }
 
-/// Hands each line of a harness's stdout to the session until the output ends. A line
-/// longer than `LINE_BYTES_MAX` is passed over to its newline and reported once as
-/// skipped, so no amount of output ends the session. Takes the stdout and the sender.
-fn forward(stdout: ChildStdout, sender: SyncSender<Line>) {
-    let mut reader = BufReader::new(stdout);
-    let mut skipping = false;
-    loop {
-        let mut line = Vec::new();
-        let limit = u64::try_from(LINE_BYTES_MAX + 1).unwrap_or(u64::MAX);
-        match reader.by_ref().take(limit).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => {
-                let _ = sender.send(Line::Closed);
-                return;
-            }
-            Ok(_) => {
-                let ended = line.last() == Some(&b'\n');
-                if skipping {
-                    skipping = !ended;
-                    continue;
-                }
-                if line.len() > LINE_BYTES_MAX && !ended {
-                    skipping = true;
-                    if sender.send(Line::Skipped).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                assert!(line.len() <= LINE_BYTES_MAX + 1);
-                if sender.send(Line::Bytes(line)).is_err() {
-                    return;
-                }
-            }
-        }
-    }
+/// A run log written up to a byte cap, past which the bytes are dropped, so a harness's
+/// output never fills the disk while the harness runs on (T19b 19b-4, rv-secreview note 2).
+struct Capped {
+    file: File,
+    left: u64,
 }
 
-/// Hands each line a durable harness writes to its output file to the session until the
-/// holder of the file is gone and the file is read to its end. A line longer than
-/// `LINE_BYTES_MAX` is passed over to its newline and reported once as skipped. A log read
-/// to its end past `DURABLE_OUTPUT_KEPT_MAX` is emptied at a line boundary, so the log on
-/// disk stays bounded and the agent runs on. Takes the output file, open for reading and
-/// writing, the holder probe and the sender.
-fn tail(output: File, probe: File, sender: SyncSender<Line>) {
-    let mut reader = BufReader::new(output);
-    let mut line = Vec::new();
-    let mut skipping = false;
-    let mut draining = false;
-    loop {
-        assert!(line.len() <= LINE_BYTES_MAX);
-        let limit = u64::try_from(LINE_BYTES_MAX + 1 - line.len()).unwrap_or(1);
-        let count = match reader.by_ref().take(limit).read_until(b'\n', &mut line) {
-            Ok(count) => count,
-            Err(_) => {
-                let _ = sender.send(Line::Closed);
-                return;
-            }
+impl Capped {
+    /// A log that keeps at most `bytes_max` bytes. Inputs: the open file and the cap.
+    /// Output: the log.
+    fn new(file: File, bytes_max: u64) -> Self {
+        Self {
+            file,
+            left: bytes_max,
+        }
+    }
+
+    /// Writes as much of `bytes` as the cap leaves room for; a write that fails ends the
+    /// log. Input: the bytes. Output: none.
+    fn write(&mut self, bytes: &[u8]) {
+        let before = self.left;
+        let room = before.min(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        let Ok(kept) = usize::try_from(room) else {
+            return;
         };
-        let ended = line.last() == Some(&b'\n');
-        if line.len() > LINE_BYTES_MAX && !ended {
-            line.clear();
-            if !skipping && sender.send(Line::Skipped).is_err() {
-                return;
-            }
-            skipping = true;
-            continue;
-        }
-        if ended {
-            let whole = std::mem::take(&mut line);
-            if std::mem::take(&mut skipping) {
-                continue;
-            }
-            if sender.send(Line::Bytes(whole)).is_err() {
-                return;
-            }
-            continue;
-        }
-        if count > 0 {
-            continue;
-        }
-        if draining {
-            if !skipping
-                && !line.is_empty()
-                && sender.send(Line::Bytes(std::mem::take(&mut line))).is_err()
-            {
-                return;
-            }
-            let _ = sender.send(Line::Closed);
+        if kept == 0 {
             return;
         }
-        if holder_alive(&probe) {
-            if (line.is_empty() || skipping) && trim_read_output(&mut reader) {
-                eprintln!("launch_output_trimmed over={DURABLE_OUTPUT_KEPT_MAX}");
-            }
-            std::thread::sleep(TAIL_POLL);
-        } else {
-            draining = true;
-        }
+        self.left = match self.file.write_all(&bytes[..kept]) {
+            Ok(()) => before - room,
+            Err(_) => 0,
+        };
+        assert!(self.left < before);
     }
 }
 
+/// The files a headless run keeps its harness's raw output in, as a research run on pipes
+/// keeps them: its stdout and its stderr, each up to `bytes_max` bytes (T19b 19b-4,
+/// QUESTION-0151).
+pub struct RunLogs {
+    pub events: File,
+    pub errors: File,
+    pub bytes_max: u64,
+}
+
+#[cfg(unix)]
+mod sign_in_record;
+#[cfg(unix)]
+pub(crate) use sign_in_record::holds_no_sign_in;
+mod claude_limit;
+mod turn_session;
+pub use claude_limit::rate_limited;
+pub use turn_session::TurnSession;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(test, windows))]
 pub(crate) mod low_probe;
@@ -2429,3 +2701,6 @@ mod home_windows_tests;
 
 #[cfg(all(test, windows))]
 mod bounded_windows_tests;
+
+mod output_tail;
+use output_tail::{forward, forward_logged, tail};

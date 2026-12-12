@@ -1,12 +1,14 @@
 use super::super::state;
 use super::*;
 use crate::credentials::test_keychain::TestKeychain;
-use crate::credentials::{Keychain, SecretString, Store, reference};
 use crate::github::test_server::{Answer, Seen, Server};
 use crate::github::{
     Endpoints, GitHubPublishJob, GitHubPublishPlan, GitHubPublishStep, GitHubRuleOutcome,
     GitHubRuleState,
 };
+use kernel_security::secret::SecretString;
+use kernel_security::store::macos::Keychain;
+use kernel_security::store::{Store, reference};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -34,7 +36,7 @@ impl Scratch {
         keychain.serve(&namespace);
         Self {
             root: tempfile::tempdir().unwrap(),
-            store: Arc::new(Keychain::new(&namespace).unwrap()),
+            store: Arc::new(crate::credentials::keychain(&namespace).unwrap()),
             namespace,
             _keychain: keychain,
         }

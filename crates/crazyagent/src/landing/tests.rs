@@ -24,7 +24,7 @@ struct Case {
 /// Runs git as the owner would in a test: an isolated home, no system config, in `dir`.
 /// Inputs: the owner home, the folder and the arguments. Output: standard output.
 fn git_in(home: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -84,7 +84,7 @@ impl Case {
                 "HEAD",
             ],
         );
-        let db = open(&engine).unwrap();
+        let db = crate::landing_log::seeded(open(&engine).unwrap());
         let workspace = Workspace {
             project: ProjectId::new("project-1").unwrap(),
             agent: ChangeAgent {
@@ -163,7 +163,7 @@ impl Case {
         std::fs::write(&content, text).unwrap();
         let _ = std::fs::remove_file(&index);
         let git = |args: &[&OsStr]| -> String {
-            let output = crate::spawn_gate::output(
+            let output = kernel_processes::spawn_gate::output(
                 Command::new("/usr/bin/git")
                     .env_clear()
                     .env("PATH", "/usr/bin:/bin")
@@ -2227,7 +2227,7 @@ fn a_fifo_planted_in_the_agent_git_folder_is_refused_without_waiting_on_it() {
         let case = Case::new();
         let fifo = |path: &Path| {
             let _ = std::fs::remove_file(path);
-            let output = crate::spawn_gate::output(
+            let output = kernel_processes::spawn_gate::output(
                 Command::new("/usr/bin/mkfifo")
                     .arg(path)
                     .stdin(Stdio::null())
@@ -4947,7 +4947,7 @@ impl Case {
     /// Tells whether the owner repository's object store holds an object, read as the
     /// owner's git reads it. Input: the id. Output: the answer.
     fn owner_has(&self, id: &str) -> bool {
-        crate::spawn_gate::output(
+        kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/git")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -6811,7 +6811,7 @@ fn accept_into_a_lead_agent_branch_updates_its_worktree() {
     let tip = case.tip();
     let agents = case
         .repo
-        .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("worktrees");
     std::fs::create_dir_all(&agents).unwrap();
     let worktree = agents.join("agent-2");
@@ -7857,7 +7857,7 @@ fn master_agent(case: &Case) -> Workspace {
 /// is refused as outside work (DEC-107).
 #[test]
 fn a_master_turn_merging_an_open_change_set_passes_only_at_full_access() {
-    use crate::sandbox::policy::{AgentAccess, AgentPolicy};
+    use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
     let case = Case::new();
     let master = master_agent(&case);
     case.start();
@@ -7885,7 +7885,7 @@ fn a_master_turn_merging_an_open_change_set_passes_only_at_full_access() {
     ]);
     assert_eq!(in_master(&["rev-parse", "HEAD^2"]).trim(), sub_head);
     let save = |access| {
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &case.db,
             "project-1",
             &AgentPolicy {
@@ -7949,13 +7949,13 @@ fn a_master_s_set_that_conflicts_with_main_waits_for_the_owner_at_its_turn_end()
 }
 
 /// Saves the project's agent access in the case's store. Inputs: the case and the access.
-fn save_access(case: &Case, access: crate::sandbox::policy::AgentAccess) {
-    crate::sandbox::policy::save(
+fn save_access(case: &Case, access: kernel_sandbox::policy::AgentAccess) {
+    crate::sandbox::policy_store::save(
         &case.db,
         "project-1",
-        &crate::sandbox::policy::AgentPolicy {
+        &kernel_sandbox::policy::AgentPolicy {
             access,
-            ..crate::sandbox::policy::AgentPolicy::default()
+            ..kernel_sandbox::policy::AgentPolicy::default()
         },
     )
     .unwrap();
@@ -7990,7 +7990,7 @@ fn merge_in(case: &Case, agent: &Workspace, commit: &str) {
 /// outside work (DEC-107), while its merge of an open set passes.
 #[test]
 fn at_full_access_the_master_s_merge_of_a_foreign_commit_or_a_closed_set_is_refused() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     let master = master_agent(&case);
     case.start();
@@ -8047,7 +8047,7 @@ fn at_full_access_the_master_s_merge_of_a_foreign_commit_or_a_closed_set_is_refu
 /// the master's same merge passes.
 #[test]
 fn at_full_access_a_sub_agent_s_or_a_lead_s_merge_of_an_open_set_is_refused() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     case.start();
@@ -9626,14 +9626,14 @@ fn releasing_claims_for_an_open_set_trips_the_assertion() {
 /// the choice.
 fn master_may_land(
     case: &Case,
-    access: crate::sandbox::policy::AgentAccess,
+    access: kernel_sandbox::policy::AgentAccess,
     lands: crate::team::MasterLands,
 ) {
-    let policy = crate::sandbox::policy::AgentPolicy {
+    let policy = kernel_sandbox::policy::AgentPolicy {
         access,
-        ..crate::sandbox::policy::AgentPolicy::default()
+        ..kernel_sandbox::policy::AgentPolicy::default()
     };
-    crate::sandbox::policy::save(&case.db, case.workspace.project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&case.db, case.workspace.project.as_str(), &policy).unwrap();
     crate::team::set_master_lands(&case.db, &case.workspace.project, lands).unwrap();
 }
 
@@ -9730,7 +9730,7 @@ fn conflicted_set_changing(
     in_set: impl FnOnce(&Case),
     on_main: impl FnOnce(&Case),
 ) -> (ChangeSetId, String, Workspace) {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     master_project(case);
     case.start();
     in_set(case);
@@ -9895,7 +9895,7 @@ fn a_master_merge_row_gives_the_branch_its_set_landed_on() {
 
 #[test]
 fn an_ordinary_master_set_waits_for_the_owner_under_merges() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     let master = master_at_work(&case);
     master_may_land(&case, AgentAccess::Full, crate::team::MasterLands::Merges);
@@ -9920,7 +9920,7 @@ fn an_ordinary_master_set_waits_for_the_owner_under_merges() {
 /// later turn that merges in another open set leaves the whole master set waiting.
 #[test]
 fn a_later_turn_merging_in_another_set_leaves_the_earlier_turns_edit_waiting() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     case.start();
@@ -9982,7 +9982,7 @@ fn a_later_turn_merging_in_another_set_leaves_the_earlier_turns_edit_waiting() {
 /// fast-forward onto that head, resolves no conflict, so the set waits.
 #[test]
 fn a_master_set_bringing_in_another_set_with_no_conflict_waits_for_the_owner() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     for how in ["--no-ff", "--ff-only"] {
         let case = Case::new();
         master_project(&case);
@@ -10253,7 +10253,7 @@ fn a_conflict_fix_above_a_discarded_edit_the_worktree_kept_waits_for_the_owner()
 /// there with no Accept (SEC F1).
 #[test]
 fn a_conflict_fix_on_a_base_the_land_on_branch_lacks_waits_for_the_owner() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     case.start();
@@ -10298,7 +10298,7 @@ fn a_conflict_fix_on_a_base_the_land_on_branch_lacks_waits_for_the_owner() {
 /// own Accept or Discard (CODE M1).
 #[test]
 fn an_owner_accept_of_a_master_set_that_dropped_a_sets_work_leaves_that_set_open() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     let other = numbered_agent(&case, 3);
@@ -10348,7 +10348,7 @@ fn an_owner_accept_of_a_master_set_that_dropped_a_sets_work_leaves_that_set_open
 #[test]
 fn an_owner_accept_of_a_master_set_names_the_sets_it_closed_on_its_row() {
     use crate::activity::ActivityKind;
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     let (sub, fix, _) = master_fixing_a_conflict(&case);
     master_may_land(&case, AgentAccess::Full, crate::team::MasterLands::Waits);
@@ -10546,7 +10546,7 @@ const OWNER_AND_SECOND: &str = "one\ntwo\nthree\nfour from the owner\nfour from 
 fn two_conflicted_sets_and_master(
     case: &Case,
 ) -> ((ChangeSetId, String), (ChangeSetId, String), Workspace) {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     master_project(case);
     case.start();
     case.edit("README", "one\ntwo\nthree\nfour from the agent\n");
@@ -10924,7 +10924,7 @@ fn a_master_land_at_a_path_the_set_never_had_leaves_the_set_open() {
 /// even when the second parent holds it too, so the master's set waits (SEC F3).
 #[test]
 fn a_set_on_both_sides_of_a_conflict_fix_leaves_the_master_set_waiting() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     let held = numbered_agent(&case, 3);
@@ -11006,7 +11006,7 @@ fn a_master_set_held_in_conflict_or_mid_step_does_not_land_itself() {
 /// the engine cannot tell what the merge would have been and the set waits.
 #[test]
 fn a_master_merge_with_more_than_one_merge_base_waits_for_the_owner() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     case.start();
@@ -11070,7 +11070,7 @@ fn a_master_merge_with_more_than_one_merge_base_waits_for_the_owner() {
 /// the master fast-forwarded onto first; that one had no conflict.
 #[test]
 fn a_set_fast_forwarded_in_beside_a_conflict_fix_leaves_the_master_set_waiting() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     master_project(&case);
     let other = numbered_agent(&case, 3);
@@ -11134,7 +11134,7 @@ fn a_pure_conflict_fix_waits_with_ask_on_and_lands_with_ask_off() {
     let master = master_at_work(&case);
     master_may_land(
         &case,
-        crate::sandbox::policy::AgentAccess::Full,
+        kernel_sandbox::policy::AgentAccess::Full,
         crate::team::MasterLands::Merges,
     );
     let sub_head = case.view(&sub).head;
@@ -11176,7 +11176,7 @@ fn a_pure_conflict_fix_waits_with_ask_on_and_lands_with_ask_off() {
 /// ancestor of that set's head, and only Discard would clear it.
 #[test]
 fn an_owner_accept_of_a_master_set_closes_the_sets_it_holds_and_a_second_accept_is_not_stuck() {
-    use crate::sandbox::policy::AgentAccess;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     let (sub, fix, resolved) = master_fixing_a_conflict(&case);
     let sub_head = case.view(&sub).head;
@@ -11299,8 +11299,8 @@ fn a_master_fix_that_conflicts_with_main_lands_nothing() {
 
 #[test]
 fn a_master_set_waits_for_the_owner_under_waits_or_below_full_access() {
-    use crate::sandbox::policy::AgentAccess;
     use crate::team::MasterLands;
+    use kernel_sandbox::policy::AgentAccess;
     let case = Case::new();
     let (sub, fix, _) = master_fixing_a_conflict(&case);
     let tip = case.tip();
@@ -12635,16 +12635,6 @@ fn owner_notes_within(case: &Case, within: Duration) -> Vec<String> {
     }
 }
 
-/// What the owner reads once a set they heard waits in Changes went back to its agent.
-/// Input: the set. Output: the note.
-#[cfg(target_os = "macos")]
-fn went_back_note(set: &ChangeSetView) -> String {
-    format!(
-        "The edits from {} went back to it to take in newer work, so they are not waiting for you in Changes yet.",
-        set.agent.label
-    )
-}
-
 /// The agent adds a dev-dependency of `app` and the owner then adds a dependency of `app` on
 /// crate `a` on main, each with its own Cargo.lock, so the lockfile alone clashes. Inputs:
 /// the case, the agent's manifest line and the name it locks. Output: the agent's change
@@ -12785,6 +12775,7 @@ fn a_lockfile_its_tool_cannot_rewrite_changes_nothing_and_leaves_nothing_behind(
         lockfiles::regenerate(&case.db, &mut record, &["Cargo.lock".to_owned()], None).unwrap(),
         None
     );
+    polish::assert_refused(went_back::Why::Tool);
     assert_eq!(
         (record.head.clone(), record.base.clone(), record.state),
         before
@@ -12815,6 +12806,7 @@ fn a_clash_beyond_the_named_lockfiles_regenerates_nothing() {
         lockfiles::regenerate(&case.db, &mut record, &["Cargo.lock".to_owned()], None).unwrap(),
         None
     );
+    polish::assert_refused(went_back::Why::NotLockfileOnly);
     assert_eq!(record.head, head);
     assert_eq!(store::load(&case.db, &id).unwrap().head, head);
     assert!(engine_notes(&case).is_empty());
@@ -12833,8 +12825,8 @@ fn a_lockfile_tool_never_listens_on_a_configured_model_port_and_unread_settings_
     let mut case = Case::new();
     cargo_workspace(&mut case);
     let (kept, other) = {
-        let first = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
-        let second = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+        let first = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+        let second = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
         (
             first.local_addr().unwrap().port(),
             second.local_addr().unwrap().port(),
@@ -12861,6 +12853,7 @@ fn a_lockfile_tool_never_listens_on_a_configured_model_port_and_unread_settings_
         None,
         "settings that do not read refuse the regeneration"
     );
+    polish::assert_refused(went_back::Why::Setup);
     assert_eq!(record.head, head);
     assert_eq!(store::load(&case.db, &id).unwrap().head, head);
     assert!(engine_notes(&case).is_empty());
@@ -13031,7 +13024,7 @@ fn holds_blob(case: &Case, bytes: &str) -> bool {
     let probe = case.repo.parent().unwrap().join("probe-blob");
     write(&probe, bytes);
     let id = case.owner(&["hash-object", "--", probe.to_str().unwrap()]);
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -13050,7 +13043,7 @@ fn holds_blob(case: &Case, bytes: &str) -> bool {
 /// case and the two commits. Output: the answer.
 #[cfg(target_os = "macos")]
 fn is_ancestor(case: &Case, older: &str, newer: &str) -> bool {
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -13068,7 +13061,7 @@ fn is_ancestor(case: &Case, older: &str, newer: &str) -> bool {
 fn survivors(token: &str) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let found = crate::spawn_gate::output(
+        let found = kernel_processes::spawn_gate::output(
             Command::new("/usr/bin/pgrep")
                 .args(["-f", token])
                 .stdin(Stdio::null())
@@ -13238,7 +13231,7 @@ fn a_lockfile_clash_its_tool_cannot_rewrite_goes_back_to_its_agent_at_its_turn_e
     );
     assert_eq!(
         owner_notes_within(&case, OWNER_NOTE_WITHIN),
-        vec![went_back_note(&set)],
+        vec![polish::went_back_note(&set, "tool")],
         "the owner, told the edits wait in Changes, hears they went back"
     );
     assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
@@ -13430,7 +13423,7 @@ fn a_tool_past_the_regeneration_time_falls_back_to_the_agent_update() {
     );
     assert_eq!(
         owner_notes_within(&case, OWNER_NOTE_WITHIN),
-        vec![went_back_note(&set)]
+        vec![polish::went_back_note(&set, "tool")]
     );
     assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
 }
@@ -13456,7 +13449,7 @@ struct RealTool {
 /// Output: the answer.
 #[cfg(target_os = "macos")]
 fn runs_for_the_engine(program: &str) -> bool {
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Command::new("/usr/bin/env")
             .env_clear()
             .env(
@@ -13739,15 +13732,7 @@ fn clash_during_a_slow_tool<T>(
     );
     let (id, _) = lockfile_clash_at_turn_end(case, "b = { path = \"../b\" }", "b");
     let head = case.view(&id).head;
-    let started = crate::projects_home::state_folder(&case.repo)
-        .join("worktrees")
-        .join(format!("regenerate-{}", id.as_str()))
-        .join(".tool-started");
-    let deadline = Instant::now() + REGENERATED_WITHIN;
-    while !started.exists() {
-        assert!(Instant::now() < deadline, "the tool never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    polish::tool_started(case, &id, ".tool-started");
     let done = during(case);
     (id, head, done)
 }
@@ -14026,6 +14011,7 @@ fn a_merge_driver_on_the_path_main_renamed_the_agent_s_file_to_never_runs_in_a_r
     let mut record = store::load(&case.db, &id).unwrap();
     let regenerated =
         lockfiles::regenerate(&case.db, &mut record, &["Cargo.lock".to_owned()], None).unwrap();
+    polish::assert_refused(went_back::Why::MergeSettings);
     assert!(
         !marker.exists(),
         "the owner's merge driver ran at the path main renamed the agent's file to"
@@ -15100,43 +15086,38 @@ fn two_connections_saving_at_once_each_take_the_next_number() {
     assert_eq!(given, (1..=7).collect::<Vec<u64>>());
 }
 
-/// A save inside a caller's transaction nests in it: a refused save leaves the caller's
-/// earlier work to commit, and rolling the caller back undoes the set and its number
-/// (MOCK-FIX-C r1, rv-sec F4).
+/// A save inside a caller's transaction is refused with `landing_log_unavailable` and writes
+/// nothing, since a landing write owns its logged transaction (v2.5 L9, QUESTION-1638 2 A):
+/// the caller's earlier work still commits, and a save on its own numbers the set (MOCK-FIX-C
+/// r1, rv-sec F4: a save never commits or splits a caller's transaction).
 #[test]
-fn a_save_inside_a_callers_transaction_commits_and_rolls_back_with_it() {
+fn a_save_inside_a_callers_transaction_is_refused_and_leaves_the_callers_work() {
     let case = Case::new();
     case.edit("README", "one\ntwo\nthree\nfour\n");
     let first = case.turn(TurnOutcome::Succeeded).unwrap();
     let record = store::load(&case.db, &first).unwrap();
     let copy = |digit| unsaved_copy(&record, digit, record.created_ms - 10, "project-1");
     let tx = case.db.unchecked_transaction().unwrap();
-    let kept = copy('b');
-    store::save(&tx, &kept).unwrap();
-    let mut second_open = copy('c');
-    second_open.state = ChangeState::Pending;
-    second_open.restorable_until_ms = None;
+    tx.execute_batch("CREATE TABLE caller_work (n INTEGER); INSERT INTO caller_work VALUES (1);")
+        .unwrap();
+    let inside = copy('b');
     assert_eq!(
-        refused(store::save(&tx, &second_open)),
-        "changes_agent_has_pending"
+        refused(store::save(&tx, &inside)),
+        "landing_log_unavailable"
     );
     tx.commit().unwrap();
-    assert_eq!(case.view(&kept.id).number, Some(2));
+    let work: i64 = case
+        .db
+        .query_row("SELECT COUNT(*) FROM caller_work", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(work, 1, "the caller's earlier work commits");
     assert_eq!(
-        refused(store::load(&case.db, &second_open.id)),
-        "changes_not_found"
-    );
-    let tx = case.db.unchecked_transaction().unwrap();
-    let dropped = copy('d');
-    store::save(&tx, &dropped).unwrap();
-    tx.rollback().unwrap();
-    assert_eq!(
-        refused(store::load(&case.db, &dropped.id)),
+        refused(store::load(&case.db, &inside.id)),
         "changes_not_found"
     );
     let next = copy('e');
     store::save(&case.db, &next).unwrap();
-    assert_eq!(case.view(&next.id).number, Some(3));
+    assert_eq!(case.view(&next.id).number, Some(2));
 }
 
 /// AL17 (2): change sets stored before numbers existed get numbers at the next engine
@@ -15817,7 +15798,7 @@ fn read_tree_attempt(known: &str) -> (Case, Workspace, ChangeSetId) {
     let case = Case::new();
     let agents = case
         .repo
-        .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("worktrees");
     std::fs::create_dir_all(&agents).unwrap();
     let worktree = agents.join("agent-2");
@@ -16267,7 +16248,7 @@ fn index_plants(outside: &Path) -> Vec<Plant> {
     plants.push((
         "a FIFO",
         Box::new(|path: &Path| {
-            let made = crate::spawn_gate::status(
+            let made = kernel_processes::spawn_gate::status(
                 Command::new("/usr/bin/mkfifo")
                     .arg(path)
                     .stdin(Stdio::null())
@@ -17840,41 +17821,4 @@ fn an_own_clone_agent_is_told_once_per_tip_that_main_moved_on() {
     assert_eq!(given.trim(), tip);
 }
 
-/// An agent in its own clone already on the tip hears nothing (DEC-147.6).
-#[test]
-fn an_own_clone_agent_on_the_tip_is_told_nothing() {
-    let mut case = Case::own_branch();
-    seat_team_agent(&mut case);
-    assert!(!tell_main_moved(
-        &case.db,
-        &case.workspace.project,
-        CLONE_AGENT
-    ));
-    assert!(engine_notes(&case).is_empty());
-}
-
-/// V243-FIRMLINK-SWEEP D5: an agent clone is never made inside the owner repository's
-/// `.git`, whichever of the two macOS names the repository and the new folder use.
-#[cfg(target_os = "macos")]
-#[test]
-fn an_agent_clone_inside_git_is_refused_under_either_data_volume_name() {
-    let case = Case::new();
-    let repo = std::fs::canonicalize(&case.repo).unwrap();
-    let git = repo.join(".git");
-    let long = |path: &std::path::Path| {
-        std::path::PathBuf::from(format!("/System/Volumes/Data{}", path.display()))
-    };
-    assert!(long(&git).is_dir());
-    for (repository, worktree) in [
-        (repo.clone(), git.join("agent-one")),
-        (repo.clone(), long(&git).join("agent-two")),
-        (long(&repo), git.join("agent-three")),
-    ] {
-        let refused = add_agent_clone(&repository, &worktree).unwrap_err();
-        assert_eq!(
-            refused.0, "changes_workspace_invalid",
-            "repository {repository:?}, clone {worktree:?}"
-        );
-        assert!(!worktree.exists(), "{worktree:?}");
-    }
-}
+mod own_clone_tip;

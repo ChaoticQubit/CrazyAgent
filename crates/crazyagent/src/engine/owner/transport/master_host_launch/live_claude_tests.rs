@@ -5,8 +5,8 @@ use crate::adapters::{NativeAction, NativeHarness};
 use crate::engine::claude_host::ClaudeHost;
 use crate::protocol::SessionId;
 use crate::routing::ResourceBudget;
-use crate::sandbox::warden::fixture::{detached_survivors, naming, processes_naming};
 use crate::team::runtime::managed_agent::SignedIn;
+use kernel_sandbox::profile::warden::fixture::{detached_survivors, naming, processes_naming};
 use std::os::unix::fs::PermissionsExt;
 
 fn private_directory(path: &Path) {
@@ -28,7 +28,8 @@ async fn a_real_claude_master_turn_is_signed_in_inside_the_master_sandbox() {
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -38,6 +39,7 @@ async fn a_real_claude_master_turn_is_signed_in_inside_the_master_sandbox() {
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -162,7 +164,8 @@ async fn a_real_claude_master_with_tools_on_works_in_its_worktree_and_delegates(
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -172,6 +175,7 @@ async fn a_real_claude_master_with_tools_on_works_in_its_worktree_and_delegates(
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -309,7 +313,8 @@ async fn a_real_claude_master_asked_for_a_background_task_ends_its_turn_at_the_r
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -319,6 +324,7 @@ async fn a_real_claude_master_asked_for_a_background_task_ends_its_turn_at_the_r
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -485,7 +491,8 @@ async fn start_detaching_master(base: &Path, name: &str) -> DetachingMaster {
     let connection = signed_in.connection.clone();
     let turn = RequestId::new(format!("claude-live-{name}-turn").as_str()).unwrap();
     let profile = signed_in.acquire(turn.as_str());
-    let root = Root::open(base).unwrap();
+    let (engine_root, generation) = live_generation(base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -495,6 +502,7 @@ async fn start_detaching_master(base: &Path, name: &str) -> DetachingMaster {
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -691,7 +699,7 @@ async fn a_real_claude_master_whose_engine_is_killed_mid_turn_leaves_no_detached
         "{module}::a_real_claude_master_whose_engine_is_killed_mid_turn_leaves_no_detached_shell"
     );
     let started = std::time::Instant::now();
-    let mut engine = crate::spawn_gate::spawn(
+    let mut engine = kernel_processes::spawn_gate::spawn(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 test.as_str(),
@@ -735,7 +743,7 @@ async fn a_real_claude_master_whose_engine_is_killed_mid_turn_leaves_no_detached
 
 #[test]
 fn processes_naming_finds_a_running_process_of_this_user() {
-    let mut sleeper = crate::spawn_gate::spawn(
+    let mut sleeper = kernel_processes::spawn_gate::spawn(
         std::process::Command::new("/bin/sleep")
             .arg("3011")
             .stdin(std::process::Stdio::null())

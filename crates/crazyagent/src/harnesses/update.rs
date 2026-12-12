@@ -1,27 +1,44 @@
+#[cfg(windows)]
+mod engine_shim;
+#[cfg(all(test, windows))]
+mod engine_shim_windows_tests;
+mod recipes;
 mod run;
+#[cfg(all(test, unix))]
+#[path = "update/tests/scripted.rs"]
+mod scripted;
 mod state;
 #[cfg(all(test, unix))]
 mod tests;
 mod turn;
 pub(crate) use turn::{Turns, wait_max};
 
+#[cfg(not(windows))]
+pub use run::run;
 pub use run::{
     AS_ROOT, CHECK_TIME, LOOKUP_FAILED, POINTER_TIME, Ran, SHOWN_BYTES_MAX, START_FAILED, TIMEOUT,
-    UPDATE_TIME, VERSION_TIME, lookup, masked, refused_user, run,
+    UPDATE_TIME, VERSION_TIME, lookup, masked, refused_user,
 };
-pub(crate) use state::needs;
+pub use state::Launching;
+#[cfg(test)]
+pub use state::set_settings;
 pub use state::{
     BUSY, CHECK_FAILED, CHECK_ONLY, INSTALL_ALREADY, INSTALL_FAILED, INSTALL_LIST_INVALID,
     INSTALL_NOT_FOUND, INSTALL_OFF, NOT_INSTALLED, SETTINGS_UNREADABLE, UNKNOWN_HARNESS,
-    UPDATE_FAILED, UPDATE_OFF, Updates, initialize, set_settings, settings,
+    UPDATE_FAILED, UPDATE_OFF, Updates, initialize, settings,
 };
+pub(crate) use state::{launchable, needs};
 
 use crate::harnesses;
+use kernel_processes::install::{InstallPaths, InstallRecipe, Verb};
+use recipes::{Brew, BrewKind, Npm, SelfUpdate, recipe};
+#[cfg(all(test, unix))]
+use recipes::{Recipe, install_names, table_names};
 #[cfg(all(test, unix))]
 use run::read_pointer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 pub const VERSION_BYTES_MAX: usize = 64;
@@ -69,7 +86,7 @@ const _: () = assert!(VERSION_PARTS_MAX * 2 <= VERSION_BYTES_MAX);
 
 /// How a harness on this machine was installed, which decides the one updater the engine may
 /// run for it. Built from the real path of its PATH entry only; nothing is executed to tell.
-/// The names inside are always names from the compiled table.
+/// The names inside are always names from the recipes of the bundled harness manifests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Method {
@@ -113,8 +130,10 @@ pub struct LastUpdate {
 /// the code for why a button is not offered, `guide` the vendor's page for that case,
 /// `needs` what an installed harness lacks before it can run, as the tool resolver reads it,
 /// `sign_in_min` the oldest version CrazyAgent signs in with, for a harness that signs in,
-/// and `waiting` the job this running job waits behind, since the two would change the same
-/// folder: a harness by its catalog id, a setup job by its name ([`crate::setup::job_name`]).
+/// `run_min` the oldest version CrazyAgent drives at all, from the manifest's
+/// `version.minimum`, shown as "needs X or newer" beside the Update line, and `waiting` the
+/// job this running job waits behind, since the two would change the same folder: a harness
+/// by its catalog id, a setup job by its name ([`crate::setup::job_name`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessVersions {
@@ -133,11 +152,13 @@ pub struct HarnessVersions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_min: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_min: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
 }
 
 /// What an installed harness lacks before it can run, from the tool resolver
-/// (`crate::tools::resolve_entry`): the program its first line asks for, such as `node`
+/// (`kernel_processes::finding::resolve_entry`): the program its first line asks for, such as `node`
 /// for an npm-built Codex, and the resolver's one owner line for it. No path is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -201,20 +222,23 @@ pub struct UpdateSettings {
 /// The folders an install is recognized by: the owner's home, the Homebrew prefixes in the
 /// order they are tried, whether Homebrew casks can be installed on this platform, the npm
 /// that installs npm harnesses into the engine's own prefix, when a usable Node is found, and
-/// the tool resolver's places a harness runs from. Tests pass temp folders; the engine
-/// passes the real ones.
+/// the tool resolver's places a harness runs from and, on Windows, whether the engine's token
+/// is elevated. Tests pass temp folders; the engine passes the real ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roots {
     pub home: PathBuf,
     pub brew_prefixes: Vec<PathBuf>,
     pub casks: bool,
     pub npm: Option<NpmInstall>,
-    pub places: crate::tools::Places,
+    pub places: kernel_processes::finding::Places,
+    #[cfg(windows)]
+    pub elevated: bool,
 }
 
-/// The npm an npm harness installs with and the node entry it runs, found by the one
-/// Node test of setup (`crate::setup::node::usable`), the folders its run puts first (Node's
-/// own, then the prefix's `bin`) and the engine-owned prefix it installs into, never global.
+/// The npm an npm harness installs with and the node entry it runs, found by the one Node
+/// test of setup (`crate::setup::node_usable::usable`), the folders its run puts first
+/// (Node's own, then the folder the prefix keeps its entries in) and the engine-owned prefix
+/// it installs into, never global.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpmInstall {
     pub node: PathBuf,
@@ -224,7 +248,7 @@ pub struct NpmInstall {
 }
 
 /// One command the engine may start: an absolute program, arguments that are all strings of
-/// the compiled table, and the folders that go first on the child's search path. `prefix`
+/// the recipes read from the bundled harness manifests, and the folders that go first on the child's search path. `prefix`
 /// is set for npm alone: the prefix the harness was found in, which the runner pins as
 /// npm's global prefix so a prefix in the owner's npmrc never moves the install.
 /// Nothing in it ever comes from a file, the environment or the wire.
@@ -248,384 +272,13 @@ pub enum PointerFormat {
 }
 
 /// A vendor's public release pointer: the fixed HTTPS address, how its reply names the
-/// version and the most bytes a reply may have. Only the compiled table holds any.
+/// version and the most bytes a reply may have. Only the `update` block of a bundled harness
+/// manifest holds any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pointer {
     pub url: &'static str,
     pub format: PointerFormat,
     pub bytes_max: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BrewKind {
-    Formula,
-    Cask,
-}
-
-struct Brew {
-    kind: BrewKind,
-    name: &'static str,
-    install: bool,
-}
-
-struct Npm {
-    scope: &'static str,
-    name: &'static str,
-    package: &'static str,
-    spec: &'static str,
-    flags: &'static [&'static str],
-}
-
-struct SelfUpdate {
-    root: &'static str,
-    args: &'static [&'static str],
-    pointer: Pointer,
-}
-
-struct Recipe {
-    id: &'static str,
-    own: Option<SelfUpdate>,
-    brews: &'static [Brew],
-    npm: Option<Npm>,
-    guide: &'static str,
-}
-
-/// A Homebrew formula the app may install and update. Input: its name in homebrew/core.
-/// Output: the table entry.
-const fn formula(name: &'static str) -> Brew {
-    Brew {
-        kind: BrewKind::Formula,
-        name,
-        install: true,
-    }
-}
-
-/// A Homebrew cask the app may install and update. Input: its token in homebrew/cask.
-/// Output: the table entry.
-const fn cask(name: &'static str) -> Brew {
-    Brew {
-        kind: BrewKind::Cask,
-        name,
-        install: true,
-    }
-}
-
-/// A Homebrew name the app recognizes and updates but never installs (deprecated, or a
-/// second channel). Inputs: the kind and the name. Output: the table entry.
-const fn known(kind: BrewKind, name: &'static str) -> Brew {
-    Brew {
-        kind,
-        name,
-        install: false,
-    }
-}
-
-/// An npm package the app may install and update. Inputs: the scope ("" for none), the
-/// name inside it, the full package name, the install spec and the vendor's documented
-/// flags. Output: the table entry.
-const fn npm(
-    scope: &'static str,
-    name: &'static str,
-    package: &'static str,
-    spec: &'static str,
-    flags: &'static [&'static str],
-) -> Option<Npm> {
-    assert!(flags.len() <= NPM_FLAGS_MAX);
-    Some(Npm {
-        scope,
-        name,
-        package,
-        spec,
-        flags,
-    })
-}
-
-const CLAUDE_POINTER: Pointer = Pointer {
-    url: "https://downloads.claude.ai/claude-code-releases/latest",
-    format: PointerFormat::PlainVersion,
-    bytes_max: 64,
-};
-const CODEX_POINTER: Pointer = Pointer {
-    url: "https://releases.openai.com/codex/channels/latest",
-    format: PointerFormat::JsonTag {
-        field: "tag_name",
-        prefix: "rust-v",
-    },
-    bytes_max: POINTER_BYTES_MAX,
-};
-const _: () = assert!(
-    CLAUDE_POINTER.bytes_max <= POINTER_BYTES_MAX && CODEX_POINTER.bytes_max <= POINTER_BYTES_MAX
-);
-
-static RECIPES: [Recipe; 22] = [
-    Recipe {
-        id: "claude-code",
-        own: Some(SelfUpdate {
-            root: ".local/share/claude/versions",
-            args: &["update"],
-            pointer: CLAUDE_POINTER,
-        }),
-        brews: &[
-            cask("claude-code"),
-            known(BrewKind::Cask, "claude-code@latest"),
-        ],
-        npm: npm(
-            "@anthropic-ai",
-            "claude-code",
-            "@anthropic-ai/claude-code",
-            "@anthropic-ai/claude-code@latest",
-            &[],
-        ),
-        guide: "https://code.claude.com/docs/en/setup",
-    },
-    Recipe {
-        id: "codex",
-        own: Some(SelfUpdate {
-            root: ".codex/packages/standalone",
-            args: &["update"],
-            pointer: CODEX_POINTER,
-        }),
-        brews: &[cask("codex")],
-        npm: npm("@openai", "codex", "@openai/codex", "@openai/codex", &[]),
-        guide: "https://developers.openai.com/codex/cli",
-    },
-    Recipe {
-        id: "opencode",
-        own: None,
-        brews: &[formula("opencode")],
-        npm: npm("@opencode", "cli", "@opencode/cli", "@opencode/cli", &[]),
-        guide: "https://opencode.ai/docs/",
-    },
-    Recipe {
-        id: "gemini-cli",
-        own: None,
-        brews: &[known(BrewKind::Formula, "gemini-cli")],
-        npm: npm(
-            "@google",
-            "gemini-cli",
-            "@google/gemini-cli",
-            "@google/gemini-cli",
-            &[],
-        ),
-        guide: "https://github.com/google-gemini/gemini-cli#readme",
-    },
-    Recipe {
-        id: "cursor-agent",
-        own: None,
-        brews: &[cask("cursor-cli")],
-        npm: None,
-        guide: "https://cursor.com/docs/cli/installation",
-    },
-    Recipe {
-        id: "fx",
-        own: None,
-        brews: &[],
-        npm: None,
-        guide: "https://vercel.com/docs/ai-gateway/coding-agents/fx",
-    },
-    Recipe {
-        id: "antigravity",
-        own: None,
-        brews: &[cask("antigravity-cli")],
-        npm: None,
-        guide: "https://antigravity.google/docs/getting-started",
-    },
-    Recipe {
-        id: "openclaw",
-        own: None,
-        brews: &[formula("openclaw-cli")],
-        npm: npm(
-            "",
-            "openclaw",
-            "openclaw",
-            "openclaw@latest",
-            &["--allow-scripts=openclaw"],
-        ),
-        guide: "https://docs.openclaw.ai/install",
-    },
-    Recipe {
-        id: "pi",
-        own: None,
-        brews: &[formula("pi-coding-agent")],
-        npm: npm(
-            "@earendil-works",
-            "pi-coding-agent",
-            "@earendil-works/pi-coding-agent",
-            "@earendil-works/pi-coding-agent",
-            &["--ignore-scripts"],
-        ),
-        guide: "https://pi.dev/",
-    },
-    Recipe {
-        id: "amp",
-        own: None,
-        brews: &[],
-        npm: npm(
-            "@sourcegraph",
-            "amp",
-            "@sourcegraph/amp",
-            "@sourcegraph/amp",
-            &[],
-        ),
-        guide: "https://ampcode.com/manual",
-    },
-    Recipe {
-        id: "goose",
-        own: None,
-        brews: &[formula("block-goose-cli")],
-        npm: None,
-        guide: "https://goose-docs.ai/docs/getting-started/installation",
-    },
-    Recipe {
-        id: "aider",
-        own: None,
-        brews: &[formula("aider")],
-        npm: None,
-        guide: "https://aider.chat/docs/install.html",
-    },
-    Recipe {
-        id: "qwen-code",
-        own: None,
-        brews: &[formula("qwen-code")],
-        npm: npm(
-            "@qwen-code",
-            "qwen-code",
-            "@qwen-code/qwen-code",
-            "@qwen-code/qwen-code@latest",
-            &[],
-        ),
-        guide: "https://github.com/QwenLM/qwen-code#readme",
-    },
-    Recipe {
-        id: "crush",
-        own: None,
-        brews: &[],
-        npm: npm(
-            "@charmland",
-            "crush",
-            "@charmland/crush",
-            "@charmland/crush",
-            &[],
-        ),
-        guide: "https://github.com/charmbracelet/crush#readme",
-    },
-    Recipe {
-        id: "droid",
-        own: None,
-        brews: &[cask("droid")],
-        npm: npm("", "droid", "droid", "droid", &[]),
-        guide: "https://docs.factory.ai/cli/getting-started/quickstart",
-    },
-    Recipe {
-        id: "kiro",
-        own: None,
-        brews: &[cask("kiro-cli")],
-        npm: None,
-        guide: "https://kiro.dev/docs/getting-started/installation/",
-    },
-    Recipe {
-        id: "copilot",
-        own: None,
-        brews: &[
-            cask("copilot-cli"),
-            known(BrewKind::Cask, "copilot-cli@prerelease"),
-        ],
-        npm: npm(
-            "@github",
-            "copilot",
-            "@github/copilot",
-            "@github/copilot",
-            &[],
-        ),
-        guide: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
-    },
-    Recipe {
-        id: "cline",
-        own: None,
-        brews: &[known(BrewKind::Formula, "cline")],
-        npm: npm("", "cline", "cline", "cline", &[]),
-        guide: "https://docs.cline.bot/usage/cli-overview",
-    },
-    Recipe {
-        id: "continue",
-        own: None,
-        brews: &[],
-        npm: npm(
-            "@continuedev",
-            "cli",
-            "@continuedev/cli",
-            "@continuedev/cli",
-            &[],
-        ),
-        guide: "https://github.com/continuedev/continue/tree/main/extensions/cli",
-    },
-    Recipe {
-        id: "openhands",
-        own: None,
-        brews: &[],
-        npm: None,
-        guide: "https://docs.openhands.dev/openhands/usage/cli/installation",
-    },
-    Recipe {
-        id: "auggie",
-        own: None,
-        brews: &[],
-        npm: npm(
-            "@augmentcode",
-            "auggie",
-            "@augmentcode/auggie",
-            "@augmentcode/auggie",
-            &[],
-        ),
-        guide: "https://docs.augmentcode.com/cli/setup-auggie/install-auggie-cli",
-    },
-    Recipe {
-        id: "kimi",
-        own: None,
-        brews: &[formula("kimi-code"), known(BrewKind::Formula, "kimi-cli")],
-        npm: npm(
-            "@moonshot-ai",
-            "kimi-code",
-            "@moonshot-ai/kimi-code",
-            "@moonshot-ai/kimi-code",
-            &[],
-        ),
-        guide: "https://moonshotai.github.io/kimi-code/en/guides/getting-started",
-    },
-];
-const _: () = assert!(RECIPES.len() == 22);
-
-/// Every package name, install spec and flag in the table, for the tests that hold the table
-/// to plain names. Output: the strings, in table order.
-#[cfg(all(test, unix))]
-fn table_names() -> Vec<&'static str> {
-    let mut names = Vec::new();
-    for recipe in &RECIPES {
-        names.extend(recipe.brews.iter().map(|brew| brew.name));
-        if let Some(npm) = &recipe.npm {
-            names.extend([npm.package, npm.spec]);
-            names.extend(npm.flags);
-        }
-    }
-    names
-}
-
-/// The Homebrew names of one harness the app may install, for the test that holds every row
-/// to at most one. Input: a catalog id. Output: the names, empty without a recipe.
-#[cfg(all(test, unix))]
-fn install_names(id: &str) -> Vec<&'static str> {
-    recipe(id).map_or(Vec::new(), |recipe| {
-        recipe
-            .brews
-            .iter()
-            .filter(|brew| brew.install)
-            .map(|brew| brew.name)
-            .collect()
-    })
-}
-
-fn recipe(id: &str) -> Option<&'static Recipe> {
-    RECIPES.iter().find(|recipe| recipe.id == id)
 }
 
 const fn flag(kind: BrewKind) -> &'static str {
@@ -659,7 +312,7 @@ enum Found<'a> {
 /// Matches a harness's real path against its table row, on whole path parts only, in the
 /// order own installer, Homebrew, npm (a formula may wrap an npm package inside its Cellar).
 /// The path is absolute and plain: roots and folder names, after at most a drive prefix such
-/// as `C:`, on Windows as plain drive text ([`crate::sandbox::windows_clean_text`]), never a
+/// as `C:`, on Windows as plain drive text ([`kernel_sandbox::paths::windows_clean_text`]), never a
 /// UNC, verbatim, device or forward-slash path, `.` or `..`.
 /// Inputs: the harness id, the real path and the roots. Output: the match or a refusal code.
 fn found<'a>(id: &str, real: &Path, roots: &'a Roots) -> Result<Found<'a>, &'static str> {
@@ -680,7 +333,7 @@ fn found<'a>(id: &str, real: &Path, roots: &'a Roots) -> Result<Found<'a>, &'sta
     #[cfg(windows)]
     if !real
         .to_str()
-        .is_some_and(crate::sandbox::windows_clean_text)
+        .is_some_and(kernel_sandbox::paths::windows_clean_text)
     {
         return Err(UNKNOWN_INSTALL);
     }
@@ -750,6 +403,25 @@ fn npm_folders(npm: &Npm, real: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((prefix, modules))
 }
 
+/// The real file an installed harness's method is read from: its PATH entry's canonical
+/// path, or, for npm's cmd-shim in the engine prefix on Windows, the script it starts below
+/// that prefix's `node_modules`, as npm's link resolves on macOS and Linux. Inputs: the
+/// PATH entry and the roots. Output: the real file, the entry itself when it can't be read.
+pub(crate) fn install_real(executable: &Path, roots: &Roots) -> PathBuf {
+    let real =
+        kernel_sandbox::paths::canonical(executable).unwrap_or_else(|_| executable.to_path_buf());
+    shim_target(&real, roots).unwrap_or(real)
+}
+
+#[cfg(windows)]
+use engine_shim::target as shim_target;
+
+/// Reads no shim where npm writes links, not cmd-shims. Inputs: unused. Output: none.
+#[cfg(not(windows))]
+fn shim_target(_real: &Path, _roots: &Roots) -> Option<PathBuf> {
+    None
+}
+
 /// Tells how a harness was installed from the real path of its PATH entry alone.
 /// Inputs: the harness id or alias, the real path and the roots. Output: the method;
 /// `Unknown` for anything the table does not name exactly.
@@ -785,7 +457,7 @@ fn brew_fixed(prefix: &Path, args: Vec<&'static str>) -> Fixed {
 fn npm_fixed(prefix: &Path, args: Vec<&'static str>) -> Fixed {
     let bin = prefix.join("bin");
     Fixed {
-        program: bin.join("npm"),
+        program: bin.join(kernel_processes::install::NPM),
         args,
         search: vec![bin],
         prefix: Some(prefix.to_path_buf()),
@@ -793,12 +465,25 @@ fn npm_fixed(prefix: &Path, args: Vec<&'static str>) -> Fixed {
 }
 
 /// The npm command for one npm prefix: the engine's npm with its search folders when the
-/// prefix is the engine's own, else the npm in that prefix's `bin`. Inputs: the prefix, the
-/// roots and the arguments. Output: the command, not yet checked.
+/// prefix is the engine's own; on Windows, where npm keeps no npm in a prefix, the engine's
+/// npm with that prefix pinned and searched after Node's folder; else the npm in that
+/// prefix's `bin`. Inputs: the prefix, the roots and the arguments. Output: the command.
 fn npm_for(prefix: &Path, roots: &Roots, args: Vec<&'static str>) -> Fixed {
-    match roots.npm.as_ref().filter(|engine| engine.prefix == prefix) {
-        Some(engine) => engine_npm_fixed(engine, args),
-        None => npm_fixed(prefix, args),
+    match roots.npm.as_ref() {
+        Some(engine) if engine.prefix == prefix => engine_npm_fixed(engine, args),
+        Some(engine) if cfg!(windows) => Fixed {
+            program: engine.program.clone(),
+            args,
+            search: engine
+                .node
+                .parent()
+                .map(Path::to_path_buf)
+                .into_iter()
+                .chain([prefix.to_path_buf()])
+                .collect(),
+            prefix: Some(prefix.to_path_buf()),
+        },
+        _ => npm_fixed(prefix, args),
     }
 }
 
@@ -813,6 +498,68 @@ fn engine_npm_fixed(engine: &NpmInstall, args: Vec<&'static str>) -> Fixed {
     }
 }
 
+/// The kernel install recipe of one bundled Homebrew name. Inputs: the name's row and the
+/// verb. Output: the recipe.
+fn brew_recipe(brew: &Brew, verb: Verb) -> InstallRecipe {
+    let name = brew.name.to_owned();
+    match brew.kind {
+        BrewKind::Cask => InstallRecipe::BrewCask { name, verb },
+        BrewKind::Formula => InstallRecipe::BrewFormula { name, verb },
+    }
+}
+
+/// The kernel install recipe of one bundled npm package: the package, the version or tag its
+/// spec names after `@` (none for a bare spec) and the vendor's flags. Inputs: the package's
+/// row and the verb. Output: the recipe, or none for a spec that is not the package alone or
+/// followed by `@` and a version.
+fn npm_recipe(npm: &Npm, verb: Verb) -> Option<InstallRecipe> {
+    let version = match npm.spec.strip_prefix(npm.package)? {
+        "" => "",
+        rest => rest
+            .strip_prefix('@')
+            .filter(|version| !version.is_empty())?,
+    };
+    Some(InstallRecipe::NpmGlobal {
+        package: npm.package.to_owned(),
+        version: version.to_owned(),
+        verb,
+        flags: npm.flags.iter().map(|flag| (*flag).to_owned()).collect(),
+    })
+}
+
+/// The kernel install recipe of a harness's own updater, run as the program name its PATH
+/// entry has. Inputs: the name and the updater's row. Output: the recipe.
+fn own_recipe(program: &str, own: &SelfUpdate) -> InstallRecipe {
+    InstallRecipe::SelfUpdate {
+        program: program.to_owned(),
+        args: own.args.iter().map(|arg| (*arg).to_owned()).collect(),
+    }
+}
+
+/// Passes a built update or install command only when it is exactly the one step the
+/// kernel's install template builds from its recipe ([`kernel_processes::install::steps`]):
+/// the same absolute program and the same arguments in order, with npm's prefix as the
+/// template's prefix. Inputs: the command and its recipe. Output: the same command, or
+/// `TOOL_UNSAFE`.
+fn matched(fixed: Fixed, recipe: &InstallRecipe) -> Result<Fixed, &'static str> {
+    let absolute =
+        fixed.program.is_absolute() && fixed.prefix.as_deref().is_none_or(Path::is_absolute);
+    if !absolute {
+        return Err(TOOL_UNSAFE);
+    }
+    let paths = InstallPaths {
+        program: Some(fixed.program.clone()),
+        npm_prefix: fixed.prefix.clone(),
+        ..InstallPaths::default()
+    };
+    let built = kernel_processes::install::steps(recipe, &paths).map_err(|_| TOOL_UNSAFE)?;
+    let args: Vec<OsString> = fixed.args.iter().map(OsString::from).collect();
+    match built.as_slice() {
+        [step] if step.program == fixed.program && step.args == args => Ok(fixed),
+        _ => Err(TOOL_UNSAFE),
+    }
+}
+
 fn npm_install_args(npm: &'static Npm) -> Vec<&'static str> {
     let mut args = vec!["install", "-g"];
     args.extend(npm.flags);
@@ -824,9 +571,12 @@ fn npm_install_args(npm: &'static Npm) -> Vec<&'static str> {
 /// tool resolver would run: no part of its path, as written or real, that agents or another
 /// user can change, an interpreter its first line names vetted the same way, and no link on
 /// its way to the real file that could be moved before the command runs the path as written
-/// ([`crate::tools::Places::link_hops_kept`]). Inputs: the command and the resolver's
+/// ([`kernel_processes::finding::Places::link_hops_kept`]). Inputs: the command and the resolver's
 /// places. Output: the same command, or the refusal code of the tool check.
-fn checked(fixed: Fixed, places: &crate::tools::Places) -> Result<Fixed, &'static str> {
+fn checked(
+    fixed: Fixed,
+    places: &kernel_processes::finding::Places,
+) -> Result<Fixed, &'static str> {
     trusted(&fixed.program)?;
     vetted(&fixed, places)?;
     if !places.link_hops_kept(&fixed.program) {
@@ -844,26 +594,31 @@ fn checked(fixed: Fixed, places: &crate::tools::Places) -> Result<Fixed, &'stati
 /// the command's own search folders hold, since the child's PATH looks there first. That
 /// copy must resolve, a link whose target is not there yet included, and the walk goes on
 /// from it; a copy behind it never runs. Each of those folders that exists must be one a
-/// lookup would trust ([`crate::tools::Places::kept_for_children`]), so no copy can appear
+/// lookup would trust ([`kernel_processes::finding::Places::kept_for_children`]), so no copy can appear
 /// there before the run (RV-DS241-203). Every interpreter on the way must run the script it
 /// is given and nothing it looks up ([`runs_its_script`]). Inputs: the command and the
 /// resolver's places. Output: the real file the resolver resolved the program to and
 /// checked, or `TOOL_UNSAFE`.
-fn vetted(fixed: &Fixed, places: &crate::tools::Places) -> Result<PathBuf, &'static str> {
+fn vetted(
+    fixed: &Fixed,
+    places: &kernel_processes::finding::Places,
+) -> Result<PathBuf, &'static str> {
     let kept = fixed.search.iter().all(|folder| {
         std::fs::symlink_metadata(folder).is_err() || places.kept_for_children(folder)
     });
     if !kept {
         return Err(TOOL_UNSAFE);
     }
-    let resolved = crate::tools::resolve_entry(&fixed.program, places).map_err(|_| TOOL_UNSAFE)?;
+    let resolved = kernel_processes::finding::resolve_entry(&fixed.program, places)
+        .map_err(|_| TOOL_UNSAFE)?;
     let program = resolved.program.clone();
     let mut at = resolved;
-    for _ in 0..=crate::tools::INTERPRETER_DEPTH_MAX {
-        let crate::tools::Kind::Script {
+    for _ in 0..=kernel_processes::finding::INTERPRETER_DEPTH_MAX {
+        let kernel_processes::finding::Kind::Script {
             interpreter,
             arguments,
             by_name,
+            ..
         } = at.kind
         else {
             return Ok(program);
@@ -911,7 +666,7 @@ fn runs_its_script(interpreter: &Path, arguments: &[String]) -> bool {
 /// The copy of an interpreter named by name that `env` takes in a command's run: the first
 /// entry of that name in the command's search folders, a dangling link included, since an
 /// agent could fill its target before the run. A first copy the run's user cannot start,
-/// which `env` would pass over, does not resolve ([`crate::tools::resolve_entry`]), so the
+/// which `env` would pass over, does not resolve ([`kernel_processes::finding::resolve_entry`]), so the
 /// command fails closed rather than judging the copy behind it (rv-sec3 B18 F1). Inputs:
 /// the command, the interpreter the resolver found and the places. Output: that copy
 /// resolved, none when no search folder holds the name, or `TOOL_UNSAFE` when the first
@@ -919,8 +674,8 @@ fn runs_its_script(interpreter: &Path, arguments: &[String]) -> bool {
 fn taken_copy(
     fixed: &Fixed,
     found: &Path,
-    places: &crate::tools::Places,
-) -> Result<Option<crate::tools::Resolved>, &'static str> {
+    places: &kernel_processes::finding::Places,
+) -> Result<Option<kernel_processes::finding::Resolved>, &'static str> {
     let name = found.file_name().ok_or(TOOL_UNSAFE)?;
     let Some(copy) = fixed
         .search
@@ -930,9 +685,23 @@ fn taken_copy(
     else {
         return Ok(None);
     };
-    let taken = crate::tools::resolve_entry(&copy, places).map_err(|_| TOOL_UNSAFE)?;
+    let taken = kernel_processes::finding::resolve_entry(&copy, places).map_err(|_| TOOL_UNSAFE)?;
     assert_eq!(taken.entry.file_name(), Some(name));
     Ok(Some(taken))
+}
+
+/// Refuses every harness command on Windows while the engine's token is elevated, the twin
+/// of the Unix refusal to run an updater as root ([`refused_user`]): once the install is
+/// known and before any tool is checked, so an elevated owner never reads that an update
+/// needs an administrator. Input: the roots. Output: Ok, or `AS_ROOT`.
+fn refused_here(roots: &Roots) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    if let Some(code) = run::refused_token(roots.elevated) {
+        return Err(code);
+    }
+    #[cfg(not(windows))]
+    let _ = roots;
+    Ok(())
 }
 
 /// Builds the one update command of an installed harness: its own updater, or the Homebrew
@@ -947,24 +716,31 @@ pub fn update_command(
     real: &Path,
     roots: &Roots,
 ) -> Result<Fixed, &'static str> {
-    match found(id, real, roots)? {
+    let found = found(id, real, roots)?;
+    refused_here(roots)?;
+    match found {
         Found::Own(own) => {
             let folder = entry.parent().ok_or(TOOL_MISSING)?;
-            if crate::sandbox::canonical(entry).ok().as_deref() != Some(real) {
+            if kernel_sandbox::paths::canonical(entry).ok().as_deref() != Some(real) {
                 return Err(UNKNOWN_INSTALL);
             }
-            checked(
-                Fixed {
-                    program: entry.to_path_buf(),
-                    args: own.args.to_vec(),
-                    search: vec![folder.to_path_buf()],
-                    prefix: None,
-                },
-                &roots.places,
-            )
+            let name = entry
+                .file_name()
+                .and_then(OsStr::to_str)
+                .ok_or(TOOL_UNSAFE)?;
+            let fixed = Fixed {
+                program: entry.to_path_buf(),
+                args: own.args.to_vec(),
+                search: vec![folder.to_path_buf()],
+                prefix: None,
+            };
+            checked(matched(fixed, &own_recipe(name, own))?, &roots.places)
         }
         Found::Brew { prefix, brew } => checked(
-            brew_fixed(prefix, vec!["upgrade", flag(brew.kind), brew.name]),
+            matched(
+                brew_fixed(prefix, vec!["upgrade", flag(brew.kind), brew.name]),
+                &brew_recipe(brew, Verb::Update),
+            )?,
             &roots.places,
         ),
         Found::Npm {
@@ -972,8 +748,9 @@ pub fn update_command(
             modules,
             npm,
         } => {
+            let recipe = npm_recipe(npm, Verb::Update).ok_or(TOOL_UNSAFE)?;
             let fixed = checked(
-                npm_for(&prefix, roots, npm_install_args(npm)),
+                matched(npm_for(&prefix, roots, npm_install_args(npm)), &recipe)?,
                 &roots.places,
             )?;
             if owned(&modules) {
@@ -989,7 +766,11 @@ pub fn update_command(
 /// Inputs: the harness id, the real path and the roots. Output: the command, None for an
 /// install that updates itself (it has no check-only command), or the refusal code.
 pub fn check_command(id: &str, real: &Path, roots: &Roots) -> Result<Option<Fixed>, &'static str> {
-    match found(id, real, roots)? {
+    let found = found(id, real, roots)?;
+    if !matches!(found, Found::Own(_)) {
+        refused_here(roots)?;
+    }
+    match found {
         Found::Own(_) => Ok(None),
         Found::Brew { prefix, brew } => {
             let args = match brew.kind {
@@ -1012,6 +793,7 @@ pub fn check_command(id: &str, real: &Path, roots: &Roots) -> Result<Option<Fixe
 /// An untrusted tool is skipped; an npm harness with no usable Node is refused as needing
 /// Node. Inputs: the harness id and the roots. Output: the command, or the refusal code.
 pub fn install_command(id: &str, roots: &Roots) -> Result<Fixed, &'static str> {
+    refused_here(roots)?;
     let id = harnesses::canonical(id);
     if id == BUNDLED {
         return Err(WITH_APP);
@@ -1023,19 +805,18 @@ pub fn install_command(id: &str, roots: &Roots) -> Result<Fixed, &'static str> {
         .find(|brew| brew.install && (brew.kind == BrewKind::Formula || roots.casks));
     let with_brew = brew.and_then(|brew| {
         let args = || vec!["install", flag(brew.kind), brew.name];
-        roots
-            .brew_prefixes
-            .iter()
-            .find_map(|prefix| checked(brew_fixed(prefix, args()), &roots.places).ok())
+        let template = brew_recipe(brew, Verb::Install);
+        roots.brew_prefixes.iter().find_map(|prefix| {
+            let fixed = matched(brew_fixed(prefix, args()), &template).ok()?;
+            checked(fixed, &roots.places).ok()
+        })
     });
     let with_npm = || {
         let npm = recipe.npm.as_ref()?;
         let engine = roots.npm.as_ref()?;
-        checked(
-            engine_npm_fixed(engine, npm_install_args(npm)),
-            &roots.places,
-        )
-        .ok()
+        let template = npm_recipe(npm, Verb::Install)?;
+        let fixed = matched(engine_npm_fixed(engine, npm_install_args(npm)), &template).ok()?;
+        checked(fixed, &roots.places).ok()
     };
     let refusal = if recipe.npm.is_some() && roots.npm.is_none() {
         NEEDS_NODE
@@ -1088,9 +869,22 @@ fn trusted(program: &Path) -> Result<(), &'static str> {
     if safe { Ok(()) } else { Err(TOOL_UNSAFE) }
 }
 
+/// Checks that a program is safe to start as this user on Windows: a plain file that only
+/// SYSTEM, the administrators, TrustedInstaller and this user can change, nor any folder
+/// above it as written or at its real place ([`crazyagent_win_sandbox::program_trusted`]).
+/// Input: the absolute program path. Output: Ok, `TOOL_MISSING` for a relative or missing
+/// program, or `TOOL_UNSAFE`.
+#[cfg(windows)]
+fn trusted(program: &Path) -> Result<(), &'static str> {
+    if !program.is_absolute() || std::fs::metadata(program).is_err() {
+        return Err(TOOL_MISSING);
+    }
+    crazyagent_win_sandbox::program_trusted(program).map_err(|_| TOOL_UNSAFE)
+}
+
 /// Refuses every tool where the engine has no safe way to check and start one.
 /// Input: the program path, unused. Output: the refusal code.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn trusted(_program: &Path) -> Result<(), &'static str> {
     Err(UNSUPPORTED_HERE)
 }
@@ -1105,9 +899,36 @@ fn owned(folder: &Path) -> bool {
     })
 }
 
+/// Tells whether this user owns a folder on Windows, read from a handle opened without
+/// following a link, so a global npm install there needs no administrator. Input: the
+/// folder. Output: true only for a folder that exists, is no link or junction and whose
+/// owner is this user's SID.
+#[cfg(windows)]
+fn owned(folder: &Path) -> bool {
+    use crate::platform::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    let Ok(held) = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)
+    else {
+        return false;
+    };
+    let folder_read = held.metadata().is_ok_and(|metadata| metadata.is_dir());
+    let facts = crazyagent_win_sandbox::private::facts(&held);
+    let user = crazyagent_win_sandbox::private::user_sid();
+    match (facts, user) {
+        (Ok(facts), Ok(user)) => folder_read && !facts.reparse && facts.owner == user,
+        _ => false,
+    }
+}
+
 /// Reports no folder as this user's where ownership cannot be read.
 /// Input: the folder, unused. Output: false.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn owned(_folder: &Path) -> bool {
     false
 }
@@ -1172,11 +993,7 @@ fn numbers(text: &str) -> Option<Vec<u64>> {
 /// refused or cannot be asked, prints no plain version, or the home is unknown.
 pub(crate) fn version_under_home(executable: &Path) -> Option<String> {
     let home = state::home_folder()?;
-    state::version_if_runs(
-        executable,
-        &home,
-        &crate::tools::Places::from_environment(None),
-    )
+    state::version_if_runs(executable, &home, &crate::tools::tools_places(None))
 }
 
 /// Tells whether text is a plain version: two to six numbers joined by single dots, at most
@@ -1223,6 +1040,24 @@ fn higher(candidate: &str, installed: &str) -> bool {
 pub fn below(installed: &str, minimum: &str) -> bool {
     assert!(plain_version(minimum), "minimum {minimum:?}");
     plain_version(installed) && higher(minimum, installed)
+}
+
+/// The line both clients show beside Update for a harness older than the oldest version
+/// CrazyAgent drives (DEC-166, Task 21). Inputs: the harness name and its versions row.
+/// Output: the line, or None without a plain floor, without an installed version, or for an
+/// installed version not known to be below the floor.
+pub fn needs_newer_line(harness: &str, versions: &HarnessVersions) -> Option<String> {
+    let minimum = versions
+        .run_min
+        .as_deref()
+        .filter(|minimum| plain_version(minimum))?;
+    let installed = versions.installed.as_deref()?;
+    if !below(installed, minimum) {
+        return None;
+    }
+    Some(format!(
+        "{harness} {installed} is too old for CrazyAgent; it needs {minimum} or newer."
+    ))
 }
 
 fn unreadable() -> Latest {
@@ -1338,17 +1173,18 @@ pub fn latest_from_pointer(pointer: &Pointer, body: &[u8], installed: &str) -> L
 mod windows_tests {
     use super::*;
 
-    /// W1 (leader 01:25, DEC-194): on Windows a harness installed under a drive path is
-    /// named by how it was installed, as on Unix, while its update and its check stay refused
-    /// as unsupported here. A verbatim, UNC or forward-slash path names no install.
+    /// On Windows a harness installed under a drive path is named by how it was installed, as
+    /// on Unix, and its update and its check are refused as missing their tool while the npm
+    /// they would run is not there. A verbatim, UNC or forward-slash path names no install.
     #[test]
-    fn a_windows_npm_install_is_named_and_its_update_and_check_stay_refused() {
+    fn a_windows_npm_install_is_named_and_its_missing_npm_is_refused() {
         let roots = Roots {
             home: PathBuf::from(r"C:\Users\unit"),
             brew_prefixes: Vec::new(),
             casks: false,
             npm: None,
-            places: crate::tools::Places::new(Vec::new(), None),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
         };
         let real =
             Path::new(r"C:\Users\unit\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js");
@@ -1360,9 +1196,9 @@ mod windows_tests {
         );
         assert_eq!(
             update_command("codex", real, real, &roots),
-            Err(UNSUPPORTED_HERE)
+            Err(TOOL_MISSING)
         );
-        assert_eq!(check_command("codex", real, &roots), Err(UNSUPPORTED_HERE));
+        assert_eq!(check_command("codex", real, &roots), Err(TOOL_MISSING));
         for refused in [
             r"\\?\C:\Users\unit\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
             r"\\server\share\npm\node_modules\@openai\codex\bin\codex.js",
@@ -1375,28 +1211,216 @@ mod windows_tests {
             );
         }
     }
-    /// V243-W1-VERSION-READ: with the engine's home now the profile folder on Windows, a
-    /// harness that installed itself under it is named as self-updating, and its update
-    /// stays refused as unsupported here.
+    /// On Windows the engine's npm is Node's `npm.cmd` and the kernel's npm template takes it,
+    /// so a harness install into the engine prefix and an update of one in the owner's own
+    /// prefix both build their one step with it.
     #[test]
-    fn a_windows_self_updating_install_is_named_and_its_update_stays_refused() {
+    fn a_windows_npm_install_and_update_pass_the_kernel_template_with_the_npm_cmd() {
+        let node = PathBuf::from(r"C:\Program Files\nodejs");
+        let engine = NpmInstall {
+            node: node.join("node.exe"),
+            program: node.join("npm.cmd"),
+            search: vec![node.clone(), PathBuf::from(r"C:\engine\setup\harnesses")],
+            prefix: PathBuf::from(r"C:\engine\setup\harnesses"),
+        };
+        let roots = Roots {
+            home: PathBuf::from(r"C:\Users\unit"),
+            brew_prefixes: Vec::new(),
+            casks: false,
+            npm: Some(engine.clone()),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
+        };
+        let npm = recipe("codex")
+            .and_then(|codex| codex.npm.as_ref())
+            .expect("codex installs with npm");
+        let install = npm_recipe(npm, Verb::Install).expect("codex's npm install recipe");
+        let built = matched(engine_npm_fixed(&engine, npm_install_args(npm)), &install);
+        assert_eq!(built.map(|fixed| fixed.program), Ok(engine.program.clone()));
+        let update = npm_recipe(npm, Verb::Update).expect("codex's npm update recipe");
+        let owner = PathBuf::from(r"C:\Users\unit\AppData\Roaming\npm");
+        let built = matched(npm_for(&owner, &roots, npm_install_args(npm)), &update);
+        assert_eq!(built.map(|fixed| fixed.program), Ok(engine.program.clone()));
+    }
+
+    /// On Windows an npm install outside the engine prefix, such as the owner's own
+    /// `%APPDATA%\npm`, is checked and updated in place by the engine's npm with its own prefix
+    /// pinned, since npm puts no npm of its own in a prefix there; the engine prefix keeps the
+    /// engine's search.
+    #[test]
+    fn a_windows_npm_install_outside_the_engine_prefix_runs_the_engine_npm_with_its_prefix() {
+        let node = PathBuf::from(r"C:\Program Files\nodejs");
+        let engine = NpmInstall {
+            node: node.join("node.exe"),
+            program: node.join("npm.cmd"),
+            search: vec![node.clone(), PathBuf::from(r"C:\engine\setup\harnesses")],
+            prefix: PathBuf::from(r"C:\engine\setup\harnesses"),
+        };
+        let roots = Roots {
+            home: PathBuf::from(r"C:\Users\unit"),
+            brew_prefixes: Vec::new(),
+            casks: false,
+            npm: Some(engine.clone()),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
+        };
+        let owner = PathBuf::from(r"C:\Users\unit\AppData\Roaming\npm");
+        let args = vec!["view", "@openai/codex", "version"];
+        assert_eq!(
+            npm_for(&owner, &roots, args.clone()),
+            Fixed {
+                program: engine.program.clone(),
+                args: args.clone(),
+                search: vec![node.clone(), owner.clone()],
+                prefix: Some(owner.clone()),
+            }
+        );
+        assert_eq!(
+            npm_for(&engine.prefix, &roots, args.clone()),
+            Fixed {
+                program: engine.program.clone(),
+                args,
+                search: engine.search.clone(),
+                prefix: Some(engine.prefix.clone()),
+            }
+        );
+    }
+    /// With the engine's home the profile folder on Windows, a harness that installed itself
+    /// under it is named as self-updating, and its update is refused as unsafe once the users
+    /// group may write the file, whatever the resolver would say about it.
+    #[test]
+    fn a_windows_self_updating_install_is_named_and_one_others_may_write_is_refused() {
         let folder = tempfile::tempdir().unwrap();
-        let home = crate::sandbox::canonical(folder.path()).unwrap();
+        let home = kernel_sandbox::paths::canonical(folder.path()).unwrap();
         let installed = home.join(".codex").join("packages").join("standalone");
         std::fs::create_dir_all(&installed).unwrap();
         let entry = installed.join("codex.exe");
         std::fs::write(&entry, "").unwrap();
+        icacls(&entry, &["/grant", "*S-1-5-32-545:(W)"]);
         let roots = Roots {
             home,
             brew_prefixes: Vec::new(),
             casks: false,
             npm: None,
-            places: crate::tools::Places::new(Vec::new(), None),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
         };
         assert_eq!(method("codex", &entry, &roots), Method::SelfUpdate);
         assert_eq!(
             update_command("codex", &entry, &entry, &roots),
-            Err(UNSUPPORTED_HERE)
+            Err(TOOL_UNSAFE)
         );
+    }
+
+    /// An elevated engine is refused once the install is known and before any tool is
+    /// checked: an update, a check and an install all answer that the engine runs as an
+    /// administrator, where the same roots unelevated answer as before. The engine's own
+    /// roots carry the token's real elevation.
+    #[test]
+    fn an_elevated_engine_is_refused_before_every_other_answer() {
+        let mut roots = Roots {
+            home: PathBuf::from(r"C:\Users\unit"),
+            brew_prefixes: Vec::new(),
+            casks: false,
+            npm: None,
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
+        };
+        let real =
+            Path::new(r"C:\Users\unit\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js");
+        assert_eq!(install_command("codex", &roots), Err(NEEDS_NODE));
+        roots.elevated = true;
+        assert_eq!(update_command("codex", real, real, &roots), Err(AS_ROOT));
+        assert_eq!(check_command("codex", real, &roots), Err(AS_ROOT));
+        assert_eq!(install_command("codex", &roots), Err(AS_ROOT));
+        assert_eq!(
+            Roots::system().elevated,
+            crazyagent_win_sandbox::elevated().unwrap()
+        );
+    }
+
+    /// Runs icacls on one path and asserts it succeeded, with its error output when not.
+    /// Inputs: the path and the icacls arguments.
+    /// Output: none.
+    fn icacls(path: &Path, change: &[&str]) {
+        let mut command = std::process::Command::new("icacls");
+        command.arg(path).args(change);
+        let done = kernel_processes::spawn_gate::collected(&mut command).unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+
+    /// The owner the trust check reads for a folder, opened without following a link, as raw
+    /// SID bytes and whether it is TrustedInstaller. Input: the folder. Output: the line the
+    /// owned row prints.
+    fn windows_owner(folder: &Path) -> String {
+        use crate::platform::FILE_FLAG_BACKUP_SEMANTICS;
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder);
+        let owner = held.and_then(|held| crazyagent_win_sandbox::private::facts(&held));
+        match owner {
+            Ok(facts) => format!(
+                "{} owner {:?} trusted_installer={}",
+                folder.display(),
+                facts.owner,
+                facts.owner == crazyagent_win_sandbox::dacl::TRUSTED_INSTALLER
+            ),
+            Err(error) => format!("{} owner unread: {error}", folder.display()),
+        }
+    }
+
+    /// A tool the engine would start passes the Windows trust check when only the system and
+    /// this user may change it, as the curl Windows ships; a relative or missing tool is
+    /// missing, and one the users group may write is unsafe. Fails naming the variable when
+    /// SystemRoot or USERPROFILE is not set.
+    #[test]
+    fn a_windows_tool_is_trusted_only_while_no_other_account_may_change_it() -> Result<(), String> {
+        let shipped = PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?)
+            .join("System32")
+            .join("curl.exe");
+        assert_eq!(trusted(&shipped), Ok(()));
+        assert_eq!(trusted(Path::new("curl.exe")), Err(TOOL_MISSING));
+        let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+        let folder = tempfile::tempdir_in(profile).unwrap();
+        let tool = folder.path().join("tool.exe");
+        assert_eq!(trusted(&tool), Err(TOOL_MISSING));
+        std::fs::write(&tool, "").unwrap();
+        assert_eq!(trusted(&tool), Ok(()));
+        icacls(&tool, &["/grant", "*S-1-5-32-545:(W)"]);
+        assert_eq!(trusted(&tool), Err(TOOL_UNSAFE));
+        Ok(())
+    }
+
+    /// A global npm install needs no administrator only in a folder this user owns: a folder
+    /// whose owner is set to this user is owned, the Windows folder (TrustedInstaller's) is
+    /// not, and neither is a file or a missing path. The Windows folder's owner is printed,
+    /// so a runner image where another account owns it shows why the row fails; a missing
+    /// SystemRoot or USERPROFILE fails naming the variable.
+    #[test]
+    fn a_windows_folder_is_owned_only_when_this_user_owns_it() -> Result<(), String> {
+        let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+        let folder = tempfile::tempdir_in(profile).unwrap();
+        let modules = folder.path().join("node_modules");
+        std::fs::create_dir(&modules).unwrap();
+        let me = kernel_processes::spawn_gate::collected(&mut std::process::Command::new("whoami"))
+            .unwrap();
+        let me = String::from_utf8(me.stdout).unwrap();
+        icacls(&modules, &["/setowner", me.trim()]);
+        assert!(owned(&modules));
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?);
+        let seen = windows_owner(&windows);
+        eprintln!("{seen}");
+        assert!(!owned(&windows), "{seen}");
+        let file = folder.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(!owned(&file));
+        assert!(!owned(&folder.path().join("gone")));
+        Ok(())
     }
 }

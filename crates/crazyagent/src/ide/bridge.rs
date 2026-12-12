@@ -1,11 +1,12 @@
 use crate::engine::EngineError;
 use crate::engine::owner::transport::changes::CHANGES_TIMEOUT;
 use crate::engine::owner::{OwnerRuntimeHandle, failure};
-use crate::ipc::Stream;
+use crate::engine::secret_frame::{OwnerToken, owner_token, owner_token_copy};
 use crate::landing::ChangeSetId;
 use crate::protocol::{ProjectId, RequestId, encode_frame, plain_code};
-use crate::sandbox::policy::AgentAccess;
-use crate::terminal::{AgentId, SIZE_MAX, SIZE_MIN};
+use bus_gateway::endpoint::Stream;
+use kernel_processes::terminal::{AgentId, SIZE_MAX, SIZE_MIN};
+use kernel_sandbox::policy::AgentAccess;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -489,6 +490,8 @@ pub(super) fn extension_version(version: &str) -> bool {
 pub(crate) struct IdeHost<'a> {
     pub(crate) grants: &'a Grants,
     pub(crate) root: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) engine: kernel_sandbox::engine_root::EngineRoot,
     pub(crate) socket: PathBuf,
 }
 
@@ -500,7 +503,10 @@ pub(crate) struct IdeHost<'a> {
 /// calls of the owner server.
 #[derive(Default)]
 pub(crate) struct Grants {
-    live: Mutex<Vec<Grant>>,
+    /// The live grants, each boxed so a swap or a growth of the list moves only a pointer
+    /// and leaves no copy of a grant's tokens in the list's memory.
+    #[allow(clippy::vec_box)]
+    live: Mutex<Vec<Box<Grant>>>,
     reveals: reveal::Reveals,
     #[cfg(unix)]
     terminals: std::sync::Arc<Mutex<terminal::Terminals>>,
@@ -518,8 +524,8 @@ pub(crate) struct Grants {
 /// a second try to take the session. Dropping `ended` wakes the grant's terminals.
 struct Grant {
     project: ProjectId,
-    token: [u8; 32],
-    spent: Option<[u8; 32]>,
+    token: OwnerToken,
+    spent: Option<OwnerToken>,
     file: PathBuf,
     identity: (u64, u64),
     taken: bool,
@@ -549,15 +555,15 @@ impl Grants {
         private_folder(&folder)?;
         let folder = folder.join(project.as_str());
         private_folder(&folder)?;
-        let mut token = [0; 32];
-        getrandom::fill(&mut token).map_err(|_| failure("ide_entropy_unavailable"))?;
+        let mut token = owner_token();
+        getrandom::fill(&mut **token).map_err(|_| failure("ide_entropy_unavailable"))?;
         if let Some(index) = earlier {
             live.swap_remove(index);
         }
         let file = folder.join(CAPABILITY);
         let identity = write_capability(&file, &token)?;
         let (events, _) = broadcast::channel(EVENTS_QUEUED);
-        live.push(Grant {
+        live.push(Box::new(Grant {
             project: project.clone(),
             token,
             spent: None,
@@ -567,7 +573,7 @@ impl Grants {
             events,
             #[cfg(unix)]
             ended: tokio::sync::watch::channel(()).0,
-        });
+        }));
         assert!(live.len() <= GRANTS_MAX);
         assert_eq!(
             live.iter()
@@ -575,6 +581,8 @@ impl Grants {
                 .count(),
             1
         );
+        #[cfg(unix)]
+        terminal::reopen(&self.terminals, project);
         Ok(file)
     }
 
@@ -605,16 +613,18 @@ impl Grants {
     /// a dead token. Each grant has one session: a second try ends the grant through
     /// `second_session`. Input: the handshake packet. Output: the session token, or
     /// `second_session`'s refusal, `ide_entropy_unavailable` or the file's cleanup failure.
-    fn session(&self, packet: &[u8; 37]) -> Result<[u8; 32], EngineError> {
-        let mut token = [0; 32];
-        getrandom::fill(&mut token).map_err(|_| failure("ide_entropy_unavailable"))?;
+    fn session(&self, packet: &[u8; 37]) -> Result<OwnerToken, EngineError> {
+        let mut token = owner_token();
+        getrandom::fill(&mut **token).map_err(|_| failure("ide_entropy_unavailable"))?;
         let swapped = {
             let mut live = self.live.lock().map_err(|_| failure("ide_unavailable"))?;
             match matching(&live, packet) {
                 Some(index) if !live[index].taken => {
                     let grant = &mut live[index];
-                    grant.spent = Some(grant.token);
-                    grant.token = token;
+                    grant.spent = Some(std::mem::replace(
+                        &mut grant.token,
+                        owner_token_copy(&token),
+                    ));
                     grant.taken = true;
                     assert!(live.iter().filter(|grant| grant.token == token).count() == 1);
                     Some((live[index].file.clone(), live[index].identity))
@@ -706,18 +716,23 @@ impl Grants {
         }
     }
 
-    /// Revokes a project's capability: its token stops working, its subscriptions end and
-    /// its file is removed while it is still the file the engine wrote. Revoking a project
-    /// without one is Ok. Input: the project. Output: Ok, or the cleanup failure.
+    /// Revokes a project's capability: its token stops working, its subscriptions and
+    /// terminals end, its file is removed while it is still the file the engine wrote, and
+    /// then its Sandboxed terminal panes are ended before this returns, and it starts none
+    /// until its next grant. Revoking a project without one is Ok. Input: the project.
+    /// Output: Ok, or the cleanup failure, `ide_terminal_not_ended` for a pane left.
     pub(crate) fn revoke(&self, project: &ProjectId) -> Result<(), EngineError> {
         let grant = {
             let mut live = self.live.lock().map_err(|_| failure("ide_unavailable"))?;
             let index = live.iter().position(|grant| &grant.project == project);
             index.map(|index| live.swap_remove(index))
         };
-        grant.map_or(Ok(()), |grant| {
+        let removed = grant.map_or(Ok(()), |grant| {
             remove_capability(&grant.file, grant.identity)
-        })
+        });
+        #[cfg(unix)]
+        let removed = removed.and(terminal::end_project(&self.terminals, project));
+        removed
     }
 
     /// Revokes every capability, as the owner server does when it stops, trying every
@@ -739,22 +754,24 @@ impl Grants {
 /// Finds the live grant a handshake names: `CAI1`, slot zero and a token compared in
 /// constant time with every live token. Inputs: the grants and the packet. Output: the
 /// grant's index, or none.
-fn matching(live: &[Grant], packet: &[u8; 37]) -> Option<usize> {
-    holding(live, packet, |grant| Some(&grant.token))
+fn matching(live: &[Box<Grant>], packet: &[u8; 37]) -> Option<usize> {
+    holding(live, packet, |grant| Some(&**grant.token))
 }
 
 /// Finds the grant whose capability file's spent token a handshake carries, compared in
 /// constant time with every spent token. Inputs: the grants and the packet. Output: the
 /// grant's index, or none.
-fn spent(live: &[Grant], packet: &[u8; 37]) -> Option<usize> {
-    holding(live, packet, |grant| grant.spent.as_ref())
+fn spent(live: &[Box<Grant>], packet: &[u8; 37]) -> Option<usize> {
+    holding(live, packet, |grant| {
+        grant.spent.as_deref().map(|token| &**token)
+    })
 }
 
 /// Finds the grant one of whose tokens a handshake carries: `CAI1`, slot zero and every
 /// grant's token compared in constant time. Inputs: the grants, the packet and the token
 /// to compare. Output: the grant's index, or none.
 fn holding(
-    live: &[Grant],
+    live: &[Box<Grant>],
     packet: &[u8; 37],
     token: impl Fn(&Grant) -> Option<&[u8; 32]>,
 ) -> Option<usize> {
@@ -928,7 +945,7 @@ fn register_extension(extensions: &Path, folder: &Path) -> Result<(), EngineErro
 /// Inputs: the stream, handshake packet, owner runtime and deadline.
 pub(crate) async fn serve(
     stream: Stream,
-    packet: [u8; 37],
+    packet: crate::engine::secret_frame::OwnerPacket,
     runtime: OwnerRuntimeHandle,
     deadline: Instant,
 ) {
@@ -940,7 +957,7 @@ pub(crate) async fn serve(
 /// Inputs: the stream, handshake packet, owner runtime, deadline and that time.
 async fn serve_within(
     mut stream: Stream,
-    packet: [u8; 37],
+    packet: crate::engine::secret_frame::OwnerPacket,
     runtime: OwnerRuntimeHandle,
     deadline: Instant,
     write_time: Duration,
@@ -956,7 +973,7 @@ async fn serve_within(
         Ok(Ok((_, IdeCall::Session {}))) => {
             let reply = match runtime.ide_grants().session(&packet) {
                 Ok(token) => IdeReply::Ok {
-                    data: serde_json::json!({ "token": hex(&token) }),
+                    data: serde_json::json!({ "token": hex(&**token) }),
                 },
                 Err(error) => refusal(&error),
             };
@@ -1226,9 +1243,10 @@ async fn workspace(
 ) -> Result<serde_json::Value, EngineError> {
     let root = runtime.ide()?.root;
     let project = project.clone();
+    let host = runtime.identity();
     let written = tokio::task::spawn_blocking(move || match show_all {
-        Some(on) => super::workspace::show_all(&root, &project, on),
-        None => super::workspace::write(&root, &project),
+        Some(on) => super::workspace::show_all(&root, &host, &project, on),
+        None => super::workspace::write(&root, &host, &project),
     })
     .await
     .map_err(|_| failure("ide_workspace_unavailable"))??;
@@ -1410,6 +1428,10 @@ pub(crate) mod engine_step;
 mod extensions;
 #[cfg(unix)]
 pub(crate) mod remote_git;
+#[cfg(test)]
+mod residue_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod revoke_tests;
 #[cfg(unix)]
 mod terminal;
 #[cfg(all(test, unix))]

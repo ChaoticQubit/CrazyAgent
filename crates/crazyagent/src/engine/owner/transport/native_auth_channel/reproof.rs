@@ -324,18 +324,18 @@ impl Authority {
     fn native_auth_idle(&self) -> bool {
         self.native_auth
             .lock()
-            .is_ok_and(|current| current.as_ref().is_none_or(NativeAuthSlot::cached))
+            .is_ok_and(|current| current.as_deref().is_none_or(NativeAuthSlot::cached))
     }
 
     /// The admission of the first owner registration this engine run holds active: the
     /// owner's standing grant an engine-started account check runs under. Input: none.
     /// Output: that admission, or none when no owner is registered.
     fn standing_admission(&self) -> Option<Admission> {
-        let slots = self.slots.lock().ok()?;
+        let slots = self.registrations().ok()?;
         slots
             .iter()
-            .find(|slot| slot.registration.active)
-            .map(|slot| slot.registration.admission.clone())
+            .find(|slot| slot.active)
+            .map(|slot| slot.admission.clone())
     }
 
     /// Records the connections this run's engine-start re-proof will still check, once it

@@ -1,7 +1,8 @@
 use super::*;
 use crate::harnesses::interactive::{InteractiveCommand, Transcript};
 use crate::terminal::FOLDER;
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
+use crate::terminal::tmux::installed;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -68,7 +69,12 @@ impl Fixture {
     }
 
     fn host(&self) -> Arc<dyn Host> {
-        Arc::new(Tmux::open(Some(self.tmux.clone()), &self.base.join(FOLDER)))
+        Arc::new(Tmux::open(
+            Some(self.tmux.clone()),
+            &self.base.join(FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ))
     }
 
     fn agent(&self, project: &str, role: &str, harness: &str, status: &str) -> i64 {
@@ -105,14 +111,17 @@ impl Fixture {
             env: Vec::new(),
             transcript: Transcript::Unavailable,
         };
-        host.spawn(&AgentId::team(agent).unwrap(), &command)
-            .unwrap();
+        host.spawn(
+            &AgentId::team(agent).unwrap(),
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(self.base.join(FOLDER).join(SOCKET))
@@ -314,7 +323,8 @@ fn the_watch_reads_only_the_visible_screen_of_an_agent_with_long_scrollback_and_
     );
     until("the long output", || printed.exists());
     let name = AgentId::team(agent).unwrap();
-    let viewers: Vec<crate::terminal::TerminalStream> = (0..crate::terminal::VIEWERS_MAX)
+    let viewers: Vec<kernel_processes::terminal::TerminalStream> = (0
+        ..kernel_processes::terminal::VIEWERS_MAX)
         .map(|_| host.attach(&name).unwrap())
         .collect();
     assert!(
@@ -2995,15 +3005,4 @@ fn working_list_missing_from_an_older_engines_reply_reads_as_none_at_work() {
     assert!(read.working.is_empty());
 }
 
-/// SECAUDIT coord-delivery-raw-body-forges-owner-line r2: each of the seven line breaks opens
-/// a quoted line, in the whole quote and in the quote after a first line.
-#[test]
-fn each_of_the_seven_breaks_opens_a_quoted_line() {
-    for line_break in [
-        '\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}',
-    ] {
-        let text = format!("a{line_break}b");
-        assert_eq!(quoted_lines(&text), format!("> a{line_break}> b"));
-        assert_eq!(quoted_after_first_line(&text), format!("a{line_break}> b"));
-    }
-}
+mod quoted_breaks;

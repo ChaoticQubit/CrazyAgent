@@ -1,8 +1,11 @@
-use crazyagent::credentials::Piece::{Escaped, Form, Hex, Plain};
-use crazyagent::credentials::{SecretString, sized};
+mod freed_bytes_support;
+
 use crazyagent::model_gateway::relay::Relay;
 use crazyagent::usage::extras::Adapter;
 use crazyagent::usage::poll::poll_balance;
+use kernel_security::secret::Piece::{Escaped, Form, Hex, Plain};
+use kernel_security::secret::SecretString;
+use kernel_security::secret::sized;
 use std::alloc::{GlobalAlloc, Layout, System};
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -21,20 +24,25 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 static FREED_WITH_KEY: AtomicUsize = AtomicUsize::new(0);
 const KEYS: [&[u8]; 2] = [GITHUB_KEY, RELAY_KEY];
 
-/// The system allocator, which also counts the blocks freed while a row watches that still
-/// hold that row's key, growth of a buffer included.
+/// The system allocator, handing out zeroed blocks, which also counts the byte blocks
+/// (align 1) freed while a row watches that still hold that row's key, growth of a buffer
+/// included. Blocks of other layouts can hold padding, so they are never read.
 struct FreeScan;
 
 unsafe impl GlobalAlloc for FreeScan {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        unsafe { System.alloc(layout) }
+        unsafe { System.alloc_zeroed(layout) }
     }
 
+    /// Checks a freed block through a [`freed_bytes_support::Copied`] copy, so the scan reads
+    /// no uninitialized byte, then frees it. Inputs: the block and its layout. Safety: the
+    /// block is valid for reads of the layout's size, as `GlobalAlloc::dealloc` guarantees.
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-        if WATCHING.load(Ordering::SeqCst) {
+        if WATCHING.load(Ordering::SeqCst) && layout.align() == 1 {
             let key = KEYS[WATCHED.load(Ordering::SeqCst)];
             if layout.size() >= key.len() {
-                let bytes = unsafe { std::slice::from_raw_parts(block, layout.size()) };
+                let copied = unsafe { freed_bytes_support::Copied::new(block, layout.size()) };
+                let bytes = copied.bytes();
                 if bytes.windows(key.len()).any(|window| window == key) {
                     FREED_WITH_KEY.fetch_add(1, Ordering::SeqCst);
                 }
@@ -92,7 +100,7 @@ fn a_relayed_request_frees_no_copy_of_the_key() {
     let mut reply = Vec::new();
     let freed = freed_with_key(1, || {
         let mut stream =
-            crazyagent::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
+            kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
@@ -120,7 +128,7 @@ fn a_relay_refuses_to_start_where_curl_cannot_take_the_body_pipe() {
     );
 }
 
-/// SECRET-FORMAT-COPIES: `credentials::sized` writes each piece as the formatting it
+/// SECRET-FORMAT-COPIES: `kernel_security::secret::sized` writes each piece as the formatting it
 /// replaced did (the `replace` escaping, the form serializer, `{:02x}`), into a buffer of
 /// exactly that size, and refuses a control byte only in an escaped piece.
 #[test]

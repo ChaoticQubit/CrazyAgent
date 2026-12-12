@@ -3,6 +3,16 @@ use crate::plugins::{EffectiveSecret, EffectiveServer};
 use crate::project_setup::TeamPlan;
 use std::time::Duration;
 
+#[path = "context_mode_off_tests.rs"]
+mod context_mode_off_tests;
+
+/// Loads the engine's plugin off set from an empty plugin store, as every engine open does,
+/// so a launch's call to the context plugin reads it as on. Output: none.
+pub(super) fn plugin_switches_loaded() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::app_plugins::initialize(&db).unwrap();
+}
+
 fn stored(folder: &Path) -> StoredSetup {
     StoredSetup {
         project_id: ProjectId::new("bounds").unwrap(),
@@ -63,7 +73,7 @@ fn a_project_in_a_deeply_nested_folder_is_told_both_its_folders() {
         let rest = length - folder.as_os_str().len() - 1;
         folder.push("m".repeat(rest));
         assert_eq!(folder.as_os_str().len(), length);
-        fs::create_dir_all(folder.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+        fs::create_dir_all(folder.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
         let setup = stored(&folder);
 
         let text = render(&setup.project_id, Some(&setup), "", Layout::Linked);
@@ -214,9 +224,11 @@ fn a_home_is_free_once_its_launch_ends_even_while_a_child_shares_its_lock() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let installed = context.install("codex", &home, false).unwrap();
-    let mut child = crate::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         std::process::Command::new("/bin/sleep")
             .arg("30")
             .stdin(installed._lock.try_clone().unwrap())
@@ -287,316 +299,6 @@ fn a_linux_launch_locks_a_home_whose_lock_has_a_second_name_in_the_home() {
     assert_eq!(locked, Ok(()));
 }
 
-/// A launch locks a home whose lock name an agent took for something that is no plain file
-/// (RV-DS241-137 lock, rv-code2 13:10 note): a folder with a file in it, a link to a file
-/// outside the home and a FIFO each go without being followed, a plain lock is made in their
-/// place and held, and the file the link named stays as it was. Before, each one refused
-/// every later launch of the home, since the open that follows no link never got a file.
-#[cfg(unix)]
-#[test]
-fn a_launch_replaces_a_lock_name_that_is_no_plain_file_and_locks_the_home() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let outside = root.join("owner.txt");
-    fs::write(&outside, "the owner's\n").unwrap();
-    for planted in ["folder", "link", "fifo"] {
-        let home = root.join(planted);
-        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-        let lock = home.join(LOCK);
-        match planted {
-            "folder" => {
-                fs::create_dir(&lock).unwrap();
-                fs::write(lock.join("inside"), "x").unwrap();
-            }
-            "link" => std::os::unix::fs::symlink(&outside, &lock).unwrap(),
-            _ => {
-                let made = crate::spawn_gate::collected(
-                    std::process::Command::new("/usr/bin/mkfifo").arg(&lock),
-                )
-                .unwrap();
-                assert!(made.status.success(), "{made:?}");
-            }
-        }
-
-        let held = lock_only(&home, "claude-code").map_err(|error| error.0);
-        let second = lock_only(&home, "claude-code").err().map(|error| error.0);
-
-        assert_eq!(held.as_ref().err(), None, "{planted}");
-        assert_eq!(second.as_deref(), Some("launch_home_busy"), "{planted}");
-        let found = fs::symlink_metadata(&lock).unwrap();
-        assert!(found.file_type().is_file(), "{planted}");
-        assert_eq!(found.nlink(), 1, "{planted}");
-        assert_eq!(fs::read_to_string(&outside).unwrap(), "the owner's\n");
-    }
-}
-
-/// A launch locks a home whose lock an agent left with no owner read or write, which one
-/// `chmod 000` of it does on Linux, where an agent writes its whole home: the lock is this
-/// user's plain file, so it gets its owner-only mode back and is held, and a second launch
-/// is refused as busy. Before, the open failed and every later launch of the home was
-/// refused.
-#[cfg(unix)]
-#[test]
-fn a_launch_locks_a_home_whose_lock_was_left_with_no_owner_read_or_write() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().canonicalize().unwrap().join("claude");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    let first = lock_only(&home, "claude-code")
-        .map(|_| ())
-        .map_err(|error| error.0);
-    assert_eq!(first, Ok(()));
-    fs::set_permissions(home.join(LOCK), fs::Permissions::from_mode(0o000)).unwrap();
-
-    let held = lock_only(&home, "claude-code").map_err(|error| error.0);
-    let second = lock_only(&home, "claude-code").err().map(|error| error.0);
-
-    assert_eq!(held.as_ref().err(), None);
-    assert_eq!(second.as_deref(), Some("launch_home_busy"));
-    let found = fs::symlink_metadata(home.join(LOCK)).unwrap();
-    assert!(found.file_type().is_file());
-    assert_eq!(found.mode() & 0o777, 0o600);
-}
-
-/// Two launches that find a folder at the lock name of one home never both hold the home:
-/// the one that clears the name holds the home's folder meanwhile, so the other neither
-/// removes the lock the first made nor makes a second one. The step run while the first
-/// clears the name stands in for the second launch.
-#[cfg(unix)]
-#[test]
-fn a_second_launch_never_removes_the_lock_a_first_made_in_place_of_a_folder() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().canonicalize().unwrap().join("claude");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    fs::create_dir(home.join(LOCK)).unwrap();
-    let racing = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let seen = racing.clone();
-    let other = home.clone();
-    WHILE_LOCK_NAME_CLEARS.with(|step| {
-        *step.borrow_mut() = Some(Box::new(move || {
-            let second = lock_only(&other, "claude-code").err().map(|error| error.0);
-            *seen.borrow_mut() = Some(second);
-        }));
-    });
-
-    let held = lock_only(&home, "claude-code").map_err(|error| error.0);
-
-    assert_eq!(held.as_ref().err(), None);
-    assert_eq!(
-        racing.borrow().clone(),
-        Some(Some("launch_home_busy".to_owned()))
-    );
-    assert!(
-        fs::symlink_metadata(home.join(LOCK))
-            .unwrap()
-            .file_type()
-            .is_file()
-    );
-}
-
-/// A launch locks a home an earlier run left with an ACL that denies listing and searching
-/// it (RV-DS241-137 code r2 F3): the retry clears the home's ACL by its path, which needs
-/// neither, where clearing it on the folder itself opens it and fails.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_launch_locks_a_home_whose_acl_denies_listing_and_searching_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let home = root.join("claude");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    let added = crate::spawn_gate::collected(
-        std::process::Command::new("/bin/chmod")
-            .args(["+a", "everyone deny list,search"])
-            .arg(&home),
-    )
-    .unwrap();
-    assert!(added.status.success(), "{added:?}");
-
-    let locked = lock_only(&home, "claude-code")
-        .map(|_| ())
-        .map_err(|error| error.0);
-
-    let _ = crate::spawn_gate::collected(
-        std::process::Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(&home),
-    );
-    assert_eq!(locked, Ok(()));
-}
-
-/// A context-less launch's hold takes the same home lock as an install and leaves the home's
-/// files as they were (aabe420f): an install or a second hold on the held home is refused, the
-/// home keeps its own file and gains only the lock file, and the home is free once the hold
-/// ends.
-#[cfg(unix)]
-#[test]
-fn lock_only_holds_the_home_and_leaves_no_files() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().canonicalize().unwrap().join("codex");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    fs::write(home.join("config.toml"), "model = \"kept\"\n").unwrap();
-    let context = AgentContext {
-        plugins: LaunchPlugins::default(),
-        instructions: "# Project context from CrazyAgent\n".into(),
-        process: None,
-        transcripts: true,
-        off_tools: Vec::new(),
-        native_team: None,
-        native_threads: None,
-        relay: None,
-        model_proxy: None,
-        freeze_record: None,
-        terminal_display: TerminalDisplay::Classic,
-        catch_up_main: true,
-    };
-
-    let held = lock_only(&home, "codex").unwrap();
-    assert_eq!(
-        context
-            .install("codex", &home, false)
-            .err()
-            .map(|error| error.0),
-        Some("launch_home_busy".to_owned()),
-        "an install waits for the held home"
-    );
-    assert_eq!(
-        lock_only(&home, "codex").err().map(|error| error.0),
-        Some("launch_home_busy".to_owned()),
-        "a second hold waits for the held home"
-    );
-    drop(held);
-
-    let mut names: Vec<String> = fs::read_dir(&home)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["config.toml", LOCK]);
-    assert_eq!(
-        fs::read_to_string(home.join("config.toml")).unwrap(),
-        "model = \"kept\"\n"
-    );
-    assert!(
-        lock_only(&home, "codex").is_ok(),
-        "the ended hold still kept its home busy"
-    );
-}
-
-/// RV-DS-74: a second keyed launch on an account home whose agent is already running is
-/// refused at the home lock before it writes the key file, so the running agent's relay key
-/// file survives. The lock is taken by `command_with_context` ahead of `write_key_file`; the
-/// refusal must leave the earlier key file exactly as it was.
-#[cfg(unix)]
-#[test]
-fn a_refused_keyed_launch_on_a_busy_home_keeps_the_running_agents_key_file() {
-    use crate::harnesses::launch::{
-        AccountBinding, LaunchBoundary, LaunchLimits, LaunchRequest, Secret, Session,
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let base = directory.path().canonicalize().unwrap();
-    let home = base.join("codex");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    let work = base.join("work");
-    fs::create_dir(&work).unwrap();
-    let profile = base.join("project.sb");
-    fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
-    let context = || AgentContext {
-        plugins: LaunchPlugins::default(),
-        instructions: "# Project context from CrazyAgent\n".into(),
-        process: None,
-        transcripts: true,
-        off_tools: Vec::new(),
-        native_team: None,
-        native_threads: None,
-        relay: None,
-        model_proxy: None,
-        freeze_record: None,
-        terminal_display: TerminalDisplay::Classic,
-        catch_up_main: true,
-    };
-    let held = context().install("codex", &home, false).unwrap();
-    let key_path = home.join(".crazyagent-key");
-    fs::write(&key_path, b"running-agent-relay-token").unwrap();
-    let request = LaunchRequest {
-        harness: "codex".into(),
-        executable: std::path::PathBuf::from("/usr/bin/true"),
-        working_dir: work,
-        account: AccountBinding::Url {
-            home: home.clone(),
-            base_url: "http://127.0.0.1:11434".into(),
-            key: Some(Secret::new("crazyagent-local".to_owned()).unwrap()),
-        },
-        model: None,
-        tools: false,
-        boundary: LaunchBoundary::Profile(profile),
-        git_identity: None,
-        limits: LaunchLimits::default(),
-    };
-    let refused = Session::start_with_context(request, context());
-    assert_eq!(
-        refused.err().map(|error| error.0).as_deref(),
-        Some("launch_home_busy")
-    );
-    assert_eq!(fs::read(&key_path).unwrap(), b"running-agent-relay-token");
-    drop(held);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_refused_context_less_durable_launch_on_a_busy_home_keeps_the_running_agents_key_file() {
-    use crate::harnesses::launch::{
-        AccountBinding, LaunchBoundary, LaunchLimits, LaunchRequest, Secret, Session,
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let base = directory.path().canonicalize().unwrap();
-    let home = base.join("codex");
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    let work = base.join("work");
-    fs::create_dir(&work).unwrap();
-    let state = base.join("state");
-    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
-    let profile = base.join("project.sb");
-    fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
-    let context = || AgentContext {
-        plugins: LaunchPlugins::default(),
-        instructions: "# Project context from CrazyAgent\n".into(),
-        process: None,
-        transcripts: true,
-        off_tools: Vec::new(),
-        native_team: None,
-        native_threads: None,
-        relay: None,
-        model_proxy: None,
-        freeze_record: None,
-        terminal_display: TerminalDisplay::Classic,
-        catch_up_main: true,
-    };
-    let held = context().install("codex", &home, false).unwrap();
-    let key_path = home.join(".crazyagent-key");
-    fs::write(&key_path, b"running-agent-relay-token").unwrap();
-    let request = LaunchRequest {
-        harness: "codex".into(),
-        executable: std::path::PathBuf::from("/usr/bin/true"),
-        working_dir: work,
-        account: AccountBinding::Url {
-            home: home.clone(),
-            base_url: "http://127.0.0.1:11434".into(),
-            key: Some(Secret::new("crazyagent-local".to_owned()).unwrap()),
-        },
-        model: None,
-        tools: false,
-        boundary: LaunchBoundary::Profile(profile),
-        git_identity: None,
-        limits: LaunchLimits::default(),
-    };
-    let refused = Session::start_durable(request, None, &state);
-    assert_eq!(
-        refused.err().map(|error| error.0).as_deref(),
-        Some("launch_home_busy")
-    );
-    assert_eq!(fs::read(&key_path).unwrap(), b"running-agent-relay-token");
-    drop(held);
-}
-
 #[test]
 fn a_team_master_with_tools_on_gets_the_engine_delegate_tool() {
     let directory = tempfile::tempdir().unwrap();
@@ -617,6 +319,8 @@ fn a_team_master_with_tools_on_gets_the_engine_delegate_tool() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let context = fresh()
         .with_team_tool(engine, &record, &mailbox, &[])
@@ -745,6 +449,8 @@ fn a_team_master_with_tools_off_hears_the_team_plugin_names() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     }
     .with_index(&plugins, &RoleSkills::default());
     let home = root.join("codex");
@@ -787,6 +493,8 @@ fn a_planted_codex_system_skill_does_not_survive_a_relaunch() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let first = context.install("codex", &home, true).unwrap();
     let planted = home.join("skills").join(".system").join("planted");
@@ -813,7 +521,7 @@ fn a_planted_codex_system_skill_does_not_survive_a_relaunch() {
 /// agent would. Inputs: the flag name and the path. Output: whether `chflags` succeeded.
 #[cfg(target_os = "macos")]
 fn chflags(flag: &str, path: &Path) -> bool {
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         std::process::Command::new("/usr/bin/chflags")
             .arg(flag)
             .arg(path)
@@ -862,6 +570,8 @@ fn an_immutable_planted_codex_system_skill_does_not_survive_a_relaunch() {
             freeze_record: None,
             terminal_display: TerminalDisplay::Classic,
             catch_up_main: true,
+            handover: None,
+            tool_home: None,
         };
         let first = context.install("codex", &home, true).unwrap();
         drop(first);
@@ -924,6 +634,8 @@ fn a_parked_name_is_left_alone_and_a_home_denying_removals_still_loses_planted_s
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let first = context.install("codex", &home, true).unwrap();
     drop(first);
@@ -1018,7 +730,7 @@ fn a_context_less_codex_hold_removes_planted_system_skills() {
 /// path and the path. Output: whether `chmod` succeeded.
 #[cfg(target_os = "macos")]
 fn chmod(arguments: &[&str], path: &Path) -> bool {
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/chmod")
             .args(arguments)
             .arg(path)
@@ -1037,7 +749,7 @@ struct Unpinned(PathBuf);
 #[cfg(target_os = "macos")]
 impl Drop for Unpinned {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             std::process::Command::new("/usr/bin/chflags")
                 .args(["-R", "-P", "nouchg,nouappnd"])
                 .arg(&self.0)
@@ -1087,6 +799,8 @@ fn pinned_codex_system_skills_never_refuse_the_next_launches() {
             freeze_record: None,
             terminal_display: TerminalDisplay::Classic,
             catch_up_main: true,
+            handover: None,
+            tool_home: None,
         };
         let system = home.join("skills").join(CODEX_SYSTEM_SKILLS);
         for launch in 1..=2 {
@@ -1150,7 +864,7 @@ fn listed(folders: &[&Path]) -> String {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let output = crate::spawn_gate::output(&mut command).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
 }
@@ -1163,7 +877,7 @@ fn listed(folders: &[&Path]) -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_planted_skills_link_is_moved_away_and_what_it_names_is_left_as_it_was() {
-    let agents = crate::sandbox::test_agent::TestAgent::new();
+    let agents = kernel_sandbox::test_agent::TestAgent::new(&crate::sandbox::PROFILE_HOOKS);
     let outside = agents.peer.join("skills");
     let _unpinned = Unpinned(outside.clone());
     let system = outside.join(CODEX_SYSTEM_SKILLS);
@@ -1186,6 +900,8 @@ fn a_planted_skills_link_is_moved_away_and_what_it_names_is_left_as_it_was() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     agents.shell(&format!(
         "ln -s '{}' '{}'",
@@ -1260,6 +976,8 @@ fn an_owner_file_linked_into_codex_skills_keeps_its_immutable_flag() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
 
     for launch in 1..=2 {
@@ -1314,6 +1032,8 @@ fn a_codex_install_moves_earlier_skills_out_of_a_home_that_denies_removals() {
             freeze_record: None,
             terminal_display: TerminalDisplay::Classic,
             catch_up_main: true,
+            handover: None,
+            tool_home: None,
         };
 
         let launch = context.install("codex", &home, true);
@@ -1658,7 +1378,7 @@ fn a_home_released_by_its_path_is_never_a_link() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_skills_link_a_sandboxed_agent_plants_never_steers_a_removal_outside_its_home() {
-    let agents = crate::sandbox::test_agent::TestAgent::new();
+    let agents = kernel_sandbox::test_agent::TestAgent::new(&crate::sandbox::PROFILE_HOOKS);
     let marker = agents.peer.join(STATE).join("marker");
     fs::create_dir(agents.peer.join(STATE)).unwrap();
     fs::write(&marker, "peer").unwrap();
@@ -1682,6 +1402,8 @@ fn a_skills_link_a_sandboxed_agent_plants_never_steers_a_removal_outside_its_hom
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
 
     agents.shell(&plant);
@@ -1847,6 +1569,8 @@ fn every_master_and_sub_agent_with_the_team_server_is_told_to_ask_through_ask() 
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let start = "# Project context from CrazyAgent\n";
     assert!(!fresh(start.into()).instructions().contains(rule));
@@ -2015,7 +1739,8 @@ fn every_master_and_sub_agent_with_the_team_server_is_told_to_ask_through_ask() 
 #[cfg(unix)]
 #[test]
 fn a_launch_clears_its_home_caches_when_its_context_names_a_wider_level() {
-    use crate::sandbox::policy::AgentAccess;
+    plugin_switches_loaded();
+    use kernel_sandbox::policy::AgentAccess;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -2044,6 +1769,8 @@ fn a_launch_clears_its_home_caches_when_its_context_names_a_wider_level() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let home = root.join("claude");
     fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
@@ -2072,6 +1799,7 @@ fn a_launch_clears_its_home_caches_when_its_context_names_a_wider_level() {
 
 #[test]
 fn each_launch_writes_the_owner_instructions_into_its_harness_file_in_order() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -2105,6 +1833,8 @@ fn each_launch_writes_the_owner_instructions_into_its_harness_file_in_order() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let home = |name: &str| {
         let home = root.join(name);
@@ -2156,7 +1886,7 @@ fn every_claude_and_codex_launch_is_told_how_its_work_lands_in_its_layout() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let folder = root.join("project");
-    fs::create_dir_all(folder.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+    fs::create_dir_all(folder.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let setup = stored(&folder);
     let linked = [
         "Never create, switch or delete a branch, never commit, push or tag, and never write inside `.git`.",
@@ -2203,6 +1933,8 @@ fn every_claude_and_codex_launch_is_told_how_its_work_lands_in_its_layout() {
             freeze_record: None,
             terminal_display: TerminalDisplay::Classic,
             catch_up_main: true,
+            handover: None,
+            tool_home: None,
         };
         let claude = home(&format!("claude-{layout:?}"));
         let installed = context.install("claude-code", &claude, false).unwrap();
@@ -2265,6 +1997,7 @@ fn an_mcp_secret_found_in_the_launch_command_refuses_the_launch_with_a_plain_cod
             skills: Vec::new(),
             servers: vec![LaunchServer {
                 name: "tools".into(),
+                engine: false,
                 spec: ServerSpec::Stdio {
                     command: "/usr/bin/true".into(),
                     args: Vec::new(),
@@ -2292,6 +2025,8 @@ fn an_mcp_secret_found_in_the_launch_command_refuses_the_launch_with_a_plain_cod
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let request = || crate::harnesses::launch::LaunchRequest {
         harness: "codex".into(),
@@ -2335,12 +2070,16 @@ fn an_mcp_secret_found_in_the_launch_command_refuses_the_launch_with_a_plain_cod
     );
     let tmux =
         crate::terminal::tmux::installed(&root).expect("tmux must be installed on this machine");
-    let host: std::sync::Arc<dyn crate::terminal::Host> = std::sync::Arc::new(
-        crate::terminal::tmux::Tmux::open(Some(tmux), &root.join(crate::terminal::FOLDER)),
-    );
+    let host: std::sync::Arc<dyn kernel_processes::terminal::Host> =
+        std::sync::Arc::new(kernel_processes::terminal::tmux::Tmux::open(
+            Some(tmux),
+            &root.join(crate::terminal::FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ));
     let pane = crate::harnesses::terminal_session::TerminalSession::start(
         host,
-        crate::terminal::AgentId::team(1).unwrap(),
+        kernel_processes::terminal::AgentId::team(1).unwrap(),
         request(),
         Some(context()),
     );
@@ -2362,8 +2101,8 @@ fn an_mcp_secret_found_in_the_launch_command_refuses_the_launch_with_a_plain_cod
 struct LeftPane {
     _directory: tempfile::TempDir,
     config: PathBuf,
-    host: std::sync::Arc<dyn crate::terminal::Host>,
-    agent: crate::terminal::AgentId,
+    host: std::sync::Arc<dyn kernel_processes::terminal::Host>,
+    agent: kernel_processes::terminal::AgentId,
     record: crate::harnesses::terminal_session::PaneRecord,
     tmux: PathBuf,
     socket: PathBuf,
@@ -2395,6 +2134,7 @@ impl LeftPane {
                 skills: Vec::new(),
                 servers: vec![LaunchServer {
                     name: "tools".into(),
+                    engine: false,
                     spec: ServerSpec::Stdio {
                         command: "/usr/bin/true".into(),
                         args: Vec::new(),
@@ -2420,6 +2160,8 @@ impl LeftPane {
             freeze_record: None,
             terminal_display: TerminalDisplay::Classic,
             catch_up_main: true,
+            handover: None,
+            tool_home: None,
         };
         let request = crate::harnesses::launch::LaunchRequest {
             harness: "codex".into(),
@@ -2436,13 +2178,15 @@ impl LeftPane {
             .expect("tmux must be installed on this machine");
         let socket = root
             .join(crate::terminal::FOLDER)
-            .join(crate::terminal::tmux::SOCKET);
-        let host: std::sync::Arc<dyn crate::terminal::Host> =
-            std::sync::Arc::new(crate::terminal::tmux::Tmux::open(
+            .join(kernel_processes::terminal::tmux::SOCKET);
+        let host: std::sync::Arc<dyn kernel_processes::terminal::Host> =
+            std::sync::Arc::new(kernel_processes::terminal::tmux::Tmux::open(
                 Some(tmux.clone()),
                 &root.join(crate::terminal::FOLDER),
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
             ));
-        let agent = crate::terminal::AgentId::team(team).unwrap();
+        let agent = kernel_processes::terminal::AgentId::team(team).unwrap();
         let config = home.join("config.toml");
         let session = crate::harnesses::terminal_session::TerminalSession::start(
             host.clone(),
@@ -2471,7 +2215,7 @@ impl LeftPane {
 
     /// Ends the tmux server that holds the pane.
     fn kill_server(&self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             std::process::Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -2615,6 +2359,8 @@ fn the_restart_sentence_reaches_only_a_sub_agent_in_its_own_clone() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let restart = " After your change set is accepted, start your next work from main with git reset --keep crazyagent/main, unless you have newer commits.\n";
     let clone = fresh()
@@ -2665,6 +2411,8 @@ fn a_live_team_server_takes_its_mailbox_and_the_tools_left_out_and_says_so() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let off = vec![crate::team::tool::STOP_TOOL.to_owned()];
     for (context, subcommand) in [
@@ -2759,6 +2507,8 @@ fn context_with(
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     }
 }
 
@@ -2774,6 +2524,7 @@ fn private_home(root: &Path, name: &str) -> PathBuf {
 fn command_server(name: &str) -> LaunchServer {
     LaunchServer {
         name: name.into(),
+        engine: false,
         spec: ServerSpec::Stdio {
             command: "/usr/bin/true".into(),
             args: Vec::new(),
@@ -2793,44 +2544,8 @@ fn codex_servers(home: &Path) -> toml::Table {
 }
 
 #[test]
-fn the_context_mode_server_is_declared_under_its_plugin_name_for_claude_and_codex() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let plugins = || LaunchPlugins {
-        skills: Vec::new(),
-        servers: vec![command_server("context-mode"), command_server("graph")],
-        context_mode_off: None,
-        batch_files: Vec::new(),
-        commands_not_found: Vec::new(),
-        left_out: Vec::new(),
-    };
-
-    let claude = private_home(&root, "claude");
-    let installed = context_with(&root, plugins(), Vec::new())
-        .install("claude-code", &claude, true)
-        .unwrap();
-    let mcp: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(claude.join(STATE).join("mcp.json")).unwrap())
-            .unwrap();
-    let declared = mcp["mcpServers"].as_object().unwrap();
-    assert!(declared.contains_key("plugin_context-mode_context-mode"));
-    assert!(declared.contains_key("graph"));
-    assert!(!declared.contains_key("context-mode"));
-    drop(installed);
-
-    let codex = private_home(&root, "codex");
-    let installed = context_with(&root, plugins(), Vec::new())
-        .install("codex", &codex, true)
-        .unwrap();
-    let declared = codex_servers(&codex);
-    assert!(declared.contains_key("plugin_context-mode_context-mode"));
-    assert!(declared.contains_key("graph"));
-    assert!(!declared.contains_key("context-mode"));
-    drop(installed);
-}
-
-#[test]
 fn switched_off_tools_reach_claude_as_denied_names_and_codex_as_disabled_tools() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let plugins = || LaunchPlugins {
@@ -2899,6 +2614,7 @@ fn switched_off_tools_reach_claude_as_denied_names_and_codex_as_disabled_tools()
 /// tool and the shell running the engine's `codex-edit` hook on its mailbox.
 #[test]
 fn every_claude_launch_gets_the_message_relay_plugin_and_codex_gets_the_edit_guard_hook() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let engine = root.join("bin").join("crazyagent");
@@ -2970,192 +2686,9 @@ fn every_claude_launch_gets_the_message_relay_plugin_and_codex_gets_the_edit_gua
     drop(installed);
 }
 
-/// PA1213 security F1: a Codex launch never lifts hook review. Its `config.toml` pins the
-/// trust hash of each hook the engine wrote, under the key Codex 0.167.1 reads
-/// (`<canonical home>/config.toml:<label>:<group>:<handler>`), so a hook an agent adds in
-/// its worktree stays held for review. The hashes match vectors proven live on Codex
-/// 0.167.1 with a stand-in home, and Codex's matcher and timeout normalizing is kept.
-#[test]
-fn a_codex_launch_pins_only_its_own_hooks_and_never_bypasses_hook_trust() {
-    let pinned = |event: &str, matcher: Option<&str>, timeout: Option<u32>| {
-        codex_hook_hash(&codex_hook(event, matcher, "echo hi".to_owned(), timeout).unwrap())
-    };
-    assert_eq!(
-        pinned("PreToolUse", Some("apply_patch|Bash"), Some(15)),
-        "sha256:fb1e14c710eaa3bd057e6917169ae3318e54399b7bc942693b8595fdb7ccabb3"
-    );
-    assert_eq!(
-        pinned("SessionStart", None, None),
-        "sha256:a245b9b8493f2be82aea06c373ef42709b417c1b701a54e5ab76ab728777f4ad"
-    );
-    assert_eq!(
-        pinned("Stop", Some("ignored"), None),
-        "sha256:f2aa169c7a1cf9b7cc9b61ce5ecec0315e0f7d13ac35935b1aa74440f9a839f8"
-    );
-    assert!(codex_hook("Notification", None, "echo hi".to_owned(), None).is_none());
-    let end = codex_hook("SessionEnd", None, "echo hi".to_owned(), Some(30)).unwrap();
-    assert_eq!(end.timeout, 3);
-
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let engine = root.join("bin").join("crazyagent");
-    let codex = private_home(&root, "codex");
-    let installed = context_with(&root, LaunchPlugins::default(), Vec::new())
-        .with_relay(&engine, &root.join("mailbox-codex"))
-        .install("codex", &codex, true)
-        .unwrap();
-    let text = fs::read_to_string(codex.join("config.toml")).unwrap();
-    assert!(!text.contains("bypass"), "{text}");
-    let config: toml::Table = text.parse().unwrap();
-    let hooks = config["hooks"].as_table().unwrap();
-    let group = &hooks["PreToolUse"].as_array().unwrap()[0];
-    let handler = &group["hooks"].as_array().unwrap()[0];
-    let written = CodexHook {
-        event: "PreToolUse",
-        label: "pre_tool_use",
-        matcher: group["matcher"].as_str().map(str::to_owned),
-        command: handler["command"].as_str().unwrap().to_owned(),
-        timeout: u32::try_from(handler["timeout"].as_integer().unwrap()).unwrap(),
-    };
-    let key = format!(
-        "{}:pre_tool_use:0:0",
-        codex.canonicalize().unwrap().join("config.toml").display()
-    );
-    let state = hooks["state"].as_table().unwrap();
-    assert_eq!(state.keys().collect::<Vec<_>>(), [&key]);
-    assert_eq!(
-        state[&key]["trusted_hash"].as_str(),
-        Some(codex_hook_hash(&written).as_str())
-    );
-    assert_eq!(
-        codex_pinned_keys(&codex),
-        Ok(vec![key]),
-        "the engine reads back the keys it asks Codex about (PA1213R2-F2)"
-    );
-    assert_eq!(
-        codex_pinned_keys(&root.join("no-home")),
-        Err(HookKeysUnread::Absent)
-    );
-    drop(installed);
-}
-
-/// SECRET-PARSE-COPIES R2: the engine reads back a Codex launch's pinned hook keys from the
-/// launch's own key list, never by parsing `config.toml`, whose MCP env and header tables
-/// hold secrets that a parse tree would copy into memory no wipe reaches. An edited or
-/// missing `config.toml` changes nothing, and a home with no key list is unreadable even
-/// when its `config.toml` pins keys.
-#[test]
-fn a_codex_launch_s_pinned_keys_come_from_its_own_key_list_never_from_its_config_text() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let engine = root.join("bin").join("crazyagent");
-    let codex = private_home(&root, "codex");
-    let installed = context_with(&root, LaunchPlugins::default(), Vec::new())
-        .with_relay(&engine, &root.join("mailbox-codex"))
-        .install("codex", &codex, true)
-        .unwrap();
-    let key = format!(
-        "{}:pre_tool_use:0:0",
-        codex.canonicalize().unwrap().join("config.toml").display()
-    );
-    assert_eq!(codex_pinned_keys(&codex), Ok(vec![key.clone()]));
-    let planted = r#"[hooks.state."planted:pre_tool_use:0:0"]
-trusted_hash = "sha256:00"
-
-[mcp_servers.tools.env]
-TOKEN = "secret-value"
-"#;
-    let config = codex.join("config.toml");
-    fs::write(&config, planted).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&codex),
-        Ok(vec![key.clone()]),
-        "an edited config.toml is never parsed for the keys"
-    );
-    fs::remove_file(&config).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&codex),
-        Ok(vec![key]),
-        "the keys need no config.toml at all"
-    );
-    let bare = private_home(&root, "bare");
-    fs::write(bare.join("config.toml"), planted).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&bare),
-        Err(HookKeysUnread::Absent),
-        "a home with no key list has none, never read from its config.toml"
-    );
-    drop(installed);
-}
-
-/// #166 N0 and N1: a Codex home tells a missing hook key list, as an agent an earlier
-/// CrazyAgent started has, apart from one it cannot read. A link in the list's place is not
-/// followed, and a list past `CODEX_HOOK_KEYS_BYTES_MAX` or not a list of strings is
-/// unreadable, never a guess at keys.
-#[test]
-fn a_missing_codex_hook_key_list_is_told_apart_from_a_linked_oversized_or_malformed_one() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let home = private_home(&root, "codex");
-    assert_eq!(codex_pinned_keys(&home), Err(HookKeysUnread::Absent));
-    fs::create_dir(home.join(STATE)).unwrap();
-    assert_eq!(codex_pinned_keys(&home), Err(HookKeysUnread::Absent));
-    let list = home.join(STATE).join(CODEX_HOOK_KEYS);
-    let planted = root.join("planted.json");
-    fs::write(&planted, r#"["planted:pre_tool_use:0:0"]"#).unwrap();
-    std::os::unix::fs::symlink(&planted, &list).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&home),
-        Err(HookKeysUnread::Unreadable),
-        "a link in the list's place is never followed"
-    );
-    fs::remove_file(&list).unwrap();
-    fs::write(&list, r#"{"keys": ["k:pre_tool_use:0:0"]}"#).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&home),
-        Err(HookKeysUnread::Unreadable),
-        "a list that is not a list of strings"
-    );
-    let bound = usize::try_from(CODEX_HOOK_KEYS_BYTES_MAX).unwrap();
-    fs::write(&list, format!("[\"{}\"]", "k".repeat(bound))).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&home),
-        Err(HookKeysUnread::Unreadable),
-        "a well-formed list past the bound"
-    );
-    fs::write(&list, r#"["k:pre_tool_use:0:0"]"#).unwrap();
-    assert_eq!(
-        codex_pinned_keys(&home),
-        Ok(vec!["k:pre_tool_use:0:0".to_owned()])
-    );
-}
-
-/// KEYLIST-OPEN-NONBLOCK (#168 F1): a FIFO an agent put in the hook key list's place is
-/// unreadable at once. Opening it never waits for a writer, so the team tick that asks for
-/// the keys is never held by an agent's home.
-#[test]
-fn a_fifo_in_the_codex_hook_key_list_s_place_is_unreadable_without_waiting_for_a_writer() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let home = private_home(&root, "codex");
-    fs::create_dir(home.join(STATE)).unwrap();
-    let made = crate::spawn_gate::collected(
-        std::process::Command::new("/usr/bin/mkfifo").arg(home.join(STATE).join(CODEX_HOOK_KEYS)),
-    )
-    .unwrap();
-    assert!(made.status.success(), "{made:?}");
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let asked = home.clone();
-    std::thread::spawn(move || sender.send(codex_pinned_keys(&asked)));
-    assert_eq!(
-        receiver.recv_timeout(Duration::from_secs(5)),
-        Ok(Err(HookKeysUnread::Unreadable)),
-        "a FIFO with no writer never holds the caller"
-    );
-}
-
 #[test]
 fn a_native_lead_gives_its_teammates_its_instructions_and_the_lead_graph() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let worktree = root.join("lead-worktree");
@@ -3200,6 +2733,7 @@ fn a_native_lead_gives_its_teammates_its_instructions_and_the_lead_graph() {
 /// default that would reset the effort (r1); tools off, App-spawned or Claude Code get none.
 #[test]
 fn a_native_codex_lead_turns_codex_sub_agents_on_with_their_own_instructions_and_cap() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let lead = private_home(&root, "codex-lead");
@@ -3283,6 +2817,7 @@ fn tools_section(text: &str) -> &str {
 /// not short and fixed through context-mode, and to check the skills and use any that applies.
 #[test]
 fn every_tools_on_launch_delivers_the_tool_rules_as_firm_rules() {
+    plugin_switches_loaded();
     const LOOSE: [&str; 6] = [
         "may pass 20 lines",
         "that fits",
@@ -3376,6 +2911,7 @@ fn every_tools_on_launch_delivers_the_tool_rules_as_firm_rules() {
 /// nothing with tools off, for a harness without either, or with nothing to name.
 #[test]
 fn the_task_start_reminder_names_the_select_string_and_skills_per_harness_and_nothing_else() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let skill = |name: &str| EffectiveSkill {
@@ -3505,6 +3041,7 @@ fn the_task_start_reminder_names_the_select_string_and_skills_per_harness_and_no
 
 #[test]
 fn a_tools_on_launch_is_told_when_to_use_context_mode_graphify_and_its_skills() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let source = root.join("skill-store").join("brainstorming");
@@ -3742,6 +3279,7 @@ fn the_skills_index_gives_each_skill_its_description_and_path_and_says_check_it_
 
 #[test]
 fn a_claude_launch_with_tools_on_writes_only_the_hooks_given_each_rerooted_in_its_own_copy() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -3789,6 +3327,8 @@ fn a_claude_launch_with_tools_on_writes_only_the_hooks_given_each_rerooted_in_it
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let home = |name: &str| {
         let home = root.join(name);
@@ -3823,7 +3363,7 @@ fn a_claude_launch_with_tools_on_writes_only_the_hooks_given_each_rerooted_in_it
     assert!(start.get("matcher").is_none());
     let command = start["hooks"][0]["command"].as_str().unwrap();
     assert!(!command.contains(stored.to_str().unwrap()), "{command}");
-    let ran = crate::spawn_gate::output(
+    let ran = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
@@ -3893,7 +3433,7 @@ fn a_claude_launch_with_tools_on_writes_only_the_hooks_given_each_rerooted_in_it
     let command = start["hooks"].as_array().unwrap()[0]["command"]
         .as_str()
         .unwrap();
-    let ran = crate::spawn_gate::output(
+    let ran = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
@@ -4009,6 +3549,8 @@ fn context_mode_context(plugins: LaunchPlugins) -> AgentContext {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     }
 }
 
@@ -4134,7 +3676,7 @@ fn mcp_handshake(
         .stdout(Stdio::piped())
         .stderr(errors.reopen().unwrap());
     let started = std::time::Instant::now();
-    let mut child = crate::spawn_gate::spawn(&mut command).unwrap();
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (lines, replies) = std::sync::mpsc::channel();
@@ -4497,7 +4039,7 @@ fn shared_context_mode(base: &Path) -> (AgentContext, rusqlite::Connection, Path
     let root = private_folder(&base.join("engine"));
     let npm = private_folder(&root.join("setup").join("npm"));
     let install = npm.join(format!("context-mode@{CONTEXT_MODE_VERSION}"));
-    let copied = crate::spawn_gate::status(
+    let copied = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/cp")
             .arg("-cR")
             .arg(&source)
@@ -4513,8 +4055,9 @@ fn shared_context_mode(base: &Path) -> (AgentContext, rusqlite::Connection, Path
 #[cfg(target_os = "macos")]
 #[test]
 fn the_engine_install_of_context_mode_answers_the_mcp_handshake_in_a_fresh_sandboxed_home() {
-    use crate::sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
-    use crate::sandbox::{ProjectSandbox, SandboxNetwork};
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::profile::ProjectSandbox;
+    use kernel_sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
     const CLAUDE_CONNECT_LIMIT: Duration = Duration::from_secs(30);
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
@@ -4529,13 +4072,19 @@ fn the_engine_install_of_context_mode_answers_the_mcp_handshake_in_a_fresh_sandb
 
     let project = private_folder(&base.join("project"));
     let tmp = private_folder(&base.join("tmp"));
-    let mut sandbox = ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new()))
-        .unwrap()
-        .allow_tools(&Toolchains::grant(
-            &ToolHomes::owner().unwrap(),
-            &[Toolchain::Node],
-        ))
-        .unwrap();
+    let mut sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
+        &project,
+        &home,
+        &tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )
+    .unwrap()
+    .allow_tools(&Toolchains::grant(
+        &ToolHomes::owner().unwrap(),
+        &[Toolchain::Node],
+    ))
+    .unwrap();
     for read in context.read_paths() {
         sandbox = sandbox.allow_read(read.parent().unwrap()).unwrap();
     }
@@ -4567,15 +4116,17 @@ fn the_engine_install_of_context_mode_answers_the_mcp_handshake_in_a_fresh_sandb
 #[cfg(target_os = "macos")]
 #[test]
 fn an_agent_runs_ctx_execute_of_the_engine_install_in_its_sandbox() {
-    use crate::sandbox::toolchains::{self, ToolHomes, Toolchain, Toolchains};
-    use crate::sandbox::{ProjectSandbox, SandboxNetwork};
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::profile::ProjectSandbox;
+    use kernel_sandbox::toolchains;
+    use kernel_sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
     const MARKER: &str = "ctx-execute-4471";
     const CALL_LIMIT: Duration = Duration::from_secs(60);
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     let (context, _connection, _install) = shared_context_mode(&base);
     let home = private_folder(&base.join("home"));
-    let scratch = toolchains::make_tmp(&home).unwrap();
+    let scratch = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let installed = context.install("claude-code", &home, true).unwrap();
     let mcp: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(home.join(STATE).join("mcp.json")).unwrap())
@@ -4590,15 +4141,21 @@ fn an_agent_runs_ctx_execute_of_the_engine_install_in_its_sandbox() {
 
     let project = private_folder(&base.join("project"));
     let tmp = private_folder(&base.join("tmp"));
-    let mut sandbox = ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new()))
-        .unwrap()
-        .allow_tools(&Toolchains::grant(
-            &ToolHomes::owner().unwrap(),
-            &[Toolchain::Node],
-        ))
-        .unwrap()
-        .allow_scratch(&scratch)
-        .unwrap();
+    let mut sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
+        &project,
+        &home,
+        &tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )
+    .unwrap()
+    .allow_tools(&Toolchains::grant(
+        &ToolHomes::owner().unwrap(),
+        &[Toolchain::Node],
+    ))
+    .unwrap()
+    .allow_scratch(&scratch)
+    .unwrap();
     for read in context.read_paths() {
         sandbox = sandbox.allow_read(read.parent().unwrap()).unwrap();
     }
@@ -4631,7 +4188,7 @@ fn an_agent_runs_ctx_execute_of_the_engine_install_in_its_sandbox() {
         "ctx_execute runs with its temp folder in the agent's own: {reply}"
     );
     drop(installed);
-    toolchains::remove_tmp(&home).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
 }
 
 /// T3-15/18: under the deny-default agent profile with its short temp folder, the agent can
@@ -4640,8 +4197,10 @@ fn an_agent_runs_ctx_execute_of_the_engine_install_in_its_sandbox() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_agent_cannot_change_its_launch_getconf() {
-    use crate::sandbox::toolchains;
-    use crate::sandbox::{ProjectSandbox, SandboxNetwork};
+    plugin_switches_loaded();
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::profile::ProjectSandbox;
+    use kernel_sandbox::toolchains;
     const CHANGE: &str = r#"printf x 2>/dev/null >> "$1/getconf" && echo changed
 printf x 2>/dev/null > "$1/getconf.new" && mv "$1/getconf.new" "$1/getconf" 2>/dev/null && echo replaced
 mkdir "$1/planted" 2>/dev/null && echo planted
@@ -4651,16 +4210,22 @@ exit 0"#;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let home = private_folder(&root.join("home"));
-    let scratch = toolchains::make_tmp(&home).unwrap();
+    let scratch = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
     let installed = context_with(&root, LaunchPlugins::default(), Vec::new())
         .install("claude-code", &home, true)
         .unwrap();
     let project = private_folder(&root.join("work"));
     let tmp = private_folder(&root.join("tmp"));
-    let sandbox = ProjectSandbox::new(&project, &home, &tmp, SandboxNetwork::Only(Vec::new()))
-        .unwrap()
-        .allow_scratch(&scratch)
-        .unwrap();
+    let sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
+        &project,
+        &home,
+        &tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )
+    .unwrap()
+    .allow_scratch(&scratch)
+    .unwrap();
     let profile = root.join("agent.sb");
     sandbox.install(&profile).unwrap();
     let bin = home.join(STATE).join("bin");
@@ -4672,7 +4237,7 @@ exit 0"#;
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let changed = crate::spawn_gate::output(&mut change).unwrap();
+    let changed = kernel_processes::spawn_gate::output(&mut change).unwrap();
     assert!(changed.status.success(), "{changed:?}");
     assert_eq!(
         String::from_utf8_lossy(&changed.stdout),
@@ -4682,7 +4247,7 @@ exit 0"#;
     assert!(written.is_some());
     assert_eq!(fs::read(bin.join("getconf")).ok(), written);
     drop(installed);
-    toolchains::remove_tmp(&home).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home).unwrap();
 }
 
 /// T3-15/18: the `getconf` each launch writes into its own folder answers
@@ -4694,7 +4259,8 @@ exit 0"#;
 #[cfg(target_os = "macos")]
 #[test]
 fn each_launch_getconf_answers_its_agent_temp_folder_first_on_the_path() {
-    use crate::sandbox::toolchains;
+    plugin_switches_loaded();
+    use kernel_sandbox::toolchains;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let worktree = root.join("lead-worktree");
@@ -4702,8 +4268,8 @@ fn each_launch_getconf_answers_its_agent_temp_folder_first_on_the_path() {
     let tmux = root.join("bin").join("tmux");
     let agent = private_home(&root, "agent");
     let lead = private_home(&root, "lead");
-    let agent_tmp = toolchains::make_tmp(&agent).unwrap();
-    let lead_tmp = toolchains::make_tmp(&lead).unwrap();
+    let agent_tmp = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &agent).unwrap();
+    let lead_tmp = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &lead).unwrap();
     let plain = context_with(&root, LaunchPlugins::default(), Vec::new())
         .install("claude-code", &agent, true)
         .unwrap();
@@ -4716,7 +4282,7 @@ fn each_launch_getconf_answers_its_agent_temp_folder_first_on_the_path() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        crate::spawn_gate::output(command).unwrap()
+        kernel_processes::spawn_gate::output(command).unwrap()
     };
     let answer = |home: &Path, user: &Path, name: &str| {
         let getconf = home.join(STATE).join("bin").join("getconf");
@@ -4754,16 +4320,24 @@ fn each_launch_getconf_answers_its_agent_temp_folder_first_on_the_path() {
         system.stdout
     );
     let bin = agent.join(STATE).join("bin");
-    let path = toolchains::with_agent_git(&agent, "/usr/bin:/bin".to_owned());
+    let path = toolchains::with_agent_git(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &agent,
+        "/usr/bin:/bin".to_owned(),
+    );
     let entries: Vec<&str> = path.split(':').collect();
     assert_eq!(entries.first().copied(), bin.to_str(), "{path}");
     assert_eq!(entries[entries.len() - 2..], ["/usr/bin", "/bin"], "{path}");
     drop(plain);
     drop(native);
-    let path = toolchains::with_agent_git(&agent, "/usr/bin:/bin".to_owned());
+    let path = toolchains::with_agent_git(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &agent,
+        "/usr/bin:/bin".to_owned(),
+    );
     assert!(!path.contains(bin.to_str().unwrap()), "{path}");
-    toolchains::remove_tmp(&agent).unwrap();
-    toolchains::remove_tmp(&lead).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &agent).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &lead).unwrap();
 }
 
 #[test]
@@ -4784,12 +4358,12 @@ fn secret_names_ride_only_on_a_secret_in_command_refusal() {
 fn request_capture() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     const BODY_BYTES_MAX: usize = 8 * 1024 * 1024;
-    let listener = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = bodies.clone();
     std::thread::spawn(move || {
-        for stream in crate::spawn_gate::incoming_tcp_std(&listener).flatten() {
+        for stream in kernel_processes::spawn_gate::incoming_tcp_std(&listener).flatten() {
             let sink = sink.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -4838,22 +4412,25 @@ fn tools_on_profile(
     port: u16,
     installs: &[&Path],
 ) -> PathBuf {
-    use crate::sandbox::policy::AgentPolicy;
-    use crate::sandbox::toolchains::{self, ToolHomes, Toolchains};
-    use crate::sandbox::{ProjectSandbox, SandboxRemote};
+    use kernel_sandbox::net::SandboxRemote;
+    use kernel_sandbox::policy::AgentPolicy;
+    use kernel_sandbox::profile::ProjectSandbox;
+    use kernel_sandbox::toolchains;
+    use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
     let policy = AgentPolicy::default();
     let homes = ToolHomes::owner().unwrap();
     let tmp = private_folder(&base.join("tmp"));
-    let scratch = toolchains::make_tmp(home).unwrap();
+    let scratch = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, home).unwrap();
     let network = policy.network.sandbox(Some(SandboxRemote::Loopback(port)));
-    let (mut sandbox, _) = ProjectSandbox::new(project, home, &tmp, network)
-        .unwrap()
-        .allow_tools(&Toolchains::grant(&homes, &policy.allowed(project)))
-        .unwrap()
-        .allow_scratch(&scratch)
-        .unwrap()
-        .allow_extra_reads(&toolchains::graphify(&homes))
-        .unwrap();
+    let (mut sandbox, _) =
+        ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, project, home, &tmp, network)
+            .unwrap()
+            .allow_tools(&Toolchains::grant(&homes, &policy.allowed(project)))
+            .unwrap()
+            .allow_scratch(&scratch)
+            .unwrap()
+            .allow_extra_reads(&kernel_sandbox::toolchains::graphify(&homes))
+            .unwrap();
     for install in installs {
         sandbox = sandbox.allow_read(install).unwrap();
     }
@@ -4902,7 +4479,7 @@ fn a_fresh_claude_agent_lists_the_context_mode_tools_of_the_engine_install() {
     let (context, _connection, _install) = shared_context_mode(&base);
     let home = private_folder(&base.join("home"));
     let work = private_folder(&base.join("work"));
-    let initialized = crate::spawn_gate::status(
+    let initialized = kernel_processes::spawn_gate::status(
         std::process::Command::new("/usr/bin/git")
             .args(["init", "-q"])
             .arg(&work),
@@ -5099,12 +4676,12 @@ fn a_real_codex_resumed_after_an_instruction_change_is_given_the_new_text() {
     fs::create_dir_all(&work).unwrap();
     let home = root.join("codex");
     fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-    let listener = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = bodies.clone();
     std::thread::spawn(move || {
-        for stream in crate::spawn_gate::incoming_tcp_std(&listener).flatten() {
+        for stream in kernel_processes::spawn_gate::incoming_tcp_std(&listener).flatten() {
             answer_as_responses(stream, &sink);
         }
     });
@@ -5132,6 +4709,8 @@ fn a_real_codex_resumed_after_an_instruction_change_is_given_the_new_text() {
         freeze_record: None,
         terminal_display: TerminalDisplay::Classic,
         catch_up_main: true,
+        handover: None,
+        tool_home: None,
     };
     let base_url = format!("model_providers.stand.base_url=\"http://127.0.0.1:{port}/v1\"");
     let codex = |turn: &[&str]| -> String {
@@ -5162,7 +4741,7 @@ fn a_real_codex_resumed_after_an_instruction_change_is_given_the_new_text() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let output = crate::spawn_gate::output(&mut command).unwrap();
+        let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
         let shown = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -5205,6 +4784,7 @@ fn a_real_codex_resumed_after_an_instruction_change_is_given_the_new_text() {
 
 #[test]
 fn a_launch_whose_context_mode_was_dropped_on_an_old_node_says_why_in_its_tools_section() {
+    plugin_switches_loaded();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let line = "- context-mode is off for this launch: it needs Node.js 22.5 or newer, and this machine's Node.js is older. Use the shell instead, and tell the owner in your report to update Node.js.\n";
@@ -5250,61 +4830,6 @@ fn a_launch_whose_context_mode_was_dropped_on_an_old_node_says_why_in_its_tools_
     assert!(!prompt.contains("context-mode is off"), "{prompt}");
 }
 
-#[test]
-fn a_launch_that_left_context_mode_out_says_why_in_its_tools_section() {
-    use crate::plugins::ContextModeOff;
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    for (off, line) in [
-        (
-            ContextModeOff::SettingUp,
-            "- context-mode is off for this launch: CrazyAgent is still setting it up on this computer. Use the shell instead; agents started once it is set up get it.\n",
-        ),
-        (
-            ContextModeOff::Failed,
-            "- context-mode is off for this launch: setting it up failed on this computer. Use the shell instead, and tell the owner in your report to check context-mode in Settings.\n",
-        ),
-        (
-            ContextModeOff::Mismatch,
-            "- context-mode is off for this launch: its installed files did not match the copy the default pack pins, so CrazyAgent did not run them. Use the shell instead, and tell the owner in your report.\n",
-        ),
-        (
-            ContextModeOff::NodeTooOld,
-            "- context-mode is off for this launch: it needs Node.js 22.5 or newer, and this machine's Node.js is older. Use the shell instead, and tell the owner in your report to update Node.js.\n",
-        ),
-        (
-            ContextModeOff::NodeFolderUnreadable,
-            "- context-mode is off for this launch: Windows does not let sandboxed programs read the Node.js folder it runs from, and this Windows user cannot change that, so CrazyAgent did not start it. Use the shell instead, and tell the owner in your report to check context-mode in Settings.\n",
-        ),
-        (
-            ContextModeOff::NodeDriveRootUnreadable,
-            "- context-mode is off for this launch: Windows does not let sandboxed programs read the root of a drive it uses, so CrazyAgent did not start it. Use the shell instead, and tell the owner in your report to run the CrazyAgent installer again and approve the administrator step.\n",
-        ),
-        (
-            ContextModeOff::NpxNotFound,
-            "- context-mode is off for this launch: CrazyAgent did not find the npx it runs on this computer, so it did not start it. Use the shell instead, and tell the owner in your report to check context-mode in Settings.\n",
-        ),
-    ] {
-        let plugins = LaunchPlugins {
-            skills: Vec::new(),
-            servers: vec![command_server("graph")],
-            context_mode_off: Some(off),
-            batch_files: Vec::new(),
-            commands_not_found: Vec::new(),
-            left_out: Vec::new(),
-        };
-        let home = private_home(&root, &format!("{off:?}").to_lowercase());
-        let installed = context_with(&root, plugins, Vec::new())
-            .install("claude-code", &home, true)
-            .unwrap();
-        let prompt = fs::read_to_string(home.join(STATE).join("instructions.md")).unwrap();
-        drop(installed);
-        let section = tools_section(&prompt);
-        assert!(section.contains(line), "{off:?}: {section}");
-        assert!(!section.contains("ctx_execute"), "{off:?}: {section}");
-    }
-}
-
 /// SECRET-CLAUDE-CONFIG: both MCP config texts hold each secret exactly, a double quote and
 /// a backslash in it included, and a name given twice keeps its last value in both.
 #[test]
@@ -5316,6 +4841,7 @@ fn both_mcp_configs_hold_each_secret_exactly() {
     let servers = [
         LaunchServer {
             name: "tools".into(),
+            engine: false,
             spec: ServerSpec::Stdio {
                 command: "/usr/bin/true".into(),
                 args: vec!["--stdio".into()],
@@ -5328,6 +4854,7 @@ fn both_mcp_configs_hold_each_secret_exactly() {
         },
         LaunchServer {
             name: "remote.docs".into(),
+            engine: false,
             spec: ServerSpec::Http {
                 url: "https://mcp.example.invalid/mcp".into(),
             },
@@ -5335,6 +4862,7 @@ fn both_mcp_configs_hold_each_secret_exactly() {
         },
         LaunchServer {
             name: "keyless".into(),
+            engine: false,
             spec: ServerSpec::Http {
                 url: "https://keyless.example.invalid/mcp".into(),
             },
@@ -5382,7 +4910,7 @@ fn both_mcp_configs_hold_each_secret_exactly() {
 #[ignore]
 fn a_context_file_written_under_a_narrow_umask_in_its_own_process() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(folder) = std::env::var_os(crate::spawn_gate::ROW_FOLDER) else {
+    let Some(folder) = std::env::var_os(kernel_processes::spawn_gate::ROW_FOLDER) else {
         return;
     };
     let folder = PathBuf::from(folder);
@@ -5406,7 +4934,7 @@ fn a_context_file_written_under_a_narrow_umask_in_its_own_process() {
 #[test]
 fn a_context_file_written_under_a_narrow_umask_is_private() {
     let folder = tempfile::tempdir().unwrap();
-    let status = crate::spawn_gate::row_alone(
+    let status = kernel_processes::spawn_gate::row_alone(
         "launch_context::tests::a_context_file_written_under_a_narrow_umask_in_its_own_process",
         ":",
         folder.path(),
@@ -5421,67 +4949,24 @@ fn a_context_file_written_under_a_narrow_umask_is_private() {
     );
 }
 
-const REAL_CODEX_HOME: &str = "CRAZYAGENT_TEST_REAL_CODEX_HOME";
-
-/// Writes a Codex launch's `config.toml`, MCP secrets included, into the 0700 home named by
-/// `REAL_CODEX_HOME` and keeps it, so a job can run the installed Codex on it (SECRET-CLAUDE-
-/// CONFIG). Input: the home; without the variable the row does nothing.
-#[test]
-#[ignore]
-fn a_codex_launch_config_kept_for_a_real_codex() {
-    let Some(home) = std::env::var_os(REAL_CODEX_HOME) else {
-        return;
-    };
-    let secret = |name: &str, value: &str| LaunchSecret {
-        name: name.into(),
-        value: crate::plugins::SecretValue::new(value.as_bytes().to_vec()),
-    };
-    let context = AgentContext {
-        plugins: LaunchPlugins {
-            skills: Vec::new(),
-            servers: vec![
-                LaunchServer {
-                    name: "tools".into(),
-                    spec: ServerSpec::Stdio {
-                        command: "/usr/bin/true".into(),
-                        args: vec!["--stdio".into()],
-                    },
-                    secrets: vec![
-                        secret("API_TOKEN", r#"say "hi" \ bye"#),
-                        secret("OTHER", "plain"),
-                    ],
-                },
-                LaunchServer {
-                    name: "remote.docs".into(),
-                    spec: ServerSpec::Http {
-                        url: "https://mcp.example.invalid/mcp".into(),
-                    },
-                    secrets: vec![secret("Authorization", r"Bearer a\b")],
-                },
-            ],
-            context_mode_off: None,
-            batch_files: Vec::new(),
-            commands_not_found: Vec::new(),
-            left_out: Vec::new(),
-        },
-        instructions: "# Project context from CrazyAgent\n".into(),
-        process: None,
-        transcripts: true,
-        off_tools: Vec::new(),
-        native_team: None,
-        native_threads: None,
-        relay: None,
-        model_proxy: None,
-        freeze_record: None,
-        terminal_display: TerminalDisplay::Classic,
-        catch_up_main: true,
-    };
-    context
-        .install("codex", Path::new(&home), true)
-        .unwrap()
-        .keep();
-    assert!(Path::new(&home).join("config.toml").is_file());
-}
-
 #[path = "batch_files_tests.rs"]
 mod batch_files_tests;
+
+/// The Codex hook pin rows: a Codex launch pins only its own hooks from its own key list,
+/// never bypasses hook trust, and tells a missing key list apart from a linked, oversized,
+/// malformed or FIFO one. Inputs: the launch fixtures. Output: none; each row asserts.
+#[path = "codex_hook_tests.rs"]
+mod codex_hook_tests;
+
+#[path = "tests/context_mode_server.rs"]
+mod context_mode_server;
+
+/// The home lock rows: a launch locks its home whatever an agent left in the lock's place,
+/// `lock_only` holds the home and leaves no files, and a launch refused on a busy home keeps
+/// the running agent's key file. Inputs: the launch fixtures. Output: none; each row asserts.
+#[cfg(unix)]
+#[path = "tests/home_lock.rs"]
+mod home_lock;
+
+#[path = "tests/real_codex.rs"]
+mod real_codex;

@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 
-/// Makes a temporary engine folder whose `engine.db` is in WAL and written in it, as an engine
-/// leaves it. The macOS system SQLite refuses a writer at once in a rollback journal while a
-/// read-only connection holds a read, and refuses read-only connections on a WAL file never
-/// written in WAL. No engine meets either: it refuses a store that does not take WAL
-/// (`database_wal_refused`). Output: the folder's guard and its canonical path.
+/// Makes a temporary engine folder whose `engine.db` is in WAL, written in it and run by an
+/// engine host, as a running engine leaves it: macOS SQLite refuses a rollback-journal writer
+/// while a reader holds a read and readers on a WAL file never written in WAL, and settings
+/// saves are logged only behind a running host. The plugin store is created and the engine's
+/// plugin off set loaded from it, as every engine open does. Output: the folder's guard and
+/// canonical path.
 fn root() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
@@ -21,6 +22,8 @@ fn root() -> (tempfile::TempDir, PathBuf) {
     database
         .execute_batch("CREATE TABLE written_in_wal(x); DROP TABLE written_in_wal;")
         .unwrap();
+    crate::ide::log::seed(&database);
+    crate::app_plugins::initialize(&database).unwrap();
     (directory, root)
 }
 
@@ -548,7 +551,8 @@ fn stale_agent_instructions_save_is_refused() {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    let from_agent = versioned::Writer::Agent(crate::terminal::AgentId::team(agent).unwrap());
+    let from_agent =
+        versioned::Writer::Agent(kernel_processes::terminal::AgentId::team(agent).unwrap());
     assert_eq!(
         agent_text::save(&tx, &project, agent, "Agent edit.\n", 1, &from_agent),
         Err(versioned::Refusal::Stale(versioned::Stale {
@@ -2349,110 +2353,6 @@ fn only_a_proposal_request_is_served_past_the_owner_exchange() {
     );
 }
 
-/// SA vid 7 (leader 09:47): the import Process confirms takes the project text as it is, so
-/// text in a `.crazyagent/instructions.md` the project's git tracks, here the owner's with
-/// the Imported heading taken off, stays first and unlabelled in the file after the import,
-/// while agents still get it labelled, as Process never saved it (SA vid 7 residual).
-#[test]
-fn process_import_never_labels_the_project_text() {
-    let (_directory, root) = root();
-    let folder = root.join("project");
-    fs::create_dir_all(folder.join(".crazyagent")).unwrap();
-    fs::write(folder.join(".crazyagent/instructions.md"), "OWNER-TEXT-7\n").unwrap();
-    fs::write(folder.join("CLAUDE.md"), "REPO-RULE-7\n").unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-f", ".crazyagent/instructions.md", "CLAUDE.md"][..],
-        &[
-            "-c",
-            "user.name=Repo",
-            "-c",
-            "user.email=repo@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-            "commit",
-            "-q",
-            "-m",
-            "carried",
-        ][..],
-    ] {
-        let done = crate::spawn_gate::collected(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args(args),
-        )
-        .unwrap();
-        assert!(done.status.success(), "{done:?}");
-    }
-    let project = with_project(&root, &folder);
-    crate::instruction_files::import(&project_folder(&root, &project).unwrap()).unwrap();
-    assert_eq!(
-        crate::agent_home::read_project(&folder).unwrap(),
-        "OWNER-TEXT-7\n\n### Imported from CLAUDE.md\n\nREPO-RULE-7\n"
-    );
-    assert!(read(&root, Some(project.clone())).unwrap().outside);
-    let shown = given(&root, &project).unwrap();
-    let heading = crate::instruction_files::CARRIED_HEADING;
-    assert!(
-        shown.contains(&format!("{heading}\n\nOWNER-TEXT-7\n")),
-        "text Process never saved keeps its label after an import (SA vid 7 residual): {shown}"
-    );
-}
-
-/// SA vid 7 residual (leader 14:22 A): once the project file holds text Process did not
-/// save, as the owner's own git or an accepted change set leaves it, agents get that text
-/// under the Imported heading with its headings demoted, until the owner saves it in Process.
-#[test]
-fn project_text_changed_after_a_process_save_reaches_agents_labelled_until_saved_again() {
-    let (_directory, root) = root();
-    let folder = root.join("project");
-    fs::create_dir_all(folder.join(".crazyagent")).unwrap();
-    let project = with_project(&root, &folder);
-    save(&root, Some(project.clone()), "Owner rule.\n", 0).unwrap();
-    let saved = given(&root, &project).unwrap();
-    assert!(
-        saved.ends_with("## Project instructions\n\nOwner rule.\n"),
-        "{saved}"
-    );
-    let pulled = "## Pulled\nRule.\n";
-    fs::write(folder.join(".crazyagent/instructions.md"), pulled).unwrap();
-    let heading = crate::instruction_files::CARRIED_HEADING;
-    let label = format!("## Project instructions\n\n{heading}\n\n##### Pulled\nRule.\n");
-    let changed = given(&root, &project).unwrap();
-    assert!(changed.ends_with(&label), "{changed}");
-    save(&root, Some(project.clone()), pulled, 1).unwrap();
-    let kept = given(&root, &project).unwrap();
-    assert!(
-        kept.ends_with("## Project instructions\n\n## Pulled\nRule.\n"),
-        "{kept}"
-    );
-}
-
-/// SA vid 7 residual (leader 14:22 A): Process says when the project file holds text it did
-/// not save there last, in a read and in a stale reply, never for the app text, and a save
-/// that lands clears it.
-#[test]
-fn process_says_when_the_project_text_changed_outside_until_a_save_lands() {
-    let (_directory, root) = root();
-    let folder = root.join("project");
-    fs::create_dir_all(folder.join(".crazyagent")).unwrap();
-    let project = with_project(&root, &folder);
-    assert!(!read(&root, Some(project.clone())).unwrap().outside);
-    fs::write(folder.join(".crazyagent/instructions.md"), "Pulled rule.\n").unwrap();
-    assert!(read(&root, Some(project.clone())).unwrap().outside);
-    fs::write(root.join(crate::agent_home::APP_FILE), "App rule.\n").unwrap();
-    assert!(!read(&root, None).unwrap().outside, "never the app text");
-    let refused = save(&root, Some(project.clone()), "Mine.\n", 5).unwrap();
-    let SavedText::Stale { current, .. } = refused else {
-        panic!("a save at another version is stale");
-    };
-    assert!(current.outside, "{current:?}");
-    assert_eq!(current.text, "Pulled rule.\n");
-    save(&root, Some(project.clone()), "Pulled rule.\n", 0).unwrap();
-    assert!(!read(&root, Some(project)).unwrap().outside);
-}
-
 #[test]
 fn a_storage_answer_reaches_the_process_wire_by_name() {
     for code in crate::storage::STORAGE_ANSWERS {
@@ -2463,3 +2363,52 @@ fn a_storage_answer_reaches_the_process_wire_by_name() {
         "process_outcome_unknown"
     );
 }
+
+/// H-import: the harness instruction sources travel as two owner read requests, the list and
+/// the read by harness id (never a path), the refusal of a source agents can write is a
+/// public code, and a list as long as the registry can be at the largest names fits a frame.
+#[test]
+fn the_harness_instruction_sources_are_owner_read_requests_that_fit_one_frame() {
+    assert_eq!(read_kind(&Action::Sources), Some("process.sources"));
+    assert_eq!(
+        read_kind(&Action::ReadSource {
+            harness: "standin-pi".into()
+        }),
+        Some("process.read_source")
+    );
+    assert!(PROCESS_CODES.contains(&"process_import_agents_can_write"));
+
+    let envelope = Envelope {
+        process: Action::ReadSource {
+            harness: "standin-pi".into(),
+        },
+        text_bytes: None,
+    };
+    let back: Envelope = serde_json::from_slice(&serde_json::to_vec(&envelope).unwrap()).unwrap();
+
+    assert!(matches!(back.process, Action::ReadSource { harness } if harness == "standin-pi"));
+
+    let largest = InstructionSource {
+        harness: "h".repeat(crate::harnesses::manifest::NAME_BYTES_MAX),
+        name: "n".repeat(crate::harnesses::manifest::SENTENCE_BYTES_MAX),
+        path: "p".repeat(crate::harnesses::manifest::SENTENCE_BYTES_MAX),
+        bytes: u64::MAX,
+    };
+    let reply = Reply::Sources {
+        sources: vec![largest; crate::harnesses::registry::HARNESSES_MAX],
+    };
+
+    assert!(encode_frame(&reply).is_ok());
+}
+
+#[path = "process_tests/registry_tests.rs"]
+mod registry_tests;
+
+#[path = "process_tests/settings_tests.rs"]
+mod settings_tests;
+
+#[path = "process_tests/served_tests.rs"]
+mod served_tests;
+
+#[path = "process_tests/import_tests.rs"]
+mod import_tests;

@@ -5,7 +5,8 @@ use crazyagent::engine::bootstrap::EngineService;
 use crazyagent::engine::owner::{OwnerClientKind, OwnerResponse, OwnerResult};
 use crazyagent::plugins::Scope;
 use crazyagent::setup::pack::{PackGroup, default_pack};
-use crazyagent::setup::{Dependency, DependencyState, PackEntry, PackState, SetupStatus, Version};
+use crazyagent::setup::{Dependency, DependencyState, PackEntry, PackState, SetupStatus};
+use kernel_processes::run::Version;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -337,7 +338,7 @@ fn in_clean_env(row: &str) -> bool {
             command.env(name, value);
         }
     }
-    let mut child = crazyagent::spawn_gate::spawn(&mut command).unwrap();
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
     let deadline = Instant::now() + CLEAN_ENV_WAIT;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {

@@ -1,13 +1,16 @@
 use crate::dacl::{
-    ADMINISTRATORS, SYSTEM, allowing, inherited_grantee, inherited_label, label, labelled,
-    other_writer, trusted_owner,
+    ACL_HEADER_BYTES, ADMINISTRATORS, FILE_CHANGES, INHERITED, SYSTEM, TRUSTED_INSTALLER, allowing,
+    held_only_by, inherited_grantee, inherited_label, label, labelled, list_from, other_writer,
+    spans, trusted_owner,
 };
 
 #[cfg(windows)]
 pub use crate::win::private::{
-    Mode, check, delete, dir, dir_deletable, facts, file, file_deletable, free, identity, lock,
-    new_dir, open_dir, place, read_only, read_only_replaceable, read_secret, remove, rename,
-    repair, same, secret_file, secret_file_deletable, store_dir, sync_folder, unlock, user_sid,
+    Kind, Mode, Stat, check, clear_read_only, create_at, create_folder_at, delete, dir,
+    dir_deletable, facts, file, file_deletable, free, has_named_stream, identity, lock, names,
+    new_dir, open_at, open_dir, place, read_only, read_only_replaceable, read_secret, remove,
+    rename, repair, same, secret_file, secret_file_deletable, set_basic, stat, store_dir,
+    sync_folder, unlock, user_sid,
 };
 
 const FULL_ACCESS: u32 = 0x001f_01ff;
@@ -59,6 +62,31 @@ pub fn judge_folder(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
 /// reason it is not private.
 pub fn judge_store_before_label(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
     folder_judged(facts, user, NO_WRITE_UP)
+}
+
+/// Judges a program the engine starts with its own rights to install or update a harness:
+/// no link or junction, one name unless TrustedInstaller owns it (the system's programs keep
+/// a second name in its component store), a local volume, a trusted owner, a list giving no
+/// other SID a right that changes it, and no label letting a lower integrity process write
+/// it. Inputs: the facts and the user's SID. Output: Ok, or the reason it is refused.
+pub fn judge_program(facts: &Facts, user: &[u8]) -> Result<(), &'static str> {
+    if facts.reparse {
+        return Err("a program is a link or a junction");
+    }
+    if facts.links != 1 && facts.owner != TRUSTED_INSTALLER {
+        return Err("a program has more than one name");
+    }
+    if facts.remote {
+        return Err("a program is on a network volume");
+    }
+    held_only_by(&facts.owner, facts.list.as_deref(), user, FILE_CHANGES)?;
+    if let Some(sacl) = facts.label.as_deref()
+        && let Some((level, policy)) = label(sacl)?
+        && (level < MEDIUM_LEVEL || policy & NO_WRITE_UP == 0)
+    {
+        return Err("a lower integrity process may change a program");
+    }
+    Ok(())
 }
 
 /// The work of [`judge`]: an own label must be medium or above and carry every bit of
@@ -133,6 +161,24 @@ pub fn list(user: &[u8], folder: bool) -> Vec<u8> {
     );
     assert!(planned.len() > 8);
     planned
+}
+
+/// An access list with every entry kept in order and its inherited mark cleared, so it grants
+/// the same as an object's own list once inheritance from above is cut. Unused room at the
+/// end is dropped. Input: the list. Output: the list, or the reason it is malformed.
+pub fn uninherited(acl: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let aces: Vec<Vec<u8>> = spans(acl)?
+        .into_iter()
+        .map(|span| {
+            let mut ace = acl[span.range].to_vec();
+            ace[1] &= !INHERITED;
+            ace
+        })
+        .collect();
+    let list = list_from(&acl[..ACL_HEADER_BYTES], &aces)?;
+    assert_eq!(list[4..6], acl[4..6], "every entry is kept");
+    assert!(list.len() <= acl.len());
+    Ok(list)
 }
 
 /// The engine stores that carry the full medium label (#524 r3, V244-WIN-STORE-LABEL-NX): a

@@ -16,16 +16,18 @@ use crate::engine::owner::{
 };
 use crate::engine::{EngineError, NativeProfileCustody};
 use crate::master_session::{
-    METADATA_BYTES_MAX, MasterAccountState, MasterBackend, MasterBinding, MasterBootstrapAuth,
-    MasterCursor, MasterEngineRequest, MasterOwnerAction, MasterReason, MasterReply,
-    MasterRuntimeView, MasterSessionPhase, MasterSessionView, MasterTurnPage, MasterTurnPhase,
-    MasterTurnView, PAGE_BYTES_MAX, REBINDS_MAX, REPLY_BYTES_MAX, RcliConfiguredProfileProof,
-    RcliProfileRegistration, RcliProfileRegistrationMetadata, SESSIONS_MAX, TURNS_MAX, cause_code,
-    error, master_scope, reply_bytes, validate_action, validate_page, validate_selection,
+    ListedAccountProof, METADATA_BYTES_MAX, MasterAccountState, MasterBackend, MasterBinding,
+    MasterBootstrapAuth, MasterCursor, MasterEngineRequest, MasterOwnerAction, MasterReason,
+    MasterReply, MasterRuntimeView, MasterSessionPhase, MasterSessionView, MasterTurnPage,
+    MasterTurnPhase, MasterTurnView, PAGE_BYTES_MAX, REBINDS_MAX, REPLY_BYTES_MAX,
+    RcliConfiguredProfileProof, RcliProfileRegistration, RcliProfileRegistrationMetadata,
+    SESSIONS_MAX, TURNS_MAX, cause_code, error, master_scope, reply_bytes, validate_action,
+    validate_page, validate_selection,
 };
 use crate::model_gateway::{
     self, Attempt, AttemptCompletion, AttemptOutcome, AttemptRequest,
     ConfiguredInitialConversationAuth, Effects, FailureKind, InitialConversationAuth,
+    ListedInitialConversationAuth,
 };
 use crate::protocol::{
     ClientId, ConfigId, Cursor, Outcome, PROTOCOL_VERSION, ProjectId, RequestId, SessionId,
@@ -40,6 +42,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod delete;
+use delete::delete_session;
+mod sign_in;
+use sign_in::sign_in_gap;
 
 /// The device and inode that name the engine database file.
 /// Takes its path, unused here, and its metadata. Returns the pair.
@@ -183,7 +190,7 @@ pub(crate) struct PreparedMasterTurn {
     pub(crate) worktree_lease: RequestId,
     pub(crate) lease: WorktreeLease,
     pub(crate) agent_project: crate::agent_home::AgentProject,
-    pub(crate) agent_policy: crate::sandbox::policy::AgentPolicy,
+    pub(crate) agent_policy: kernel_sandbox::policy::AgentPolicy,
     pub(crate) hidden_paths: Vec<std::path::PathBuf>,
     pub(crate) tools_off: Vec<String>,
     pub(crate) steps: crate::master_step_limit::StepLimit,
@@ -209,7 +216,12 @@ pub(crate) enum MasterRuntimeResult {
     ConfiguredProfile(Box<RcliConfiguredProfileProof>),
     Prepared(Box<PreparedMasterTurn>),
     Turn(Box<MasterTurnView>),
-    Policy(Box<Option<crate::sandbox::policy::AgentPolicy>>),
+    Policy(
+        Box<(
+            Option<kernel_sandbox::policy::AgentPolicy>,
+            Option<Vec<std::path::PathBuf>>,
+        )>,
+    ),
     Profile(Box<NativeProfileUse>),
     Checkout(Box<MasterCheckout>),
     Waiting,
@@ -889,7 +901,7 @@ fn save_session(tx: &Transaction<'_>, session: &MasterSessionView) -> Result<(),
         )
         .map_err(error)?;
     assert_eq!(changed, 1);
-    Ok(())
+    crate::sessions_log::mark_session(tx, session.project_id.as_str(), session.session_id.as_str())
 }
 
 fn cancel_turn(
@@ -910,6 +922,7 @@ fn cancel_turn(
     if queued {
         let changed = tx.execute("UPDATE master_turns SET phase='cancelled',body=?1 WHERE session=?2 AND id=?3 AND phase='queued'", params![encode(&turn)?, turn.session_id.as_str(), turn.id.as_str()]).map_err(error)?;
         assert_eq!(changed, 1);
+        crate::sessions_log::mark_turn(tx, turn.input_cursor.value())?;
         assert!(turn.attempt.is_none() && turn.runtime.is_none() && turn.reply.is_none());
     } else {
         save_turn(tx, &turn)?;
@@ -1079,177 +1092,6 @@ fn live(
         .transpose()
 }
 
-/// Deletes a project's master session that is not live, for the owner's Delete: first the
-/// harness transcript it kept is removed from its master's private home, then a parked
-/// session closes so it can no longer be resumed, and its stored turns, their owner
-/// messages, its marks and its kept conversation go, so it leaves the Sessions list.
-/// Takes the transaction, the project, the session and the revision read at.
-/// Returns Applied, or a plain rejection before any write.
-fn delete_session(
-    tx: &Transaction<'_>,
-    project: &ProjectId,
-    id: &SessionId,
-    revision: u64,
-) -> Result<Outcome, EngineError> {
-    let Some(mut session) =
-        load_session(tx, id, revision)?.filter(|session| &session.project_id == project)
-    else {
-        return Ok(reject("master_session_missing"));
-    };
-    if session.phase == MasterSessionPhase::Configured {
-        return Ok(reject("master_session_live"));
-    }
-    if let Some(kept) = crate::team::master::session_conversation(tx, project, id.as_str())? {
-        let Some(runtime) = tx.path().map(Path::new).and_then(Path::parent) else {
-            return Ok(reject("master_session_files_kept"));
-        };
-        let home = crate::team::runtime::agent_home(&runtime.join("team"), kept.agent);
-        if !remove_transcript(&home, &kept.resume) {
-            return Ok(reject("master_session_files_kept"));
-        }
-    }
-    if session.phase == MasterSessionPhase::Parked {
-        end_session(tx, &mut session, revision, MasterSessionPhase::Closed)?;
-        save_session(tx, &session)?;
-    }
-    crate::learning::latch(tx);
-    for statement in [
-        "DELETE FROM master_preparations WHERE session=?1",
-        "DELETE FROM conversation_entries WHERE kind='message' AND event_cursor IN (SELECT input FROM master_turns WHERE session=?1)",
-        "DELETE FROM master_turns WHERE session=?1",
-        "DELETE FROM team_master_conversations WHERE session=?1",
-        "DELETE FROM session_owner_turns WHERE session=?1",
-        "DELETE FROM session_messages WHERE session=?1",
-        "DELETE FROM session_marks WHERE session=?1",
-    ] {
-        tx.execute(statement, [id.as_str()]).map_err(error)?;
-    }
-    assert!(!crate::master_sessions::has_owner_turn(tx, id)?);
-    Ok(Outcome::Applied)
-}
-
-/// How many folder levels a deleted session's transcript folder may hold before its removal
-/// stops and keeps the files; Claude Code keeps two, the sub-agent and tool-result folders.
-#[cfg(unix)]
-const TRANSCRIPT_FOLDER_DEPTH_MAX: u32 = 16;
-
-/// Removes a deleted session's harness transcript from its master's private home: the
-/// record and the folder Claude Code keeps beside it under the conversation id. The
-/// record's folder is opened once from the home, one plain name at a time with no link
-/// followed, and both are removed through that open folder, so a folder swapped for a link
-/// meanwhile is never removed through (RV-DS241-21). Takes the master's home and the kept
-/// conversation. Returns true once neither is left, false when one lies outside the home
-/// or could not be removed.
-#[cfg(unix)]
-fn remove_transcript(home: &Path, kept: &crate::harnesses::terminal_session::Resume) -> bool {
-    use rustix::fs::{AtFlags, FileType, OFlags, statat, unlinkat};
-    use std::os::fd::AsFd;
-    use std::path::Component;
-    let Ok(below) = kept.record.strip_prefix(home) else {
-        return false;
-    };
-    let (Some(folder), Some(name)) = (below.parent(), below.file_name()) else {
-        return false;
-    };
-    let folders = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let Ok(parent) = crate::platform::open_beneath(home, folder, folders) else {
-        return false;
-    };
-    let removed_record = match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
-            unlinkat(&parent, name, AtFlags::empty()).is_ok()
-        }
-        Ok(_) => false,
-        Err(missing) => missing == rustix::io::Errno::NOENT,
-    };
-    let mut parts = Path::new(&kept.id).components();
-    let removed_folder = match (parts.next(), parts.next()) {
-        (Some(Component::Normal(id)), None) => {
-            match statat(&parent, id, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
-                    remove_tree_at(parent.as_fd(), id, TRANSCRIPT_FOLDER_DEPTH_MAX)
-                }
-                Ok(_) => true,
-                Err(missing) => missing == rustix::io::Errno::NOENT,
-            }
-        }
-        _ => true,
-    };
-    removed_record && removed_folder
-}
-
-/// Removes a folder and everything in it through the open folder that holds it, with no
-/// link followed: an entry is read with its own type, never the listing's, a link inside
-/// is removed as itself and a folder is entered only while it is still a folder. Takes the
-/// open holding folder, the folder's name and how many levels it may still hold. Returns
-/// true once the folder is gone, false when an entry stayed or the levels ran out.
-#[cfg(unix)]
-fn remove_tree_at<P: rustix::path::Arg + Copy>(
-    holder: std::os::fd::BorrowedFd<'_>,
-    name: P,
-    depth: u32,
-) -> bool {
-    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat, unlinkat};
-    use std::os::fd::AsFd;
-    let Some(inner) = depth.checked_sub(1) else {
-        return false;
-    };
-    let folders = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let Ok(folder) = openat(holder, name, folders, Mode::empty()) else {
-        return false;
-    };
-    let Ok(entries) = Dir::read_from(&folder) else {
-        return false;
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
-            names.push(entry.file_name().to_owned());
-        }
-    }
-    let emptied = names.iter().all(|child| {
-        match statat(&folder, child.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
-                remove_tree_at(folder.as_fd(), child.as_c_str(), inner)
-            }
-            Ok(_) => unlinkat(&folder, child.as_c_str(), AtFlags::empty()).is_ok(),
-            Err(missing) => missing == rustix::io::Errno::NOENT,
-        }
-    });
-    emptied && unlinkat(holder, name, AtFlags::REMOVEDIR).is_ok()
-}
-
-/// Removes a deleted session's harness transcript from its master's private home: the
-/// record and the folder Claude Code keeps beside it under the conversation id. Nothing
-/// outside the home, nothing that is a link and nothing reached through a link is removed.
-/// Takes the master's home and the kept conversation. Returns true once neither is left,
-/// false when one lies outside the home or could not be removed.
-#[cfg(not(unix))]
-fn remove_transcript(home: &Path, kept: &crate::harnesses::terminal_session::Resume) -> bool {
-    let record = kept.record.as_path();
-    if !crate::harnesses::transcript::plain_below(home, record) {
-        return false;
-    }
-    let removed_record = match std::fs::symlink_metadata(record) {
-        Ok(metadata) if metadata.is_file() => std::fs::remove_file(record).is_ok(),
-        Ok(_) => false,
-        Err(missing) => missing.kind() == std::io::ErrorKind::NotFound,
-    };
-    let Some(folder) = record.parent().map(|parent| parent.join(&kept.id)) else {
-        return false;
-    };
-    let removed_folder = !crate::harnesses::transcript::plain_below(home, &folder)
-        || match std::fs::symlink_metadata(&folder) {
-            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&folder).is_ok(),
-            Ok(_) => true,
-            Err(missing) => missing.kind() == std::io::ErrorKind::NotFound,
-        };
-    removed_record && removed_folder
-}
-
 /// Closes every master session of a project as the project is removed: the live one ends
 /// as the owner's End conversation does, and parked ones can no longer be resumed. Runs
 /// in the removal's own transaction and at its revision. Takes the transaction, the
@@ -1305,9 +1147,13 @@ fn preparation(
         turn.phase,
         MasterTurnPhase::Prepared | MasterTurnPhase::Delivering | MasterTurnPhase::Running
     );
+    let session_bound = matches!(
+        record.auth,
+        MasterBootstrapAuth::RcliConfigured(_) | MasterBootstrapAuth::Listed(_)
+    );
     if record.attempt_id != attempt.request.id
         || bound.connection != attempt.connection
-        || matches!(record.auth, MasterBootstrapAuth::RcliConfigured(_))
+        || session_bound
             && (bound.config_id != attempt.config_id
                 || !session.admits_binding(&bound.config_id, &bound.source_hash, live))
         || record.lease.project_id != session.project_id
@@ -1478,6 +1324,7 @@ fn save_turn(tx: &Transaction<'_>, turn: &MasterTurnView) -> Result<(), EngineEr
         )
         .map_err(error)?;
     assert_eq!(changed, 1);
+    crate::sessions_log::mark_turn(tx, turn.input_cursor.value())?;
     if let Some(reply) = &turn.reply {
         crate::master_sessions::one_turn_reply(
             tx,
@@ -1512,6 +1359,7 @@ fn persist_runtime(
         &ClientId::new("master-runtime").map_err(error)?,
         next,
     )?;
+    crate::sessions_log::close_engine(tx, next)?;
     assert!(!tx.is_autocommit());
     Ok(())
 }
@@ -1611,82 +1459,6 @@ fn load_runtime_turn(
     Ok((session, turn))
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn settle_stopped_commit(
-    db: &mut Connection,
-    config: &EffectiveConfig,
-    host: &HostStamp,
-    binding: &MasterStopBinding,
-) -> Result<MasterTurnView, EngineError> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
-    check_owner_host(&tx, host)?;
-    let provenance = &binding.provenance;
-    if binding.db_instance != host.db_instance
-        || provenance.origin != "native_owner"
-        || provenance.engine_epoch != host.engine_epoch
-        || provenance.operation_id != binding.turn_id
-        || provenance.revision_after != binding.input_cursor
-        || provenance.event_cursor.as_ref() != Some(&binding.input_cursor)
-        || provenance.revision_before.value().checked_add(1) != Some(binding.input_cursor.value())
-        || provenance.admitted_epoch < 1
-        || provenance.resulting_epoch != provenance.admitted_epoch
-    {
-        return Err(error("master_stop_binding_mismatch"));
-    }
-    let (stored, result) = owner_lookup(
-        &tx,
-        "native_owner",
-        &provenance.owner_id,
-        &provenance.operation_id,
-        Some(&provenance.request_hash),
-    )?
-    .ok_or_else(|| error("master_stop_binding_mismatch"))?;
-    if stored != *provenance
-        || serde_json::from_slice::<OwnerResult>(&result).map_err(error)? != OwnerResult::Applied
-    {
-        return Err(error("master_stop_binding_mismatch"));
-    }
-    let (mut session, mut turn) = load_runtime_turn(
-        &tx,
-        host,
-        &binding.project_id,
-        &binding.session_id,
-        &binding.turn_id,
-    )?;
-    if turn.input_cursor != binding.input_cursor {
-        return Err(error("master_stop_binding_mismatch"));
-    }
-    if turn.phase.outstanding() && session.current_turn.as_ref() != Some(&turn.id) {
-        return Err(error("master_turn_not_current"));
-    }
-    match turn.phase {
-        MasterTurnPhase::Queued | MasterTurnPhase::Prepared => {
-            turn = cancel_turn(&tx, turn)?;
-        }
-        MasterTurnPhase::Delivering | MasterTurnPhase::Running => {
-            complete_local(&tx, &mut turn, MasterTurnPhase::Uncertain)?;
-            turn.phase = MasterTurnPhase::Uncertain;
-            turn.reason = Some(MasterReason::CaptureIncomplete);
-        }
-        MasterTurnPhase::Blocked
-        | MasterTurnPhase::Succeeded
-        | MasterTurnPhase::Failed
-        | MasterTurnPhase::Cancelled
-        | MasterTurnPhase::Uncertain => {
-            tx.commit().map_err(error)?;
-            return Ok(turn);
-        }
-        MasterTurnPhase::WaitingApproval => {
-            return Err(error("master_runtime_state_unqualified"));
-        }
-    }
-    persist_runtime(&tx, config, &mut session, &turn)?;
-    tx.commit().map_err(error)?;
-    Ok(turn)
-}
-
 fn current_scope(
     tx: &Transaction<'_>,
     config: &EffectiveConfig,
@@ -1738,16 +1510,18 @@ fn rcli_profile(
     crate::config::configured_profile_ref(member)
 }
 
-/// The target a pool member runs master turns under: its connection for a native master,
-/// its RCLI profile for an RCLI one. Inputs: the session and the member. Output: the target,
-/// or None when the member has none.
+/// The target a pool member runs master turns under: its connection for a native or listed
+/// master (DEC-180 Task 20), its RCLI profile for an RCLI one. Inputs: the session and the
+/// member. Output: the target, or None when an RCLI member has no profile.
 fn master_target(
     session: &MasterSessionView,
     member: &ModelConnection,
 ) -> Option<crate::protocol::CredentialRef> {
     match session.selection.backend {
         MasterBackend::Rcli => rcli_profile(session, member),
-        MasterBackend::Codex | MasterBackend::Claude => Some(member.id.clone()),
+        MasterBackend::Codex | MasterBackend::Claude | MasterBackend::Listed(_) => {
+            Some(member.id.clone())
+        }
     }
 }
 
@@ -1865,7 +1639,7 @@ fn validate_registration(
         return Err(error("master_configured_receipt_conflict"));
     }
     let metadata = std::fs::symlink_metadata(&record.database_path).map_err(error)?;
-    if !crate::file_identity::same_files(
+    if !kernel_common::file_identity::same_files(
         &[record.database_identity],
         &[database_identity(&record.database_path, &metadata)?],
     ) {
@@ -1989,7 +1763,7 @@ pub(super) fn validate_bootstrap_auth(
             else {
                 return Err(error("master_bootstrap_authentication_stale"));
             };
-            let key = crate::memory::hash(profile_ref.as_str().as_bytes());
+            let key = kernel_common::hash(profile_ref.as_str().as_bytes());
             let actual: Option<Vec<u8>> = tx.query_row(
                 "SELECT fact FROM native_auth_operations WHERE profile_key=?1 ORDER BY generation DESC LIMIT 1",
                 [&key], |row| row.get(0),
@@ -2023,6 +1797,34 @@ pub(super) fn validate_bootstrap_auth(
             }
             Ok(())
         }
+        MasterBootstrapAuth::Listed(proof) => {
+            let host = HostStamp {
+                db_instance: proof.database_instance.clone(),
+                engine_epoch: proof.engine_epoch.clone(),
+            };
+            check_owner_host(tx, &host)?;
+            check_owner_admission(
+                tx,
+                &Admission {
+                    db_instance: host.db_instance,
+                    engine_epoch: host.engine_epoch,
+                    owner_id: session.owner.owner_id.clone(),
+                    owner_epoch: session.owner.resulting_epoch,
+                },
+            )?;
+            if proof.session_id != session.session_id
+                || proof.engine_epoch != session.engine_epoch()
+                || proof.at_revision.value() < session.owner.revision_after.value()
+                || proof.at_revision.value() > owner_revision(tx)?
+                || !crate::master_session::backend_member(
+                    session.selection.backend,
+                    &proof.connection,
+                )
+            {
+                return Err(error("master_bootstrap_authentication_stale"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -2052,23 +1854,74 @@ pub(crate) fn validate_configured_initial_conversation_receipt(
         engine_epoch: proof.engine_epoch.clone(),
     };
     let actual = configured_auth(tx, current, &host, &session, &proof.connection)?;
-    let (member_target, member_route) = member_request(&session, &proof.connection);
+    if actual != *proof
+        || binding != &MasterBootstrapAuth::RcliConfigured(actual).binding()
+        || generation != proof.generation
+        || request.target_profile_ref != proof.profile_ref
+    {
+        return Err(error("gateway_initial_authentication_stale"));
+    }
+    initial_conversation_request(tx, pinned, current, request, &session, &proof.connection)?;
+    assert_eq!(binding.connection, proof.connection);
+    assert_eq!(pinned.id, proof.config_id);
+    Ok(())
+}
+
+/// Checks that a listed master's initial conversation attempt runs on the account its proof
+/// names, as a turn's preparation proves it now (DEC-180 T20 Q7), with the same request
+/// checks an RCLI master's attempt gets. Inputs: the transaction, the pinned and current
+/// settings, the request, the proof and its binding. Output: Ok, or
+/// `gateway_initial_authentication_stale`.
+pub(crate) fn validate_listed_initial_conversation_receipt(
+    tx: &Transaction<'_>,
+    pinned: &EffectiveConfig,
+    current: &EffectiveConfig,
+    request: &AttemptRequest,
+    proof: &ListedAccountProof,
+    binding: &NativeProfileBinding,
+) -> Result<(), EngineError> {
+    let session = load_session(tx, &proof.session_id, owner_revision(tx)?)?
+        .ok_or_else(|| error("master_session_missing"))?;
+    let host = HostStamp {
+        db_instance: proof.database_instance.clone(),
+        engine_epoch: proof.engine_epoch.clone(),
+    };
+    let actual = current_auth(tx, current, &host, &session, &proof.connection)?;
+    let expected = MasterBootstrapAuth::Listed(proof.clone());
+    if actual != expected || binding != &expected.binding() {
+        return Err(error("gateway_initial_authentication_stale"));
+    }
+    initial_conversation_request(tx, pinned, current, request, &session, &proof.connection)?;
+    assert_eq!(binding.connection, proof.connection);
+    assert_eq!(pinned.id, proof.config_id);
+    Ok(())
+}
+
+/// The request checks every master's initial conversation attempt gets: one settings
+/// version, the session's own current turn, project, pool, target and route for that
+/// member, and no earlier attempt on the turn's task unless this is its replay. Inputs:
+/// the transaction, the pinned and current settings, the request, the session and the
+/// member. Output: Ok, or `gateway_initial_authentication_stale`.
+fn initial_conversation_request(
+    tx: &Transaction<'_>,
+    pinned: &EffectiveConfig,
+    current: &EffectiveConfig,
+    request: &AttemptRequest,
+    session: &MasterSessionView,
+    member: &ModelConnection,
+) -> Result<(), EngineError> {
+    let (member_target, member_route) = member_request(session, member);
     let turn_task = session
         .current_turn
         .as_ref()
         .map(|turn| turn_task_id(&session.session_id, turn))
         .transpose()?;
-    if actual != *proof
-        || pinned.id != current.id
-        || pinned.id != proof.config_id
-        || binding != &MasterBootstrapAuth::RcliConfigured(actual).binding()
-        || generation != proof.generation
+    if pinned.id != current.id
         || request.project_id != session.project_id
         || turn_task.as_ref() != Some(&request.task_id)
         || request.role != Role::ProjectLeader
         || request.pool_ref != session.selection.pool_ref
         || request.target_profile_ref != member_target
-        || request.target_profile_ref != proof.profile_ref
         || request.route != member_route
         || request.previous_attempt.is_some()
         || !request.route.required_capabilities.is_empty()
@@ -2079,14 +1932,14 @@ pub(crate) fn validate_configured_initial_conversation_receipt(
         .current_turn
         .clone()
         .ok_or_else(|| error("master_turn_missing"))?;
-    let turn = load_turn(tx, &session, &turn_id, owner_revision(tx)?)?
+    let turn = load_turn(tx, session, &turn_id, owner_revision(tx)?)?
         .ok_or_else(|| error("master_turn_missing"))?;
     let replay = model_gateway::read_attempt(tx, &request.id)?;
     let valid = match replay {
         Some(attempt) => {
             attempt.request == *request
                 && attempt.config_id == pinned.id
-                && attempt.connection == proof.connection
+                && attempt.connection == *member
                 && (turn.attempt.as_ref().map(|attempt| &attempt.request.id) == Some(&request.id)
                     || (turn.phase == MasterTurnPhase::Queued
                         && session.current_turn.as_ref() == Some(&turn.id)))
@@ -2141,26 +1994,55 @@ fn authenticated(
                 return Err(error("master_configured_receipt_stale"));
             }
         }
+        MasterBootstrapAuth::Listed(proof) => {
+            let (custody_id, _) = custody.prepare_listed(host, &proof.connection)?;
+            if custody_id != proof.custody_id {
+                return Err(error("native_profile_identity_changed"));
+            }
+        }
     }
     Ok(fact)
 }
 
-/// Names why the latest sign-in cannot authorize a master turn.
-/// Input: that sign-in's phase. Output: None when authenticated, the
-/// not-signed-in code when it finished without an account, else the stale code.
-fn sign_in_gap(phase: NativeAuthPhase) -> Option<&'static str> {
-    match phase {
-        NativeAuthPhase::AuthenticatedObserved => None,
-        NativeAuthPhase::UnauthenticatedObserved
-        | NativeAuthPhase::Failed
-        | NativeAuthPhase::Cancelled
-        | NativeAuthPhase::Unavailable => Some("master_authentication_unknown"),
-        NativeAuthPhase::Starting
-        | NativeAuthPhase::AwaitingOwner
-        | NativeAuthPhase::CheckingAccount
-        | NativeAuthPhase::Cancelling
-        | NativeAuthPhase::Uncertain => Some("master_authentication_stale"),
+/// Proves one listed master's pool account can authorize a turn now (DEC-180 T20 Q7): a
+/// member of the pool whose harness takes it, under this engine run and the settings the
+/// session holds now, its latest rebinding's, with the custody slot its connection keys.
+/// Inputs: the transaction, settings, host, session and member. Output: the proof, or the
+/// refusal code.
+fn listed_auth(
+    tx: &Transaction<'_>,
+    config: &EffectiveConfig,
+    host: &HostStamp,
+    session: &MasterSessionView,
+    member: &ModelConnection,
+) -> Result<ListedAccountProof, EngineError> {
+    if !crate::master_session::backend_member(session.selection.backend, member) {
+        return Err(error("native_profile_connection_missing"));
     }
+    let (config_id, source_hash) = session.binding();
+    if config_id != &config.id {
+        return Err(error("master_authentication_stale"));
+    }
+    let root = tx
+        .path()
+        .map(Path::new)
+        .ok_or_else(|| error("native_profile_custody_unavailable"))?;
+    let metadata = std::fs::symlink_metadata(root).map_err(error)?;
+    let mut custody = NativeProfileCustody::capture(root, &metadata)?;
+    let (custody_id, _) = custody.prepare_listed(host, member)?;
+    let proof = ListedAccountProof {
+        session_id: session.session_id.clone(),
+        database_instance: host.db_instance.clone(),
+        engine_epoch: host.engine_epoch.clone(),
+        config_id: config_id.clone(),
+        source_hash: source_hash.to_owned(),
+        at_revision: session.owner.revision_after.clone(),
+        connection: member.clone(),
+        custody_id,
+    };
+    assert_eq!(&proof.connection, member);
+    assert!(session.admits_binding(&proof.config_id, &proof.source_hash, true));
+    Ok(proof)
 }
 
 /// Proves one member of the master's pool can authorize its turns now.
@@ -2180,9 +2062,15 @@ fn current_auth(
     {
         return Err(error("native_profile_connection_missing"));
     }
-    if session.selection.backend == MasterBackend::Rcli {
-        return configured_auth(tx, config, host, session, member)
-            .map(MasterBootstrapAuth::RcliConfigured);
+    match session.selection.backend {
+        MasterBackend::Rcli => {
+            return configured_auth(tx, config, host, session, member)
+                .map(MasterBootstrapAuth::RcliConfigured);
+        }
+        MasterBackend::Listed(_) => {
+            return listed_auth(tx, config, host, session, member).map(MasterBootstrapAuth::Listed);
+        }
+        MasterBackend::Codex | MasterBackend::Claude => {}
     }
     let connection = native_profile_connection(config, &member.id)?;
     native_sign_in(tx, host, connection, Some(&member.account_ref))
@@ -2574,7 +2462,10 @@ pub(super) fn native_members(
     let Some(session) = load_session(tx, session, owner_revision(tx)?)? else {
         return Ok(None);
     };
-    if session.selection.backend == MasterBackend::Rcli {
+    if matches!(
+        session.selection.backend,
+        MasterBackend::Rcli | MasterBackend::Listed(_)
+    ) {
         return Ok(None);
     }
     let members: Vec<_> = master_members(config, &session)
@@ -2630,7 +2521,7 @@ fn proved_sign_in(
     let ModelAuthentication::NativeManaged { profile_ref } = &connection.auth else {
         return Err(error("native_profile_not_managed"));
     };
-    let key = crate::memory::hash(profile_ref.as_str().as_bytes());
+    let key = kernel_common::hash(profile_ref.as_str().as_bytes());
     let wanted = generation.map(signed).transpose()?;
     type OperationRow = (String, i64, String, Vec<u8>, Vec<u8>);
     let row: Option<OperationRow> = tx.query_row(
@@ -3068,9 +2959,9 @@ fn bundle(
     let agent_project = crate::launch_context::agent_project(tx, &session.project_id)
         .map_err(|problem| EngineError(problem.0))?;
     let agent_policy =
-        crate::sandbox::policy::load(tx, session.project_id.as_str()).map_err(error)?;
-    let hidden_paths =
-        crate::sandbox::hidden_paths::load(tx, session.project_id.as_str()).map_err(error)?;
+        crate::sandbox::policy_store::load(tx, session.project_id.as_str()).map_err(error)?;
+    let hidden_paths = crate::sandbox::access_store::hidden::load(tx, session.project_id.as_str())
+        .map_err(error)?;
     crate::harnesses::leftovers::set_mode(
         session.project_id.as_str(),
         crate::team::leftover_mode(tx, session.project_id.as_str())?,
@@ -3244,6 +3135,7 @@ fn prepare_turn(
             )
             .map_err(error)?;
         assert_eq!(inserted, 1);
+        crate::sessions_log::mark_preparation(tx, session.session_id.as_str(), turn.id.as_str())?;
         turn.attempt = Some(attempt);
         turn.phase = MasterTurnPhase::Prepared;
         persist_runtime(tx, config, session, turn)?;
@@ -3308,6 +3200,19 @@ fn admit(
                     now_ms()?,
                 )
             }
+            MasterBootstrapAuth::Listed(proof) => {
+                model_gateway::begin_listed_initial_conversation_attempt(
+                    tx,
+                    config,
+                    config,
+                    &request,
+                    ListedInitialConversationAuth {
+                        proof,
+                        binding: &auth.binding(),
+                    },
+                    now_ms()?,
+                )
+            }
         }
     } else {
         model_gateway::begin_attempt(tx, config, config, &request, now_ms()?)
@@ -3331,7 +3236,7 @@ fn admit(
 /// Inputs: the master session id and the turn's request id.
 /// Output: a stable task id derived from both, distinct for every turn of every session.
 pub(crate) fn turn_task_id(session: &SessionId, turn: &RequestId) -> Result<TaskId, EngineError> {
-    let digest = crate::memory::hash(format!("{}\n{}", session.as_str(), turn.as_str()).as_bytes());
+    let digest = kernel_common::hash(format!("{}\n{}", session.as_str(), turn.as_str()).as_bytes());
     let task = TaskId::new(format!("master-turn-{digest}")).map_err(error)?;
     assert!(task.as_str().starts_with("master-turn-"));
     Ok(task)
@@ -3739,6 +3644,7 @@ fn publish_rcli_profile(
                 return Ok(record.proof);
             }
             Err(failure) if failure.0 == "master_configured_receipt_stale" => {
+                crate::sessions_log::mark_profile(tx, record.proof.registration_id.as_str())?;
                 let removed = tx
                     .execute(
                         "DELETE FROM configured_master_profiles WHERE id=?1",
@@ -3761,6 +3667,7 @@ fn publish_rcli_profile(
     let most = i64::try_from(CONFIGURED_PROFILES_MAX).map_err(error)?;
     let mut count = counted()?;
     if count >= most {
+        crate::sessions_log::mark_profiles(tx)?;
         tx.execute(
             "DELETE FROM configured_master_profiles WHERE rowid IN (SELECT p.rowid FROM configured_master_profiles p WHERE NOT EXISTS (SELECT 1 FROM master_sessions s WHERE s.id=p.session AND s.phase='configured') ORDER BY p.rowid LIMIT ?1)",
             [count - (most - 1)],
@@ -3802,6 +3709,7 @@ fn publish_rcli_profile(
         )
         .map_err(error)?;
     assert_eq!(inserted, 1);
+    crate::sessions_log::mark_profile(tx, proof.registration_id.as_str())?;
     Ok(proof)
 }
 
@@ -4225,6 +4133,9 @@ fn record_rcli_registration(
         &serde_json::to_vec(&result).map_err(error)?,
     )?;
     assert_eq!(owner_revision(tx)?, provenance.revision_after.value());
+    if registered {
+        crate::sessions_log::close_owner(tx, next, admission)?;
+    }
     Ok(OwnerApplied {
         result,
         provenance,
@@ -4624,10 +4535,12 @@ pub(super) fn runtime(
         }
         MasterRuntimeCommand::Policy { ref host, .. } => {
             current_scope(&tx, config, sources, host, &session, &turn)?;
-            let policy = crate::sandbox::policy::load(&tx, session.project_id.as_str()).ok();
+            let project = session.project_id.as_str();
+            let policy = crate::sandbox::policy_store::load(&tx, project).ok();
+            let hidden = crate::sandbox::access_store::hidden::load(&tx, project).ok();
             assert_eq!(tx.total_changes(), written, "a policy read writes nothing");
             tx.commit().map_err(error)?;
-            Ok(MasterRuntimeResult::Policy(Box::new(policy)))
+            Ok(MasterRuntimeResult::Policy(Box::new((policy, hidden))))
         }
         MasterRuntimeCommand::AcquireProfile {
             ref host,
@@ -4663,6 +4576,12 @@ pub(super) fn runtime(
                     &turn.id,
                     turn.ordinal,
                     NativeProfileUsePurpose::Execution,
+                )?,
+                MasterBootstrapAuth::Listed(_) => custody.acquire_listed_use(
+                    host,
+                    &record.auth.binding(),
+                    &turn.id,
+                    turn.ordinal,
                 )?,
             };
             Ok(MasterRuntimeResult::Profile(Box::new(guard)))
@@ -4888,6 +4807,7 @@ fn queue_turn(
     };
     let changed = tx.execute("INSERT INTO master_turns(session,ordinal,id,input,phase,body) VALUES (?1,?2,?3,?4,'queued',?5)", params![session.session_id.as_str(), signed(turn.ordinal)?, turn.id.as_str(), signed(turn.input_cursor.value())?, encode(&turn)?]).map_err(error)?;
     assert_eq!(changed, 1);
+    crate::sessions_log::mark_turn(tx, turn.input_cursor.value())?;
     note_asked(tx, session, &turn)?;
     session.current_turn = Some(turn.id);
     Ok(())
@@ -4942,7 +4862,7 @@ fn wait_resolve(
         ],
     )
     .map_err(error)?;
-    Ok(())
+    crate::sessions_log::mark_resolve(tx, session.project_id.as_str(), session.session_id.as_str())
 }
 
 /// Starts the Resolve the owner asked for while this session's turn was outstanding, once
@@ -4977,6 +4897,7 @@ fn start_waiting(
     let Some(mut session) = session.filter(|session| {
         &session.project_id == project && session.phase == MasterSessionPhase::Configured
     }) else {
+        crate::sessions_log::mark_resolve(tx, project.as_str(), session_id.as_str())?;
         tx.execute(
             "DELETE FROM master_waiting_resolves WHERE session=?1",
             [session_id.as_str()],
@@ -4991,6 +4912,7 @@ fn start_waiting(
             return Ok(None);
         }
     }
+    crate::sessions_log::mark_resolve(tx, project.as_str(), session_id.as_str())?;
     tx.execute(
         "DELETE FROM master_waiting_resolves WHERE session=?1",
         [session_id.as_str()],
@@ -5022,6 +4944,7 @@ fn start_waiting(
         &ClientId::new("master-runtime").map_err(error)?,
         next,
     )?;
+    crate::sessions_log::close_engine(tx, next)?;
     let turn = load_turn(tx, &session, &id, next)?.ok_or_else(|| error("master_turn_missing"))?;
     Ok(Some(turn))
 }
@@ -5157,6 +5080,7 @@ fn execute(
         };
         let changed = tx.execute("INSERT INTO master_sessions(id,project,created,version,phase,body) VALUES (?1,?2,?3,?3,'configured',?4)", params![session.session_id.as_str(), project_id.as_str(), signed(next)?, encode(&session)?]).map_err(error)?;
         assert_eq!(changed, 1);
+        crate::sessions_log::mark_session(tx, project_id.as_str(), session.session_id.as_str())?;
         return Ok(Outcome::Applied);
     }
     let (project, id) = match action {
@@ -5224,7 +5148,7 @@ fn execute(
                     Some(turn)
                 }
             };
-            if moved && !super::master_bootstrap::requalify(tx, &session)? {
+            if moved && !super::master_bootstrap::requalify(tx, &session, next)? {
                 return Ok(reject("master_source_conflict"));
             }
             let Some(ordinal) = next_ordinal(tx, id)? else {
@@ -5340,6 +5264,7 @@ pub(super) fn apply(
             current_revision: Cursor::new(revision),
         });
     }
+    let mut redacted = 0;
     let prepared = (|| -> Result<(OwnerResult, OwnerProvenance), EngineError> {
         let mut provenance = OwnerProvenance {
             origin: "native_owner".into(),
@@ -5383,14 +5308,41 @@ pub(super) fn apply(
                     &ClientId::new(format!("owner:{}", admission.owner_id)).map_err(error)?,
                     provenance.revision_after.value(),
                 )?;
+                if let MasterOwnerAction::DeleteSession {
+                    project_id,
+                    session_id,
+                } = action
+                {
+                    redacted = delete::log_deleted(
+                        &tx,
+                        provenance.revision_after.value(),
+                        admission,
+                        project_id,
+                        session_id,
+                    )?;
+                }
+                let at = provenance.revision_after.value();
+                crate::sessions_log::close_owner(&tx, at, admission)?;
                 if let Some(project) = touched(action) {
                     crate::master_sessions::touch(&tx, project, now_ms()?)?;
                 }
                 OwnerResult::Applied
             }
-            Outcome::Rejected { code } => {
+            Outcome::Rejected { code } if owner_revision(&tx)? == revision => {
                 provenance.revision_after = Cursor::new(revision);
                 provenance.event_cursor = None;
+                OwnerResult::Rejected { code }
+            }
+            Outcome::Rejected { code } => {
+                let moved = provenance.revision_after.value();
+                assert_eq!(
+                    owner_revision(&tx)?,
+                    moved,
+                    "only a log write at next moves it"
+                );
+                let client = ClientId::new(format!("owner:{}", admission.owner_id));
+                let client = client.map_err(error)?;
+                persist_event_ids(&tx, config, &request.request_id, &client, moved)?;
                 OwnerResult::Rejected { code }
             }
             _ => return Err(error("master_mutation_result")),
@@ -5446,6 +5398,9 @@ pub(super) fn apply(
     };
     let current_revision = provenance.revision_after.clone();
     tx.commit().map_err(error)?;
+    if redacted > 0 {
+        delete::checkpoint(db);
+    }
     assert_eq!(
         current_revision.value() > revision,
         result == OwnerResult::Applied
@@ -5478,6 +5433,34 @@ fn cursor(
         source_hash: source.into(),
         version: Cursor::new(revision),
         after_ordinal: after,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crazyagent_win_sandbox::private;
+
+    /// W1c D5: the engine database identity on Windows is the W1 file identity, the same on
+    /// each read of one file and different once another file is renamed into its place, so a
+    /// configured master receipt sees a database that was swapped.
+    #[test]
+    fn the_database_identity_names_one_file_and_changes_when_it_is_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        drop(private::dir(&data).unwrap());
+        let path = data.join("engine.db");
+        let other = data.join("other.db");
+        drop(private::file(&path, true).unwrap());
+        drop(private::file(&other, true).unwrap());
+        let read = |file: &std::path::Path| {
+            let metadata = std::fs::symlink_metadata(file).unwrap();
+            super::database_identity(file, &metadata).unwrap()
+        };
+        let first = read(&path);
+        assert_eq!(read(&path), first);
+        assert_ne!(read(&other), first);
+        std::fs::rename(&other, &path).unwrap();
+        assert_ne!(read(&path), first);
     }
 }
 
@@ -5655,2692 +5638,18 @@ mod capacity_tests;
 mod sessions_tests;
 
 #[cfg(all(test, unix))]
-mod rcli_configured_tests {
-    use super::*;
-    use crate::config::ModelEndpoint;
-
-    mod stop_settlement_tests {
-        include!("master_session/stop_settlement_tests.rs");
-    }
-
-    mod brief_boundary_tests {
-        include!("master_session/brief_boundary_tests.rs");
-    }
-
-    mod readiness_tests {
-        include!("master_session/readiness_tests.rs");
-    }
-
-    mod pruned_history_tests {
-        include!("master_session/pruned_history_tests.rs");
-    }
-    use crate::engine::owner::{ModelAccessCollection, Started};
-    use crate::master_session::{MasterBootstrapAuth, MasterSelection, RcliConfiguredProfileProof};
-    use crate::protocol::{CredentialRef, ProjectSpec};
-    use crate::routing::{ResourceBudget, RouteRequest};
-    use crate::storage::{Job, Storage};
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
-    use tokio::sync::oneshot;
-
-    const CONFIG: &str = r#"version = 1
-timeout_ms = 2000
-allowed_destinations = ["local-profile"]
-[routing]
-approved_accounts = ["local-account"]
-global_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-project_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-task_capacity = { slots=1, cpu_millis=1000, memory_mib=512, processes=4, output_bytes=1048576, wall_time_ms=60000, spend_microunits=0 }
-[model_access]
-accounts = ["local-account"]
-[[model_access.connections]]
-id = "local-connection"
-provider = "local-provider"
-harness = "rcli"
-protocol = "openai-chat"
-account_ref = "local-account"
-endpoint = { kind = "http", url = "http://127.0.0.1:11434/v1" }
-model = { id = "local-model", author = "local-author" }
-auth = { method = "none" }
-[[model_access.pools]]
-id = "local-pool"
-members = ["local-connection"]
-projects = ["rcli-project"]
-roles = ["project_leader"]
-fallback_allowed = false
-"#;
-
-    const PROMPT: &str = "Describe this project in one sentence without using tools.";
-
-    const SPARE: &str = r#"[[model_access.connections]]
-id = "spare-connection"
-provider = "local-provider"
-harness = "rcli"
-protocol = "openai-chat"
-account_ref = "spare-account"
-endpoint = { kind = "http", url = "http://127.0.0.1:11435/v1" }
-model = { id = "local-model", author = "local-author" }
-auth = { method = "none" }"#;
-
-    /// One keyless RCLI key of the fixture's settings, as they hold it. Inputs: its id,
-    /// account and endpoint. Output: the connection.
-    fn rcli_key(id: &str, account: &str, url: &str) -> ModelConnection {
-        ModelConnection {
-            id: reference(id),
-            provider: reference("local-provider"),
-            harness: reference("rcli"),
-            protocol: reference("openai-chat"),
-            account_ref: reference(account),
-            endpoint: ModelEndpoint::Http { url: url.into() },
-            model: crate::config::ModelReference {
-                id: "local-model".into(),
-                author: reference("local-author"),
-            },
-            auth: ModelAuthentication::None {},
-        }
-    }
-
-    /// The first RCLI key of the fixture's pool, as CONFIG holds it.
-    fn local_connection() -> ModelConnection {
-        rcli_key(
-            "local-connection",
-            "local-account",
-            "http://127.0.0.1:11434/v1",
-        )
-    }
-
-    /// The second RCLI key of the pooled fixture, as the settings hold it.
-    fn spare_connection() -> ModelConnection {
-        rcli_key(
-            "spare-connection",
-            "spare-account",
-            "http://127.0.0.1:11435/v1",
-        )
-    }
-
-    /// The profile the second RCLI key runs master turns under: its own configured one.
-    fn spare_profile() -> CredentialRef {
-        crate::config::configured_profile_ref(&spare_connection()).unwrap()
-    }
-
-    /// The pool's RCLI key as a keyed OpenAI account saved before DEC-150 addendum 9a,
-    /// under the builtin provider id rcli keeps, as Fixture::legacy_keyed's settings hold
-    /// it. The key reference is synthetic. Output: the connection.
-    fn legacy_keyed_connection() -> ModelConnection {
-        ModelConnection {
-            provider: reference("openai"),
-            auth: ModelAuthentication::ApiKey {
-                credential_ref: reference("synthetic-key-ref-legacy"),
-            },
-            ..local_connection()
-        }
-    }
-
-    struct Fixture {
-        storage: Storage,
-        config: EffectiveConfig,
-        started: Started,
-        session: MasterSessionView,
-        turn: MasterTurnView,
-        path: PathBuf,
-        global: PathBuf,
-        home: PathBuf,
-        repository: PathBuf,
-        root: tempfile::TempDir,
-        _repos: Option<tempfile::TempDir>,
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct Snapshot {
-        revision: u64,
-        turn: String,
-        counts: [i64; 6],
-    }
-
-    fn reference(value: &str) -> CredentialRef {
-        CredentialRef::new(value).unwrap()
-    }
-
-    fn private_file(path: &Path, bytes: &[u8]) {
-        std::fs::write(path, bytes).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    fn git(repository: &Path, home: &Path, arguments: &[&str]) {
-        let output = crate::spawn_gate::output(
-            Command::new("/usr/bin/git")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", home)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .args([
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args([
-                    "-c",
-                    "user.name=Master storage fixture",
-                    "-c",
-                    "user.email=master-storage@example.invalid",
-                ])
-                .arg("-C")
-                .arg(repository)
-                .args(arguments)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
-        )
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "actual Git fixture failed: {output:?}"
-        );
-    }
-
-    async fn owner_read(storage: &Storage, started: &Started, query: OwnerRead) -> OwnerReadReply {
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerRead(
-                started.owners[0].admission.clone(),
-                query,
-                send,
-            ))
-            .unwrap_or_else(|_| panic!("actual owner read queue unavailable"));
-        receive.await.unwrap().unwrap()
-    }
-
-    async fn owner_apply(storage: &Storage, started: &Started, id: &str, mutation: OwnerMutation) {
-        let result = owner_result(storage, started, id, mutation).await;
-        assert!(
-            matches!(
-                result,
-                OwnerResult::Applied | OwnerResult::OnboardingStarted { .. }
-            ),
-            "{result:?}"
-        );
-    }
-
-    async fn owner_result(
-        storage: &Storage,
-        started: &Started,
-        id: &str,
-        mutation: OwnerMutation,
-    ) -> OwnerResult {
-        let basis = owner_read(storage, started, OwnerRead::Capabilities).await;
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::OwnerApply(
-                started.owners[0].admission.clone(),
-                OwnerRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    request_id: RequestId::new(id).unwrap(),
-                    expected_revision: basis.revision,
-                    operation: OwnerOperation::Apply { mutation },
-                },
-                send,
-            ))
-            .unwrap_or_else(|_| panic!("actual owner mutation queue unavailable"));
-        receive.await.unwrap().unwrap().result
-    }
-
-    impl Fixture {
-        async fn new(with_repository: bool) -> Self {
-            Self::new_with_message(with_repository, PROMPT).await
-        }
-
-        async fn new_with_message(with_repository: bool, message: &str) -> Self {
-            Self::build(with_repository, false, message).await
-        }
-
-        /// A master on a project the owner added as an existing folder: the
-        /// committed repository outside the runtime is onboarded, not declared.
-        async fn onboarded() -> Self {
-            Self::build(true, true, PROMPT).await
-        }
-
-        async fn build(with_repository: bool, onboarded: bool, message: &str) -> Self {
-            Self::build_with(CONFIG, with_repository, onboarded, message).await
-        }
-
-        /// A master whose settings already hold what every model access edit writes into
-        /// them (config.rs approve_assigned_accounts): its pool's RCLI key has its own
-        /// profile among the allowed destinations, as in the native rebind fixtures, so an
-        /// edit outside the pool leaves the master's scope as it was (PA-6, DEC-092).
-        async fn kept() -> Self {
-            let local = crate::config::configured_profile_ref(&local_connection()).unwrap();
-            let config = CONFIG.replace(
-                r#"allowed_destinations = ["local-profile"]"#,
-                &format!(
-                    r#"allowed_destinations = ["local-profile", "{}"]"#,
-                    local.as_str()
-                ),
-            );
-            assert!(config.contains(local.as_str()));
-            Self::build_with(&config, true, false, PROMPT).await
-        }
-
-        /// A master whose pool holds a second RCLI key on its own account and endpoint,
-        /// allowed as a master target under its own configured profile (PA-6).
-        async fn pooled() -> Self {
-            let config = CONFIG
-                .replace(
-                    r#"allowed_destinations = ["local-profile"]"#,
-                    &format!(
-                        r#"allowed_destinations = ["local-profile", "{}"]"#,
-                        spare_profile().as_str()
-                    ),
-                )
-                .replace(
-                    r#"approved_accounts = ["local-account"]"#,
-                    r#"approved_accounts = ["local-account", "spare-account"]"#,
-                )
-                .replace(
-                    r#"accounts = ["local-account"]"#,
-                    r#"accounts = ["local-account", "spare-account"]"#,
-                )
-                .replace(
-                    r#"members = ["local-connection"]"#,
-                    r#"members = ["local-connection", "spare-connection"]"#,
-                )
-                .replace(
-                    "[[model_access.pools]]",
-                    &format!("{SPARE}\n[[model_access.pools]]"),
-                );
-            for replaced in [
-                format!(
-                    r#"allowed_destinations = ["local-profile", "{}"]"#,
-                    spare_profile().as_str()
-                ),
-                r#"approved_accounts = ["local-account", "spare-account"]"#.to_owned(),
-                "[model_access]\naccounts = [\"local-account\", \"spare-account\"]".to_owned(),
-                r#"members = ["local-connection", "spare-connection"]"#.to_owned(),
-                format!("{SPARE}\n[[model_access.pools]]"),
-            ] {
-                assert!(config.contains(&replaced), "{replaced}");
-            }
-            Self::build_with(&config, true, false, PROMPT).await
-        }
-
-        /// A master whose pool's RCLI key is legacy_keyed_connection: a keyed OpenAI
-        /// account saved before DEC-150 addendum 9a under the builtin provider id.
-        async fn legacy_keyed() -> Self {
-            let provider = "id = \"local-connection\"\nprovider = \"openai\"";
-            let auth =
-                r#"auth = { method = "api_key", credential_ref = "synthetic-key-ref-legacy" }"#;
-            let config = CONFIG
-                .replace(
-                    "id = \"local-connection\"\nprovider = \"local-provider\"",
-                    provider,
-                )
-                .replace(r#"auth = { method = "none" }"#, auth);
-            assert!(config.contains(provider) && config.contains(auth));
-            Self::build_with(&config, true, false, PROMPT).await
-        }
-
-        async fn build_with(
-            config: &str,
-            with_repository: bool,
-            onboarded: bool,
-            message: &str,
-        ) -> Self {
-            let root = tempfile::Builder::new()
-                .prefix("ca-mrc-")
-                .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-                .unwrap();
-            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-            let global = root.path().join("global.toml");
-            private_file(&global, config.as_bytes());
-            let home = root.path().join("configured-home");
-            std::fs::create_dir(&home).unwrap();
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let sdk = home.join(".backboard");
-            std::fs::create_dir(&sdk).unwrap();
-            std::fs::set_permissions(&sdk, std::fs::Permissions::from_mode(0o700)).unwrap();
-            private_file(
-                &sdk.join("config.json"),
-                &serde_json::to_vec(&serde_json::json!({
-                    "model": {"provider": "local-provider", "model": "local-model"},
-                    "providers": [{"id": "local-provider", "name": "Local provider",
-                        "protocol": "openai-chat", "baseUrl": "http://127.0.0.1:11434/v1",
-                        "auth": {"type": "none"}}]
-                }))
-                .unwrap(),
-            );
-            let repos = onboarded.then(|| {
-                tempfile::Builder::new()
-                    .prefix("ca-mrc-repos-")
-                    .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-                    .unwrap()
-            });
-            let repository = match &repos {
-                Some(repos) => repos.path().canonicalize().unwrap().join("rcli-project"),
-                None => root.path().join("repository"),
-            };
-            if with_repository {
-                std::fs::create_dir(&repository).unwrap();
-                git(
-                    &repository,
-                    root.path(),
-                    &["init", "--initial-branch=trunk"],
-                );
-                private_file(
-                    &repository.join("README"),
-                    b"Actual committed master workspace fixture.\n",
-                );
-                git(&repository, root.path(), &["add", "README"]);
-                git(
-                    &repository,
-                    root.path(),
-                    &["commit", "-m", "Initialize master workspace fixture"],
-                );
-            }
-            let path = root.path().join("engine.db");
-            let (storage, config) = Storage::open_with_settings_sources(
-                &path,
-                &global,
-                &root.path().join("project.toml"),
-            )
-            .await
-            .unwrap();
-            let (send, receive) = oneshot::channel();
-            storage
-                .sender
-                .try_send(Job::OwnerStart(send))
-                .unwrap_or_else(|_| panic!("actual owner start queue unavailable"));
-            let started = receive.await.unwrap().unwrap();
-            let project = ProjectId::new("rcli-project").unwrap();
-            let create = if onboarded {
-                OwnerMutation::StartOnboarding {
-                    path: repository.to_str().unwrap().into(),
-                    pool: reference("local-pool"),
-                }
-            } else {
-                OwnerMutation::CreateProject {
-                    project_id: project.clone(),
-                    spec: ProjectSpec {
-                        name: "Configured local master".into(),
-                        repositories: if with_repository {
-                            vec![repository.to_str().unwrap().into()]
-                        } else {
-                            vec![]
-                        },
-                    },
-                }
-            };
-            owner_apply(&storage, &started, "create-rcli-project", create).await;
-            let basis = owner_read(
-                &storage,
-                &started,
-                OwnerRead::ModelAccessPage {
-                    collection: ModelAccessCollection::Pools,
-                    cursor: None,
-                    limit: 1,
-                },
-            )
-            .await;
-            let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-                panic!("actual model source basis missing");
-            };
-            owner_apply(
-                &storage,
-                &started,
-                "open-rcli-master",
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Open {
-                        project_id: project.clone(),
-                        expected_config_id: basis.config_id,
-                        expected_source_hash: source_hash,
-                        selection: Box::new(MasterSelection {
-                            backend: MasterBackend::Rcli,
-                            pool_ref: reference("local-pool"),
-                            target_profile_ref: reference("local-profile"),
-                            route: RouteRequest {
-                                preferred_target: Some(reference("local-profile")),
-                                required_target: Some(reference("local-profile")),
-                                required_capabilities: vec![],
-                                account_ref: reference("local-account"),
-                                budget_ref: reference("conversation-budget"),
-                                resources: ResourceBudget::unit(),
-                            },
-                        }),
-                    },
-                },
-            )
-            .await;
-            let state = owner_read(
-                &storage,
-                &started,
-                OwnerRead::ProjectMaster {
-                    project_id: project.clone(),
-                },
-            )
-            .await;
-            let OwnerData::ProjectMaster {
-                session: Some(session),
-            } = state.data
-            else {
-                panic!("actual committed master session missing");
-            };
-            let session = *session;
-            owner_apply(
-                &storage,
-                &started,
-                "submit-rcli-turn",
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Submit {
-                        project_id: project.clone(),
-                        session_id: session.session_id.clone(),
-                        text: message.into(),
-                    },
-                },
-            )
-            .await;
-            let state = owner_read(
-                &storage,
-                &started,
-                OwnerRead::ProjectMaster {
-                    project_id: project.clone(),
-                },
-            )
-            .await;
-            let OwnerData::ProjectMaster {
-                session: Some(session),
-            } = state.data
-            else {
-                panic!("actual submitted master session missing");
-            };
-            let session = *session;
-            let state = owner_read(
-                &storage,
-                &started,
-                OwnerRead::ProjectMasterTurns {
-                    project_id: project,
-                    session_id: session.session_id.clone(),
-                    cursor: None,
-                    limit: 1,
-                },
-            )
-            .await;
-            let OwnerData::ProjectMasterTurns { page } = state.data else {
-                panic!("actual queued master turn missing");
-            };
-            assert_eq!(page.turns.len(), 1);
-            let turn = page.turns.into_iter().next().unwrap();
-            assert_eq!(turn.phase, MasterTurnPhase::Queued);
-            assert_eq!(turn.attempt, None);
-            assert_eq!(turn.runtime, None);
-            assert_eq!(turn.reply, None);
-            Self {
-                storage,
-                config,
-                started,
-                session,
-                turn,
-                path,
-                global,
-                home,
-                repository,
-                root,
-                _repos: repos,
-            }
-        }
-
-        async fn runtime(
-            &self,
-            command: MasterRuntimeCommand,
-        ) -> Result<MasterRuntimeResult, EngineError> {
-            let (send, receive) = oneshot::channel();
-            self.storage
-                .sender
-                .try_send(Job::MasterRuntime(Box::new(command), send))
-                .unwrap_or_else(|_| panic!("actual master runtime queue unavailable"));
-            let checkout = match receive.await.unwrap() {
-                Ok(MasterRuntimeResult::Checkout(checkout)) => checkout,
-                result => return result,
-            };
-            let checked = tokio::task::spawn_blocking(move || checkout.materialize())
-                .await
-                .unwrap();
-            Box::pin(self.runtime(checked)).await
-        }
-
-        async fn register(&self) -> RcliConfiguredProfileProof {
-            let result = self
-                .runtime(MasterRuntimeCommand::RegisterRcliProfile {
-                    host: self.started.host.clone(),
-                    project_id: self.session.project_id.clone(),
-                    session_id: self.session.session_id.clone(),
-                    configured_home: self.home.clone(),
-                })
-                .await
-                .unwrap();
-            let MasterRuntimeResult::ConfiguredProfile(proof) = result else {
-                panic!("actual configured profile receipt missing");
-            };
-            *proof
-        }
-
-        async fn view(&self) -> (MasterSessionView, Vec<MasterTurnView>) {
-            let project_id = self.session.project_id.clone();
-            let state = owner_read(
-                &self.storage,
-                &self.started,
-                OwnerRead::ProjectMaster {
-                    project_id: project_id.clone(),
-                },
-            )
-            .await;
-            let OwnerData::ProjectMaster {
-                session: Some(session),
-            } = state.data
-            else {
-                panic!("actual master session missing");
-            };
-            let state = owner_read(
-                &self.storage,
-                &self.started,
-                OwnerRead::ProjectMasterTurns {
-                    project_id,
-                    session_id: self.session.session_id.clone(),
-                    cursor: None,
-                    limit: 8,
-                },
-            )
-            .await;
-            let OwnerData::ProjectMasterTurns { page } = state.data else {
-                panic!("actual master turns missing");
-            };
-            (*session, page.turns)
-        }
-
-        fn action(&self, id: &str, action: MasterOwnerAction) -> (String, OwnerMutation) {
-            (id.into(), OwnerMutation::ProjectMaster { action })
-        }
-
-        fn submit(&self, id: &str, text: &str) -> (String, OwnerMutation) {
-            self.action(
-                id,
-                MasterOwnerAction::Submit {
-                    project_id: self.session.project_id.clone(),
-                    session_id: self.session.session_id.clone(),
-                    text: text.into(),
-                },
-            )
-        }
-
-        async fn result(&self, (id, mutation): (String, OwnerMutation)) -> OwnerResult {
-            owner_result(&self.storage, &self.started, &id, mutation).await
-        }
-
-        fn prepare(&self) -> MasterRuntimeCommand {
-            MasterRuntimeCommand::Prepare {
-                host: self.started.host.clone(),
-                project_id: self.session.project_id.clone(),
-                session_id: self.session.session_id.clone(),
-                turn_id: self.turn.id.clone(),
-            }
-        }
-
-        fn db(&self) -> Connection {
-            let db = Connection::open_with_flags(
-                &self.path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .unwrap();
-            db.busy_timeout(std::time::Duration::from_secs(1)).unwrap();
-            db
-        }
-
-        fn snapshot(&self) -> Snapshot {
-            let mut db = self.db();
-            let tx = db.transaction().unwrap();
-            let tables = [
-                "master_preparations",
-                "model_gateway_attempts",
-                "model_gateway_observations",
-                "native_auth_operations",
-                "worktree_leases",
-                "bootstrap_workspaces",
-            ];
-            let counts = tables.map(|table| {
-                tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .unwrap()
-            });
-            let snapshot = Snapshot {
-                revision: owner_revision(&tx).unwrap(),
-                turn: tx
-                    .query_row(
-                        "SELECT body FROM master_turns WHERE session=?1 AND id=?2",
-                        params![self.session.session_id.as_str(), self.turn.id.as_str()],
-                        |row| row.get(0),
-                    )
-                    .unwrap(),
-                counts,
-            };
-            drop(tx);
-            snapshot
-        }
-
-        async fn close(self) -> tempfile::TempDir {
-            let (send, receive) = oneshot::channel();
-            self.storage
-                .sender
-                .try_send(Job::OwnerStop(self.started.host, send))
-                .unwrap_or_else(|_| panic!("actual owner stop queue unavailable"));
-            receive.await.unwrap().unwrap();
-            let (send, receive) = oneshot::channel();
-            self.storage
-                .sender
-                .try_send(Job::Close(send))
-                .unwrap_or_else(|_| panic!("actual actor close queue unavailable"));
-            receive.await.unwrap().unwrap();
-            assert!(self.root.path().is_dir());
-            self.root
-        }
-    }
-
-    #[tokio::test]
-    async fn registered_local_rcli_prepares_real_lease_and_claims_one_producer_without_ready() {
-        let case = Fixture::new(true).await;
-        let original_config = std::fs::read(case.home.join(".backboard/config.json")).unwrap();
-        let proof = case.register().await;
-        assert_eq!(case.register().await, proof);
-        assert_eq!(proof.database_instance, case.started.host.db_instance);
-        assert_eq!(proof.engine_epoch, case.started.host.engine_epoch);
-        assert_eq!(proof.config_id, case.config.id);
-        assert_eq!(proof.source_hash, case.session.source_hash);
-        assert_eq!(proof.profile_ref, case.session.selection.target_profile_ref);
-        assert_eq!(proof.connection.harness, reference("rcli"));
-        assert_eq!(proof.connection.auth, ModelAuthentication::None {});
-        assert_eq!(
-            proof.profile_config_sha256,
-            format!("{:x}", Sha256::digest(&original_config))
-        );
-        assert!(proof.generation > 0);
-        assert!(!proof.custody_id.is_empty());
-        let result = case.runtime(case.prepare()).await.unwrap();
-        let MasterRuntimeResult::Prepared(prepared) = result else {
-            panic!("registered local RCLI must prepare the actual first conversation");
-        };
-        assert_eq!(prepared.text, PROMPT);
-        assert_eq!(prepared.session.session_id, case.session.session_id);
-        assert_eq!(
-            prepared.session.bootstrap_task_id,
-            case.session.bootstrap_task_id
-        );
-        assert_eq!(prepared.attempt.request.project_id, case.session.project_id);
-        assert_eq!(
-            prepared.attempt.request.task_id,
-            turn_task_id(&case.session.session_id, &case.turn.id).unwrap()
-        );
-        assert_eq!(prepared.attempt.request.role, Role::ProjectLeader);
-        assert!(
-            prepared
-                .attempt
-                .request
-                .route
-                .required_capabilities
-                .is_empty()
-        );
-        assert!(prepared.attempt.request.previous_attempt.is_none());
-        assert_eq!(prepared.attempt.connection, proof.connection);
-        assert!(prepared.attempt.completion.is_none());
-        assert_eq!(prepared.lease.state, LeaseState::Ready);
-        assert_eq!(prepared.lease.project_id, case.session.project_id);
-        assert_eq!(prepared.lease.task_id, case.session.bootstrap_task_id);
-        assert_eq!(prepared.lease.owner_session, case.session.session_id);
-        assert_eq!(prepared.cwd, PathBuf::from(&prepared.lease.path));
-        assert_eq!(prepared.repository, case.repository);
-        assert!(prepared.cwd.is_dir());
-        assert!(prepared.cwd.join(".git").is_file());
-        {
-            let mut db = case.db();
-            let tx = db.transaction().unwrap();
-            let auth = MasterBootstrapAuth::RcliConfigured(proof.clone());
-            validate_bootstrap_auth(&tx, &prepared.session, &auth).unwrap();
-            let (allocation, lease) =
-                super::super::master_bootstrap::ready(&tx, &prepared.session, &auth).unwrap();
-            assert_eq!(allocation, prepared.worktree_lease);
-            assert_eq!(lease, prepared.lease);
-            assert_eq!(
-                model_gateway::read_attempt(&tx, &prepared.attempt.request.id).unwrap(),
-                Some(prepared.attempt.clone())
-            );
-            let body: String = tx
-                .query_row(
-                    "SELECT body FROM master_preparations WHERE session=?1 AND turn=?2",
-                    params![case.session.session_id.as_str(), case.turn.id.as_str()],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let record: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(record["auth"], serde_json::to_value(&auth).unwrap());
-            let state =
-                model_gateway::connection_state(&tx, &proof.connection, now_ms().unwrap()).unwrap();
-            assert_eq!(state.health, model_gateway::Health::Unknown);
-            assert_eq!(state.quota, model_gateway::Quota::Unknown);
-            assert_eq!(state.observed_at_ms, None);
-        }
-        let acquire = || MasterRuntimeCommand::AcquireProfile {
-            host: case.started.host.clone(),
-            project_id: case.session.project_id.clone(),
-            session_id: case.session.session_id.clone(),
-            turn_id: case.turn.id.clone(),
-            attempt_id: prepared.attempt.request.id.clone(),
-        };
-        let MasterRuntimeResult::Profile(guard) = case.runtime(acquire()).await.unwrap() else {
-            panic!("actual configured RCLI Execution guard missing");
-        };
-        let MasterRuntimeResult::Turn(duplicate) = case.runtime(acquire()).await.unwrap() else {
-            panic!("duplicate acquisition must return the current turn");
-        };
-        assert_eq!(duplicate.phase, MasterTurnPhase::Delivering);
-        assert_eq!(duplicate.attempt.as_ref(), Some(&prepared.attempt));
-        assert_eq!(duplicate.runtime, None);
-        assert_eq!(duplicate.reply, None);
-        assert_eq!(duplicate.reason, None);
-        drop(guard);
-        let snapshot = case.snapshot();
-        assert_eq!(snapshot.counts, [1, 1, 0, 0, 1, 1]);
-        assert_eq!(
-            std::fs::read(case.home.join(".backboard/config.json")).unwrap(),
-            original_config
-        );
-        assert!(!case.home.join(".backboard/keys.json").exists());
-        case.close().await;
-    }
-
-    /// PA-5 (DEC-141): an RCLI master turn starts with the startup instruction every master
-    /// of the project gets, the tools-off one since an RCLI master has no tools: the project
-    /// context, approved memories, skill and MCP names and the landing rules.
-    #[tokio::test]
-    async fn an_rcli_master_turn_gets_the_startup_instruction_every_master_gets() {
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let MasterRuntimeResult::Prepared(prepared) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("registered local RCLI must prepare its turn");
-        };
-        assert!(!prepared.tools);
-        let expected = {
-            let mut db = case.db();
-            let tx = db.transaction().unwrap();
-            crate::launch_context::for_master(
-                &tx,
-                &case.session.project_id,
-                None,
-                case.config.settings.model_access.as_ref(),
-            )
-            .unwrap()
-        };
-        assert!(expected.ends_with(crate::launch_context::MASTER_LANDING_RULES));
-        assert_eq!(prepared.instructions, expected);
-        case.close().await;
-    }
-
-    /// Writes the engine-generated SDK home of one RCLI key, as account setup leaves it.
-    /// Inputs: the fixture, the key and its endpoint. Output: the home's path.
-    fn generated_home(case: &Fixture, connection: &ModelConnection, base_url: &str) -> PathBuf {
-        let profile = super::super::account_profile::configured_profile_ref(connection).unwrap();
-        let homes = case.root.path().join("configured-sdk-homes");
-        if !homes.exists() {
-            std::fs::create_dir(&homes).unwrap();
-            std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let home = homes.join(format!("{:x}", Sha256::digest(profile.as_str().as_bytes())));
-        let sdk = home.join(".backboard");
-        std::fs::create_dir_all(&sdk).unwrap();
-        for directory in [&home, &sdk] {
-            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        private_file(
-            &sdk.join("config.json"),
-            &serde_json::to_vec(&serde_json::json!({
-                "model": {"provider": "local-provider", "model": "local-model"},
-                "providers": [{"id": "local-provider", "name": "Local provider",
-                    "protocol": "openai-chat", "baseUrl": base_url,
-                    "auth": {"type": "none"}}]
-            }))
-            .unwrap(),
-        );
-        home
-    }
-
-    /// Writes the SDK home account setup generated for a keyed RCLI key before DEC-150
-    /// addendum 9a: the engine's own config naming the builtin provider id, and no profile
-    /// slot, as a save refused at its profile step left it. Inputs: the fixture, the key
-    /// and the model id the config names. Output: the config's path.
-    fn legacy_generated_home(case: &Fixture, connection: &ModelConnection, model: &str) -> PathBuf {
-        let profile = super::super::account_profile::configured_profile_ref(connection).unwrap();
-        let homes = case.root.path().join("configured-sdk-homes");
-        if !homes.exists() {
-            std::fs::create_dir(&homes).unwrap();
-            std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let home = homes.join(format!("{:x}", Sha256::digest(profile.as_str().as_bytes())));
-        let sdk = home.join(".backboard");
-        std::fs::create_dir_all(&sdk).unwrap();
-        for directory in [&home, &sdk] {
-            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let ModelEndpoint::Http { url } = &connection.endpoint else {
-            panic!("a keyed RCLI key has an HTTP endpoint");
-        };
-        let config = sdk.join("config.json");
-        private_file(
-            &config,
-            &serde_json::to_vec(&serde_json::json!({
-                "model": { "provider": connection.provider.as_str(), "model": model },
-                "providers": [{
-                    "id": connection.provider.as_str(), "name": "Configured provider",
-                    "protocol": connection.protocol.as_str(), "baseUrl": url,
-                    "auth": { "type": "apiKey" }
-                }]
-            }))
-            .unwrap(),
-        );
-        config
-    }
-
-    /// Queues the fixture session's next turn and names it. Inputs: the fixture and the
-    /// send's id. Output: the queued turn's prepare command.
-    async fn next_turn(case: &Fixture, id: &str) -> MasterRuntimeCommand {
-        assert_eq!(
-            case.result(case.submit(id, PROMPT)).await,
-            OwnerResult::Applied
-        );
-        let (_, turns) = case.view().await;
-        let queued = turns
-            .into_iter()
-            .find(|turn| turn.phase == MasterTurnPhase::Queued)
-            .expect("the send queues the next turn");
-        MasterRuntimeCommand::Prepare {
-            host: case.started.host.clone(),
-            project_id: case.session.project_id.clone(),
-            session_id: case.session.session_id.clone(),
-            turn_id: queued.id,
-        }
-    }
-
-    /// Settles the fixture's first turn, has the owner add an account outside the master's
-    /// pool and sends again, which rebinds the session (PA-6, DEC-092). Input: a registered
-    /// fixture. Output: the config id before the edit and the next turn's prepare command.
-    async fn rebind_after_outside_edit(case: &Fixture) -> (ConfigId, MasterRuntimeCommand) {
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("the registered key must prepare the first turn");
-        };
-        fail_first(case, &first, MasterReason::RuntimeUnavailable).await;
-        let before = add_outside_account(case).await;
-        let prepare = next_turn(case, "after-settings-change").await;
-        (before, prepare)
-    }
-
-    /// Has the owner add an account outside the master's pool, which moves the settings
-    /// binding and leaves the master's scope as it was, so the next send rebinds the
-    /// session (PA-6, DEC-092). Input: the fixture. Output: the config id before the edit.
-    async fn add_outside_account(case: &Fixture) -> ConfigId {
-        let basis = owner_read(
-            &case.storage,
-            &case.started,
-            OwnerRead::ModelAccessPage {
-                collection: ModelAccessCollection::Pools,
-                cursor: None,
-                limit: 1,
-            },
-        )
-        .await;
-        let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-            panic!("actual model source basis missing");
-        };
-        owner_apply(
-            &case.storage,
-            &case.started,
-            "add-outside-account",
-            OwnerMutation::ModelAccess {
-                expected_config_id: basis.config_id.clone(),
-                expected_source_hash: source_hash,
-                edit: crate::config::ModelAccessEdit::AddAccount {
-                    account_ref: reference("outside-account"),
-                },
-            },
-        )
-        .await;
-        basis.config_id
-    }
-
-    /// Moves the fixture's configured home to its account's generated SDK home, which the
-    /// engine registers at the first turn. Input: the fixture. Output: the path of the config
-    /// file in that home.
-    fn generated_master_config(case: &Fixture) -> std::path::PathBuf {
-        let connection = case
-            .config
-            .settings
-            .model_access
-            .as_ref()
-            .unwrap()
-            .connections[0]
-            .clone();
-        let profile_ref =
-            super::super::account_profile::configured_profile_ref(&connection).unwrap();
-        let homes = case.root.path().join("configured-sdk-homes");
-        std::fs::create_dir(&homes).unwrap();
-        std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let generated = homes.join(format!(
-            "{:x}",
-            Sha256::digest(profile_ref.as_str().as_bytes())
-        ));
-        std::fs::rename(&case.home, &generated).unwrap();
-        generated.join(".backboard/config.json")
-    }
-
-    /// Writes other bytes over a config file and puts its bytes and modified time back, as
-    /// a confined master can, so only its change time moves (rv-sec3 G4 r2 F1). Input: the
-    /// config file. Output: none; it asserts the same file and bytes with a new change time.
-    fn write_and_restore_config(config: &Path) {
-        use std::os::unix::fs::MetadataExt;
-        let bytes = std::fs::read(config).unwrap();
-        let before = std::fs::symlink_metadata(config).unwrap();
-        std::fs::write(config, b"{}").unwrap();
-        std::fs::write(config, &bytes).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(config)
-            .unwrap()
-            .set_modified(before.modified().unwrap())
-            .unwrap();
-        let after = std::fs::symlink_metadata(config).unwrap();
-        assert_eq!(std::fs::read(config).unwrap(), bytes);
-        assert_eq!(
-            (after.dev(), after.ino(), after.mode(), after.nlink()),
-            (before.dev(), before.ino(), before.mode(), before.nlink())
-        );
-        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
-        assert_ne!(
-            (after.ctime(), after.ctime_nsec()),
-            (before.ctime(), before.ctime_nsec())
-        );
-    }
-
-    /// Replaces a config file with a copy of the same bytes and mode, a new inode, as a
-    /// save through a rename does. Input: the config file. Output: none; it asserts the
-    /// new inode.
-    fn replace_config(config: &Path) {
-        use std::os::unix::fs::MetadataExt;
-        let before = std::fs::symlink_metadata(config).unwrap();
-        let copy = config.with_extension("json.copy");
-        std::fs::write(&copy, std::fs::read(config).unwrap()).unwrap();
-        std::fs::set_permissions(
-            &copy,
-            std::fs::Permissions::from_mode(before.mode() & 0o7777),
-        )
-        .unwrap();
-        std::fs::rename(&copy, config).unwrap();
-        assert_ne!(
-            std::fs::symlink_metadata(config).unwrap().ino(),
-            before.ino()
-        );
-    }
-
-    /// Runs the preparation of a master turn that must be refused. Inputs: the fixture, the
-    /// prepare command and what the turn follows, named in the panic. Output: the refusal's
-    /// cause, from a refused turn or from the error, or None.
-    async fn refused_cause(
-        case: &Fixture,
-        prepare: MasterRuntimeCommand,
-        after: &str,
-    ) -> Option<String> {
-        match case.runtime(prepare).await {
-            Ok(MasterRuntimeResult::Turn(turn)) => turn.cause,
-            Ok(MasterRuntimeResult::Prepared(prepared)) => panic!(
-                "a turn after {after} must not prepare {:?}",
-                prepared.attempt.connection
-            ),
-            Ok(_) => None,
-            Err(failure) => Some(failure.0),
-        }
-    }
-
-    /// Checks the generation the fixture's master registration records. Inputs: the
-    /// fixture and the generation it must hold. Output: none; it asserts.
-    fn assert_master_generation(case: &Fixture, generation: u64) {
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let record = registration(
-            &tx,
-            &case.session.session_id,
-            &case.session.selection.target_profile_ref,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(record.proof.generation, generation);
-    }
-
-    /// Ends the fixture's first turn with a failure the runtime reported. Inputs: the
-    /// fixture, the prepared turn and the reason. Output: none; the turn is Failed.
-    async fn fail_first(case: &Fixture, prepared: &PreparedMasterTurn, reason: MasterReason) {
-        case.runtime(MasterRuntimeCommand::Observe {
-            host: case.started.host.clone(),
-            project_id: case.session.project_id.clone(),
-            session_id: case.session.session_id.clone(),
-            turn_id: case.turn.id.clone(),
-            attempt_id: prepared.attempt.request.id.clone(),
-            observation: MasterRuntimeObservation::Failed {
-                reason,
-                cause: "gateway_rate_limited".into(),
-            },
-        })
-        .await
-        .unwrap();
-        let (_, turns) = case.view().await;
-        let first = turns.iter().find(|turn| turn.id == case.turn.id).unwrap();
-        assert_eq!(first.phase, MasterTurnPhase::Failed);
-        assert_eq!(first.reason, Some(reason));
-    }
-
-    /// PA-6 (DEC-091): an RCLI master moves to the next key of its pool after a limit, as
-    /// the other masters do: the limit pauses the first account and the next turn runs on
-    /// the second key under that key's own profile and account.
-    #[tokio::test]
-    async fn an_rcli_master_moves_to_the_next_pool_key_after_a_limit() {
-        let case = Fixture::pooled().await;
-        case.register().await;
-        generated_home(&case, &spare_connection(), "http://127.0.0.1:11435/v1");
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("the owner's chosen key must prepare the first turn");
-        };
-        assert_eq!(first.attempt.connection.id, reference("local-connection"));
-        assert_eq!(
-            first.attempt.request.target_profile_ref,
-            reference("local-profile")
-        );
-        fail_first(&case, &first, MasterReason::RateLimited).await;
-        let paused: bool = case
-            .db()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM team_paused_accounts WHERE connection='local-connection')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(paused, "a limit pauses the key that hit it");
-        let prepare = next_turn(&case, "after-limit").await;
-        let MasterRuntimeResult::Prepared(second) = case.runtime(prepare).await.unwrap() else {
-            panic!("the pool's second key must prepare the next turn");
-        };
-        assert_eq!(second.attempt.connection, spare_connection());
-        assert_eq!(second.attempt.request.target_profile_ref, spare_profile());
-        assert_eq!(
-            second.attempt.request.route.account_ref,
-            reference("spare-account")
-        );
-        assert_eq!(second.session.session_id, case.session.session_id);
-        let registered: i64 = case
-            .db()
-            .query_row(
-                "SELECT COUNT(*) FROM configured_master_profiles WHERE session=?1",
-                [case.session.session_id.as_str()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            registered, 2,
-            "each key of the pool holds its own registration"
-        );
-        case.close().await;
-    }
-
-    /// PA-6 (DEC-092): an RCLI master keeps its conversation when settings outside it
-    /// change, as the other masters do: the next send moves the session to the new settings
-    /// and the turn runs on its registration moved there from custody's unchanged profile.
-    #[tokio::test]
-    async fn an_rcli_master_keeps_its_conversation_after_a_settings_change_outside_it() {
-        let case = Fixture::kept().await;
-        let registered = case.register().await;
-        let (before, prepare) = rebind_after_outside_edit(&case).await;
-        let (session, _) = case.view().await;
-        assert_eq!(session.session_id, case.session.session_id);
-        assert_eq!(session.rebound.len(), 1);
-        assert!(session.rebinds_valid());
-        assert_ne!(session.binding().0, &before);
-        let MasterRuntimeResult::Prepared(second) = case.runtime(prepare).await.unwrap() else {
-            panic!("the rebound RCLI master must prepare its next turn");
-        };
-        assert_eq!(&second.attempt.config_id, session.binding().0);
-        assert_eq!(second.attempt.connection, registered.connection);
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let record = registration(
-            &tx,
-            &case.session.session_id,
-            &case.session.selection.target_profile_ref,
-        )
-        .unwrap()
-        .unwrap();
-        assert_ne!(record.proof.registration_id, registered.registration_id);
-        assert_eq!(&record.proof.config_id, session.binding().0);
-        assert_eq!(record.proof.custody_id, registered.custody_id);
-        drop(tx);
-        case.close().await;
-    }
-
-    /// PA-6: a rebound RCLI master reads each turn under a binding it held and no other: a
-    /// live turn needs the current binding, a settled one may keep the Open binding, and a
-    /// pair the session never held is refused, also by the turn's preparation check.
-    #[tokio::test]
-    async fn a_rebound_rcli_master_admits_each_turn_only_under_a_binding_it_held() {
-        let case = Fixture::kept().await;
-        case.register().await;
-        let (before, prepare) = rebind_after_outside_edit(&case).await;
-        let MasterRuntimeResult::Prepared(_) = case.runtime(prepare).await.unwrap() else {
-            panic!("the rebound RCLI master must prepare its next turn");
-        };
-        let (session, turns) = case.view().await;
-        let open = (&case.session.config_id, case.session.source_hash.as_str());
-        let now = session.binding();
-        assert_eq!(open.0, &before);
-        assert_ne!(now, open);
-        assert!(session.admits_binding(now.0, now.1, true));
-        assert!(session.admits_binding(now.0, now.1, false));
-        assert!(
-            session.admits_binding(open.0, open.1, false),
-            "a settled turn keeps the Open binding"
-        );
-        assert!(
-            !session.admits_binding(open.0, open.1, true),
-            "a live turn needs the current binding"
-        );
-        assert!(!session.admits_binding(now.0, open.1, false));
-        assert!(!session.admits_binding(open.0, now.1, false));
-        let settled = turns
-            .iter()
-            .find(|turn| turn.phase == MasterTurnPhase::Failed)
-            .expect("the first turn settled before the edit");
-        let live = turns
-            .iter()
-            .find(|turn| turn.phase == MasterTurnPhase::Prepared)
-            .expect("the turn after the rebind is prepared");
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        assert!(preparation(&tx, &session, settled).is_ok());
-        assert!(preparation(&tx, &session, live).is_ok());
-        let refused = |turn: &MasterTurnView| {
-            preparation(&tx, &session, turn)
-                .err()
-                .map(|failure| failure.0)
-        };
-        let mut stale = settled.clone();
-        for phase in [
-            MasterTurnPhase::Prepared,
-            MasterTurnPhase::Delivering,
-            MasterTurnPhase::Running,
-        ] {
-            stale.phase = phase;
-            assert_eq!(
-                refused(&stale).as_deref(),
-                Some("master_preparation_record"),
-                "a live turn on the Open binding is refused ({phase:?})"
-            );
-        }
-        assert_ne!(now.0, open.0, "the outside edit moved the config id");
-        let mut foreign = settled.clone();
-        foreign
-            .attempt
-            .as_mut()
-            .expect("the settled turn keeps its attempt")
-            .config_id = now.0.clone();
-        assert_eq!(
-            refused(&foreign).as_deref(),
-            Some("master_preparation_record"),
-            "a proof whose config is not its own attempt's is refused"
-        );
-        let mut unbound = session.clone();
-        unbound.rebound.clear();
-        assert_eq!(
-            preparation(&tx, &unbound, live)
-                .err()
-                .map(|failure| failure.0)
-                .as_deref(),
-            Some("master_preparation_record"),
-            "a live turn prepared on a binding the session does not hold now is refused"
-        );
-        drop(tx);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn an_added_folder_project_prepares_its_master_turn_on_its_own_repository() {
-        let case = Fixture::onboarded().await;
-        case.register().await;
-        let prepared = match case.runtime(case.prepare()).await {
-            Ok(MasterRuntimeResult::Prepared(prepared)) => prepared,
-            Ok(_) => panic!("an added folder must prepare its master turn"),
-            Err(failure) => panic!("an added folder must reach its master turn: {failure:?}"),
-        };
-        assert_eq!(prepared.text, PROMPT);
-        assert_eq!(prepared.repository, case.repository);
-        assert_eq!(prepared.lease.state, LeaseState::Ready);
-        assert!(prepared.cwd.join(".git").is_file());
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_master_turn_is_prepared_on_a_repository_whose_config_lists_more_than_64_kib() {
-        use std::fmt::Write;
-        let case = Fixture::onboarded().await;
-        case.register().await;
-        let config = case.repository.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        for branch in 0..1000 {
-            let name = format!("feature/scholar-scope-{branch:04}");
-            write!(
-                text,
-                "[branch \"{name}\"]\n\tremote = origin\n\tmerge = refs/heads/{name}\n"
-            )
-            .unwrap();
-        }
-        std::fs::write(&config, &text).unwrap();
-        assert!(text.len() > 100_000);
-        let prepared = match case.runtime(case.prepare()).await {
-            Ok(MasterRuntimeResult::Prepared(prepared)) => prepared,
-            Ok(_) => panic!("a repository with many branches must prepare its master turn"),
-            Err(failure) => panic!("many branches must not stop a master turn: {failure:?}"),
-        };
-        assert_eq!(prepared.repository, case.repository);
-        assert_eq!(prepared.lease.state, LeaseState::Ready);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn unregistered_local_rcli_is_configuration_required_without_admission_or_allocation() {
-        let case = Fixture::new(false).await;
-        let before = case.snapshot();
-        let result = case.runtime(case.prepare()).await.unwrap();
-        let MasterRuntimeResult::Turn(blocked) = result else {
-            panic!("a master no pool key can run blocks its turn, as every master does");
-        };
-        assert_eq!(blocked.phase, MasterTurnPhase::Blocked);
-        assert_eq!(blocked.reason, Some(MasterReason::RuntimeUnavailable));
-        assert_eq!(
-            blocked.cause.as_deref(),
-            Some("rcli_profile_configuration_required")
-        );
-        assert_eq!(case.snapshot().counts, before.counts);
-        assert_eq!(before.counts, [0; 6]);
-        assert!(!case.home.join(".backboard/keys.json").exists());
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn engine_generated_local_rcli_home_registers_on_first_prepare_without_owner_path() {
-        let case = Fixture::new(true).await;
-        let connection = case
-            .config
-            .settings
-            .model_access
-            .as_ref()
-            .unwrap()
-            .connections[0]
-            .clone();
-        let profile_ref =
-            super::super::account_profile::configured_profile_ref(&connection).unwrap();
-        let homes = case.root.path().join("configured-sdk-homes");
-        std::fs::create_dir(&homes).unwrap();
-        std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let generated = homes.join(format!(
-            "{:x}",
-            Sha256::digest(profile_ref.as_str().as_bytes())
-        ));
-        std::fs::rename(&case.home, &generated).unwrap();
-        let result = case.runtime(case.prepare()).await.unwrap();
-        let MasterRuntimeResult::Prepared(prepared) = result else {
-            panic!("an engine-generated SDK home must register and prepare the first conversation");
-        };
-        assert_eq!(prepared.text, PROMPT);
-        assert_eq!(prepared.attempt.connection, connection);
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let record = registration(
-            &tx,
-            &case.session.session_id,
-            &case.session.selection.target_profile_ref,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            record.proof.profile_ref,
-            case.session.selection.target_profile_ref
-        );
-        drop(tx);
-        case.close().await;
-    }
-
-    /// rv-sec3 G4 r2 F1: a master whose generated SDK home's config was written over and
-    /// put back outside an account save, the same bytes and inode with its modified time
-    /// reset, moves only its change time. The master's next turn is refused with
-    /// rcli_profile_changed_in_conversation (rv-code4 B22 F3) and its slot keeps its
-    /// generation; at RV-DS241-50 r1 the turn re-pinned it unseen. An undone save's put-back
-    /// still re-pins, in custody's rows.
-    #[tokio::test]
-    async fn a_master_turn_after_its_config_was_written_and_restored_outside_a_save_is_refused() {
-        let case = Fixture::new(true).await;
-        let config = generated_master_config(&case);
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("an engine-generated SDK home must register and prepare the first turn");
-        };
-        fail_first(&case, &first, MasterReason::RuntimeUnavailable).await;
-        write_and_restore_config(&config);
-
-        let prepare = next_turn(&case, "after-write-and-restore").await;
-        let refused = refused_cause(&case, prepare, "a write-and-restore").await;
-
-        assert_eq!(
-            refused.as_deref(),
-            Some("rcli_profile_changed_in_conversation")
-        );
-        assert_master_generation(&case, 1);
-        case.close().await;
-    }
-
-    /// rv-code4 B22 F2: the G4 refusal holds across a rebinding. A master writes over its
-    /// generated SDK home's config and puts it back, then the owner adds an account outside
-    /// the master's pool and sends, so the session moves to the new settings binding and
-    /// its registration reads stale. The turn is still refused, with
-    /// rcli_profile_changed_in_conversation, and the slot keeps its generation; before, the
-    /// stale registration took the owner's permissive register and re-pinned it unseen.
-    #[tokio::test]
-    async fn a_master_turn_after_a_write_and_restore_and_a_settings_rebind_is_refused() {
-        let case = Fixture::kept().await;
-        let config = generated_master_config(&case);
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("an engine-generated SDK home must register and prepare the first turn");
-        };
-        fail_first(&case, &first, MasterReason::RuntimeUnavailable).await;
-        write_and_restore_config(&config);
-        let before = add_outside_account(&case).await;
-
-        let prepare = next_turn(&case, "after-write-and-restore-and-rebind").await;
-        let refused = refused_cause(&case, prepare, "a write-and-restore and a rebind").await;
-
-        let (session, _) = case.view().await;
-        assert_ne!(
-            session.binding().0,
-            &before,
-            "the outside edit rebound the session"
-        );
-        assert_eq!(
-            refused.as_deref(),
-            Some("rcli_profile_changed_in_conversation")
-        );
-        assert_master_generation(&case, 1);
-        case.close().await;
-    }
-
-    /// rv-code4 B22 R2-F1: after a rebinding, a real change to the chosen member's pinned
-    /// home, its config replaced by a copy (a new inode), is still named as a changed file.
-    /// The owner adds an account outside the master's pool and sends; the turn is refused
-    /// with rcli_profile_identity_changed and the slot keeps its generation. At d6bc5cf16
-    /// the pinned route's refusal was dropped and the turn named
-    /// master_configured_receipt_stale, a sign-in gap that fails over.
-    #[tokio::test]
-    async fn a_master_turn_after_a_replaced_config_and_a_settings_rebind_names_the_changed_file() {
-        let case = Fixture::kept().await;
-        let config = generated_master_config(&case);
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("an engine-generated SDK home must register and prepare the first turn");
-        };
-        fail_first(&case, &first, MasterReason::RuntimeUnavailable).await;
-        replace_config(&config);
-        let before = add_outside_account(&case).await;
-
-        let prepare = next_turn(&case, "after-replace-and-rebind").await;
-        let refused = refused_cause(&case, prepare, "a replaced config and a rebind").await;
-
-        let (session, _) = case.view().await;
-        assert_ne!(
-            session.binding().0,
-            &before,
-            "the outside edit rebound the session"
-        );
-        assert_eq!(refused.as_deref(), Some("rcli_profile_identity_changed"));
-        assert_master_generation(&case, 1);
-        case.close().await;
-    }
-
-    /// RV-DS241-50 r1: turn preparation re-pins a moved member only on the home its slot
-    /// pins. An owner-registered home whose config was replaced stays refused even when
-    /// the account's engine-generated home exists, and the slot is never moved onto it.
-    #[tokio::test]
-    async fn a_replaced_config_in_an_owner_home_is_never_moved_onto_the_generated_home() {
-        let case = Fixture::new(true).await;
-        let registered = case.register().await;
-        let connection = case
-            .config
-            .settings
-            .model_access
-            .as_ref()
-            .unwrap()
-            .connections[0]
-            .clone();
-        let profile_ref =
-            super::super::account_profile::configured_profile_ref(&connection).unwrap();
-        let homes = case.root.path().join("configured-sdk-homes");
-        std::fs::create_dir(&homes).unwrap();
-        std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let generated = homes.join(format!(
-            "{:x}",
-            Sha256::digest(profile_ref.as_str().as_bytes())
-        ));
-        let config = case.home.join(".backboard/config.json");
-        let bytes = std::fs::read(&config).unwrap();
-        for folder in [generated.clone(), generated.join(".backboard")] {
-            std::fs::create_dir(&folder).unwrap();
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        private_file(&generated.join(".backboard/config.json"), &bytes);
-        let MasterRuntimeResult::Prepared(first) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("the registered owner home must prepare the first turn");
-        };
-        fail_first(&case, &first, MasterReason::RuntimeUnavailable).await;
-        let replacement = case.home.join(".backboard/config.json.new");
-        private_file(&replacement, &bytes);
-        std::fs::rename(&replacement, &config).unwrap();
-
-        let prepare = next_turn(&case, "after-replaced-config").await;
-        if let Ok(MasterRuntimeResult::Prepared(_)) = case.runtime(prepare).await {
-            panic!("a replaced owner config must not prepare on another home");
-        }
-
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let record = registration(
-            &tx,
-            &case.session.session_id,
-            &case.session.selection.target_profile_ref,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(record.proof.registration_id, registered.registration_id);
-        assert_eq!(record.proof.generation, registered.generation);
-        drop(tx);
-        case.close().await;
-    }
-
-    /// KY-M1 (DEC-150 addendum 9a): a keyed RCLI key saved under an rcli builtin provider id
-    /// before the fix, already in the pool, left a slot-less generated home naming that id.
-    /// The next master turn rewrites it to the hashed id, registers it and prepares, with no
-    /// owner action.
-    #[tokio::test]
-    async fn a_pooled_keyed_rcli_key_saved_before_the_builtin_id_fix_prepares_the_master_unaided() {
-        let case = Fixture::legacy_keyed().await;
-        let connection = legacy_keyed_connection();
-        assert_eq!(
-            case.config
-                .settings
-                .model_access
-                .as_ref()
-                .unwrap()
-                .connections[0],
-            connection
-        );
-        let config = legacy_generated_home(&case, &connection, &connection.model.id);
-        let result = case.runtime(case.prepare()).await.unwrap();
-        let MasterRuntimeResult::Prepared(prepared) = result else {
-            panic!("the legacy keyed home must be repaired and prepare the first turn");
-        };
-        assert_eq!(prepared.attempt.connection, connection);
-        let hashed = crate::rcli_host::configured_sdk_connection(&connection)
-            .unwrap()
-            .provider;
-        assert_ne!(hashed, connection.provider);
-        let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-        assert_eq!(written["model"]["provider"], hashed.as_str());
-        assert_eq!(written["providers"][0]["id"], hashed.as_str());
-        case.close().await;
-    }
-
-    /// KY-M1: only the engine's exact old config for the key is repaired; a slot-less home
-    /// holding anything else still stops the master and is left as it was.
-    #[tokio::test]
-    async fn a_slotless_keyed_home_that_is_not_the_engine_s_old_config_still_stops_the_master() {
-        let case = Fixture::legacy_keyed().await;
-        let connection = legacy_keyed_connection();
-        let config = legacy_generated_home(&case, &connection, "another-model");
-        let before = std::fs::read(&config).unwrap();
-        let Err(refused) = case.runtime(case.prepare()).await else {
-            panic!("a slot-less home that is not the engine's old config must stop the master");
-        };
-        assert_eq!(refused.0, "rcli_profile_configuration_invalid");
-        assert_eq!(std::fs::read(&config).unwrap(), before);
-        case.close().await;
-    }
-
-    /// KY-M1: a master turn stopped because the engine could not write its keyed account's
-    /// saved key keeps the reason a changed profile gets, so pausing and failover stay as
-    /// they are, and carries the line naming each app's way to set the account up again.
-    #[tokio::test]
-    async fn a_master_turn_stopped_for_its_key_setup_names_each_way_to_set_it_up_again() {
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let MasterRuntimeResult::Prepared(prepared) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("the registered key must prepare the first turn");
-        };
-        case.runtime(MasterRuntimeCommand::Observe {
-            host: case.started.host.clone(),
-            project_id: case.session.project_id.clone(),
-            session_id: case.session.session_id.clone(),
-            turn_id: case.turn.id.clone(),
-            attempt_id: prepared.attempt.request.id.clone(),
-            observation: MasterRuntimeObservation::Failed {
-                reason: MasterReason::ConnectionChanged,
-                cause: crate::master_session::RCLI_KEY_SETUP_CAUSE.into(),
-            },
-        })
-        .await
-        .unwrap();
-        let (_, turns) = case.view().await;
-        let stopped = turns.iter().find(|turn| turn.id == case.turn.id).unwrap();
-        assert_eq!(
-            (
-                stopped.phase,
-                stopped.reason,
-                stopped.cause.as_deref(),
-                stopped.detail.as_deref()
-            ),
-            (
-                MasterTurnPhase::Failed,
-                Some(MasterReason::ConnectionChanged),
-                Some("rcli_master_key_setup_required"),
-                Some(
-                    "The master could not set this account's API key up for agents. Set it up again: in the app, Settings, Pools, Get ready for agents; in the terminal app, Model access, k Private profile setup."
-                )
-            )
-        );
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn configured_receipt_cannot_be_replaced_by_a_constructed_proof() {
-        let case = Fixture::new(false).await;
-        let proof = case.register().await;
-        let before = case.snapshot();
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        validate_bootstrap_auth(
-            &tx,
-            &case.session,
-            &MasterBootstrapAuth::RcliConfigured(proof.clone()),
-        )
-        .unwrap();
-        for field in 0..11 {
-            let mut changed = proof.clone();
-            match field {
-                0 => changed.registration_id = RequestId::new("unregistered-proof").unwrap(),
-                1 => changed.generation = changed.generation.checked_add(1).unwrap(),
-                2 => changed.engine_epoch = "0".repeat(64),
-                3 => changed.config_id = ConfigId::new("0".repeat(64)).unwrap(),
-                4 => changed.source_hash = "0".repeat(64),
-                5 => changed.profile_ref = reference("unregistered-profile"),
-                6 => changed.connection.account_ref = reference("foreign-account"),
-                7 => changed.profile_config_sha256 = "0".repeat(64),
-                8 => changed.database_instance = "0".repeat(64),
-                9 => changed.custody_id = "unregistered-custody".into(),
-                10 => changed.at_revision = Cursor::new(u64::MAX),
-                _ => unreachable!(),
-            }
-            assert!(
-                validate_bootstrap_auth(
-                    &tx,
-                    &case.session,
-                    &MasterBootstrapAuth::RcliConfigured(changed)
-                )
-                .is_err(),
-                "constructed proof field {field} was trusted"
-            );
-        }
-        drop(tx);
-        drop(db);
-        assert_eq!(case.snapshot(), before);
-        assert_eq!(before.counts, [0; 6]);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn configured_profiles_of_closed_sessions_leave_room_for_a_new_registration() {
-        let case = Fixture::new(true).await;
-        let project = case.session.project_id.clone();
-        let mut session = case.session.session_id.clone();
-        for cycle in 0..=crate::master_session::SESSIONS_MAX {
-            let registered = case
-                .runtime(MasterRuntimeCommand::RegisterRcliProfile {
-                    host: case.started.host.clone(),
-                    project_id: project.clone(),
-                    session_id: session.clone(),
-                    configured_home: case.home.clone(),
-                })
-                .await;
-            match registered {
-                Ok(MasterRuntimeResult::ConfiguredProfile(_)) => {}
-                Ok(_) => panic!("register {cycle}: another runtime result"),
-                Err(failure) => panic!("register {cycle}: {}", failure.0),
-            }
-            owner_apply(
-                &case.storage,
-                &case.started,
-                &format!("close-configured-{cycle}"),
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Close {
-                        project_id: project.clone(),
-                        session_id: session.clone(),
-                    },
-                },
-            )
-            .await;
-            let basis = owner_read(
-                &case.storage,
-                &case.started,
-                OwnerRead::ModelAccessPage {
-                    collection: ModelAccessCollection::Pools,
-                    cursor: None,
-                    limit: 1,
-                },
-            )
-            .await;
-            let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-                panic!("actual model source basis missing");
-            };
-            owner_apply(
-                &case.storage,
-                &case.started,
-                &format!("open-configured-{cycle}"),
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Open {
-                        project_id: project.clone(),
-                        expected_config_id: basis.config_id,
-                        expected_source_hash: source_hash,
-                        selection: Box::new(case.session.selection.clone()),
-                    },
-                },
-            )
-            .await;
-            let state = owner_read(
-                &case.storage,
-                &case.started,
-                OwnerRead::ProjectMaster {
-                    project_id: project.clone(),
-                },
-            )
-            .await;
-            let OwnerData::ProjectMaster {
-                session: Some(opened),
-            } = state.data
-            else {
-                panic!("actual reopened master session missing");
-            };
-            assert_ne!(opened.session_id, session);
-            session = opened.session_id;
-        }
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let registrations: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM configured_master_profiles",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(registrations >= 1);
-        assert!(registrations <= CONFIGURED_PROFILES_MAX as i64);
-        drop(tx);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn configured_registration_does_not_bypass_current_settings_or_host_epoch() {
-        let case = Fixture::new(false).await;
-        case.register().await;
-        let before = case.snapshot();
-        let mut foreign = case.started.host.clone();
-        foreign.engine_epoch = "0".repeat(64);
-        let result = case
-            .runtime(MasterRuntimeCommand::Prepare {
-                host: foreign,
-                project_id: case.session.project_id.clone(),
-                session_id: case.session.session_id.clone(),
-                turn_id: case.turn.id.clone(),
-            })
-            .await;
-        assert_eq!(result.err().unwrap().0, "owner_runtime_stale");
-        assert_eq!(case.snapshot(), before);
-        private_file(
-            &case.global,
-            CONFIG
-                .replace("timeout_ms = 2000", "timeout_ms = 2001")
-                .as_bytes(),
-        );
-        let result = case.runtime(case.prepare()).await;
-        assert_eq!(result.err().unwrap().0, "settings_source_conflict");
-        assert_eq!(case.snapshot(), before);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn stopping_observation_waits_for_a_pending_settings_publication() {
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let MasterRuntimeResult::Prepared(prepared) = case.runtime(case.prepare()).await.unwrap()
-        else {
-            panic!("registered local RCLI must prepare the actual turn");
-        };
-        let basis = owner_read(
-            &case.storage,
-            &case.started,
-            OwnerRead::ModelAccessPage {
-                collection: ModelAccessCollection::Accounts,
-                cursor: None,
-                limit: 1,
-            },
-        )
-        .await;
-        let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-            panic!("actual model source basis missing");
-        };
-        let db = Connection::open(&case.path).unwrap();
-        db.execute_batch("CREATE TRIGGER publication_abort BEFORE UPDATE ON settings_publication BEGIN SELECT RAISE(ABORT, 'actual_journal_abort'); END;").unwrap();
-        let (send, receive) = oneshot::channel();
-        case.storage
-            .sender
-            .try_send(Job::OwnerApply(
-                case.started.owners[0].admission.clone(),
-                OwnerRequest {
-                    protocol_version: PROTOCOL_VERSION,
-                    request_id: RequestId::new("pending-publication").unwrap(),
-                    expected_revision: basis.revision,
-                    operation: OwnerOperation::Apply {
-                        mutation: OwnerMutation::ModelAccess {
-                            expected_config_id: basis.config_id,
-                            expected_source_hash: source_hash,
-                            edit: crate::config::ModelAccessEdit::AddAccount {
-                                account_ref: reference("pending-account"),
-                            },
-                        },
-                    },
-                },
-                send,
-            ))
-            .unwrap_or_else(|_| panic!("actual owner mutation queue unavailable"));
-        assert!(receive.await.unwrap().is_err());
-        db.execute_batch("DROP TRIGGER publication_abort").unwrap();
-        drop(db);
-        let before = case.snapshot();
-        let observed = case
-            .runtime(MasterRuntimeCommand::Observe {
-                host: case.started.host.clone(),
-                project_id: case.session.project_id.clone(),
-                session_id: case.session.session_id.clone(),
-                turn_id: case.turn.id.clone(),
-                attempt_id: prepared.attempt.request.id.clone(),
-                observation: MasterRuntimeObservation::Disconnected,
-            })
-            .await;
-        assert_eq!(observed.err().unwrap().0, "settings_publication_pending");
-        assert_eq!(case.snapshot(), before);
-        let path = case.path.clone();
-        let global = case.global.clone();
-        let root = case.close().await;
-        let (storage, config) =
-            Storage::open_with_settings_sources(&path, &global, &root.path().join("project.toml"))
-                .await
-                .unwrap();
-        assert!(
-            config
-                .settings
-                .model_access
-                .as_ref()
-                .unwrap()
-                .accounts
-                .contains(&reference("pending-account"))
-        );
-        let (send, receive) = oneshot::channel();
-        storage
-            .sender
-            .try_send(Job::Close(send))
-            .unwrap_or_else(|_| panic!("actual actor close queue unavailable"));
-        receive.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn configured_profile_capacity_counts_live_sessions_not_closed_history() {
-        let case = Fixture::new(false).await;
-        {
-            let mut db = Connection::open(&case.path).unwrap();
-            db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-            let tx = db.transaction().unwrap();
-            for n in 0..CONFIGURED_PROFILES_MAX {
-                tx.execute(
-                    "INSERT INTO configured_master_profiles(id,session,profile,body) VALUES (?1,?1,?1,'{}')",
-                    [format!("closed-{n:03}")],
-                )
-                .unwrap();
-            }
-            tx.commit().unwrap();
-        }
-        let proof = case.register().await;
-        let db = case.db();
-        let count = |sql: &str| -> i64 { db.query_row(sql, [], |row| row.get(0)).unwrap() };
-        assert_eq!(
-            count("SELECT COUNT(*) FROM configured_master_profiles"),
-            CONFIGURED_PROFILES_MAX as i64
-        );
-        assert_eq!(
-            count("SELECT COUNT(*) FROM configured_master_profiles WHERE id='closed-000'"),
-            0
-        );
-        let stored: String = db
-            .query_row(
-                "SELECT id FROM configured_master_profiles WHERE session=?1",
-                [case.session.session_id.as_str()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(stored, proof.registration_id.as_str());
-        drop(db);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_queued_turn_holds_the_session_until_its_own_cancel_frees_it() {
-        let case = Fixture::new(false).await;
-        let rejected = |code: &str| OwnerResult::Rejected { code: code.into() };
-        let before = case.snapshot();
-        assert_eq!(
-            case.result(case.submit("second-turn", "Still outstanding."))
-                .await,
-            rejected("master_turn_outstanding")
-        );
-        let cancel = |id: &str, turn: &str| {
-            case.action(
-                id,
-                MasterOwnerAction::Cancel {
-                    project_id: case.session.project_id.clone(),
-                    session_id: case.session.session_id.clone(),
-                    turn_id: RequestId::new(turn).unwrap(),
-                },
-            )
-        };
-        assert_eq!(
-            case.result(cancel("cancel-other", "another-turn")).await,
-            rejected("master_turn_not_current")
-        );
-        let held = case.snapshot();
-        assert_eq!((held.turn, held.counts), (before.turn, before.counts));
-        assert_eq!(
-            case.result(cancel("cancel-turn", case.turn.id.as_str()))
-                .await,
-            OwnerResult::Applied
-        );
-        let (session, turns) = case.view().await;
-        assert_eq!(session.current_turn, None);
-        assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0].id, case.turn.id);
-        assert_eq!(turns[0].phase, MasterTurnPhase::Cancelled);
-        assert_eq!(turns[0].attempt, None);
-        assert_eq!(turns[0].runtime, None);
-        assert_eq!(turns[0].reply, None);
-        assert_eq!(
-            case.result(case.submit("next-turn", "Use the revised requirement."))
-                .await,
-            OwnerResult::Applied
-        );
-        let (session, turns) = case.view().await;
-        assert_eq!(turns.len(), 2);
-        assert_eq!(turns[1].ordinal, 2);
-        assert_eq!(turns[1].phase, MasterTurnPhase::Queued);
-        assert_eq!(session.current_turn, Some(turns[1].id.clone()));
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn closing_a_session_cancels_its_queued_turn_and_refuses_late_input() {
-        let case = Fixture::new(false).await;
-        let close = case.action(
-            "close-session",
-            MasterOwnerAction::Close {
-                project_id: case.session.project_id.clone(),
-                session_id: case.session.session_id.clone(),
-            },
-        );
-        assert_eq!(case.result(close).await, OwnerResult::Applied);
-        let (session, turns) = case.view().await;
-        assert_eq!(session.phase, MasterSessionPhase::Parked);
-        assert_eq!(session.current_turn, None);
-        assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0].phase, MasterTurnPhase::Cancelled);
-        assert_eq!(turns[0].attempt, None);
-        assert_eq!(turns[0].runtime, None);
-        assert_eq!(turns[0].reply, None);
-        assert_eq!(
-            case.result(case.submit("late-turn", "Must not reopen."))
-                .await,
-            OwnerResult::Rejected {
-                code: "master_session_not_active".into()
-            }
-        );
-        assert_eq!(case.view().await.1, turns);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn removing_the_project_ends_its_open_master_conversation_in_the_same_action() {
-        let case = Fixture::new(false).await;
-        let project = case.session.project_id.clone();
-        let remove = (
-            "remove-project".to_owned(),
-            OwnerMutation::RemoveProject {
-                project_id: project.clone(),
-            },
-        );
-        assert_eq!(case.result(remove).await, OwnerResult::Applied);
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let revision = owner_revision(&tx).unwrap();
-        let session = load_session(&tx, &case.session.session_id, revision)
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.phase, MasterSessionPhase::Closed);
-        assert_eq!(session.current_turn, None);
-        assert_eq!(
-            session.version.value(),
-            revision,
-            "the conversation ends in the removal itself, not in a later change"
-        );
-        let turn = load_turn(&tx, &session, &case.turn.id, revision)
-            .unwrap()
-            .unwrap();
-        assert_eq!(turn.phase, MasterTurnPhase::Cancelled);
-        let projects: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM projects WHERE id=?1",
-                [project.as_str()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(projects, 0, "the project is removed in the same action");
-        drop(tx);
-        case.close().await;
-    }
-
-    impl Fixture {
-        /// Starts a new session as the owner's New session does, parking the live one and
-        /// cancelling its turn, then submits `message` there. Inputs: the owner operation
-        /// name and the message. Output: the fixture bound to the new session and its turn.
-        async fn renewed(self, id: &str, message: &str) -> Self {
-            let basis = owner_read(
-                &self.storage,
-                &self.started,
-                OwnerRead::ModelAccessPage {
-                    collection: ModelAccessCollection::Pools,
-                    cursor: None,
-                    limit: 1,
-                },
-            )
-            .await;
-            let OwnerData::ModelAccessPage { source_hash, .. } = basis.data else {
-                panic!("actual model source basis missing");
-            };
-            owner_apply(
-                &self.storage,
-                &self.started,
-                id,
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::NewSession {
-                        project_id: self.session.project_id.clone(),
-                        expected_config_id: basis.config_id,
-                        expected_source_hash: source_hash,
-                        selection: Box::new(self.session.selection.clone()),
-                        cancel_running: true,
-                    },
-                },
-            )
-            .await;
-            self.submitted(&format!("{id}-submit"), message).await
-        }
-
-        /// Makes a parked session live again as the owner's Resume does, parking the live
-        /// one and cancelling its turn, then submits `message` there. Inputs: the owner
-        /// operation name, the parked session and the message. Output: the fixture bound to
-        /// that session and its new turn.
-        async fn resumed(self, id: &str, session: &SessionId, message: &str) -> Self {
-            owner_apply(
-                &self.storage,
-                &self.started,
-                id,
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Resume {
-                        project_id: self.session.project_id.clone(),
-                        session_id: session.clone(),
-                        cancel_running: true,
-                    },
-                },
-            )
-            .await;
-            self.submitted(&format!("{id}-submit"), message).await
-        }
-
-        /// Submits `message` to the project's live session and binds the fixture to that
-        /// session and the turn it queued. Inputs: the owner operation name and the message.
-        /// Output: the rebound fixture.
-        async fn submitted(mut self, id: &str, message: &str) -> Self {
-            let project_id = self.session.project_id.clone();
-            let live = |state: OwnerReadReply| match state.data {
-                OwnerData::ProjectMaster {
-                    session: Some(session),
-                } => *session,
-                _ => panic!("actual live master session missing"),
-            };
-            let session = live(
-                owner_read(
-                    &self.storage,
-                    &self.started,
-                    OwnerRead::ProjectMaster {
-                        project_id: project_id.clone(),
-                    },
-                )
-                .await,
-            );
-            owner_apply(
-                &self.storage,
-                &self.started,
-                id,
-                OwnerMutation::ProjectMaster {
-                    action: MasterOwnerAction::Submit {
-                        project_id: project_id.clone(),
-                        session_id: session.session_id.clone(),
-                        text: message.into(),
-                    },
-                },
-            )
-            .await;
-            let session = live(
-                owner_read(
-                    &self.storage,
-                    &self.started,
-                    OwnerRead::ProjectMaster {
-                        project_id: project_id.clone(),
-                    },
-                )
-                .await,
-            );
-            let state = owner_read(
-                &self.storage,
-                &self.started,
-                OwnerRead::ProjectMasterTurns {
-                    project_id,
-                    session_id: session.session_id.clone(),
-                    cursor: None,
-                    limit: 8,
-                },
-            )
-            .await;
-            let OwnerData::ProjectMasterTurns { page } = state.data else {
-                panic!("actual master turns missing");
-            };
-            let queued: Vec<MasterTurnView> = page
-                .turns
-                .into_iter()
-                .filter(|turn| turn.phase == MasterTurnPhase::Queued)
-                .collect();
-            assert_eq!(queued.len(), 1, "one queued turn in the live session");
-            self.session = session;
-            self.turn = queued.into_iter().next().unwrap();
-            assert_eq!(self.session.current_turn.as_ref(), Some(&self.turn.id));
-            self
-        }
-    }
-
-    const RENEWED: &str = "Name the main language of this project in one word.";
-
-    /// A session the owner started with New session prepares its turns as an opened one
-    /// does: its New session provenance is the request that created it, so the master
-    /// bootstrap admits it instead of refusing every turn with a scope conflict.
-    #[tokio::test]
-    async fn a_session_started_with_new_session_prepares_its_turns() {
-        let first = Fixture::new(true).await;
-        let opened = first.session.session_id.clone();
-        let case = first.renewed("renew-rcli-master", RENEWED).await;
-        assert_ne!(case.session.session_id, opened);
-        let proof = case.register().await;
-        let prepared = match case.runtime(case.prepare()).await {
-            Ok(MasterRuntimeResult::Prepared(prepared)) => prepared,
-            Ok(_) => panic!("a renewed session must prepare its turn"),
-            Err(failure) => panic!("a renewed session must prepare its turn: {}", failure.0),
-        };
-        assert_eq!(prepared.text, RENEWED);
-        assert_eq!(prepared.session.session_id, case.session.session_id);
-        assert_eq!(
-            prepared.attempt.request.task_id,
-            turn_task_id(&case.session.session_id, &case.turn.id).unwrap()
-        );
-        assert_eq!(prepared.attempt.connection, proof.connection);
-        assert_eq!(prepared.lease.state, LeaseState::Ready);
-        assert_eq!(prepared.lease.owner_session, case.session.session_id);
-        assert_eq!(prepared.lease.task_id, case.session.bootstrap_task_id);
-        assert!(prepared.cwd.is_dir());
-        case.close().await;
-    }
-
-    /// A renewed session the owner parks and resumes keeps preparing turns: Resume keeps
-    /// the New session provenance the session was created with, and the bootstrap admits it.
-    #[tokio::test]
-    async fn a_resumed_renewed_session_prepares_its_turns() {
-        let case = Fixture::new(true)
-            .await
-            .renewed("renew-rcli-master", RENEWED)
-            .await;
-        let renewed = case.session.session_id.clone();
-        let case = case
-            .renewed("renew-rcli-master-again", PROMPT)
-            .await
-            .resumed("resume-renewed-master", &renewed, RENEWED)
-            .await;
-        assert_eq!(case.session.session_id, renewed);
-        assert_eq!(case.session.phase, MasterSessionPhase::Configured);
-        let proof = case.register().await;
-        let prepared = match case.runtime(case.prepare()).await {
-            Ok(MasterRuntimeResult::Prepared(prepared)) => prepared,
-            Ok(_) => panic!("a resumed renewed session must prepare its turn"),
-            Err(failure) => panic!(
-                "a resumed renewed session must prepare its turn: {}",
-                failure.0
-            ),
-        };
-        assert_eq!(prepared.text, RENEWED);
-        assert_eq!(prepared.session.session_id, renewed);
-        assert_eq!(
-            prepared.attempt.request.task_id,
-            turn_task_id(&renewed, &case.turn.id).unwrap()
-        );
-        assert_eq!(prepared.attempt.connection, proof.connection);
-        assert_eq!(prepared.lease.state, LeaseState::Ready);
-        assert_eq!(prepared.lease.owner_session, renewed);
-        case.close().await;
-    }
-
-    impl Fixture {
-        /// Stores a team plan for the fixture's project: a tools-on Claude Code master and
-        /// one tools-on Codex sub-agent. Output: the stored setup.
-        fn team_plan(&self) -> crate::project_setup::StoredSetup {
-            let setup = crate::project_setup::StoredSetup {
-                project_id: self.session.project_id.clone(),
-                name: "Tools".into(),
-                about: String::new(),
-                tech_stack: vec![],
-                platforms: vec![],
-                research: vec![],
-                pool: None,
-                team: crate::project_setup::TeamPlan {
-                    master: "claude-code".into(),
-                    master_tools: true,
-                    sub_harnesses: vec![crate::project_setup::HarnessSlot {
-                        harness: "codex".into(),
-                        agents: 1,
-                        tools: true,
-                    }],
-                    min_agents: 1,
-                    max_agents: 2,
-                },
-                documents: vec![],
-                folder: self.repository.display().to_string(),
-                created_ms: 1,
-                revision: 1,
-            };
-            let writer = Connection::open(&self.path).unwrap();
-            writer
-                .busy_timeout(std::time::Duration::from_secs(10))
-                .unwrap();
-            writer
-                .execute(
-                    "INSERT OR REPLACE INTO project_setups VALUES (?1,?2)",
-                    params![
-                        setup.project_id.as_str(),
-                        serde_json::to_string(&setup).unwrap()
-                    ],
-                )
-                .unwrap();
-            setup
-        }
-
-        /// Runs the fixture's turn to a reply of the given text that carries the given
-        /// delegate calls and reports that reply `times` times, as a host resending its
-        /// observation does. Inputs: the text, the calls and the count. Output: the reply.
-        async fn reply_with(
-            &self,
-            text: &str,
-            delegations: Vec<crate::team::Delegation>,
-            times: usize,
-        ) -> MasterReply {
-            let MasterRuntimeResult::Prepared(prepared) =
-                self.runtime(self.prepare()).await.unwrap()
-            else {
-                panic!("registered local RCLI must prepare the actual turn");
-            };
-            assert!(!prepared.tools, "an RCLI master runs without tools");
-            let command = |observation| MasterRuntimeCommand::Observe {
-                host: self.started.host.clone(),
-                project_id: self.session.project_id.clone(),
-                session_id: self.session.session_id.clone(),
-                turn_id: self.turn.id.clone(),
-                attempt_id: prepared.attempt.request.id.clone(),
-                observation,
-            };
-            let MasterRuntimeResult::Profile(guard) = self
-                .runtime(MasterRuntimeCommand::AcquireProfile {
-                    host: self.started.host.clone(),
-                    project_id: self.session.project_id.clone(),
-                    session_id: self.session.session_id.clone(),
-                    turn_id: self.turn.id.clone(),
-                    attempt_id: prepared.attempt.request.id.clone(),
-                })
-                .await
-                .unwrap()
-            else {
-                panic!("actual configured RCLI Execution guard missing");
-            };
-            let runtime = MasterRuntimeView {
-                runtime_ref: RequestId::new("tools-runtime").unwrap(),
-                artifact_sha256: "a".repeat(64),
-                native_session_id: Some("tools-native".into()),
-            };
-            self.runtime(command(MasterRuntimeObservation::Running {
-                runtime: runtime.clone(),
-            }))
-            .await
-            .unwrap();
-            let reply = MasterReply {
-                text: text.into(),
-                provenance: crate::master_session::MasterReplyProvenance {
-                    attempt_id: prepared.attempt.request.id.clone(),
-                    runtime_ref: runtime.runtime_ref.clone(),
-                    capture_ref: RequestId::new("tools-capture").unwrap(),
-                    capture_sequence: 3,
-                },
-            };
-            for _ in 0..times {
-                let MasterRuntimeResult::Turn(turn) = self
-                    .runtime(command(MasterRuntimeObservation::Response {
-                        reply: reply.clone(),
-                        delegations: delegations.clone(),
-                    }))
-                    .await
-                    .unwrap()
-                else {
-                    panic!("an observed reply returns the turn");
-                };
-                assert_eq!(turn.phase, MasterTurnPhase::Succeeded);
-                assert_eq!(turn.reply.as_ref(), Some(&reply));
-            }
-            drop(guard);
-            reply
-        }
-    }
-
-    #[tokio::test]
-    async fn a_long_master_reply_is_stored_and_read_back_whole() {
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let text = "The README now covers setup, tests and the release steps.\n".repeat(190);
-        assert!(text.len() > 8192);
-        let reply = case.reply_with(&text, Vec::new(), 1).await;
-        assert_eq!(reply.text, text);
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let revision = owner_revision(&tx).unwrap();
-        let session = load_session(&tx, &case.session.session_id, revision)
-            .unwrap()
-            .unwrap();
-        let turn = load_turn(&tx, &session, &case.turn.id, revision)
-            .unwrap()
-            .unwrap();
-        assert_eq!(turn.phase, MasterTurnPhase::Succeeded);
-        assert_eq!(turn.reply.map(|reply| reply.text), Some(text));
-        drop(tx);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_master_reply_hands_its_delegate_calls_to_the_team_once() {
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let setup = case.team_plan();
-        let delegations = vec![
-            crate::team::Delegation {
-                harness: None,
-                prompt: "Write the README".into(),
-                role: None,
-            },
-            crate::team::Delegation {
-                harness: Some("claude-code".into()),
-                prompt: "Check the tests".into(),
-                role: None,
-            },
-        ];
-        case.reply_with("I handed the README to a sub-agent.", delegations, 2)
-            .await;
-        let db = case.db();
-        let tasks: Vec<(String, String, String)> = db
-            .prepare("SELECT source,harness,prompt FROM team_tasks WHERE project=?1 ORDER BY id")
-            .unwrap()
-            .query_map([setup.project_id.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            tasks,
-            [(
-                "owner".to_owned(),
-                "codex".to_owned(),
-                "Write the README".to_owned()
-            )]
-        );
-        let notes: Vec<String> = db
-            .prepare("SELECT text FROM team_messages WHERE project=?1 AND author='engine'")
-            .unwrap()
-            .query_map([setup.project_id.as_str()], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            notes,
-            [
-                "The conversation master's tasks were not handed off:\n- Check the tests: that harness is not in the team plan"
-            ]
-        );
-        drop(db);
-        case.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_conversation_task_that_ends_comes_back_to_the_conversation_and_the_next_turn() {
-        use crate::master_session::MasterTask;
-        let case = Fixture::new(true).await;
-        case.register().await;
-        let setup = case.team_plan();
-        case.reply_with(
-            "I handed the README to a sub-agent.",
-            vec![crate::team::Delegation {
-                harness: None,
-                prompt: "Write the README".into(),
-                role: None,
-            }],
-            1,
-        )
-        .await;
-        let task: i64 = case
-            .db()
-            .query_row(
-                "SELECT id FROM team_tasks WHERE project=?1",
-                [setup.project_id.as_str()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let id = u64::try_from(task).unwrap();
-        let (_, turns) = case.view().await;
-        assert_eq!(
-            turns[0].tasks,
-            [MasterTask {
-                task: id,
-                note: None
-            }],
-            "the conversation shows the task it handed off while it waits"
-        );
-        let writer = Connection::open(&case.path).unwrap();
-        writer
-            .busy_timeout(std::time::Duration::from_secs(10))
-            .unwrap();
-        let tx = writer.unchecked_transaction().unwrap();
-        assert_eq!(
-            crate::team::execute(
-                &tx,
-                &crate::config::ModelAccess::default(),
-                &crate::team::TeamAction::Cancel {
-                    project_id: setup.project_id.clone(),
-                    task: Some(task),
-                },
-            )
-            .unwrap(),
-            crate::protocol::Outcome::Applied
-        );
-        tx.commit().unwrap();
-        drop(writer);
-        let mut team = crate::team::runtime::TeamRuntime::open(
-            &case.path,
-            &case.root.path().join("team"),
-            BTreeMap::new(),
-            Box::new(|| None),
-            crate::team::runtime::TeamLimits::default(),
-        )
-        .unwrap();
-        team.tick().unwrap();
-        team.shutdown().unwrap();
-        let note = format!(
-            "Task {task} \"Write the README\" (codex) was stopped: Cancelled by you. Details in the Team view."
-        );
-        let (_, turns) = case.view().await;
-        assert_eq!(
-            turns[0].tasks,
-            [MasterTask {
-                task: id,
-                note: Some(note.clone())
-            }],
-            "the engine's note on the ended task shows under the turn that handed it off"
-        );
-        assert_eq!(
-            case.result(case.submit("next-turn", "What did the sub-agent do?"))
-                .await,
-            OwnerResult::Applied
-        );
-        let (_, turns) = case.view().await;
-        let mut db = case.db();
-        let tx = db.transaction().unwrap();
-        let text = prompt(&tx, &case.session, &turns[1]).unwrap();
-        drop(tx);
-        assert!(
-            text.contains(&format!(
-                "You: I handed the README to a sub-agent.\nEngine: {note}"
-            )),
-            "the next turn's context carries the note: {text}"
-        );
-        case.close().await;
-    }
-}
+mod rcli_configured_tests;
 
 #[cfg(test)]
-mod sign_in_gap_tests {
-    use super::sign_in_gap;
-    use crate::engine::owner::native_auth::NativeAuthPhase;
-
-    #[test]
-    fn a_finished_sign_in_without_an_account_reads_as_not_signed_in() {
-        for phase in [
-            NativeAuthPhase::UnauthenticatedObserved,
-            NativeAuthPhase::Failed,
-            NativeAuthPhase::Cancelled,
-            NativeAuthPhase::Unavailable,
-        ] {
-            assert_eq!(
-                sign_in_gap(phase),
-                Some("master_authentication_unknown"),
-                "{phase:?}"
-            );
-        }
-        for phase in [
-            NativeAuthPhase::Starting,
-            NativeAuthPhase::AwaitingOwner,
-            NativeAuthPhase::CheckingAccount,
-            NativeAuthPhase::Cancelling,
-            NativeAuthPhase::Uncertain,
-        ] {
-            assert_eq!(
-                sign_in_gap(phase),
-                Some("master_authentication_stale"),
-                "{phase:?}"
-            );
-        }
-        assert_eq!(sign_in_gap(NativeAuthPhase::AuthenticatedObserved), None);
-    }
-}
+mod sign_in_gap_tests;
 
 #[cfg(all(test, unix))]
-mod activity_store_tests {
-    use super::*;
-    use crate::master_session::MasterActivityLine;
-
-    #[test]
-    #[should_panic(expected = "master turn activity is never stored")]
-    fn a_turn_read_with_its_live_activity_is_never_saved_back() {
-        let db = Connection::open_in_memory().unwrap();
-        let tx = db.unchecked_transaction().unwrap();
-        let turn = MasterTurnView {
-            id: RequestId::new("turn-1").unwrap(),
-            session_id: SessionId::new("session-1").unwrap(),
-            ordinal: 1,
-            input_cursor: Cursor::new(1),
-            phase: MasterTurnPhase::Running,
-            reason: None,
-            attempt: None,
-            runtime: None,
-            reply: None,
-            accounts: Vec::new(),
-            tasks: Vec::new(),
-            changes: None,
-            engine_request: None,
-            activity: vec![MasterActivityLine {
-                at_ms: 1,
-                text: "Reading src/app.ts".into(),
-            }],
-            detail: None,
-            cause: None,
-        };
-        let _ = save_turn(&tx, &turn);
-    }
-}
+mod activity_store_tests;
 
 #[cfg(all(test, unix))]
-mod schema_tests {
-    use super::initialize;
-    use rusqlite::Connection;
+mod schema_tests;
 
-    const LANDING_BUILD_WAITING_RESOLVES: &str =
-        "CREATE TABLE IF NOT EXISTS master_waiting_resolves (
-    session TEXT PRIMARY KEY,
-    project TEXT NOT NULL,
-    operation TEXT NOT NULL,
-    input INTEGER NOT NULL CHECK(input > 0),
-    body TEXT NOT NULL
-)";
-
-    fn waiting_resolves(db: &Connection) -> bool {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='master_waiting_resolves')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_fresh_database_keeps_waiting_resolves_and_reopens() {
-        let db = Connection::open_in_memory().unwrap();
-        initialize(&db).unwrap();
-        assert!(waiting_resolves(&db));
-        initialize(&db).unwrap();
-        assert!(waiting_resolves(&db));
-    }
-
-    #[test]
-    fn a_database_from_a_build_that_made_the_table_on_first_use_reopens() {
-        let db = Connection::open_in_memory().unwrap();
-        initialize(&db).unwrap();
-        db.execute_batch(LANDING_BUILD_WAITING_RESOLVES).unwrap();
-        db.execute(
-            "INSERT INTO master_waiting_resolves(session,project,operation,input,body) VALUES ('s','p','o',1,'{}')",
-            [],
-        )
-        .unwrap();
-        initialize(&db).unwrap();
-        let kept: i64 = db
-            .query_row("SELECT COUNT(*) FROM master_waiting_resolves", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(kept, 1);
-    }
-
-    #[test]
-    fn a_database_from_before_waiting_resolves_gains_the_table() {
-        let db = Connection::open_in_memory().unwrap();
-        initialize(&db).unwrap();
-        db.execute_batch("DROP TABLE IF EXISTS master_waiting_resolves")
-            .unwrap();
-        initialize(&db).unwrap();
-        assert!(waiting_resolves(&db));
-    }
-
-    #[test]
-    fn an_unknown_master_object_is_still_a_conflict() {
-        let db = Connection::open_in_memory().unwrap();
-        initialize(&db).unwrap();
-        db.execute_batch("CREATE TABLE master_zz (x INTEGER)")
-            .unwrap();
-        assert_eq!(
-            initialize(&db).unwrap_err().to_string(),
-            "master_schema_conflict"
-        );
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use crazyagent_win_sandbox::private;
-
-    /// W1c D5: the engine database identity on Windows is the W1 file identity, the same on
-    /// each read of one file and different once another file is renamed into its place, so a
-    /// configured master receipt sees a database that was swapped.
-    #[test]
-    fn the_database_identity_names_one_file_and_changes_when_it_is_replaced() {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("data");
-        drop(private::dir(&data).unwrap());
-        let path = data.join("engine.db");
-        let other = data.join("other.db");
-        drop(private::file(&path, true).unwrap());
-        drop(private::file(&other, true).unwrap());
-        let read = |file: &std::path::Path| {
-            let metadata = std::fs::symlink_metadata(file).unwrap();
-            super::database_identity(file, &metadata).unwrap()
-        };
-        let first = read(&path);
-        assert_eq!(read(&path), first);
-        assert_ne!(read(&other), first);
-        std::fs::rename(&other, &path).unwrap();
-        assert_ne!(read(&path), first);
-    }
-}
+#[cfg(all(test, unix))]
+mod stop_settle;
+#[cfg(all(test, unix))]
+use stop_settle::settle_stopped_commit;

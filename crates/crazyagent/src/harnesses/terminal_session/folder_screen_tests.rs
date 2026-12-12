@@ -1,11 +1,12 @@
 use super::TerminalSession;
 use crate::harnesses::codex_folder::{SCREEN_WAIT, Screen, read_screen};
-use crate::harnesses::interactive::InteractiveCommand;
 use crate::harnesses::launch::{
     AccountBinding, LaunchBoundary, LaunchError, LaunchLimits, LaunchRequest,
 };
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
-use crate::terminal::{AgentId, FOLDER, Host, HostError, PaneRef, TerminalStream};
+use crate::terminal::FOLDER;
+use crate::terminal::tmux::installed;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+use kernel_processes::terminal::{AgentId, Host, HostError, PaneRef, TerminalStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,7 +30,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -78,7 +79,12 @@ pub(crate) fn start(name: &str, first: &str, then: Option<&str>, codex_folder: b
         tmux: tmux.clone(),
         socket: folder.join(SOCKET),
     };
-    let host: Arc<dyn Host> = Arc::new(Tmux::open(Some(tmux), &folder));
+    let host: Arc<dyn Host> = Arc::new(Tmux::open(
+        Some(tmux),
+        &folder,
+        kernel_sandbox::confinement(),
+        crate::terminal::tmux::tmux_hooks(),
+    ));
     let (home, work, bin) = (base.join("home"), base.join("work"), base.join("bin"));
     for path in [&home, &work, &bin] {
         private(path);
@@ -225,7 +231,11 @@ struct FirstLookFails {
 }
 
 impl Host for FirstLookFails {
-    fn spawn(&self, agent: &AgentId, command: &InteractiveCommand) -> Result<PaneRef, HostError> {
+    fn spawn(
+        &self,
+        agent: &AgentId,
+        command: &kernel_processes::terminal::PaneCommand,
+    ) -> Result<PaneRef, HostError> {
         self.real.spawn(agent, command)
     }
 
@@ -328,7 +338,11 @@ struct TagRefused {
 }
 
 impl Host for TagRefused {
-    fn spawn(&self, agent: &AgentId, command: &InteractiveCommand) -> Result<PaneRef, HostError> {
+    fn spawn(
+        &self,
+        agent: &AgentId,
+        command: &kernel_processes::terminal::PaneCommand,
+    ) -> Result<PaneRef, HostError> {
         self.real.spawn(agent, command)
     }
 

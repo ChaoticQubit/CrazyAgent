@@ -46,6 +46,7 @@ fn project_creation_has_one_named_native_command_and_local_main_window_permissio
         .unwrap()
         .split(',')
         .map(|name| name.trim().trim_start_matches(';').trim())
+        .map(|name| name.rsplit("::").next().unwrap_or(name))
         .filter(|name| !name.is_empty())
         .collect();
     let wall_only = [

@@ -6,14 +6,15 @@ use crate::master_step_limit::{MasterStepSettings, StepLimit};
 use crate::master_time_limit::{MasterTimeSettings, TimeLimit};
 use crate::provider_retry::ProviderRetry;
 use crate::quit_settings::{LeftRunning, OnQuit, QuitSettings};
-use crate::sandbox::{LinuxSockets, LinuxStrict, LinuxSupervisor};
-use crate::sandbox_settings::{SandboxSettings, StoredSandboxSettings};
-use crate::setup::{Dependency, DependencyStatus, PackGroup, Version};
+use crate::setup::{Dependency, DependencyStatus, PackGroup};
 use crate::tui::client::OwnerEvent;
 use crate::tui::glyphs::Status;
 use crate::tui::screens::settings_accounts::tests::{ctx, render};
 use crate::tui::seam::Request;
 use crate::tui::shell::{Shell, targets};
+use kernel_processes::run::Version;
+use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::settings::{SandboxSettings, StoredSandboxSettings};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -296,7 +297,9 @@ fn a_system_tmux_in_place_of_the_bundled_one_reads_found_with_its_note_under_it(
         let mut status = first_run_status();
         status.dependencies[0].state = DependencyState::System {
             version: version("3.5a"),
-            note: crate::tools::BundleNote::CannotRun.line().to_owned(),
+            note: kernel_processes::finding::BundleNote::CannotRun
+                .line()
+                .to_owned(),
         };
         let mut shell = Shell::with(ctx(width, height), Box::new(AppSetup::new(true)));
         assert!(matches!(jobs(&mut shell).as_slice(), [AppSetupJob::Status]));
@@ -801,88 +804,6 @@ fn settings_show_the_home_and_github_and_sign_out_after_yes() {
 const WORK: &str = "/Users/owner/Work";
 #[cfg(not(unix))]
 const WORK: &str = r"C:\Users\you\Work";
-#[cfg(unix)]
-const BIG: &str = "/Volumes/Big/Projects";
-#[cfg(not(unix))]
-const BIG: &str = r"D:\Projects";
-#[cfg(target_os = "windows")]
-const HOME_HINT: &str = r"Use a full folder path, such as C:\Users\you\Projects.";
-#[cfg(target_os = "linux")]
-const HOME_HINT: &str = "Use a full folder path, such as /home/you/Projects.";
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
-const HOME_HINT: &str = "Use a full folder path, such as /Users/you/Projects.";
-
-#[test]
-fn changing_the_home_moves_nothing_unless_move_all_is_chosen() {
-    let mut shell = settings(120, 36);
-    shell.key(Key::Char('h'));
-    find(&render(&mut shell, 120, 36), "/Users/owner/Projects");
-    shell.key(Key::Ctrl('u'));
-    typed(&mut shell, "Work");
-    shell.key(Key::Enter);
-    assert_eq!(lead(&shell), HOME_HINT);
-    assert!(jobs(&mut shell).is_empty());
-    shell.key(Key::Ctrl('u'));
-    typed(&mut shell, WORK);
-    shell.key(Key::Enter);
-    let sent = jobs(&mut shell);
-    let [AppSetupJob::FolderSize { path }] = sent.as_slice() else {
-        panic!("the current home is measured first")
-    };
-    assert_eq!(path, "/Users/owner/Projects");
-    find(
-        &render(&mut shell, 120, 36),
-        &format!("Use {WORK} as the projects home?"),
-    );
-    shell.arrive(event(AppSetupEvent::FolderSize(
-        "/Users/owner/Elsewhere".into(),
-        Ok(9 * GIB),
-    )));
-    assert!(
-        !render(&mut shell, 120, 36)
-            .iter()
-            .any(|row| row.contains("9.0 GB")),
-        "a size measured for another folder is ignored"
-    );
-    shell.arrive(event(AppSetupEvent::FolderSize(path.clone(), Ok(3 * GIB))));
-    find(
-        &render(&mut shell, 120, 36),
-        "Move all projects takes 3.0 GB with it.",
-    );
-    shell.key(Key::Enter);
-    let sent = jobs(&mut shell);
-    let [
-        AppSetupJob::SetHome {
-            path,
-            move_projects,
-            ..
-        },
-    ] = sent.as_slice()
-    else {
-        panic!("one home change required")
-    };
-    assert_eq!((path.as_str(), *move_projects), (WORK, false));
-    shell.arrive(event(AppSetupEvent::HomeSet(Ok(()))));
-    assert_eq!(
-        lead(&shell),
-        format!("The projects home is now {WORK}. Nothing was moved.")
-    );
-
-    shell.key(Key::Char('h'));
-    shell.key(Key::Ctrl('u'));
-    typed(&mut shell, BIG);
-    shell.key(Key::Enter);
-    jobs(&mut shell);
-    shell.key(Key::Char('m'));
-    let sent = jobs(&mut shell);
-    assert!(matches!(
-        sent.as_slice(),
-        [AppSetupJob::SetHome {
-            move_projects: true,
-            ..
-        }]
-    ));
-}
 
 #[test]
 fn a_long_pack_scrolls_with_the_cursor() {
@@ -1660,7 +1581,7 @@ fn settings_show_no_master_step_limit_by_default_with_the_four_options() {
         "{shown}"
     );
     assert!(
-        shown.contains("an rcli master, which has no tools, answers each turn in one step"),
+        shown.contains("an RCLI master, which has no tools, answers each turn in one step"),
         "{shown}"
     );
     assert!(!shown.contains("counts no steps"), "{shown}");
@@ -1773,7 +1694,7 @@ fn settings_show_no_master_time_limit_by_default_with_the_four_options() {
     }
     let shown = flat(&rows);
     assert!(shown.contains("The limit covers every master:"), "{shown}");
-    assert!(shown.contains("Claude, Codex and rcli."), "{shown}");
+    assert!(shown.contains("Claude, Codex and RCLI."), "{shown}");
     assert!(!shown.contains("still stops after"), "{shown}");
     assert!(bar(&rows).contains("Enter Save"));
     shell.key(Key::Enter);
@@ -2006,7 +1927,7 @@ fn the_master_time_limit_ask_is_drawn_whole_at_the_smallest_and_odd_sizes() {
     for (width, height) in ASK_SIZES {
         let mut shell = settings(width, height);
         shell.key(Key::Char('t'));
-        let (first, last) = ("Master time limit:", "Codex and rcli.");
+        let (first, last) = ("Master time limit:", "Codex and RCLI.");
         ask_in_body(&mut shell, width, height, first, last);
     }
 }
@@ -2061,7 +1982,7 @@ fn settings_show_a_64_kib_master_frame_by_default_with_the_three_options() {
         shown.contains("The limit covers Claude and Codex masters;"),
         "{shown}"
     );
-    assert!(shown.contains("rcli keeps 64 KiB."), "{shown}");
+    assert!(shown.contains("RCLI keeps 64 KiB."), "{shown}");
     assert!(bar(&rows).contains("Enter Save"));
     shell.key(Key::Enter);
     assert!(
@@ -2142,7 +2063,7 @@ fn the_master_frame_size_ask_is_drawn_whole_at_the_smallest_and_odd_sizes() {
     for (width, height) in ASK_SIZES {
         let mut shell = settings(width, height);
         shell.key(Key::Char('z'));
-        let (first, last) = ("Master frame size limit:", "rcli keeps 64 KiB.");
+        let (first, last) = ("Master frame size limit:", "RCLI keeps 64 KiB.");
         ask_in_body(&mut shell, width, height, first, last);
     }
 }
@@ -2518,7 +2439,8 @@ fn a_failed_permission_fix_shows_its_sentence_on_the_row_and_as_the_message() {
     fix_sent(&mut shell);
     shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
     jobs(&mut shell);
-    let failed = crate::setup::plain_reason(crate::tools::permission_fix::TOOL_FIX_FAILED);
+    let failed =
+        crate::setup::plain_reason(kernel_processes::finding::permission_fix::TOOL_FIX_FAILED);
     let mut after = refused_status(crate::setup::RefusedTool::FixButton);
     if let DependencyState::Refused { fix_failed, .. } = &mut after.dependencies[2].state {
         *fix_failed = Some(failed.to_owned());
@@ -2545,7 +2467,7 @@ fn command_only_shows_the_command_and_p_sends_nothing() {
     assert!(jobs(&mut shell).is_empty());
     assert_eq!(
         lead(&shell),
-        crate::setup::plain_reason(crate::tools::permission_fix::TOOL_FIX_OFF)
+        crate::setup::plain_reason(kernel_processes::finding::permission_fix::TOOL_FIX_OFF)
     );
 }
 
@@ -2770,290 +2692,12 @@ fn enter_runs_setup_while_this_screens_own_fix_runs() {
     );
 }
 
-/// V243-SETUP-TUI-FIX-PENDING (#381 F3): on first run, a setup run that ends while this
-/// screen's own permission fix still runs, or while its tool is checked again, keeps Setup
-/// open; once the fix ends the screen says how the tool reads and only then leaves for the
-/// Harnesses step, as `quiet` requires for the 'c' key.
-#[test]
-fn first_run_leaves_only_after_its_own_fix_ends_when_the_run_ends_first() {
-    let mut shell = first_run(120, 36);
-    shell.arrive(event(AppSetupEvent::Status(Ok(refused_status(
-        crate::setup::RefusedTool::FixButton,
-    )))));
-    shell.key(Key::Enter);
-    assert!(
-        jobs(&mut shell)
-            .iter()
-            .any(|job| matches!(job, AppSetupJob::Run { .. }))
-    );
-    shell.arrive(event(AppSetupEvent::Ran(Ok(()))));
-    jobs(&mut shell);
-    shell.key(Key::Char('p'));
-    shell.key(Key::Char('y'));
-    fix_sent(&mut shell);
-    shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
-    jobs(&mut shell);
-    let mut fixing = refused_status(crate::setup::RefusedTool::FixButton);
-    fixing.dependencies[2].busy = true;
-    shell.arrive(event(AppSetupEvent::Status(Ok(fixing))));
-    assert_eq!(
-        shell.place(),
-        Some(Place::Setup { first_run: true }),
-        "the run ended while the fix runs: {}",
-        lead(&shell)
-    );
-    let mut checking = installed_status();
-    checking.dependencies[2].state = DependencyState::Checking;
-    shell.arrive(event(AppSetupEvent::Status(Ok(checking))));
-    assert_eq!(
-        shell.place(),
-        Some(Place::Setup { first_run: true }),
-        "the fixed tool is checked again: {}",
-        lead(&shell)
-    );
-    shell.arrive(event(AppSetupEvent::Status(Ok(installed_status()))));
-    assert_eq!(
-        lead(&shell),
-        "Permissions fixed. Graphify command can run now."
-    );
-    assert_eq!(shell.place(), Some(Place::HarnessSetup));
-}
+/// The rows for this screen's own permission fix running beside a setup run: which outcome
+/// leads, when first run leaves Setup, and what Settings shows last. Inputs: the setup
+/// shell. Output: none; the rows assert.
+mod fix_and_run;
 
-/// V243-SETUP-TUI-HELD-OUTCOME (#412 rv-code4 F1): on first run, a run that ended while this
-/// screen's own fix ran is held; when the fix then ends with its tool Missing or Failed, the
-/// fix's outcome stays the lead, never replaced by the earlier run's end, and Setup stays.
-#[test]
-fn first_run_keeps_its_own_fix_outcome_when_the_held_run_ends_with_a_problem() {
-    for ended in [
-        DependencyState::Missing {
-            line: String::new(),
-        },
-        DependencyState::Failed {
-            reason: "no network".into(),
-        },
-    ] {
-        let mut shell = first_run(120, 36);
-        shell.arrive(event(AppSetupEvent::Status(Ok(refused_status(
-            crate::setup::RefusedTool::FixButton,
-        )))));
-        shell.key(Key::Enter);
-        jobs(&mut shell);
-        shell.arrive(event(AppSetupEvent::Ran(Ok(()))));
-        jobs(&mut shell);
-        shell.key(Key::Char('p'));
-        shell.key(Key::Char('y'));
-        fix_sent(&mut shell);
-        shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
-        jobs(&mut shell);
-        let mut fixing = refused_status(crate::setup::RefusedTool::FixButton);
-        fixing.dependencies[2].busy = true;
-        shell.arrive(event(AppSetupEvent::Status(Ok(fixing))));
-        assert_eq!(shell.place(), Some(Place::Setup { first_run: true }));
-        let mut done = installed_status();
-        done.dependencies[2].state = ended.clone();
-        shell.arrive(event(AppSetupEvent::Status(Ok(done))));
-        assert_eq!(
-            lead(&shell),
-            "Permissions changed, but Graphify command is still not used.",
-            "{ended:?}"
-        );
-        assert_eq!(shell.place(), Some(Place::Setup { first_run: true }));
-    }
-}
-
-/// V243-SETUP-TUI-HELD-OUTCOME (#521 rv-code F1): when one read ends both the run and this
-/// screen's own fix, the fix's outcome is the lead, never replaced by the run's end, in first
-/// run and in Settings, whether the tool can run now or is still not used.
-#[test]
-fn a_run_and_its_own_fix_ending_in_one_read_lead_with_the_fix_outcome() {
-    for first in [true, false] {
-        for (ended, line) in [
-            (
-                DependencyState::Missing {
-                    line: String::new(),
-                },
-                "Permissions changed, but Graphify command is still not used.",
-            ),
-            (
-                installed_status().dependencies[2].state.clone(),
-                "Permissions fixed. Graphify command can run now.",
-            ),
-        ] {
-            let mut shell = if first {
-                first_run(120, 36)
-            } else {
-                settings(120, 36)
-            };
-            shell.arrive(event(AppSetupEvent::Status(Ok(refused_status(
-                crate::setup::RefusedTool::FixButton,
-            )))));
-            if !first {
-                for _ in 0..5 {
-                    shell.key(Key::Down);
-                }
-                shell.key(Key::Char(' '));
-            }
-            shell.key(Key::Enter);
-            assert!(
-                jobs(&mut shell)
-                    .iter()
-                    .any(|job| matches!(job, AppSetupJob::Run { .. })),
-                "first run {first}"
-            );
-            shell.arrive(event(AppSetupEvent::Ran(Ok(()))));
-            jobs(&mut shell);
-            shell.key(Key::Char('p'));
-            shell.key(Key::Char('y'));
-            fix_sent(&mut shell);
-            shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
-            jobs(&mut shell);
-            let mut done = installed_status();
-            done.dependencies[2].state = ended.clone();
-            shell.arrive(event(AppSetupEvent::Status(Ok(done))));
-            assert_eq!(lead(&shell), line, "first run {first}");
-        }
-    }
-}
-
-/// Runs setup with this screen's own Graphify permission fix and ends both in one status
-/// read, the fixed tool reading `ended`. Inputs: first run or Settings, whether serena (never
-/// installed by the run) is ticked first, and the tool's state at the end. Output: the shell
-/// after that read.
-fn run_and_fix_in_one_read(first: bool, serena: bool, ended: DependencyState) -> Shell {
-    let mut shell = if first {
-        first_run(80, 24)
-    } else {
-        settings(80, 24)
-    };
-    shell.arrive(event(AppSetupEvent::Status(Ok(refused_status(
-        crate::setup::RefusedTool::FixButton,
-    )))));
-    if serena {
-        for _ in 0..5 {
-            shell.key(Key::Down);
-        }
-        shell.key(Key::Char(' '));
-    }
-    shell.key(Key::Enter);
-    assert!(
-        jobs(&mut shell)
-            .iter()
-            .any(|job| matches!(job, AppSetupJob::Run { .. })),
-        "first run {first}, serena {serena}"
-    );
-    shell.arrive(event(AppSetupEvent::Ran(Ok(()))));
-    jobs(&mut shell);
-    shell.key(Key::Char('p'));
-    shell.key(Key::Char('y'));
-    fix_sent(&mut shell);
-    shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
-    jobs(&mut shell);
-    let mut done = installed_status();
-    done.dependencies[2].state = ended;
-    shell.arrive(event(AppSetupEvent::Status(Ok(done))));
-    shell
-}
-
-/// V243-SETUP-TUI-SAME-READ (#523 rv-code r2 F1): when one read ends this screen's own fix and
-/// a run that left items uninstalled, the fix's line leads and the run's count of failed items
-/// follows it on the one message row, whole at 80 columns, in a tone that does not clear: a
-/// warning whether the fix worked or the tool is still not used, an error when the fix failed.
-#[test]
-fn a_fix_ending_with_a_run_that_left_items_keeps_the_run_failure_under_its_line() {
-    use crate::tui::frame::Tone;
-    let missing = DependencyState::Missing {
-        line: String::new(),
-    };
-    let fixed = installed_status().dependencies[2].state.clone();
-    let mut refused = refused_status(crate::setup::RefusedTool::FixButton).dependencies[2]
-        .state
-        .clone();
-    let DependencyState::Refused { fix_failed, .. } = &mut refused else {
-        panic!("the refused fixture reads Refused");
-    };
-    *fix_failed = Some("The fix could not change /h/py.".into());
-    let changed = "Permissions changed, but Graphify command is still not used.";
-    let works = "Permissions fixed. Graphify command can run now.";
-    let broke = "The fix could not change /h/py.";
-    for (first, ended, line, rest, tone) in [
-        (
-            true,
-            missing.clone(),
-            changed,
-            "1 item failed.",
-            Tone::Warning,
-        ),
-        (false, missing, changed, "2 items failed.", Tone::Warning),
-        (false, fixed, works, "1 item failed.", Tone::Warning),
-        (false, refused, broke, "1 item failed.", Tone::Error),
-    ] {
-        let mut shell = run_and_fix_in_one_read(first, !first, ended);
-        let said = shell.ctx.message().expect("a message shows").clone();
-        assert_eq!(
-            (said.lead.as_str(), said.rest.as_str(), said.tone),
-            (line, rest, tone),
-            "first run {first}"
-        );
-        let rows = render(&mut shell, 80, 24);
-        assert!(
-            rows.iter()
-                .any(|row| row.contains(&format!("{line} {rest}"))),
-            "first run {first}:\n{}",
-            rows.join("\n")
-        );
-    }
-}
-
-/// V243-SETUP-TUI-SAME-READ (#523 rv-code r2 F2): in Settings, when one read ends this screen's
-/// own working fix and a run that installed everything, the fix's line is the last word and
-/// "Setup finished." never replaces it.
-#[test]
-fn in_settings_a_fix_ending_with_a_run_that_installed_everything_keeps_its_line() {
-    let fixed = installed_status().dependencies[2].state.clone();
-    let shell = run_and_fix_in_one_read(false, false, fixed);
-    assert_eq!(
-        lead(&shell),
-        "Permissions fixed. Graphify command can run now."
-    );
-}
-
-/// V243-SETUP-TUI-FIX-PENDING (#381 F3 r2): in Settings a run that ends while this screen's
-/// own permission fix runs says so at once, and the fix's outcome, said when it ends, is the
-/// last word, never overwritten by the run's end.
-#[test]
-fn settings_says_the_run_end_then_its_own_fix_outcome_last() {
-    let mut shell = settings(120, 36);
-    shell.arrive(event(AppSetupEvent::Status(Ok(refused_status(
-        crate::setup::RefusedTool::FixButton,
-    )))));
-    for _ in 0..5 {
-        shell.key(Key::Down);
-    }
-    shell.key(Key::Char(' '));
-    shell.key(Key::Enter);
-    assert!(
-        jobs(&mut shell)
-            .iter()
-            .any(|job| matches!(job, AppSetupJob::Run { .. }))
-    );
-    shell.arrive(event(AppSetupEvent::Ran(Ok(()))));
-    jobs(&mut shell);
-    shell.key(Key::Char('p'));
-    shell.key(Key::Char('y'));
-    fix_sent(&mut shell);
-    shell.arrive(event(AppSetupEvent::FixSet(Ok(()))));
-    jobs(&mut shell);
-    let mut fixing = refused_status(crate::setup::RefusedTool::FixButton);
-    fixing.dependencies[2].busy = true;
-    shell.arrive(event(AppSetupEvent::Status(Ok(fixing))));
-    assert!(
-        lead(&shell).starts_with("Setup finished"),
-        "{}",
-        lead(&shell)
-    );
-    shell.arrive(event(AppSetupEvent::Status(Ok(installed_status()))));
-    assert_eq!(
-        lead(&shell),
-        "Permissions fixed. Graphify command can run now."
-    );
-}
+/// The projects home change row: changing the home moves nothing unless Move all is
+/// chosen, with the per-system other-volume home and the full folder path hint. Inputs:
+/// the settings shell. Output: none; the row asserts.
+mod home_move;

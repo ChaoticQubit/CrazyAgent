@@ -43,7 +43,7 @@ struct SourceState {
 
 impl SourceState {
     fn hash(&self) -> Result<String, EngineError> {
-        Ok(crate::memory::hash(
+        Ok(kernel_common::hash(
             &serde_json::to_vec(self).map_err(error)?,
         ))
     }
@@ -62,7 +62,7 @@ fn source_id(
     project: &SourceFile,
     project_folder: (u64, u64),
 ) -> Result<String, EngineError> {
-    Ok(crate::memory::hash(
+    Ok(kernel_common::hash(
         &serde_json::to_vec(&(
             global.path.join(&global.name),
             global_folder,
@@ -325,7 +325,7 @@ impl SettingsSources {
         let source_id = source_id(&global, global.identity, &project, project.identity)?;
         let lease_name = OsString::from(format!(
             ".crazyagent-settings-{}.lock",
-            crate::memory::hash(global.name.as_encoded_bytes())
+            kernel_common::hash(global.name.as_encoded_bytes())
         ));
         #[cfg(unix)]
         let lease = {
@@ -449,7 +449,7 @@ impl SettingsSources {
         ];
         if pinned == live
             || pins.iter().any(|(device, _)| *device != pinned)
-            || !crate::file_identity::same_files(
+            || !kernel_common::file_identity::same_files(
                 &folders,
                 &[self.global.identity, self.project.identity],
             )
@@ -641,6 +641,25 @@ impl SettingsSources {
     }
 }
 
+/// The App plugins code a refused settings write reaches the owner as: a file that is not
+/// private or was swapped is unsafe, one too large or that does not resolve is unreadable,
+/// and anything else is unavailable. Input: the storage refusal. Output: the listed code.
+pub(super) fn setting_refusal(refused: EngineError) -> EngineError {
+    error(match refused.0.as_str() {
+        "settings_metadata_invalid" | "settings_source_replaced" | "settings_parent_replaced" => {
+            "app_plugin_setting_unsafe"
+        }
+        "invalid_configuration_format" | "settings_file_bounds" | "plugins_shape" => {
+            "app_plugin_setting_unreadable"
+        }
+        _ => "app_plugin_setting_unavailable",
+    })
+}
+
+/// Where the storage worker sends the answer to one App plugins command.
+pub(crate) type AppPluginsReply =
+    tokio::sync::oneshot::Sender<Result<crate::app_plugins::Done, EngineError>>;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pending {
@@ -750,6 +769,24 @@ fn load_pending(db: &Connection) -> Result<Option<Pending>, EngineError> {
             .map_err(|_| error("settings_journal_invalid"))
     })
     .transpose()
+}
+
+/// One setting's descriptor for the owner's settings read. Inputs: the effective config
+/// and the setting name. Output: the descriptor, or `owner_setting_not_found`.
+pub(super) fn read_owner_setting(
+    config: &EffectiveConfig,
+    name: &str,
+) -> Result<OwnerData, EngineError> {
+    let descriptor = config
+        .descriptors
+        .get(name)
+        .ok_or_else(|| error("owner_setting_not_found"))?;
+    assert_eq!(descriptor.name, name);
+    assert!(config.validate().is_ok());
+    assert!(config.descriptors.len() <= crate::config::listed_settings_max(&config.settings));
+    Ok(OwnerData::Setting {
+        descriptor: Box::new(descriptor.clone()),
+    })
 }
 
 pub(super) fn pending(db: &Connection) -> Result<bool, EngineError> {
@@ -1306,5 +1343,28 @@ pub(super) fn read(
     Ok(reply)
 }
 
+pub(crate) fn store_config(
+    connection: &Connection,
+    config: &EffectiveConfig,
+) -> Result<(), EngineError> {
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO configs VALUES (?1,?2)",
+            params![
+                config.id.as_str(),
+                serde_json::to_string(config).map_err(error)?
+            ],
+        )
+        .map_err(error)?;
+    Ok(())
+}
+
+mod app_plugins;
+pub(super) use app_plugins::app_plugins;
+mod global_write;
+
 #[cfg(all(test, unix))]
 mod source_access_tests;
+
+#[cfg(all(test, unix))]
+mod when_off_tests;

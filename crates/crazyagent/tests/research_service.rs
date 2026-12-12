@@ -202,11 +202,11 @@ fn stopping_the_service_stops_running_agents_and_requeues_their_jobs() {
     let id = jobs
         .enqueue("project-b", "design_research", "codex", true)
         .unwrap();
-    let listener = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut held = Vec::new();
-        for stream in crazyagent::spawn_gate::incoming_tcp_std(&listener)
+        for stream in kernel_processes::spawn_gate::incoming_tcp_std(&listener)
             .take(64)
             .flatten()
         {
@@ -262,7 +262,7 @@ fn each_job_waits_on_the_account_for_its_own_harness_and_unsupported_harnesses_f
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let claude = jobs
         .enqueue("project-c", "design_research", "claude", true)
@@ -310,7 +310,7 @@ fn research_waits_with_the_rate_limit_code_and_its_end_while_every_pool_account_
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let design = jobs
         .enqueue("project-p", "design_research", "claude", true)
@@ -369,7 +369,7 @@ fn research_on_linux_fails_once_with_the_plain_unavailable_line() {
     let state = root.join("state");
     fs::create_dir_all(project.join("context")).unwrap();
     fs::create_dir_all(&state).unwrap();
-    let database = state.join("research.sqlite3");
+    let database = state.join("engine.db");
     let jobs = ResearchJobs::open(&database).unwrap();
     let id = jobs
         .enqueue("project-l", "design_research", "codex", true)

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import "./load-source.mjs";
+import { eachComputer } from "./load-source.mjs";
 
 const research = await import("../src/screens/project/research.ts");
 const api = await import("../src/api-projects.ts");
@@ -546,20 +546,20 @@ test("Stop targets the master turn that is still replying", () => {
   assert.equal(research.replyingTurn([]), null);
 });
 
-test("the master's harness that is not installed gets the design's line", () => {
+test("the master's harness that is not installed gets the design's line", async () => {
   const entry = (id, name, kind) => ({ id, name, status: { kind }, status_label: "", executable: null, headless: "", tools: { kind: "switchable" }, model_selection: false, account_kinds: [], aliases: [] });
   const catalog = [entry("codex", "Codex", "not_installed"), entry("claude", "Claude Code", "ready")];
-  assert.equal(research.masterMissingLine(catalog, "codex"), "Codex isn't installed on this Mac.");
+  await eachComputer("../src/screens/project/research.ts", (page, { os, computer }) => assert.equal(page.masterMissingLine(catalog, "codex"), `Codex isn't installed on ${computer}.`, os));
   assert.equal(research.masterMissingLine(catalog, "claude"), null);
   assert.equal(research.masterMissingLine(catalog, "unknown"), null);
   assert.equal(research.masterMissingLine(null, "codex"), null);
 });
 
-test("the master's harness the engine lists as Can't run gets the words New Project and the team pickers use", () => {
+test("the master's harness the engine lists as Can't run gets the words New Project and the team pickers use", async () => {
   const entry = (id, name, status, executable) => ({ id, name, status, status_label: "", executable, headless: "", tools: { kind: "switchable" }, model_selection: false, account_kinds: [], aliases: [] });
   const reason = "codex needs node, which is missing. Install Node.js from Settings > Harnesses. Then try again.";
   const catalog = [entry("codex", "Codex", { kind: "cant_run", reason }, "/opt/homebrew/bin/codex"), entry("claude", "Claude Code", { kind: "ready" }, "/opt/homebrew/bin/claude")];
-  assert.equal(research.masterMissingLine(catalog, "codex"), "Codex can't run on this Mac. Pick another harness.");
+  await eachComputer("../src/screens/project/research.ts", (page, { os, computer }) => assert.equal(page.masterMissingLine(catalog, "codex"), `Codex can't run on ${computer}. Pick another harness.`, os));
   assert.equal(research.masterMissingLine(catalog, "claude"), null);
 });
 
@@ -1014,6 +1014,9 @@ test("team tasks waiting for a pool ask the owner for one, with the engine's rea
   assert.equal(research.teamWaitingLine([teamTask(1, "needs_pool"), teamTask(2, "needs_pool", { problem: "No account in this project's pool can run codex." })]),
     "2 team tasks wait: No account in this project's pool can run codex.");
   assert.equal(research.teamWaitingLine([teamTask(1, "needs_pool")]), "A team task waits for an account in this project's pool.");
+  const gemini = "No account in this project's pool can run Row Harness. Accounts that fit it: a Gemini API key";
+  assert.equal(research.teamWaitingLine([teamTask(1, "needs_pool", { problem: gemini })]), `A team task waits: ${gemini}.`,
+    "Task 21: the engine's sentence naming the accounts that fit reads word for word");
   assert.equal(research.teamWaitingLine([]), null);
 });
 
@@ -1030,12 +1033,12 @@ test("Project Settings sends the engine's team fields only, never the tools choi
   const settings = await import("../src/screens/project/settings.tsx");
   const stored = { about: "a", tech_stack: ["Rust"], platforms: ["cli"], research: [], pool: "main" };
   const team = {
-    master: "cursor", master_tools: true, master_tools_wanted: false,
-    sub_harnesses: [{ harness: "cursor", agents: 2, tools: true, tools_wanted: false }], min_agents: 1, max_agents: 3,
+    master: "aider", master_tools: true, master_tools_wanted: false,
+    sub_harnesses: [{ harness: "aider", agents: 2, tools: true, tools_wanted: false }], min_agents: 1, max_agents: 3,
   };
   assert.deepEqual(settings.setupOf(stored, team), {
     about: "a", tech_stack: ["Rust"], platforms: ["cli"], research: [], pool: "main", documents: [],
-    team: { master: "cursor", master_tools: true, sub_harnesses: [{ harness: "cursor", agents: 2, tools: true }], min_agents: 1, max_agents: 3 },
+    team: { master: "aider", master_tools: true, sub_harnesses: [{ harness: "aider", agents: 2, tools: true }], min_agents: 1, max_agents: 3 },
   });
   assert.deepEqual(settings.setupOf({ ...stored, research: ["market_research", "roadmap_planning"] }, team).research, ["market_research", "roadmap_planning"],
     "saving the team keeps the stored roadmap choice");

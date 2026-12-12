@@ -10,7 +10,7 @@ use crate::owner_profile::OwnerProfile;
 use crate::pools::PoolSummary;
 use crate::protocol::ProjectId;
 use crate::setup::SetupStatus;
-use crate::terminal::INPUT_BYTES_MAX;
+use kernel_processes::terminal::INPUT_BYTES_MAX;
 use ratatui::text::{Line, Span};
 use std::collections::VecDeque;
 
@@ -107,7 +107,8 @@ impl Default for Store {
 /// Everything a screen needs besides its own state: look, size, engine data,
 /// the owner identity of the current trusted connection, whether loading lines
 /// are still in their quiet first 150 ms, the owner's EDITOR, the one file waiting
-/// for it and whether it runs now, and the queues for requests and messages.
+/// for it and whether it runs now, the default engine's folder and whether Settings shows
+/// Restore 2.4 for it, and the queues for requests and messages.
 /// Input: owned by the shell and lent to screens. Output: requests and the
 /// latest message are drained by the shell.
 pub struct Ctx {
@@ -134,7 +135,10 @@ pub struct Ctx {
     pub shift_arrows: crate::tui::keys::ShiftArrows,
     pub shift_enter: crate::tui::keys::ShiftEnter,
     pub project_step: Option<(crate::protocol::ProjectId, bool)>,
+    pub messages_for: Option<(crate::protocol::ProjectId, String)>,
     pub starts_engine: bool,
+    pub engine: Option<(crate::paths::Layout, kernel_processes::service::Service)>,
+    pub restore_shown: bool,
     requests: VecDeque<Request>,
     refused: Vec<Arrival>,
     reconnect: bool,
@@ -179,7 +183,10 @@ impl Ctx {
             shift_arrows: crate::tui::keys::ShiftArrows::default(),
             shift_enter: crate::tui::keys::ShiftEnter::default(),
             project_step: None,
+            messages_for: None,
             starts_engine: false,
+            engine: None,
+            restore_shown: false,
             requests: VecDeque::new(),
             refused: Vec::new(),
             reconnect: false,
@@ -478,7 +485,7 @@ mod tests {
     #[test]
     fn terminal_requests_jump_the_engine_queue_in_their_own_order() {
         let mut ctx = ctx();
-        let agent = crate::terminal::AgentId::team(1).unwrap();
+        let agent = kernel_processes::terminal::AgentId::team(1).unwrap();
         ctx.request(Request::Projects);
         ctx.request(Request::TerminalInput {
             agent: agent.clone(),
@@ -539,7 +546,7 @@ mod tests {
     #[test]
     fn refused_keystrokes_leave_room_for_the_replies_screens_wait_on() {
         let mut ctx = full();
-        let agent = crate::terminal::AgentId::team(1).unwrap();
+        let agent = kernel_processes::terminal::AgentId::team(1).unwrap();
         for _ in 0..40 {
             ctx.request(Request::TerminalInput {
                 agent: agent.clone(),

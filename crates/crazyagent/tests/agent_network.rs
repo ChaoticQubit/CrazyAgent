@@ -7,7 +7,7 @@ use crazyagent::engine::owner::{
 };
 use crazyagent::plugins::{Scope, ServerSpec, ServerStatus};
 use crazyagent::protocol::{ProjectId, ProjectSpec};
-use crazyagent::sandbox::policy::{AgentNetwork, AgentPolicy};
+use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -132,7 +132,7 @@ async fn checked_tools(network: AgentNetwork) -> (Vec<String>, ServerStatus, Opt
     let mut controller = case.controller().await;
     let project = create_project(&mut controller, "app").await;
     set_network(&mut controller, project.clone(), network).await;
-    let listener = crazyagent::spawn_gate::bind_tcp("127.0.0.1:0")
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
         .await
         .unwrap();
     let port = listener.local_addr().unwrap().port();

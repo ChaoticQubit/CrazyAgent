@@ -1,11 +1,10 @@
-use super::usage_tests::{IN_FLIGHT, Usage};
+use super::usage_tests::{IN_FLIGHT, Usage, hold_storage};
 use super::*;
 use crate::client_controller::OwnerController;
 use crate::plugins::{Scope, ServerSpec};
 use crate::projects_home::AddMode;
 use crate::protocol::ProjectId;
 
-const SWEPT_FILES: usize = 40_000;
 const PATIENT_WAIT_MS: u64 = 30_000;
 const SWEEP_TIME_MAX: Duration = Duration::from_secs(60);
 const LAPSE_WAIT_MS: u64 = 250;
@@ -20,7 +19,11 @@ const FAST_CLIENT_MS: u64 = 1000;
 
 /// The owner control that revokes one client kind at its current epoch.
 /// Inputs: the runtime, the client kind and the operation name. Output: the control.
-fn revocation(runtime: &OwnerRuntimeHandle, target: OwnerClientKind, name: &str) -> OwnerControl {
+pub(super) fn revocation(
+    runtime: &OwnerRuntimeHandle,
+    target: OwnerClientKind,
+    name: &str,
+) -> OwnerControl {
     OwnerControl {
         operation_id: RequestId::new(name).unwrap(),
         target,
@@ -32,7 +35,7 @@ fn revocation(runtime: &OwnerRuntimeHandle, target: OwnerClientKind, name: &str)
 /// Runs git for a test repository with no user or system configuration.
 /// Inputs: the home folder, the repository folder and the arguments.
 fn git(home: &Path, dir: &Path, args: &[&str]) {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -114,49 +117,6 @@ fn pending_change_set(owner: &Usage) -> (crate::landing::ChangeSetId, String) {
     (id, head)
 }
 
-/// Keeps the storage actor busy with a real sweep of many removed skill files.
-/// Input: the engine. Output: the swept folder and the sweep's answer.
-fn occupy_storage(owner: &Usage) -> (PathBuf, oneshot::Receiver<Result<(), EngineError>>) {
-    let swept = owner
-        .engine_root
-        .join(crate::storage::plugins::STORE)
-        .join("skills")
-        .join("global")
-        .join(".removed-busy-storage");
-    std::fs::create_dir_all(&swept).unwrap();
-    for index in 0..SWEPT_FILES {
-        std::fs::write(swept.join(index.to_string()), b"x").unwrap();
-    }
-    let (send, sweep) = oneshot::channel();
-    owner
-        .runtime()
-        .engine
-        .storage
-        .sender
-        .try_send(crate::storage::Job::Setup(
-            crate::storage::setup::Command::Sweep,
-            send,
-        ))
-        .unwrap();
-    (swept, sweep)
-}
-
-/// Holds the storage actor until the returned sender sends or drops, so every storage job
-/// sent after this call outlasts any owner wait, however fast the disk and the machine are.
-/// Input: the engine. Output: the sender that lets storage go on.
-fn hold_storage(owner: &Usage) -> oneshot::Sender<()> {
-    let (release, held) = oneshot::channel();
-    owner
-        .runtime()
-        .engine
-        .storage
-        .sender
-        .try_send(crate::storage::Job::Hold(held))
-        .unwrap();
-    assert!(!release.is_closed(), "storage took the hold");
-    release
-}
-
 /// Waits up to 5 s for the storage queue to hold exactly `count` jobs the worker has not
 /// received yet. Inputs: the engine and the count. Output: whether it did.
 async fn storage_queue_reaches(owner: &Usage, count: usize) -> bool {
@@ -173,7 +133,7 @@ async fn storage_queue_reaches(owner: &Usage, count: usize) -> bool {
 
 /// Waits until storage has answered every job queued before this call, so a change it ran
 /// after the owner stopped waiting is committed. Input: the engine.
-async fn storage_settled(owner: &Usage) {
+pub(super) async fn storage_settled(owner: &Usage) {
     let (send, settled) = oneshot::channel();
     owner
         .runtime()
@@ -214,13 +174,11 @@ async fn stored_servers(owner: &Usage, name: &str) -> Vec<String> {
 /// request passes before it reaches storage. Inputs: the runtime and the client.
 /// Output: the answer.
 fn admitted(runtime: &OwnerRuntimeHandle, client: &OwnerClient) -> bool {
-    let mut packet = [0; 37];
-    packet[..4].copy_from_slice(b"CAO1");
-    packet[4] = match client.kind {
-        OwnerClientKind::Tui => 0,
-        OwnerClientKind::Desktop => 1,
-    };
-    packet[5..].copy_from_slice(&client.token);
+    let packet = crate::engine::secret_frame::owner_packet(
+        b"CAO1",
+        crate::engine::secret_frame::client_tag(client.kind),
+        &client.token,
+    );
     runtime.authority.authenticate(&packet).is_ok()
 }
 
@@ -229,13 +187,11 @@ fn admitted(runtime: &OwnerRuntimeHandle, client: &OwnerClient) -> bool {
 fn tui_registration(runtime: &OwnerRuntimeHandle) -> Registration {
     runtime
         .authority
-        .slots
-        .lock()
+        .registrations()
         .unwrap()
         .iter()
-        .find(|slot| slot.registration.kind == OwnerClientKind::Tui)
+        .find(|slot| slot.kind == OwnerClientKind::Tui)
         .unwrap()
-        .registration
         .clone()
 }
 
@@ -406,7 +362,7 @@ async fn a_revocation_waits_for_a_plugin_change_in_flight_and_refuses_the_next()
     let _disk = super::usage_tests::busy_storage().await;
     let owner = Usage::start_waiting(PATIENT_WAIT_MS).await;
     let runtime = owner.runtime();
-    let (swept, sweep) = occupy_storage(&owner);
+    let release = hold_storage(&runtime.engine.storage.sender);
     let mut added = Box::pin(owner.client.add_mcp_server(
         Scope::Global,
         "held-server".into(),
@@ -430,14 +386,9 @@ async fn a_revocation_waits_for_a_plugin_change_in_flight_and_refuses_the_next()
         tokio::time::timeout(IN_FLIGHT, &mut revoke).await.is_err(),
         "a revocation waits for the change already in flight"
     );
+    release.send(()).unwrap();
     let answered = tokio::time::timeout(SWEEP_TIME_MAX, added).await.unwrap();
     let revoked = tokio::time::timeout(SWEEP_TIME_MAX, revoke).await.unwrap();
-    tokio::time::timeout(SWEEP_TIME_MAX, sweep)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!swept.exists());
     let stored = stored_servers(&owner, "held-server").await;
     let id = match answered {
         Ok(server) => {
@@ -615,7 +566,7 @@ async fn a_folder_add_whose_plan_storage_cannot_take_is_refused_unsent_and_moves
         )
         .unwrap();
 
-    let first = hold_storage(&owner);
+    let first = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the first hold"
@@ -634,7 +585,7 @@ async fn a_folder_add_whose_plan_storage_cannot_take_is_refused_unsent_and_moves
         storage_queue_reaches(&owner, 1).await,
         "the replay check is queued behind the first hold"
     );
-    let second = hold_storage(&owner);
+    let second = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 2).await,
         "the second hold is queued behind the replay check"
@@ -743,7 +694,7 @@ async fn a_new_project_record_its_cut_drops_lands_once_storage_is_free() {
             .is_err(),
         "the planned project waits for the owner barrier at its grant check"
     );
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the hold"
@@ -806,7 +757,7 @@ async fn a_plugin_change_storage_cannot_take_is_refused_to_a_client_whose_wait_e
     .await
     .unwrap()
     .0;
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the hold"
@@ -850,7 +801,9 @@ async fn a_plugin_change_storage_cannot_take_is_refused_to_a_client_whose_wait_e
 async fn an_account_removal_held_at_the_barrier_then_behind_storage_is_pending_before_its_cut() {
     let owner = Usage::start_waiting(REMOVAL_CUT_MS).await;
     let runtime = owner.runtime();
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
@@ -875,7 +828,7 @@ async fn an_account_removal_held_at_the_barrier_then_behind_storage_is_pending_b
         .await
         .unwrap();
     let held = runtime.engine.owner_egress.write().await;
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the hold"
@@ -933,7 +886,7 @@ async fn fast_client(owner: &Usage) -> OwnerClient {
 async fn a_plugin_change_behind_busy_storage_is_refused_to_a_client_far_below_the_engine() {
     let owner = Usage::start_waiting(SLOW_ENGINE_MS).await;
     let client = fast_client(&owner).await;
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the hold"
@@ -978,7 +931,9 @@ async fn a_plugin_change_behind_busy_storage_is_refused_to_a_client_far_below_th
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_removal_behind_busy_storage_is_pending_to_a_client_far_below_the_engine() {
     let owner = Usage::start_waiting(SLOW_ENGINE_MS).await;
-    let listener = crate::spawn_gate::bind_tcp("127.0.0.1:0").await.unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0")
+        .await
+        .unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
@@ -1003,7 +958,7 @@ async fn an_account_removal_behind_busy_storage_is_pending_to_a_client_far_below
         .await
         .unwrap();
     let client = fast_client(&owner).await;
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     assert!(
         storage_queue_reaches(&owner, 0).await,
         "storage took the hold"
@@ -1122,7 +1077,7 @@ async fn a_revocation_that_outlasts_the_owner_wait_refuses_the_client_at_once() 
         "the client starts admitted"
     );
     let epoch = runtime.epoch(OwnerClientKind::Tui).unwrap();
-    let (swept, sweep) = occupy_storage(&owner);
+    let release = hold_storage(&runtime.engine.storage.sender);
     let lapsed = runtime
         .control(revocation(runtime, OwnerClientKind::Tui, "revoke-lapsed"))
         .await;
@@ -1136,12 +1091,7 @@ async fn a_revocation_that_outlasts_the_owner_wait_refuses_the_client_at_once() 
         "the revoked client is refused right after the outcome-unknown answer"
     );
 
-    tokio::time::timeout(SWEEP_TIME_MAX, sweep)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!swept.exists());
+    release.send(()).unwrap();
     storage_settled(&owner).await;
     assert!(
         published(runtime, epoch + 1).await,
@@ -1161,7 +1111,7 @@ async fn a_lapsed_reactivation_is_withdrawn_and_admits_no_one() {
     let revoked = revoke_settled(&owner, "revoke-first").await;
     assert!(!revoked.active);
     assert!(!admitted(runtime, &owner.client));
-    let (swept, sweep) = occupy_storage(&owner);
+    let release = hold_storage(&runtime.engine.storage.sender);
     let lapsed = runtime
         .control(reactivation("reactivate-lapsed", revoked.owner_epoch))
         .await;
@@ -1170,12 +1120,7 @@ async fn a_lapsed_reactivation_is_withdrawn_and_admits_no_one() {
         Err(failure("storage_busy_not_submitted")),
         "the reactivation outlasts the owner wait and is withdrawn unrun"
     );
-    tokio::time::timeout(SWEEP_TIME_MAX, sweep)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!swept.exists());
+    release.send(()).unwrap();
     storage_settled(&owner).await;
     assert_eq!(
         runtime.epoch(OwnerClientKind::Tui).unwrap(),
@@ -1237,7 +1182,7 @@ async fn a_reactivation_sent_before_a_lapsed_revocation_never_reopens_the_slot()
     let runtime = owner.runtime();
     let revoked = revoke_settled(&owner, "revoke-before-both").await;
     assert!(!revoked.active);
-    let release = hold_storage(&owner);
+    let release = hold_storage(&owner.runtime().engine.storage.sender);
     let reactivated = runtime
         .control(reactivation(
             "reactivate-before-revoke",

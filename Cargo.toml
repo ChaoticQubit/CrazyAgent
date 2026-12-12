@@ -4,9 +4,36 @@ members = [
     "crates/crazyagent-linux-supervisor",
     "crates/crazyagent-macos-fs",
     "crates/crazyagent-win-sandbox",
+    "crates/sdk/cap",
+    "crates/sdk/capgen",
+    "crates/sdk/rust",
+    "crates/sdk/host",
+    "crates/sdk/ui",
+    "crates/kernel/bus_gateway",
+    "crates/kernel/storage",
+    "crates/kernel/processes",
+    "crates/kernel/common",
+    "crates/kernel/security",
+    "crates/kernel/sandbox",
+    "crates/kernel/plugin_host",
+    "crates/kernel/exec_cap",
+    "crates/kernel/cwd_hold",
+    "crates/installers",
+    "crates/landing",
+    "crates/sdk/plugin_check",
+    "plugins/t1/comms",
+    "plugins/t1/context",
+    "plugins/t1/model-access",
+    "plugins/t1/projects",
+    "plugins/t1/workflow",
+    "plugins/t2/agent-quit",
+    "plugins/t2/harnesses",
+    "apps/host",
     "apps/desktop/src-tauri",
+    "apps/tui",
 ]
 default-members = ["crates/crazyagent"]
+exclude = ["crates/sdk/plugin_check/tests/fixtures"]
 resolver = "3"
 
 [workspace.package]
@@ -21,8 +48,44 @@ opt-level = 3
 [profile.test.package.sha2]
 opt-level = 3
 
-[profile.dev.package.crazyagent]
+[profile.dev.package.crazyagent-kernel-storage]
 opt-level = 3
 
-[profile.test.package.crazyagent]
+[profile.test.package.crazyagent-kernel-storage]
+opt-level = 3
+
+[profile.dev.package.crazyagent-kernel-processes]
+opt-level = 3
+
+[profile.test.package.crazyagent-kernel-processes]
+opt-level = 3
+
+[profile.dev.package.crazyagent-kernel-common]
+opt-level = 3
+
+[profile.test.package.crazyagent-kernel-common]
+opt-level = 3
+
+[profile.dev.package.crazyagent-kernel-sandbox]
+opt-level = 3
+
+[profile.test.package.crazyagent-kernel-sandbox]
+opt-level = 3
+
+[profile.dev.package.crazyagent-kernel-security]
+opt-level = 3
+
+[profile.test.package.crazyagent-kernel-security]
+opt-level = 3
+
+[profile.dev.package.crazyagent-bus-gateway]
+opt-level = 3
+
+[profile.test.package.crazyagent-bus-gateway]
+opt-level = 3
+
+[profile.dev.package.crazyagent-kernel-plugin-host]
+opt-level = 3
+
+[profile.test.package.crazyagent-kernel-plugin-host]
 opt-level = 3

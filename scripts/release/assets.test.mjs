@@ -72,10 +72,14 @@ test("each target ships the engine, the rcli host and its own helpers, and macOS
 });
 
 test("every release target's CLI finds its own update entry: update.rs target() returns each TARGETS triple (DEC-195 Q8)", async () => {
-  const source = await readFile(join(REPO, "crates/crazyagent/src/update.rs"), "utf8");
+  const source = await readFile(join(REPO, "crates/kernel/processes/src/update.rs"), "utf8");
   const start = source.indexOf("pub fn target() -> Option<&'static str> {\n");
   assert(start >= 0, "update.rs has target()");
-  const body = source.slice(start, source.indexOf("\n}\n", start));
+  const target = source.slice(start, source.indexOf("\n}\n", start));
+  assert.match(target, /\n    target_for\(std::env::consts::OS, std::env::consts::ARCH, env\)$/, "target() answers from target_for for this build");
+  const table = source.indexOf("fn target_for(os: &str, arch: &str, env: &str) -> Option<&'static str> {\n");
+  assert(table >= 0, "update.rs has target_for()");
+  const body = source.slice(table, source.indexOf("\n}\n", table));
   const named = [...body.matchAll(/Some\("([a-z0-9_-]+)"\)/g)].map((match) => match[1]);
   for (const target of Object.keys(TARGETS)) assert(named.includes(target), `${target}: a CLI built for it reads its own cli-latest.json entry`);
 });

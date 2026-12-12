@@ -160,6 +160,7 @@ fn selection(backend: MasterBackend) -> MasterSelection {
         MasterBackend::Codex => ("codex-pool", "codex-target", "codex-account"),
         MasterBackend::Rcli => ("local-pool", "local-profile", "local-account"),
         MasterBackend::Claude => ("claude-pool", "claude-target", "claude-account"),
+        MasterBackend::Listed(id) => unreachable!("{id} is not a native backend"),
     };
     MasterSelection {
         backend,
@@ -224,7 +225,7 @@ fn applied(reply: &OwnerReply) {
 }
 
 fn git(repository: &Path, home: &Path, arguments: &[&str]) {
-    let mut child = crate::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -549,10 +550,7 @@ impl Fixture {
         request: &OwnerRequest,
     ) -> OwnerReply {
         let runtime = service.owner_runtime().unwrap();
-        let mut auth = [0; 37];
-        auth[..4].copy_from_slice(b"CAO1");
-        auth[4] = 0;
-        auth[5..].copy_from_slice(&owner.token);
+        let auth = crate::engine::secret_frame::owner_packet(b"CAO1", 0, &owner.token);
         let admission = runtime.authority.authenticate(&auth).unwrap();
         let _barrier = tokio::time::timeout(TEST_BOUND, runtime.engine.owner_egress.write())
             .await
@@ -1557,10 +1555,9 @@ async fn an_unclassified_cause_is_kept_as_a_code_and_private_text_is_redacted() 
 /// settings change, and an unreadable policy reads as none.
 #[tokio::test]
 async fn a_running_turn_reads_the_saved_agent_policy_and_an_unreadable_one_as_none() {
-    use crate::sandbox::policy::{
-        AgentAccess, AgentPolicy, Narrowing, ToolchainChoice, narrowing, save,
-    };
-    use crate::sandbox::toolchains::Toolchain;
+    use crate::sandbox::policy_store::save;
+    use kernel_sandbox::policy::{AgentAccess, AgentPolicy, Narrowing, ToolchainChoice, narrowing};
+    use kernel_sandbox::toolchains::Toolchain;
     let case = Fixture::new(MasterBackend::Rcli, true).await;
     let read = || {
         case.command(MasterRuntimeCommand::Policy {
@@ -1571,7 +1568,7 @@ async fn a_running_turn_reads_the_saved_agent_policy_and_an_unreadable_one_as_no
         })
     };
     let saved = |result: MasterRuntimeResult| match result {
-        MasterRuntimeResult::Policy(policy) => *policy,
+        MasterRuntimeResult::Policy(policy) => policy.0,
         _ => panic!("the policy read returns the saved policy"),
     };
     assert_eq!(saved(read().await.unwrap()), Some(AgentPolicy::default()));
@@ -1586,7 +1583,7 @@ async fn a_running_turn_reads_the_saved_agent_policy_and_an_unreadable_one_as_no
         home_caches: Default::default(),
         ide_agent_files: Default::default(),
         shared_folders: Default::default(),
-        network: crate::sandbox::policy::AgentNetwork::default(),
+        network: kernel_sandbox::policy::AgentNetwork::default(),
         ..Default::default()
     };
     let writer = Connection::open(case.root.path().join("engine.db")).unwrap();
@@ -1624,7 +1621,7 @@ async fn a_running_turn_reads_the_saved_agent_policy_and_an_unreadable_one_as_no
 /// takes it off the list. A project id of its own keeps other tests' turns off this list.
 #[tokio::test]
 async fn a_headless_master_turn_is_on_the_hidden_folders_list_while_it_runs() {
-    use crate::sandbox::hidden_paths::{RunKind, runs_seeing};
+    use kernel_sandbox::hidden_paths::{RunKind, runs_seeing};
     let case = Fixture::new(MasterBackend::Rcli, true).await;
     case.register().await;
     let result = case
@@ -1644,7 +1641,7 @@ async fn a_headless_master_turn_is_on_the_hidden_folders_list_while_it_runs() {
     prepared.session.project_id = project.clone();
     let (hid, later) = (prepared.cwd.join("vault"), prepared.cwd.join("dump"));
     prepared.hidden_paths = vec![hid.clone()];
-    prepared.agent_policy.access = crate::sandbox::policy::AgentAccess::Sandboxed;
+    prepared.agent_policy.access = kernel_sandbox::policy::AgentAccess::Sandboxed;
     let listed = listed_master_turn(&prepared.session.project_id).unwrap();
     assert_eq!(
         runs_seeing(project.as_str(), std::slice::from_ref(&hid)),
@@ -1663,7 +1660,7 @@ async fn a_headless_master_turn_is_on_the_hidden_folders_list_while_it_runs() {
     );
     drop(listed);
     assert!(runs_seeing(project.as_str(), std::slice::from_ref(&later)).is_empty());
-    prepared.agent_policy.access = crate::sandbox::policy::AgentAccess::Full;
+    prepared.agent_policy.access = kernel_sandbox::policy::AgentAccess::Full;
     assert!(
         master_turn_hides(&prepared).is_empty(),
         "a turn that runs unconfined under Full access hides nothing (sec F3)"
@@ -1688,7 +1685,7 @@ async fn a_headless_master_turn_is_on_the_hidden_folders_list_while_it_runs() {
 #[test]
 fn an_uncertain_master_cleanup_keeps_the_turn_listed_after_it_returns() {
     use crate::harnesses::leftovers::{LEFT, SANDBOX_UNCHECKED};
-    use crate::sandbox::hidden_paths::{RunKind, runs_seeing};
+    use kernel_sandbox::hidden_paths::{RunKind, runs_seeing};
     let saved = [std::path::PathBuf::from("/tmp/sa-vid14-master-left/vault")];
     let ended = |cause: &str| Err(EngineError(cause.into()));
     for (project, result, kept) in [
@@ -1816,8 +1813,30 @@ async fn rcli_drive_reaches_f_using_the_real_prepared_proof_and_busy_physical_gu
     );
     assert_eq!(after.registrations, before.registrations);
     assert_eq!(after.captures, before.captures);
-    assert_eq!(after.revision, before.revision + 2);
-    assert_eq!(after.events.len(), before.events.len() + 2);
+    assert_eq!(after.revision, before.revision + 3);
+    assert_eq!(after.events.len(), before.events.len() + 3);
+    let (store, revision) = (database.clone(), before.revision + 1);
+    let started = tokio::task::spawn_blocking(move || {
+        let db = Connection::open_with_flags(
+            store,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::from_secs(1))?;
+        let revision = i64::try_from(revision)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let mut statement =
+            db.prepare("SELECT aggregate, kind FROM state_log WHERE revision=?1 ORDER BY seq")?;
+        statement
+            .query_map([revision], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()
+    })
+    .await
+    .expect("the state_log read ends");
+    assert_eq!(
+        started,
+        Ok(vec![("landing".to_owned(), "BaseSet".to_owned())]),
+        "the master start's base write is the drive's only other commit (V250-L9)"
+    );
     assert!(matches!(
         custody.acquire_configured_rcli_use(
             &case.runtime().identity(),
@@ -2951,7 +2970,7 @@ async fn console_claude_master(
             worktree_lease: prepared.worktree_lease.clone(),
         },
         reported: Tokens::default(),
-        access: crate::sandbox::policy::AgentAccess::Sandboxed,
+        access: kernel_sandbox::policy::AgentAccess::Sandboxed,
         toolchains: Vec::new(),
     };
     (fixture, active, record, mailbox)
@@ -3957,7 +3976,7 @@ async fn a_master_s_second_editing_turn_on_a_pending_set_ends_with_no_changes_no
 async fn a_master_head_pointed_away_from_its_lease_branch_is_refused_and_moves_no_branch() {
     let (case, prepared) = tools_case(true).await;
     let read = |args: &[&str]| -> String {
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             std::process::Command::new("/usr/bin/git")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -4658,7 +4677,7 @@ async fn a_conversation_master_s_questions_are_logged_and_recorded_when_its_turn
 /// Reads the commit a worktree's HEAD names. Inputs: the worktree and the git home. Output:
 /// the commit id.
 fn head_of(worktree: &Path, home: &Path) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -4783,81 +4802,4 @@ async fn each_console_master_turn_counts_one_turn_on_its_project_s_master_row() 
     case.finish().await;
 }
 
-/// RCLI-NARROWING: a running RCLI master turn checks the saved policy as native turns do.
-/// Covered runs on; launched under Full it stops once the policy is sandboxed; a toolchain
-/// granted at launch and turned off stops it with its folder marker gone (r1 sec F1). The
-/// collect loop checks every POLICY_CHECK_EVERY against the toolchains fixed at launch.
-#[tokio::test]
-async fn a_running_rcli_turn_stops_when_the_saved_policy_no_longer_covers_its_launch() {
-    use crate::sandbox::policy::{AgentAccess, AgentPolicy, ToolchainChoice, save};
-    use crate::sandbox::toolchains::Toolchain;
-    let case = Fixture::new(MasterBackend::Rcli, true).await;
-    case.register().await;
-    let result = case
-        .command(MasterRuntimeCommand::Prepare {
-            host: case.runtime().identity(),
-            project_id: case.session.project_id.clone(),
-            session_id: case.session.session_id.clone(),
-            turn_id: case.turn.id.clone(),
-        })
-        .await
-        .unwrap();
-    let MasterRuntimeResult::Prepared(prepared) = result else {
-        panic!("the master turn was prepared");
-    };
-    let mut prepared = *prepared;
-    assert_eq!(prepared.agent_policy.access, AgentAccess::Sandboxed);
-    let granted = prepared.agent_policy.allowed(&prepared.repository);
-    case.runtime()
-        .rcli_policy_covers(&prepared, &case.turn.id, &granted)
-        .await
-        .expect("a turn the saved policy still covers runs on");
-    prepared.agent_policy.access = AgentAccess::Full;
-    let stopped = case
-        .runtime()
-        .rcli_policy_covers(&prepared, &case.turn.id, &granted)
-        .await
-        .expect_err("a turn launched under Full stops once the saved policy is sandboxed");
-    assert_eq!(stopped.0, "agent_access_lowered");
-    assert_eq!(reason_for_error(&stopped), MasterReason::ConnectionChanged);
-    prepared.agent_policy.access = AgentAccess::Sandboxed;
-    assert!(
-        !prepared
-            .agent_policy
-            .allowed(&prepared.repository)
-            .contains(&Toolchain::Rust),
-        "the fixture folder has no Rust marker now"
-    );
-    let off = AgentPolicy {
-        toolchains: vec![ToolchainChoice {
-            toolchain: Toolchain::Rust,
-            allowed: false,
-        }],
-        ..Default::default()
-    };
-    let writer = Connection::open(case.root.path().join("engine.db")).unwrap();
-    writer.busy_timeout(Duration::from_secs(5)).unwrap();
-    save(&writer, case.session.project_id.as_str(), &off).unwrap();
-    let lowered = case
-        .runtime()
-        .rcli_policy_covers(&prepared, &case.turn.id, &[Toolchain::Rust])
-        .await
-        .expect_err("a toolchain granted at launch and turned off now stops it, marker or not");
-    assert_eq!(lowered.0, "agent_toolchain_lowered");
-    let source = include_str!("../master_rcli.rs");
-    let start = source.find("async fn collect_rcli_master_turn(").unwrap();
-    let end = start
-        + source[start..]
-            .find("async fn rcli_policy_covers(")
-            .unwrap();
-    let collect = &source[start..end];
-    assert!(
-        collect.contains("POLICY_CHECK_EVERY"),
-        "the loop paces the check"
-    );
-    assert!(
-        collect.contains("self.rcli_policy_covers(prepared, turn_id, &active.granted)"),
-        "the loop stops the turn on a narrowing"
-    );
-    case.finish().await;
-}
+mod rcli_policy_tests;

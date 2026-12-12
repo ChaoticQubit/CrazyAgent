@@ -1,23 +1,23 @@
 use crate::config::EffectiveConfig;
 use crate::config::validate_settings;
-use crate::ipc::Listener;
-use crate::ipc::Stream;
 use crate::protocol::*;
 use crate::storage::{Job, Storage};
+use bus_gateway::endpoint::Listener;
+use bus_gateway::endpoint::Stream;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
 pub mod bootstrap;
 pub(crate) mod claude_host;
 pub mod codex_host;
-#[cfg(target_os = "macos")]
-pub(crate) mod keychain;
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_tests;
 #[cfg(all(test, unix))]
 mod master_host_fixture;
 #[cfg(unix)]
@@ -30,6 +30,10 @@ pub mod owner;
 /// kind, claim, end and reply, never a payload, path or name. Off by default; only the test
 /// farm's build turns it on, and no release build may ([`owner_trace::connection`]).
 pub(crate) mod owner_trace;
+#[cfg(any(test, feature = "test-support"))]
+pub mod secret_frame;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod secret_frame;
 #[cfg(all(test, windows))]
 mod windows_tests;
 
@@ -85,6 +89,30 @@ impl std::fmt::Display for EngineError {
     }
 }
 impl std::error::Error for EngineError {}
+
+impl From<host::owner_auth::OwnerError> for EngineError {
+    fn from(error: host::owner_auth::OwnerError) -> Self {
+        Self(error.0)
+    }
+}
+
+impl From<kernel_storage::StorageError> for EngineError {
+    fn from(error: kernel_storage::StorageError) -> Self {
+        EngineError(error.0)
+    }
+}
+
+impl From<EngineError> for kernel_storage::StorageError {
+    fn from(error: EngineError) -> Self {
+        kernel_storage::StorageError(error.0)
+    }
+}
+
+impl From<kernel_security::error::StoreError> for EngineError {
+    fn from(error: kernel_security::error::StoreError) -> Self {
+        EngineError(error.0)
+    }
+}
 
 pub type ClientError = EngineError;
 
@@ -147,7 +175,7 @@ impl Client {
         #[cfg(unix)]
         verify_endpoint(&self.socket)?;
         tokio::time::timeout(self.timeout, async {
-            let mut stream = crate::ipc::owner_connect(&self.socket)
+            let mut stream = bus_gateway::endpoint::owner_connect(&self.socket)
                 .await
                 .map_err(io_error)?;
             verify_server(&stream)?;
@@ -199,11 +227,11 @@ impl Server {
         config: &EffectiveConfig,
     ) -> Result<Self, EngineError> {
         validate_settings(&config.settings).map_err(io_error)?;
-        if crate::ipc::owner_answering(socket) {
+        if bus_gateway::endpoint::owner_answering(socket) {
             return Err(EngineError("engine_pipe_taken".into()));
         }
-        let listener =
-            crate::ipc::owner_listener(socket, config.settings.clients_max).map_err(io_error)?;
+        let listener = bus_gateway::endpoint::owner_listener(socket, config.settings.clients_max)
+            .map_err(io_error)?;
         Ok(Self {
             listener,
             engine,
@@ -215,7 +243,7 @@ impl Server {
     /// Closes the pipe listener and deletes its pipes file through a checked handle.
     /// Input: the result of serving. Output: that result, joined with a failed delete.
     fn close(self, result: Result<(), EngineError>) -> Result<(), EngineError> {
-        let cleanup = crate::ipc::owner_close(self.listener).map_err(io_error);
+        let cleanup = bus_gateway::endpoint::owner_close(self.listener).map_err(io_error);
         joined(result, cleanup)
     }
 }
@@ -238,7 +266,7 @@ impl Server {
                 result = clients.join_next(), if !clients.is_empty() => {
                     if let Some(Err(error)) = result && error.is_panic() { eprintln!("engine_client_panicked"); }
                 }
-                accepted = crate::ipc::owner_accept(&self.listener) => {
+                accepted = bus_gateway::endpoint::owner_accept(&self.listener) => {
                     let stream = match accepted { Ok(value) => value, Err(error) => break Err(io_error(error)) };
                     if clients.len() >= self.clients_max { drop(stream); continue; }
                     let engine = self.engine.clone();
@@ -283,39 +311,23 @@ impl Server {
         config: &EffectiveConfig,
     ) -> Result<Self, EngineError> {
         validate_settings(&config.settings).map_err(io_error)?;
-        verify_directory(
-            socket
-                .parent()
-                .ok_or_else(|| EngineError("socket parent missing".into()))?,
-        )?;
+        let parent = socket
+            .parent()
+            .ok_or_else(|| EngineError("socket parent missing".into()))?;
+        bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
         match std::fs::symlink_metadata(socket) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(EngineError("socket_path_already_exists".into())),
         }
         let directory = std::fs::symlink_metadata(socket.parent().unwrap()).map_err(io_error)?;
-        let listener =
-            crate::ipc::owner_listener(socket, config.settings.clients_max).map_err(io_error)?;
+        let folder = bus_gateway::endpoint::SocketFolder::open(parent).map_err(io_error)?;
+        let listener = bus_gateway::endpoint::owner_listener(socket, config.settings.clients_max)
+            .map_err(io_error)?;
         let metadata = std::fs::symlink_metadata(socket).map_err(io_error)?;
-        let checked = (|| {
-            if !metadata.file_type().is_socket()
-                || metadata.uid() != rustix::process::getuid().as_raw()
-                || metadata.nlink() != 1
-            {
-                return Err(EngineError("socket_replaced_during_startup".into()));
-            }
-            let parent = std::fs::symlink_metadata(socket.parent().unwrap()).map_err(io_error)?;
-            if parent.ino() != directory.ino() || parent.dev() != directory.dev() {
-                return Err(EngineError("socket_directory_replaced".into()));
-            }
-            std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-                .map_err(io_error)?;
-            verify_endpoint(socket)?;
-            let current = std::fs::symlink_metadata(socket).map_err(io_error)?;
-            if current.ino() != metadata.ino() || current.dev() != metadata.dev() {
-                return Err(EngineError("socket_replaced_during_startup".into()));
-            }
-            Ok(())
-        })();
+        let checked = folder
+            .bound(socket)
+            .and_then(|identity| folder.seal(socket, identity))
+            .map_err(io_error);
         if let Err(error) = checked {
             drop(listener);
             let cleanup = remove_server_socket(
@@ -370,7 +382,7 @@ fn remove_server_socket(
     let parent = socket
         .parent()
         .ok_or_else(|| EngineError("socket parent missing".into()))?;
-    verify_directory(parent)?;
+    bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
     let directory = std::fs::symlink_metadata(parent).map_err(io_error)?;
     let metadata = std::fs::symlink_metadata(socket).map_err(io_error)?;
     if directory.dev() != directory_device
@@ -406,27 +418,11 @@ fn off_worker<R>(work: impl FnOnce() -> R) -> R {
 }
 
 #[cfg(unix)]
-fn verify_directory(path: &Path) -> Result<(), EngineError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(io_error)?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
-        return Err(EngineError(
-            "runtime_directory_requires_owner_mode_0700".into(),
-        ));
-    }
-    assert!(metadata.is_dir());
-    assert_eq!(metadata.mode() & 0o077, 0);
-    Ok(())
-}
-
-#[cfg(unix)]
 fn verify_endpoint(path: &Path) -> Result<(), EngineError> {
-    verify_directory(
-        path.parent()
-            .ok_or_else(|| EngineError("socket parent missing".into()))?,
-    )?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| EngineError("socket parent missing".into()))?;
+    bus_gateway::endpoint::owner_only_folder(parent).map_err(io_error)?;
     let metadata = std::fs::symlink_metadata(path).map_err(io_error)?;
     if !metadata.file_type().is_socket()
         || metadata.uid() != rustix::process::getuid().as_raw()
@@ -442,29 +438,24 @@ fn verify_endpoint(path: &Path) -> Result<(), EngineError> {
 /// The server side's check of an accepted owner-class stream: its client runs as this user.
 /// Input: the stream. Output: Ok, `peer_owner_mismatch`, or the error reading the peer.
 fn verify_client(stream: &Stream) -> Result<(), EngineError> {
-    crate::ipc::verify_client(stream).map_err(io_error)
+    bus_gateway::endpoint::verify_client(stream).map_err(io_error)
 }
 
 /// The client side's check right after connect, before any byte is written: the server
 /// runs as this user. Input: the stream. Output: Ok, `peer_owner_mismatch`, or the error
 /// reading the peer.
 fn verify_server(stream: &Stream) -> Result<(), EngineError> {
-    crate::ipc::verify_server(stream).map_err(io_error)
+    bus_gateway::endpoint::verify_server(stream).map_err(io_error)
 }
 
+/// Reads one frame of at most `FRAME_BYTES_MAX` body bytes through the endpoint's reader.
+/// Input: the stream. Output: the frame with its length first, or the reader's error text.
 pub(crate) async fn read_frame<S: tokio::io::AsyncRead + Unpin>(
     stream: &mut S,
 ) -> Result<Vec<u8>, EngineError> {
-    let length = stream.read_u32().await.map_err(io_error)? as usize;
-    if length == 0 || length > FRAME_BYTES_MAX {
-        return Err(EngineError("invalid_frame_length".into()));
-    }
-    let mut frame = vec![0; length + 4];
-    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
-    stream.read_exact(&mut frame[4..]).await.map_err(io_error)?;
-    assert_eq!(frame.len(), length + 4);
-    assert!(frame.len() <= FRAME_BYTES_MAX + 4);
-    Ok(frame)
+    bus_gateway::endpoint::read_frame(stream, FRAME_BYTES_MAX)
+        .await
+        .map_err(io_error)
 }
 
 async fn serve_client(mut stream: Stream, engine: std::sync::Arc<Engine>, timeout: Duration) {
@@ -504,12 +495,12 @@ async fn serve_client(mut stream: Stream, engine: std::sync::Arc<Engine>, timeou
 }
 
 /// The terminal host the engine serves agent terminals through, once one is made: the tmux
-/// program it was made for, none when tmux was not found, the host, and the newest look
-/// that found that program, so an older look still running never replaces it.
-#[cfg(unix)]
+/// program it was made for, none when tmux was not found or on Windows, the host, and the
+/// newest look that found that program, so an older look still running never replaces it
+/// (always 0 on Windows, whose ConPTY host is made once).
 type TerminalHost = (
     Option<std::path::PathBuf>,
-    std::sync::Arc<dyn crate::terminal::Host>,
+    std::sync::Arc<dyn kernel_processes::terminal::Host>,
     u64,
 );
 
@@ -518,12 +509,12 @@ const QUEUE_FULL: &str = "queue unavailable: no available capacity";
 
 pub struct Engine {
     storage: Storage,
+    database: std::path::PathBuf,
     input: Mutex<InputState>,
     timeout: Duration,
     owner_egress: std::sync::Arc<tokio::sync::RwLock<()>>,
     dispatch_drive: tokio::sync::Mutex<()>,
     agents: Mutex<Option<std::sync::Arc<crate::agents::Agents>>>,
-    #[cfg(unix)]
     terminal: Mutex<Option<TerminalHost>>,
     #[cfg(unix)]
     terminal_looks: std::sync::atomic::AtomicU64,
@@ -666,6 +657,16 @@ impl Engine {
         }
     }
 
+    /// Names the engine root by the database this engine opened. Input: the engine. Output:
+    /// the root, or `engine_root_unavailable` for a database that is not the engine's own
+    /// file, such as an in-memory or other-named test database.
+    pub(crate) fn engine_root(
+        &self,
+    ) -> Result<kernel_sandbox::engine_root::EngineRoot, EngineError> {
+        kernel_sandbox::engine_root::EngineRoot::of_database(&self.database)
+            .map_err(|_| EngineError("engine_root_unavailable".into()))
+    }
+
     pub async fn open_with_settings_sources(
         path: &Path,
         global: &Path,
@@ -684,12 +685,12 @@ impl Engine {
         Ok((
             Self {
                 storage,
+                database: path.to_path_buf(),
                 input: Mutex::default(),
                 timeout,
                 owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
                 dispatch_drive: tokio::sync::Mutex::new(()),
                 agents: Mutex::default(),
-                #[cfg(unix)]
                 terminal: Mutex::default(),
                 #[cfg(unix)]
                 terminal_looks: Default::default(),
@@ -708,12 +709,12 @@ impl Engine {
         let timeout = Duration::from_millis(config.settings.timeout_ms);
         Ok(Self {
             storage: Storage::open(path, config, false).await?,
+            database: path.to_path_buf(),
             input: Mutex::default(),
             timeout,
             owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
             dispatch_drive: tokio::sync::Mutex::new(()),
             agents: Mutex::default(),
-            #[cfg(unix)]
             terminal: Mutex::default(),
             #[cfg(unix)]
             terminal_looks: Default::default(),
@@ -730,12 +731,12 @@ impl Engine {
         let timeout = Duration::from_millis(config.settings.timeout_ms);
         Ok(Self {
             storage: Storage::open(path, config, true).await?,
+            database: path.to_path_buf(),
             input: Mutex::default(),
             timeout,
             owner_egress: std::sync::Arc::new(tokio::sync::RwLock::new(())),
             dispatch_drive: tokio::sync::Mutex::new(()),
             agents: Mutex::default(),
-            #[cfg(unix)]
             terminal: Mutex::default(),
             #[cfg(unix)]
             terminal_looks: Default::default(),
@@ -762,6 +763,30 @@ impl Engine {
             .await
             .map_err(|_| taken.lost(EngineError("outcome_unknown_retry_same_identity".into())))?
             .map_err(|_| EngineError("database worker stopped".into()))?
+    }
+
+    /// Starts this engine's owner runtime: the storage actor's owner start, which also marks
+    /// the engine host started for the lease writers it fences (v2.5 L6 Q9). `serve` already
+    /// starts it this way at boot, so only a caller that runs the engine without `serve`, such
+    /// as a test, calls this; a second start on a running owner is refused
+    /// `owner_runtime_unavailable_or_busy`. Output: Ok, or the refusal.
+    #[cfg(unix)]
+    pub async fn start_owner_runtime(&self) -> Result<(), EngineError> {
+        let _barrier = tokio::time::timeout(self.timeout, self.owner_egress.write())
+            .await
+            .map_err(|_| EngineError("owner_start_not_submitted".into()))?;
+        let started = self.owner_job(Job::OwnerStart).await?;
+        assert_eq!(
+            started.host.db_instance.len(),
+            64,
+            "a started host names its store"
+        );
+        assert_eq!(
+            started.host.engine_epoch.len(),
+            64,
+            "a started host has its epoch"
+        );
+        Ok(())
     }
 
     pub async fn update_config(&self, config: EffectiveConfig) -> Result<(), EngineError> {
@@ -915,7 +940,11 @@ impl Engine {
 
 #[cfg(all(test, unix))]
 mod tests {
+    mod owner_start_tests;
+
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::AsyncReadExt;
 
     /// One project create as a desktop client sends it. Input: the request and project id.
     /// Output: the request.
@@ -1276,7 +1305,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn peer_without_kernel_credentials_is_rejected() {
-        let stream = crate::spawn_gate::unconnected_unix_stream().unwrap();
+        let stream = kernel_processes::spawn_gate::unconnected_unix_stream().unwrap();
         stream.set_nonblocking(true).unwrap();
         let stream = Stream::from_std(stream).unwrap();
         assert!(verify_client(&stream).is_err());
@@ -1356,7 +1385,7 @@ mod tests {
         let (stop, stopped) = oneshot::channel();
         let service = tokio::spawn(server.run(stopped));
 
-        let mut panicking = crate::ipc::owner_connect(&socket).await.unwrap();
+        let mut panicking = bus_gateway::endpoint::owner_connect(&socket).await.unwrap();
         let mut frame = 10u32.to_be_bytes().to_vec();
         frame.extend_from_slice(b"test_panic");
         panicking.write_all(&frame).await.unwrap();

@@ -1,11 +1,14 @@
 use crate::protocol::CredentialRef;
-use crate::sandbox::LineageCheck;
+use kernel_sandbox::profile::command::LineageCheck;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use kernel_sandbox::profile::env::LINEAGE_VARIABLE;
+use kernel_sandbox::profile::env::LineageToken;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+mod end_now;
 
 /// The plain code of a stop that left processes of a Full access agent running.
 pub const LEFT: &str = "harness_full_access_left";
@@ -19,9 +22,6 @@ pub const UNCERTAIN: &str = "harness_cleanup_uncertain";
 pub const SANDBOX_LEFT: &str = "harness_sandbox_left";
 /// The plain code of such a sandboxed stop whose processes could not be listed.
 pub const SANDBOX_UNCHECKED: &str = "harness_sandbox_unchecked";
-/// The environment variable that carries a launch's [`LineageToken`] to every process it
-/// starts.
-pub const LINEAGE_VARIABLE: &str = "CRAZYAGENT_LINEAGE";
 /// How long the process table one read shared by every lineage of the engine is reused
 /// before a follow reads a new one.
 pub(crate) const FOLLOW_EVERY: Duration = Duration::from_secs(2);
@@ -38,7 +38,6 @@ const FOLLOW_GAP: Duration = FOLLOW_EVERY.saturating_mul(2);
 /// together (SETSID-L2 r1 L1).
 pub(crate) const FOLLOWER_PACE: Duration = Duration::from_secs(1);
 const _: () = assert!(2 * FOLLOWER_PACE.as_nanos() == FOLLOW_EVERY.as_nanos());
-const TOKEN_BYTES: usize = 16;
 /// The most bytes of an environment listing a stop reads, line by line, keeping of each line
 /// that holds its token only the first `KEPT_FIELDS` fields.
 #[cfg(unix)]
@@ -412,58 +411,6 @@ impl Unstopped {
             Self::Uncertain => UNCERTAIN,
             Self::Left(left) => left.code(),
         }
-    }
-}
-
-/// A random value every process of one launch inherits in [`LINEAGE_VARIABLE`], so the
-/// launch's stop finds a process that left its session and lost its parent while it kept
-/// its environment (SECAUDIT-SETSID-LEFTOVER M1). Not a secret: any process of the owner's
-/// user can read it, so it only lets a same-user process get itself named or, under End them
-/// (DEC-147.4), ended; an agent only ever learns its own launch's token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct LineageToken(String);
-
-impl LineageToken {
-    /// Draws a new token. Output: the token, or none when the system gives no randomness.
-    pub fn new() -> Option<Self> {
-        let mut bytes = [0u8; TOKEN_BYTES];
-        getrandom::fill(&mut bytes).ok()?;
-        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert!(Self::valid(&token));
-        Some(Self(token))
-    }
-
-    /// Tells whether `text` has a token's shape: `TOKEN_BYTES` bytes as lowercase hex.
-    /// Input: the text. Output: true only then.
-    pub fn valid(text: &str) -> bool {
-        text.len() == TOKEN_BYTES * 2
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    }
-
-    /// The token as its variable's value. Output: the hex text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for LineageToken {
-    type Error = &'static str;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        if Self::valid(&text) {
-            Ok(Self(text))
-        } else {
-            Err("lineage_token_invalid")
-        }
-    }
-}
-
-impl From<LineageToken> for String {
-    fn from(token: LineageToken) -> Self {
-        token.0
     }
 }
 
@@ -1652,7 +1599,7 @@ fn run_listing(argv: &[String], deadline: Instant, keep: Option<String>) -> Opti
     use std::io::Read;
     use std::process::{Command, Stdio};
     let (program, arguments) = argv.split_first()?;
-    let mut child = crate::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         Command::new(program)
             .args(arguments)
             .env_clear()
@@ -2074,7 +2021,7 @@ pub(crate) mod tests {
     /// Reads a process's program with `ps`. Input: the id. Output: its basename, if running.
     #[cfg(target_os = "macos")]
     fn program_of(pid: i32) -> Option<String> {
-        let listing = crate::spawn_gate::output(
+        let listing = kernel_processes::spawn_gate::output(
             std::process::Command::new("/bin/ps")
                 .args(["-o", "comm=", "-p", &pid.to_string()])
                 .stdin(std::process::Stdio::null())
@@ -2094,7 +2041,7 @@ pub(crate) mod tests {
     #[test]
     fn a_leftover_that_runs_a_new_program_after_the_snapshot_is_still_named() {
         let folder = tempfile::tempdir().unwrap();
-        let mut leader = crate::spawn_gate::spawn(
+        let mut leader = kernel_processes::spawn_gate::spawn(
             std::process::Command::new("/usr/bin/perl")
                 .args([
                     "-mPOSIX",
@@ -2325,7 +2272,7 @@ pub(crate) mod tests {
 
     #[test]
     fn signing_out_lets_go_of_an_account_a_full_access_stop_keeps_and_names() {
-        let mut leftover = crate::spawn_gate::spawn(
+        let mut leftover = kernel_processes::spawn_gate::spawn(
             std::process::Command::new("/usr/bin/perl")
                 .args(["-mPOSIX", "-e", "POSIX::setsid() > 0 or exit 1; sleep 30"])
                 .stdin(std::process::Stdio::null())
@@ -2658,11 +2605,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_lineage_variable_reaches_an_agent_only_holding_a_token() {
-        use std::ffi::OsStr;
+        use {kernel_sandbox::profile::env::agent_variable_allowed, std::ffi::OsStr};
         let token = LineageToken::new().unwrap();
-        let allowed = |name: &str, value: &str| {
-            crate::sandbox::agent_variable_allowed(OsStr::new(name), OsStr::new(value))
-        };
+        let allowed =
+            |name: &str, value: &str| agent_variable_allowed(OsStr::new(name), OsStr::new(value));
         assert!(allowed(LINEAGE_VARIABLE, token.as_str()));
         assert!(!allowed(LINEAGE_VARIABLE, "not-a-token"));
         assert!(!allowed(
@@ -2718,7 +2664,7 @@ pub(crate) mod tests {
         if let Some(token) = token {
             command.env(LINEAGE_VARIABLE, token.as_str());
         }
-        let mut shell = crate::spawn_gate::spawn(
+        let mut shell = kernel_processes::spawn_gate::spawn(
             command
                 .env(SLEEPER_PID, folder.join(name))
                 .env(extra.0, extra.1)
@@ -2851,7 +2797,7 @@ pub(crate) mod tests {
     #[test]
     fn a_sandboxed_follower_names_what_its_run_left_outside_its_group_as_sandboxed() {
         let folder = tempfile::tempdir().unwrap();
-        let mut leader = crate::spawn_gate::spawn(
+        let mut leader = kernel_processes::spawn_gate::spawn(
             std::process::Command::new("/usr/bin/perl")
                 .args(["-mPOSIX", "-e", "POSIX::setsid() > 0 or exit 1; exec '/bin/sh', '-c', $ARGV[0] or exit 1"])
                 .arg(
@@ -2918,7 +2864,7 @@ pub(crate) mod tests {
         } else {
             "POSIX::setsid() > 0 or exit 1; sleep 60"
         };
-        let child = crate::spawn_gate::spawn(
+        let child = kernel_processes::spawn_gate::spawn(
             std::process::Command::new("/usr/bin/perl")
                 .args(["-mPOSIX", "-e", script])
                 .stdin(std::process::Stdio::null())
@@ -3072,7 +3018,7 @@ pub(crate) mod tests {
     /// takes at most 256 runs, for the engine's life.
     #[test]
     fn a_kept_or_asked_hold_frees_its_hidden_folders_listing_once_its_processes_end() {
-        use crate::sandbox::hidden_paths::{RunKind, runs_seeing, starting};
+        use kernel_sandbox::hidden_paths::{RunKind, runs_seeing, starting};
         let saved = [std::path::PathBuf::from("/tmp/keep-slots/vault")];
         for (project, mode) in [
             ("keep-slots-kept", LeftoverMode::Keep),
@@ -3115,7 +3061,7 @@ pub(crate) mod tests {
     /// the owner's Keep leaves it, and frees its place once they end.
     #[test]
     fn signing_out_keeps_a_listed_hold_named_until_its_processes_end() {
-        use crate::sandbox::hidden_paths::{RunKind, runs_seeing, starting};
+        use kernel_sandbox::hidden_paths::{RunKind, runs_seeing, starting};
         let project = "keep-slots-signed-out";
         let saved = [std::path::PathBuf::from("/tmp/keep-slots/vault")];
         let mut leftover = session_sleeper(false);
@@ -3165,7 +3111,7 @@ pub(crate) mod tests {
     /// before anything is held, and the run leaves the list as its listing drops.
     #[test]
     fn a_listed_hold_without_a_project_refuses() {
-        use crate::sandbox::hidden_paths::{RunKind, runs_seeing, starting};
+        use kernel_sandbox::hidden_paths::{RunKind, runs_seeing, starting};
         let project = "keep-slots-no-project";
         let mut leftover = session_sleeper(false);
         let listed = starting(RunKind::Research, project).expect("the list has room");
@@ -3196,7 +3142,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_kept_run_whose_process_handed_off_to_an_orphan_stays_on_the_hidden_folders_list() {
-        use crate::sandbox::hidden_paths::{RunKind, runs_seeing, starting};
+        use kernel_sandbox::hidden_paths::{RunKind, runs_seeing, starting};
         let project = "keep-slots-handed-off";
         let saved = [std::path::PathBuf::from("/tmp/keep-slots/vault")];
         let ids = |names: &str| -> Vec<String> {
@@ -3261,7 +3207,7 @@ pub(crate) mod tests {
     /// checked end, and an unchecked end under End, free its place.
     #[test]
     fn an_unchecked_end_keeps_a_kept_or_asked_run_on_the_hidden_folders_list() {
-        use crate::sandbox::hidden_paths::{RunKind, runs_seeing, starting};
+        use kernel_sandbox::hidden_paths::{RunKind, runs_seeing, starting};
         let saved = [std::path::PathBuf::from("/tmp/keep-slots/vault")];
         let mut after = Vec::new();
         for (project, state, checked) in [
@@ -3504,7 +3450,7 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir().unwrap();
         let ours = LineageToken::new().unwrap();
         let (_, unrelated) = detached_with(folder.path(), "unrelated.pid", None, ("UNUSED", "x"));
-        let started = crate::spawn_gate::output(
+        let started = kernel_processes::spawn_gate::output(
             std::process::Command::new("/bin/ps")
                 .args(["-o", "lstart=", "-p", &unrelated.to_string()])
                 .env_clear()
@@ -3522,7 +3468,7 @@ pub(crate) mod tests {
             "x\n{unrelated} {user} S {started} {LINEAGE_VARIABLE}={}\n{unrelated} {unrelated} {user} S {started}",
             ours.as_str()
         );
-        let mut shell = crate::spawn_gate::spawn(
+        let mut shell = kernel_processes::spawn_gate::spawn(
             std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(

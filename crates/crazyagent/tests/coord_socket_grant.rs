@@ -1,7 +1,8 @@
 #![cfg(target_os = "macos")]
 
-use crazyagent::sandbox::{ProjectSandbox, SandboxNetwork};
-use crazyagent::spawn_gate;
+use kernel_processes::spawn_gate;
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::ProjectSandbox;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -37,6 +38,7 @@ fn case() -> Case {
 
 fn sandbox(case: &Case) -> ProjectSandbox {
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &case.project,
         &case.home,
         &case.tmp,

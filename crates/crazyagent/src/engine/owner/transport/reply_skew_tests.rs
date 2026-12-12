@@ -45,7 +45,7 @@ impl Skewed {
         let generation = fixture.client().await.root.path.clone();
         let socket = generation.join(SOCKET);
         std::fs::rename(&socket, generation.join(ASIDE)).unwrap();
-        let listener = crate::ipc::owner_listener(&socket, 1).unwrap();
+        let listener = bus_gateway::endpoint::owner_listener(&socket, 1).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         let server = tokio::spawn(serve(listener, replies));
         let client =
@@ -95,9 +95,11 @@ impl Skewed {
 async fn serve(listener: Listener, replies: Vec<Vec<u8>>) {
     let mut replies: VecDeque<Vec<u8>> = replies.into();
     while let Some(reply) = replies.pop_front() {
-        let mut stream = crate::ipc::owner_accept(&listener).await.unwrap();
-        let mut auth = [0; 37];
-        stream.read_exact(&mut auth).await.unwrap();
+        let mut stream = bus_gateway::endpoint::owner_accept(&listener)
+            .await
+            .unwrap();
+        let mut auth = crate::engine::secret_frame::owner_packet_buffer();
+        stream.read_exact(&mut **auth).await.unwrap();
         read_frame(&mut stream).await.unwrap();
         let length = u32::try_from(reply.len()).unwrap();
         stream.write_all(&length.to_be_bytes()).await.unwrap();
@@ -526,6 +528,8 @@ fn every_exchange_names_its_reads_and_only_its_reads() {
                 "PendingImport",
                 "UncommittedImport",
                 "ReadFile",
+                "Sources",
+                "ReadSource",
                 "Default",
                 "Given",
                 "Agent",

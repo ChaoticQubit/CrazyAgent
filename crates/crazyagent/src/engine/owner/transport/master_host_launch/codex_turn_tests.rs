@@ -131,7 +131,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
         .unwrap();
     let managed = profile.profile_path().unwrap();
     let access = codex_account(&managed);
-    let runtime = base.join("runtime");
+    let runtime = state.join("runtime");
     private_directory(&runtime);
     let root = Root::open(&runtime).unwrap();
     let repository = base.join("repository");
@@ -151,6 +151,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
     let off_folder = MasterRuntimeFolder::new(&root, &off_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &off_ref,
         repository: &repository,
         worktree: &worktree,
@@ -229,6 +230,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
     let tools_folder = MasterRuntimeFolder::new(&root, &tools_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &EngineRoot::of_database(&state.join("engine.db")).unwrap(),
         runtime_ref: &tools_ref,
         repository: &repository,
         worktree: &worktree,
@@ -569,6 +571,10 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
         checked(MasterBackend::Rcli, &turn, Some(&engine)),
         Err("master_runtime_backend_unsupported".to_owned())
     );
+    assert_eq!(
+        checked(MasterBackend::Listed("opencode"), &turn, Some(&engine)),
+        Err("launch_harness_unsupported".to_owned())
+    );
     let mut turn = turn;
     let record = turn.tool_record.replace(other_drop.clone());
     assert_eq!(
@@ -594,7 +600,7 @@ fn a_codex_master_with_tools_on_runs_in_its_own_home_with_only_the_engine_delega
         moved = quoted(&engine.with_extension("moved")),
         probe = quoted(&worktree.join("probe.txt")),
     );
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
             .arg(turn.sandbox.profile())
@@ -668,7 +674,7 @@ fn the_installed_codex_reads_a_tools_on_master_with_its_own_sub_agents_off() {
         .current_dir(&base)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let output = crate::spawn_gate::output(&mut features).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut features).unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),

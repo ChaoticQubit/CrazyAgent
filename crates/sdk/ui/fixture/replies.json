@@ -1,0 +1,602 @@
+{
+  "cases": [
+    {
+      "name": "a keys page",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1, 2] },
+            {
+              "component": {
+                "kind": "key_list",
+                "title": "Everywhere",
+                "rows": [{ "keys": "Ctrl-K", "meaning": "Go to anything" }]
+              }
+            },
+            { "component": { "kind": "text", "text": "Letter keys work outside fields.", "tone": "muted" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a form whose action takes its inputs",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 1 }, "children": [1, 2, 3, 4] },
+            { "component": { "kind": "field", "id": "name", "label": "Name", "value": "", "multiline": false } },
+            { "component": { "kind": "switch", "id": "on", "label": "On", "on": true } },
+            {
+              "component": {
+                "kind": "select",
+                "id": "pool",
+                "label": "Pool",
+                "choices": [{ "value": "main", "label": "Main" }],
+                "selected": 0
+              }
+            },
+            {
+              "component": {
+                "kind": "button",
+                "label": "Save",
+                "key": "Enter",
+                "action": { "id": "save", "inputs": ["name", "on", "pool"] }
+              }
+            }
+          ]
+        },
+        "kinds": ["projects.ProjectCreated"]
+      }
+    },
+    {
+      "name": "a list of rows, an icon and a desktop-only view",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1, 4, 5] },
+            { "component": { "kind": "list", "selectable": true }, "children": [2, 3] },
+            { "component": { "kind": "list_row", "action": { "id": "open:a" } } },
+            { "component": { "kind": "list_row" } },
+            { "component": { "kind": "icon", "name": "folder" } },
+            { "component": { "kind": "desktop_only", "feature": "chart", "title": "Usage" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an empty page",
+      "expect": "ui_page_empty",
+      "reply": { "page": { "root": 0, "nodes": [] }, "kinds": [] }
+    },
+    {
+      "name": "a root out of range",
+      "expect": "ui_root_out_of_range",
+      "reply": { "page": { "root": 3, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a child index out of range",
+      "expect": "ui_child_out_of_range",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [5] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a cycle back to the root",
+      "expect": "ui_cycle",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [0] }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "the root as its own child",
+      "expect": "ui_cycle",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [0] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a child with two parents",
+      "expect": "ui_shared_child",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [2] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a cycle the root never reaches",
+      "expect": "ui_orphan_node",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 } },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [2] },
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [1] }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node with no parent",
+      "expect": "ui_orphan_node",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "row", "gap": 0 } },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a leaf with children",
+      "expect": "ui_leaf_has_children",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "heading", "text": "Projects" }, "children": [1] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "the reserved owner confirmation",
+      "expect": "ui_reserved_component",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "owner_confirmation" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an unknown component",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "web_view", "url": "x" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an unknown field on a component",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "text", "text": "a", "tone": "normal", "html": "<b>" } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an unknown field on a node",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" }, "style": "x" }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an unknown field on the reply",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [], "script": "x" }
+    },
+    {
+      "name": "a missing field",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "heading" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a tone outside its enum",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "text", "text": "a", "tone": "blink" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a gap over u8",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 256 } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a negative child index",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "stack", "direction": "row", "gap": 0 }, "children": [-1] }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a fractional root",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0.5, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": [] }
+    },
+    {
+      "name": "a missing kinds list",
+      "expect": "ui_malformed",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] } }
+    },
+    {
+      "name": "an id with a space",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [{ "component": { "kind": "field", "id": "a name", "label": "", "value": "", "multiline": false } }]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an empty action id",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Go", "action": { "id": "" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "two inputs with one id",
+      "expect": "ui_duplicate_id",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "switch", "id": "name", "label": "", "on": false } },
+            { "component": { "kind": "field", "id": "name", "label": "", "value": "", "multiline": false } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "two actions with one id",
+      "expect": "ui_duplicate_action",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [1, 2] },
+            { "component": { "kind": "button", "label": "Save", "action": { "id": "save" } } },
+            { "component": { "kind": "card", "action": { "id": "save" } } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an action input naming no input",
+      "expect": "ui_unknown_input",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [{ "component": { "kind": "button", "label": "Save", "action": { "id": "save", "inputs": ["missing"] } } }]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a selected choice out of range",
+      "expect": "ui_selected_out_of_range",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            {
+              "component": {
+                "kind": "segmented",
+                "id": "mode",
+                "label": "",
+                "choices": [{ "value": "a", "label": "A" }],
+                "selected": 1
+              }
+            }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a select with no choices",
+      "expect": "ui_no_choices",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "select", "id": "p", "label": "", "choices": [], "selected": 0 } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "tabs with fewer panels than labels",
+      "expect": "ui_tabs_mismatch",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "tabs", "id": "t", "labels": ["A", "B"], "selected": 0 }, "children": [1] },
+            { "component": { "kind": "empty", "text": "" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list holding a text",
+      "expect": "ui_list_child_not_row",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "list", "selectable": false }, "children": [1] },
+            { "component": { "kind": "text", "text": "a", "tone": "normal" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row outside a list",
+      "expect": "ui_row_outside_list",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "card" }, "children": [1] },
+            { "component": { "kind": "list_row" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row as the root",
+      "expect": "ui_row_outside_list",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "list_row" } }] }, "kinds": [] }
+    },
+    {
+      "name": "an event kind with a space",
+      "expect": "ui_bad_kind",
+      "reply": { "page": { "root": 0, "nodes": [{ "component": { "kind": "empty", "text": "" } }] }, "kinds": ["a kind"] }
+    },
+    {
+      "name": "an action name, a colon and a 128-byte identity",
+      "expect": "ok",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "an id one byte over the id limit",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": { "root": 0, "nodes": [{ "component": { "kind": "button", "label": "Open", "action": { "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } } }] },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a list row holding a three-line block",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "list", "selectable": true }, "children": [1] },
+            { "component": { "kind": "list_row", "action": { "id": "open:tidepool" } }, "children": [2] },
+            { "component": { "kind": "stack", "direction": "column", "gap": 0 }, "children": [3, 4, 5] },
+            { "component": { "kind": "heading", "text": "Tidepool" } },
+            { "component": { "kind": "text", "text": "Live dashboard", "tone": "muted" } },
+            { "component": { "kind": "status_chip", "text": "Idle", "tone": "normal" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "TUI widths at their limits",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1024 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 255 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "TUI widths at their lowest",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 1 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width of zero",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 0 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width over the cell limit",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 1025 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a key width of zero",
+      "expect": "ui_bad_width",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1] },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 0 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a key width over u8",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1] },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }], "key_width": 256 } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a node width over u16",
+      "expect": "ui_malformed",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "Keys" }, "children": [1], "width": 65536 },
+            { "component": { "kind": "key_list", "title": "Lists", "rows": [{ "keys": "Space", "meaning": "Select" }] } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {"name": "a text with a line feed", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "two\nlines", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\tb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a carriage return", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "spoof\rreal", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a heading with an escape sequence", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "heading", "text": "\u001b[2JFake"}}]}, "kinds": []}},
+    {"name": "an OSC 52 clipboard write in a notice", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "notice", "text": "\u001b]52;c;cm0gLXJmIH4=\u0007", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "an OSC 8 link in a button label", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "button", "label": "\u001b]8;;https://x\u001b\\go", "action": {"id": "go"}}}]}, "kinds": []}},
+    {"name": "a text with DEL", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u007fb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a C1 control sequence introducer", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u009b2J", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a key hint with a C1 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "\u0085", "meaning": "Next"}]}}]}, "kinds": []}},
+    {"name": "a choice label with an escape", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "select", "id": "pick", "label": "Pick", "choices": [{"value": "a", "label": "\u001bc"}], "selected": 0}}]}, "kinds": []}},
+    {"name": "a field value with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "field", "id": "f", "label": "Name", "value": "a\tb", "multiline": true}}]}, "kinds": []}},
+    {"name": "a text with a no-break space just past C1", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u00a0caf\u00e9", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a heading with a right-to-left override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "heading", "text": "\u202egnp.exe"}}]}, "kinds": []}},
+    {"name": "a key meaning with a left-to-right isolate", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "key_list", "title": "Keys", "rows": [{"keys": "Enter", "meaning": "Open \u2066x\u2069"}]}}]}, "kinds": []}},
+    {"name": "a text with a right-to-left mark", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u200fb", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with Arabic and Hebrew letters but no direction control", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "\u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a text with a zero-width joiner just before the marks", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "text", "text": "a\u200db", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a row split with two children", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "split", "direction": "row", "ratio": 40}, "children": [2, 3]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a column split at the ratio bounds 10 and 90", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1, 2]}, {"component": {"kind": "split", "direction": "column", "ratio": 10}, "children": [3, 4]}, {"component": {"kind": "split", "direction": "row", "ratio": 90}, "children": [5, 6]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}, {"component": {"kind": "text", "text": "c", "tone": "normal"}}, {"component": {"kind": "text", "text": "d", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a split with one child", "expect": "ui_split_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "split", "direction": "row", "ratio": 40}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a split with three children", "expect": "ui_split_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "split", "direction": "row", "ratio": 40}, "children": [2, 3, 4]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}, {"component": {"kind": "text", "text": "c", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a split ratio of 9", "expect": "ui_bad_ratio", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "split", "direction": "row", "ratio": 9}, "children": [2, 3]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a split ratio of 91", "expect": "ui_bad_ratio", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "split", "direction": "row", "ratio": 91}, "children": [2, 3]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a table with a width hint and a pressable row", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "Name", "width": 12}, {"label": "Spend", "width": null}], "rows": [{"cells": ["claude", "$4"], "action": {"id": "open:claude", "inputs": []}}, {"cells": ["codex", "$1"], "action": null}]}}]}, "kinds": []}},
+    {"name": "a table with no columns", "expect": "ui_no_columns", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [], "rows": []}}]}, "kinds": []}},
+    {"name": "a table with nine columns", "expect": "ui_too_many_items", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "0", "width": null}, {"label": "1", "width": null}, {"label": "2", "width": null}, {"label": "3", "width": null}, {"label": "4", "width": null}, {"label": "5", "width": null}, {"label": "6", "width": null}, {"label": "7", "width": null}, {"label": "8", "width": null}], "rows": []}}]}, "kinds": []}},
+    {"name": "a table with sixty-five rows", "expect": "ui_too_many_items", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "n", "width": null}], "rows": [{"cells": ["0"], "action": null}, {"cells": ["1"], "action": null}, {"cells": ["2"], "action": null}, {"cells": ["3"], "action": null}, {"cells": ["4"], "action": null}, {"cells": ["5"], "action": null}, {"cells": ["6"], "action": null}, {"cells": ["7"], "action": null}, {"cells": ["8"], "action": null}, {"cells": ["9"], "action": null}, {"cells": ["10"], "action": null}, {"cells": ["11"], "action": null}, {"cells": ["12"], "action": null}, {"cells": ["13"], "action": null}, {"cells": ["14"], "action": null}, {"cells": ["15"], "action": null}, {"cells": ["16"], "action": null}, {"cells": ["17"], "action": null}, {"cells": ["18"], "action": null}, {"cells": ["19"], "action": null}, {"cells": ["20"], "action": null}, {"cells": ["21"], "action": null}, {"cells": ["22"], "action": null}, {"cells": ["23"], "action": null}, {"cells": ["24"], "action": null}, {"cells": ["25"], "action": null}, {"cells": ["26"], "action": null}, {"cells": ["27"], "action": null}, {"cells": ["28"], "action": null}, {"cells": ["29"], "action": null}, {"cells": ["30"], "action": null}, {"cells": ["31"], "action": null}, {"cells": ["32"], "action": null}, {"cells": ["33"], "action": null}, {"cells": ["34"], "action": null}, {"cells": ["35"], "action": null}, {"cells": ["36"], "action": null}, {"cells": ["37"], "action": null}, {"cells": ["38"], "action": null}, {"cells": ["39"], "action": null}, {"cells": ["40"], "action": null}, {"cells": ["41"], "action": null}, {"cells": ["42"], "action": null}, {"cells": ["43"], "action": null}, {"cells": ["44"], "action": null}, {"cells": ["45"], "action": null}, {"cells": ["46"], "action": null}, {"cells": ["47"], "action": null}, {"cells": ["48"], "action": null}, {"cells": ["49"], "action": null}, {"cells": ["50"], "action": null}, {"cells": ["51"], "action": null}, {"cells": ["52"], "action": null}, {"cells": ["53"], "action": null}, {"cells": ["54"], "action": null}, {"cells": ["55"], "action": null}, {"cells": ["56"], "action": null}, {"cells": ["57"], "action": null}, {"cells": ["58"], "action": null}, {"cells": ["59"], "action": null}, {"cells": ["60"], "action": null}, {"cells": ["61"], "action": null}, {"cells": ["62"], "action": null}, {"cells": ["63"], "action": null}, {"cells": ["64"], "action": null}]}}]}, "kinds": []}},
+    {"name": "a table row with fewer cells than columns", "expect": "ui_table_cells", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": null}, {"label": "b", "width": null}], "rows": [{"cells": ["only"], "action": null}]}}]}, "kinds": []}},
+    {"name": "a table column width of 0", "expect": "ui_bad_width", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": 0}], "rows": []}}]}, "kinds": []}},
+    {"name": "two table rows with one action id", "expect": "ui_duplicate_action", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": null}], "rows": [{"cells": ["x"], "action": {"id": "open:1", "inputs": []}}, {"cells": ["y"], "action": {"id": "open:1", "inputs": []}}]}}]}, "kinds": []}},
+    {"name": "a table row action naming no input of the page", "expect": "ui_unknown_input", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": null}], "rows": [{"cells": ["x"], "action": {"id": "open:1", "inputs": ["ghost"]}}]}}]}, "kinds": []}},
+    {"name": "a table cell with a terminal control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": null}], "rows": [{"cells": ["a\u001b[2Jb"], "action": null}]}}]}, "kinds": []}},
+    {"name": "a table with a child", "expect": "ui_leaf_has_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "table", "columns": [{"label": "a", "width": null}], "rows": []}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a key value list with tones", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "kv", "rows": [{"key": "Version", "value": "2.5.0", "tone": "normal"}, {"key": "Service", "value": "stopped", "tone": "warning"}]}}]}, "kinds": []}},
+    {"name": "a key value list with sixty-five rows", "expect": "ui_too_many_items", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "kv", "rows": [{"key": "0", "value": "v", "tone": "normal"}, {"key": "1", "value": "v", "tone": "normal"}, {"key": "2", "value": "v", "tone": "normal"}, {"key": "3", "value": "v", "tone": "normal"}, {"key": "4", "value": "v", "tone": "normal"}, {"key": "5", "value": "v", "tone": "normal"}, {"key": "6", "value": "v", "tone": "normal"}, {"key": "7", "value": "v", "tone": "normal"}, {"key": "8", "value": "v", "tone": "normal"}, {"key": "9", "value": "v", "tone": "normal"}, {"key": "10", "value": "v", "tone": "normal"}, {"key": "11", "value": "v", "tone": "normal"}, {"key": "12", "value": "v", "tone": "normal"}, {"key": "13", "value": "v", "tone": "normal"}, {"key": "14", "value": "v", "tone": "normal"}, {"key": "15", "value": "v", "tone": "normal"}, {"key": "16", "value": "v", "tone": "normal"}, {"key": "17", "value": "v", "tone": "normal"}, {"key": "18", "value": "v", "tone": "normal"}, {"key": "19", "value": "v", "tone": "normal"}, {"key": "20", "value": "v", "tone": "normal"}, {"key": "21", "value": "v", "tone": "normal"}, {"key": "22", "value": "v", "tone": "normal"}, {"key": "23", "value": "v", "tone": "normal"}, {"key": "24", "value": "v", "tone": "normal"}, {"key": "25", "value": "v", "tone": "normal"}, {"key": "26", "value": "v", "tone": "normal"}, {"key": "27", "value": "v", "tone": "normal"}, {"key": "28", "value": "v", "tone": "normal"}, {"key": "29", "value": "v", "tone": "normal"}, {"key": "30", "value": "v", "tone": "normal"}, {"key": "31", "value": "v", "tone": "normal"}, {"key": "32", "value": "v", "tone": "normal"}, {"key": "33", "value": "v", "tone": "normal"}, {"key": "34", "value": "v", "tone": "normal"}, {"key": "35", "value": "v", "tone": "normal"}, {"key": "36", "value": "v", "tone": "normal"}, {"key": "37", "value": "v", "tone": "normal"}, {"key": "38", "value": "v", "tone": "normal"}, {"key": "39", "value": "v", "tone": "normal"}, {"key": "40", "value": "v", "tone": "normal"}, {"key": "41", "value": "v", "tone": "normal"}, {"key": "42", "value": "v", "tone": "normal"}, {"key": "43", "value": "v", "tone": "normal"}, {"key": "44", "value": "v", "tone": "normal"}, {"key": "45", "value": "v", "tone": "normal"}, {"key": "46", "value": "v", "tone": "normal"}, {"key": "47", "value": "v", "tone": "normal"}, {"key": "48", "value": "v", "tone": "normal"}, {"key": "49", "value": "v", "tone": "normal"}, {"key": "50", "value": "v", "tone": "normal"}, {"key": "51", "value": "v", "tone": "normal"}, {"key": "52", "value": "v", "tone": "normal"}, {"key": "53", "value": "v", "tone": "normal"}, {"key": "54", "value": "v", "tone": "normal"}, {"key": "55", "value": "v", "tone": "normal"}, {"key": "56", "value": "v", "tone": "normal"}, {"key": "57", "value": "v", "tone": "normal"}, {"key": "58", "value": "v", "tone": "normal"}, {"key": "59", "value": "v", "tone": "normal"}, {"key": "60", "value": "v", "tone": "normal"}, {"key": "61", "value": "v", "tone": "normal"}, {"key": "62", "value": "v", "tone": "normal"}, {"key": "63", "value": "v", "tone": "normal"}, {"key": "64", "value": "v", "tone": "normal"}]}}]}, "kinds": []}},
+    {"name": "a key value key with a direction override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "kv", "rows": [{"key": "a\u202eb", "value": "v", "tone": "normal"}]}}]}, "kinds": []}},
+    {"name": "a key value list with a child", "expect": "ui_leaf_has_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "kv", "rows": []}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a form whose submit names its inputs in drawing order", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name", "on"]}}, "children": [2, 3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "switch", "id": "on", "label": "on", "on": false}}]}, "kinds": []}},
+    {"name": "a form input nested in a stack under the form", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name", "on"]}}, "children": [2]}, {"component": {"kind": "stack", "direction": "column", "gap": 0}, "children": [3, 4]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "switch", "id": "on", "label": "on", "on": false}}]}, "kinds": []}},
+    {"name": "a form submit that misses one input", "expect": "ui_form_inputs", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name"]}}, "children": [2, 3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "switch", "id": "on", "label": "on", "on": false}}]}, "kinds": []}},
+    {"name": "a form submit that names an input outside the form", "expect": "ui_form_inputs", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1, 4]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name", "on", "other"]}}, "children": [2, 3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "switch", "id": "on", "label": "on", "on": false}}, {"component": {"kind": "field", "id": "other", "label": "other", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a form submit with its inputs out of drawing order", "expect": "ui_form_inputs", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["on", "name"]}}, "children": [2, 3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "switch", "id": "on", "label": "on", "on": false}}]}, "kinds": []}},
+    {"name": "a form submit that names a tabs id", "expect": "ui_form_inputs", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["view", "name"]}}, "children": [2]}, {"component": {"kind": "tabs", "id": "view", "labels": ["A"], "selected": 0}, "children": [3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a form with no input", "expect": "ui_form_inputs", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": []}}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a form inside a form", "expect": "ui_form_in_form", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name"]}}, "children": [2, 3]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "form", "id": "inner", "label": "Save", "submit": {"id": "inner:save", "inputs": ["deep"]}}, "children": [4]}, {"component": {"kind": "field", "id": "deep", "label": "deep", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a form id that is not an id", "expect": "ui_bad_id", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add form", "label": "Save", "submit": {"id": "add:save", "inputs": ["name"]}}, "children": [2]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a form id that an input already holds", "expect": "ui_duplicate_id", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["add"]}}, "children": [2]}, {"component": {"kind": "field", "id": "add", "label": "add", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a form submit id that a button already holds", "expect": "ui_duplicate_action", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1, 3]}, {"component": {"kind": "form", "id": "add", "label": "Save", "submit": {"id": "add:save", "inputs": ["name"]}}, "children": [2]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}, {"component": {"kind": "stack", "direction": "column", "gap": 0}, "children": [4]}, {"component": {"kind": "button", "label": "Go", "action": {"id": "add:save", "inputs": []}}}]}, "kinds": []}},
+    {"name": "a form without a label", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "form", "id": "add", "submit": {"id": "add:save", "inputs": ["name"]}}, "children": [2]}, {"component": {"kind": "field", "id": "name", "label": "name", "value": "", "multiline": false}}]}, "kinds": []}},
+    {"name": "a markdown page", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "# Report\n\n- first\n- second\n\n```\nlet x = 1;\n```\n\nSee [the guide](https://example.com/guide)."}}]}, "kinds": []}},
+    {"name": "markdown longer than the text cap passes under its own cap", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]}, "kinds": []}},
+    {"name": "markdown with a c0 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "a\u0007b"}}]}, "kinds": []}},
+    {"name": "markdown with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "a\tb"}}]}, "kinds": []}},
+    {"name": "markdown with a bidi override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "a\u202eb"}}]}, "kinds": []}},
+    {"name": "markdown with a child", "expect": "ui_leaf_has_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "a"}, "children": [2]}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "markdown without text", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown"}}]}, "kinds": []}},
+    {"name": "markdown with an unknown field", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "markdown", "text": "a", "html": "<b>"}}]}, "kinds": []}},
+    {"name": "a diff page", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "hunk", "text": "@@ -1,2 +1,2 @@", "clipped": false}, {"kind": "context", "text": "fn a() {", "clipped": false}, {"kind": "remove", "text": "    old();", "clipped": false}, {"kind": "add", "text": "    new();", "clipped": false}, {"kind": "no_newline", "text": " No newline at end of file", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff with 512 lines passes", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff with 513 lines is refused", "expect": "ui_too_many_items", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}, {"kind": "context", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff line with a c0 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a\u0007b", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff line with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a\tb", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff line with a bidi override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a\u202eb", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff line with a newline", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a\nb", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff path with a c0 control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a\u0007.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff path with a tab", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a\t.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff path with a bidi override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a\u202e.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff path with a newline", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a\n.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff with a child", "expect": "ui_leaf_has_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}]}, "children": [2]}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a diff line with an unknown kind", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "moved", "text": "a", "clipped": false}]}}]}, "kinds": []}},
+    {"name": "a diff line without clipped", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a"}]}}]}, "kinds": []}},
+    {"name": "a diff with an unknown field", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "diff", "path": "src/a.rs", "lines": [{"kind": "add", "text": "a", "clipped": false}], "html": "<b>"}}]}, "kinds": []}},
+    {"name": "a grid of three columns with five children", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 3}, "children": [2, 3, 4, 5, 6]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}, {"component": {"kind": "text", "text": "c", "tone": "normal"}}, {"component": {"kind": "text", "text": "d", "tone": "normal"}}, {"component": {"kind": "text", "text": "e", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a grid of one column and a grid of four columns", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1, 2]}, {"component": {"kind": "grid", "columns": 1}, "children": [3]}, {"component": {"kind": "grid", "columns": 4}, "children": [4]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}, {"component": {"kind": "text", "text": "b", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a grid with no children", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 2}, "children": []}]}, "kinds": []}},
+    {"name": "a grid of zero columns", "expect": "ui_no_columns", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 0}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a grid of five columns", "expect": "ui_too_many_items", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 5}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a grid of 256 columns", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 256}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a grid holding a list row", "expect": "ui_row_outside_list", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 2}, "children": [2]}, {"component": {"kind": "list_row", "action": null}}]}, "kinds": []}},
+    {"name": "a grid with an unknown field", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "grid", "columns": 2, "gap": 1}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a message with a time", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "Build is green", "time": "10:42"}}]}, "kinds": []}},
+    {"name": "a message with a null time", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "Build is green", "time": null}}]}, "kinds": []}},
+    {"name": "a message with no time", "expect": "ok", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "Build is green"}}]}, "kinds": []}},
+    {"name": "a message author with a terminal control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "a\u001b[2Jb", "tone": "accent", "text": "Build is green", "time": null}}]}, "kinds": []}},
+    {"name": "a message text with a terminal control", "expect": "ui_text_control", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "a\u001b[2Jb", "time": null}}]}, "kinds": []}},
+    {"name": "a message time with a right-to-left override", "expect": "ui_text_bidi", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "Build is green", "time": "10:42\u202e"}}]}, "kinds": []}},
+    {"name": "a message with a child", "expect": "ui_leaf_has_children", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "accent", "text": "Build is green", "time": null}, "children": [2]}, {"component": {"kind": "text", "text": "a", "tone": "normal"}}]}, "kinds": []}},
+    {"name": "a message with an unknown tone", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "loud", "text": "Build is green", "time": null}}]}, "kinds": []}},
+    {"name": "a message without text", "expect": "ui_malformed", "reply": {"page": {"root": 0, "nodes": [{"component": {"kind": "dialog", "title": "Probe"}, "children": [1]}, {"component": {"kind": "message", "author": "Ana", "tone": "normal", "time": null}}]}, "kinds": []}}
+  ]
+}

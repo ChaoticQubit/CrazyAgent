@@ -15,11 +15,11 @@ use crate::master_session::{
 use crate::master_step_limit::steps_of_cause;
 use crate::master_time_limit::{TimeLimit, minutes_of_cause};
 use crate::protocol::{ProjectId, RequestId, SessionId};
-use crate::sandbox::InstalledSandbox;
 use crate::storage::{
     Job, MasterRuntimeCommand, MasterRuntimeObservation, MasterRuntimeResult, PreparedMasterTurn,
 };
 use crate::usage::capture::{Attribution, Format, RunKind, Tokens, count_reported, count_turn};
+use kernel_sandbox::profile::installed::InstalledSandbox;
 use std::fs::File;
 use std::io::Seek;
 use std::io::Write;
@@ -113,8 +113,8 @@ pub(super) struct MasterHostLaunch {
     pub(super) capture: File,
     pub(super) folder: super::master_host_launch::MasterRuntimeFolder,
     pub(super) tool_record: Option<std::path::PathBuf>,
-    pub(super) access: crate::sandbox::policy::AgentAccess,
-    pub(super) toolchains: Vec<crate::sandbox::toolchains::Toolchain>,
+    pub(super) access: kernel_sandbox::policy::AgentAccess,
+    pub(super) toolchains: Vec<kernel_sandbox::toolchains::Toolchain>,
 }
 
 pub(super) struct Capture {
@@ -136,8 +136,8 @@ struct ActiveMaster {
     capture_ref: RequestId,
     provenance: Provenance,
     reported: Tokens,
-    access: crate::sandbox::policy::AgentAccess,
-    toolchains: Vec<crate::sandbox::toolchains::Toolchain>,
+    access: kernel_sandbox::policy::AgentAccess,
+    toolchains: Vec<kernel_sandbox::toolchains::Toolchain>,
 }
 
 impl MasterHost {
@@ -290,6 +290,10 @@ impl Capture {
 #[cfg(all(test, unix))]
 mod routing_tests;
 
+/// The hidden folders a master turn's sandbox keeps it out of.
+mod hidden;
+use hidden::master_turn_hides;
+
 /// Runs one master turn step again while another engine connection holds the database
 /// write lock past the storage wait, which rolls the step's write back (LB-28). Input: the
 /// step. Output: its result, or `storage_busy` when the lock never freed.
@@ -403,18 +407,19 @@ impl OwnerRuntimeHandle {
         }
     }
 
-    /// Tells whether the policy the owner saved now no longer covers what a running master
-    /// turn's sandbox profile granted. Inputs: the prepared turn, its id, and the level and
-    /// toolchains it runs with. Output: why it must stop, none while covered, or the storage
-    /// refusal.
+    /// Tells whether a running master turn must stop: the policy the owner saved now no longer
+    /// covers what its sandbox profile granted, or its project saves a folder hidden that its
+    /// sandbox did not hide ([`hidden::unhid`]). Inputs: the prepared turn, its id, and the
+    /// level and toolchains it runs with. Output: the plain code it stops with, none while
+    /// covered, or the storage refusal.
     pub(super) async fn master_turn_narrowed(
         &self,
         prepared: &PreparedMasterTurn,
         turn_id: &RequestId,
-        access: crate::sandbox::policy::AgentAccess,
-        toolchains: &[crate::sandbox::toolchains::Toolchain],
-    ) -> Result<Option<crate::sandbox::policy::Narrowing>, EngineError> {
-        let saved = match self
+        access: kernel_sandbox::policy::AgentAccess,
+        toolchains: &[kernel_sandbox::toolchains::Toolchain],
+    ) -> Result<Option<&'static str>, EngineError> {
+        let (saved, saved_hidden) = match self
             .master_runtime_command(MasterRuntimeCommand::Policy {
                 host: self.identity(),
                 project_id: prepared.session.project_id.clone(),
@@ -426,13 +431,18 @@ impl OwnerRuntimeHandle {
             MasterRuntimeResult::Policy(saved) => *saved,
             _ => return Err(failure("master_runtime_result")),
         };
-        Ok(crate::sandbox::policy::narrowing(
+        let narrowed = kernel_sandbox::policy::narrowing(
             saved.as_ref(),
             Some(prepared.repository.as_path()),
             Some(access),
             None,
             toolchains,
-        ))
+        );
+        Ok(narrowed
+            .map(kernel_sandbox::policy::Narrowing::code)
+            .or_else(|| {
+                hidden::unhid(prepared, saved_hidden.as_deref()).then_some("agent_folder_hidden")
+            }))
     }
 
     /// Answers the memory calls a running console master turn with its tools on left in its
@@ -782,6 +792,11 @@ impl OwnerRuntimeHandle {
                     .launch_rcli_master_turn(&prepared, turn_id, listed)
                     .await;
             }
+            Ok(()) if matches!(prepared.session.selection.backend, MasterBackend::Listed(_)) => {
+                return self
+                    .launch_listed_master_turn(&prepared, turn_id, listed)
+                    .await;
+            }
             Ok(()) => self.launch_master_turn(&prepared, turn_id, listed).await,
             Err(error) => {
                 drop(listed);
@@ -814,12 +829,13 @@ impl OwnerRuntimeHandle {
         &self,
         prepared: &PreparedMasterTurn,
         turn_id: &RequestId,
-        listed: crate::sandbox::hidden_paths::HiddenRun,
+        listed: kernel_sandbox::hidden_paths::HiddenRun,
     ) -> Result<MasterTurnView, EngineError> {
         let harness = match prepared.session.selection.backend {
             MasterBackend::Codex => NativeHarness::Codex,
             MasterBackend::Claude => NativeHarness::Claude,
             MasterBackend::Rcli => return Err(failure("master_runtime_backend_unsupported")),
+            MasterBackend::Listed(_) => return Err(failure("launch_harness_unsupported")),
         };
         let profile_ref = match &prepared.profile.binding().connection.auth {
             ModelAuthentication::NativeManaged { profile_ref } => profile_ref.clone(),
@@ -987,6 +1003,7 @@ impl OwnerRuntimeHandle {
             MasterBackend::Claude => (Some(Format::Claude), "claude-code"),
             MasterBackend::Codex => (Some(Format::Codex), "codex"),
             MasterBackend::Rcli => (None, "rcli"),
+            MasterBackend::Listed(id) => (None, id),
         };
         let attribution = Attribution {
             kind: RunKind::Master,
@@ -1198,11 +1215,11 @@ impl OwnerRuntimeHandle {
                     }
                     if policy_checked.elapsed() >= POLICY_CHECK_EVERY {
                         policy_checked = std::time::Instant::now();
-                        if let Some(narrowed) = self
+                        if let Some(code) = self
                             .master_turn_narrowed(prepared, turn_id, active.access, &active.toolchains)
                             .await?
                         {
-                            return Err(failure(narrowed.code()));
+                            return Err(failure(code));
                         }
                     }
                     if let Some(mailbox) = mailbox
@@ -1466,32 +1483,20 @@ pub(super) fn account_failure(read: &AuthControl) -> Result<(), EngineError> {
 /// `master_sandbox_unavailable` when the list is full.
 fn listed_master_turn(
     project: &ProjectId,
-) -> Result<crate::sandbox::hidden_paths::HiddenRun, EngineError> {
-    crate::sandbox::hidden_paths::starting(
-        crate::sandbox::hidden_paths::RunKind::Master,
+) -> Result<kernel_sandbox::hidden_paths::HiddenRun, EngineError> {
+    kernel_sandbox::hidden_paths::starting(
+        kernel_sandbox::hidden_paths::RunKind::Master,
         project.as_str(),
     )
     .ok_or_else(|| failure("master_sandbox_unavailable"))
 }
 
-/// The folders a headless master turn's sandbox keeps it out of, as the hidden folders list
-/// records them: the native and the RCLI sandbox hide `hidden_paths`, and under Full access
-/// the turn runs unconfined and hides none (SA-VID14 r1 sec F3). Input: the prepared turn.
-/// Output: the folders.
-fn master_turn_hides(prepared: &PreparedMasterTurn) -> &[std::path::PathBuf] {
-    if prepared.agent_policy.access == crate::sandbox::policy::AgentAccess::Full {
-        &[]
-    } else {
-        &prepared.hidden_paths
-    }
-}
-
-/// Keeps an RCLI master turn on the hidden folders list after it returns when its
+/// Keeps an RCLI or listed master turn on the hidden folders list after it returns when its
 /// retirement was uncertain or its stop left processes held as leftovers, since they may
 /// still run, until the engine starts again (SA-VID14 r1, r2 F1); a native turn asks its
 /// host whether it settled instead (r2 F2). Inputs: the guard and the result.
 pub(super) fn keep_listed_if_uncertain<T>(
-    listed: crate::sandbox::hidden_paths::HiddenRun,
+    listed: kernel_sandbox::hidden_paths::HiddenRun,
     result: &Result<T, EngineError>,
 ) {
     if result.as_ref().is_err_and(|error| {
@@ -1505,11 +1510,13 @@ fn cleanup_uncertain(error: &EngineError) -> bool {
     error.0.starts_with("master_runtime_cleanup_uncertain:")
 }
 
-/// The host codes for a master host whose wall clock ran out: Claude, Codex and rcli.
-const CLOCK_ENDED: [&str; 3] = [
+/// The host codes for a master host whose wall clock ran out: Claude, Codex, rcli and a
+/// listed master's launch.
+const CLOCK_ENDED: [&str; 4] = [
     "claude_host_deadline",
     "codex_host_deadline",
     "rcli_master_turn_deadline",
+    "launch_deadline",
 ];
 
 /// Names the owner's time limit in the error of a turn its host's wall clock ended, so the
@@ -1534,15 +1541,18 @@ pub(super) fn reason_for_error(error: &EngineError) -> MasterReason {
         | "master_sign_in_missing"
         | "native_profile_credential_unavailable"
         | "native_profile_codex_api_key"
-        | "native_profile_codex_token_unreadable" => MasterReason::ReadinessUnknown,
+        | "native_profile_codex_token_unreadable"
+        | "account_key_missing" => MasterReason::ReadinessUnknown,
         "gateway_invalid_authentication"
         | "native_profile_credential_expiring"
-        | "native_profile_sign_in_revoked" => MasterReason::InvalidAuthentication,
+        | "native_profile_sign_in_revoked"
+        | "launch_account_unsupported" => MasterReason::InvalidAuthentication,
         "gateway_connection_changed_or_denied"
         | "agent_access_lowered"
         | "agent_toolchain_lowered"
         | "agent_policy_unreadable"
-        | "agent_project_unreadable" => MasterReason::ConnectionChanged,
+        | "agent_project_unreadable"
+        | "agent_folder_hidden" => MasterReason::ConnectionChanged,
         "gateway_quota_unknown" => MasterReason::QuotaUnknown,
         "gateway_quota_exhausted" => MasterReason::QuotaExhausted,
         "gateway_rate_limited" => MasterReason::RateLimited,
@@ -1566,7 +1576,7 @@ pub(super) fn reason_for_error(error: &EngineError) -> MasterReason {
         | "master_capture_unavailable"
         | "master_capture_encoding" => MasterReason::CaptureIncomplete,
         "codex_host_approval_required" => MasterReason::ApprovalRequired,
-        "codex_host_cancelled" => MasterReason::Cancelled,
+        "codex_host_cancelled" | super::master_listed::CANCELLED => MasterReason::Cancelled,
         "master_runtime_backend_unsupported" => MasterReason::UnsupportedCapability,
         "master_repository_missing" => MasterReason::RepositoryMissing,
         "worktree_git_old" => MasterReason::GitTooOld,
@@ -1581,7 +1591,9 @@ pub(super) fn reason_for_error(error: &EngineError) -> MasterReason {
         | "claude_host_protocol_invalid_message"
         | "claude_host_protocol_stale_message"
         | "claude_host_protocol_disconnected"
-        | "claude_host_protocol_unsupported" => MasterReason::ProtocolFault,
+        | "claude_host_protocol_unsupported"
+        | "launch_protocol_failed"
+        | "launch_request_failed" => MasterReason::ProtocolFault,
         "codex_host_protocol_frame_too_large"
         | "claude_host_protocol_frame_too_large"
         | "codex_host_input_limit"
@@ -1590,7 +1602,7 @@ pub(super) fn reason_for_error(error: &EngineError) -> MasterReason {
         | "master_project_scope_conflict"
         | "master_bootstrap_scope_conflict" => MasterReason::ConnectionChanged,
         "master_bootstrap_uncertain" => MasterReason::WorktreeUncertain,
-        crate::sandbox::HELD_STOP_CAUSE => MasterReason::SandboxStopped,
+        kernel_sandbox::profile::consts::HELD_STOP_CAUSE => MasterReason::SandboxStopped,
         code if code.starts_with("repository_config_refused:") => {
             MasterReason::RepositoryConfigRefused
         }
@@ -1598,7 +1610,15 @@ pub(super) fn reason_for_error(error: &EngineError) -> MasterReason {
         | "master_runtime_host_unavailable"
         | "rcli_profile_configuration_required"
         | "codex_host_startup_timeout"
-        | "claude_host_startup_timeout" => MasterReason::RuntimeUnavailable,
+        | "claude_host_startup_timeout"
+        | super::master_listed::TURN_FAILED
+        | super::master_listed::PROCESS_EXITED
+        | super::master_listed::NOT_INSTALLED
+        | super::master_listed::TOO_OLD
+        | "launch_spawn_failed"
+        | "launch_closed"
+        | "launch_input_closed"
+        | "launch_input_full" => MasterReason::RuntimeUnavailable,
         _ => MasterReason::Unknown,
     }
 }
@@ -2182,7 +2202,7 @@ mod tests {
     /// sandbox as its reason, never the runtime or Unknown.
     #[test]
     fn a_held_name_the_sandbox_could_not_put_back_names_the_sandbox() {
-        let cause = EngineError(crate::sandbox::HELD_STOP_CAUSE.into());
+        let cause = EngineError(kernel_sandbox::profile::consts::HELD_STOP_CAUSE.into());
         assert_eq!(reason_for_error(&cause), MasterReason::SandboxStopped);
     }
 

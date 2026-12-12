@@ -1,9 +1,10 @@
 import { call } from "./api";
 import type { Result } from "./api";
 import { failureCopy } from "./api-projects";
-import type { GraphNode, ImportCommit, ImportFile, Nudges, UncommittedImport } from "./engine-client";
+import type { GraphNode, ImportCommit, Nudges } from "./engine-client";
 import { displayText } from "./screens/conversation";
 import { formatRoute } from "./ui/router";
+export * from "./api-process-import";
 
 /** The most bytes one instructions text may hold; the engine refuses more. */
 export const PROCESS_TEXT_BYTES_MAX = 65536;
@@ -34,6 +35,7 @@ const REFUSALS: Record<string, string> = {
   process_project_unknown: "This project has no setup yet, so it can't hold instructions.",
   process_import_missing: "That file no longer exists. Pick another one.",
   process_import_unsafe: "That file isn't a plain file you own, so CrazyAgent won't read it.",
+  process_import_agents_can_write: "That file, or a link on its way, sits where agents can write, so CrazyAgent won't import it.",
   process_import_unreadable: "That file couldn't be read. Check it, then try again.",
   process_instructions_would_be_empty: "That would leave agents with no instructions, so nothing was saved; write the instructions they should get first.",
   process_import_outside: "That file links outside the project folder, so it stays where it is.",
@@ -68,7 +70,7 @@ const REFUSALS: Record<string, string> = {
   instructions_cleanup_too_large: "The model's file is over 64 KB, so nothing changed. Try again.",
   instructions_cleanup_off: "Edit with AI is off for these instructions, so nothing was sent. Turn it on first.",
   instructions_cleanup_unavailable: "Edit with AI can't run in this engine, so nothing was sent.",
-  instructions_cleanup_master_harness: "Edit with AI runs on this project's master harness, and it can't run on that one yet, so nothing was sent.",
+  instructions_cleanup_master_harness: "Edit with AI runs on a Codex or Claude Code master, and this project's master is neither, so nothing was sent.",
   process_outcome_unknown: "CrazyAgent couldn't confirm what happened. Reload before you try again.",
   process_agent_unknown: "This agent isn't part of this project's team.",
   process_agent_unsupported: "CrazyAgent doesn't write instructions for this agent's harness.",
@@ -80,6 +82,7 @@ const REFUSALS: Record<string, string> = {
   instruction_settings_unavailable: "This project's agent settings couldn't be read. Try again.",
   instruction_settings_save_unavailable: "The engine couldn't save right now, so nothing was saved. Change it again.",
   process_adoption_unavailable: "Workflow adoption couldn't be read. Try again.",
+  plugin_call_refused: "The Context plugin is off. Turn it on in Advanced to see or change these settings.",
 };
 
 /** The refusal codes of the process protocol that have their own sentence. */
@@ -151,42 +154,6 @@ export function savedMessage(saved: ProcessSaved | null): string {
   if (saved === null || saved.bytes <= saved.claude_bytes_max) return "Instructions saved. Agents started from now on get them.";
   const size = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
   return `Instructions saved, but a project's agents now get ${size(saved.bytes)} of app and project instructions and a Claude master takes only ${size(saved.claude_bytes_max)}. Shorten them before a Claude master's next turn.`;
-}
-
-/** Opens the native chooser for one instructions file and reads the picked file's text for a
- * preview. Only the owner's Import click calls this; nothing is saved until the owner saves.
- * Output: the text, or null when the owner closed the chooser. */
-export function importInstructionsFile(): Promise<Result<string | null>> {
-  return call<string | null>("desktop_import_instructions_file");
-}
-
-/** Lists a project's own instruction files an import would copy into its instructions and
- * move into .crazyagent/imported/; nothing changes. Input: the project id. Output: the files,
- * empty when there is nothing to import. */
-export function loadInstructionImport(projectId: string): Promise<Result<ImportFile[]>> {
-  return call<ImportFile[]>("desktop_instruction_import", { projectId });
-}
-
-/** Copies a project's own instruction files into its instructions and moves them into
- * .crazyagent/imported/, on the owner's confirm only. Input: the project id. Output: the
- * moved files. */
-export function confirmInstructionImport(projectId: string): Promise<Result<ImportFile[]>> {
-  return call<ImportFile[]>("desktop_confirm_instruction_import", { projectId });
-}
-
-/** Lists the moved instruction files whose move the project's checkout has not committed,
- * with its checked-out branch. Input: the project id. Output: the paths, empty when no move
- * waits for a commit, the branch, null for a detached HEAD or when no move waits, and the
- * checked-out branch whether or not a move waits. */
-export function loadUncommittedImport(projectId: string): Promise<Result<UncommittedImport>> {
-  return call<UncommittedImport>("desktop_uncommitted_instruction_import", { projectId });
-}
-
-/** Commits the instruction import's move as one local commit on the checkout's current branch
- * holding only the moved files, never pushed, on the owner's click only. Input: the project id.
- * Output: the commit, its branch and its files. */
-export function commitInstructionImport(projectId: string): Promise<Result<ImportCommit>> {
-  return call<ImportCommit>("desktop_commit_instruction_import", { projectId });
 }
 
 /** The toast after a committed move, naming the branch and files. Input: the commit.

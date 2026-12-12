@@ -1,0 +1,54 @@
+[package]
+name = "crazyagent-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "crazyagent-host"
+path = "src/main.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
+crazyagent-kernel-common = { path = "../../crates/kernel/common" }
+crazyagent-kernel-exec-cap = { path = "../../crates/kernel/exec_cap" }
+crazyagent-kernel-plugin-host = { path = "../../crates/kernel/plugin_host" }
+crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
+crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox" }
+crazyagent-kernel-security = { path = "../../crates/kernel/security" }
+crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
+crazyagent-plugin-context = { path = "../../plugins/t1/context" }
+crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
+crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
+crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
+crazyagent-sdk = { path = "../../crates/sdk/rust" }
+crazyagent-sdk-host = { path = "../../crates/sdk/host" }
+getrandom = "=0.4.3"
+rusqlite = { version = "=0.40.2", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+subtle = "=2.6.1"
+tokio = { version = "=1.53.2", features = ["rt", "net", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
+
+[dev-dependencies]
+crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
+tempfile = "=3.27.0"
+tokio = { version = "=1.53.2", features = ["io-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox", features = ["test-principals"] }

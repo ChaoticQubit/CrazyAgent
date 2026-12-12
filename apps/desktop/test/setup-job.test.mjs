@@ -92,7 +92,7 @@ const SETUP_WORDS = {
 };
 
 test("every code a New Project job is refused or ends with has New Project's own sentence and reaches the window by name", () => {
-  const bridge = read("src-tauri/src/bridge/intake.rs");
+  const bridge = read("src-tauri/src/bridge/intake/intake_codes.rs");
   const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
   for (const [code, sentence] of Object.entries(SETUP_WORDS)) {
     assert.equal(api.newProjectCopy(code), sentence, code);

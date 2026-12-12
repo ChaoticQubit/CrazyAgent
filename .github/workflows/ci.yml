@@ -13,7 +13,7 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  NODE_VERSION: "26.12.1"
+  NODE_VERSION: "26.13.1"
   BUN_VERSION: "1.4.3"
   RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
   RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
@@ -21,7 +21,7 @@ env:
   CODEX_VERSION: "0.164.0"
   UV_VERSION: "0.13.5"
   BUN_DARWIN_ARM64_SHA256: 80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403
-  NODE_DARWIN_ARM64_SHA256: 1901d539912c02afa10d1cc126943a8855a7eedebe830119463470db5e6c59e8
+  NODE_DARWIN_ARM64_SHA256: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
   RUSTC_DARWIN_ARM64_SHA256: 738e3f60114b20550fcf4f8a57c9cea0544239f214709f45594ff3fde327f577
   CARGO_DARWIN_ARM64_SHA256: de51d4fade4f31ad8ec405261cc96bedc000d905f98980027610d6e288dbe21b
   RUST_STD_DARWIN_ARM64_SHA256: 2de831ef563ce772519a4d18ba2659f0f7428d497ef66dad24b5a35e8f8cd177
@@ -163,6 +163,26 @@ jobs:
         run: make fmt-check
       - name: Check the price snapshot script
         run: make test-price-script
+      - name: Check the file line caps
+        run: make caps-check
+      - name: Check the file line cap script
+        run: make test-caps-script
+      - name: Check that the frozen engine files only shrink
+        run: make engine-freeze-check
+      - name: Check the engine freeze check script
+        run: make test-engine-freeze-script
+      - name: Check for new sleeps in test code
+        run: make sleeps-check
+      - name: Check the sleeps check script
+        run: make test-sleeps-script
+      - name: Check every sandbox install is guarded against the engine root
+        run: make engine-guard-check
+      - name: Check the engine guard check script
+        run: make test-engine-guard-script
+      - name: Check that every owner packet is built by the helper
+        run: make owner-packets-check
+      - name: Check the owner packet check script
+        run: make test-owner-packets-script
       - name: Install desktop dependencies
         working-directory: apps/desktop
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -174,8 +194,26 @@ jobs:
         run: npm run build
       - name: Fetch Rust dependencies
         run: cargo fetch --locked
+      - name: Check that no shipped package reaches the 2.4.4 engine
+        run: make no-engine-check
+      - name: Check the no-engine check script
+        run: make test-no-engine-script
+      - name: Check the capgen coverage check script
+        run: make test-capgen-coverage-script
+      - name: Check the generated SDK files against their caps
+        run: |
+          set -euo pipefail
+          cargo tree -p crazyagent-capgen --locked --offline --prefix none --format '{p}' | sed -n 's/^[^ ]* v[^ ]* (\(\/[^)]*\)).*/\1/p' | sort -u | while read -r dir; do find "$dir" -name target -prune -o -name '*.rs' -type f -exec touch {} +; done
+          cargo build --locked --offline -p crazyagent-capgen --bin capgen 2>&1 | tee "$RUNNER_TEMP/capgen-build.log"
+          compiled=$(grep -cE '^ +Compiling crazyagent-capgen v' "$RUNNER_TEMP/capgen-build.log" || true)
+          echo "Compiling crazyagent-capgen lines: $compiled"
+          [ "$compiled" -gt 0 ] || { echo "::error::cargo did not compile crazyagent-capgen from the checked-out sources, so capgen-check would run a cached binary"; exit 1; }
+          make capgen-check 2>&1 | tee "$RUNNER_TEMP/capgen-check.log"
+          node scripts/quality/capgen-coverage.mjs "$RUNNER_TEMP/capgen-check.log"
       - name: Lint workspace
         run: make lint
+      - name: Check the bundled plugins
+        run: cargo test -p crazyagent-plugin-check --locked --offline
       - name: Show the free disk and the Rust target size
         if: always()
         run: |
