@@ -12,11 +12,12 @@ pub static CONTEXT: Context = Context;
 
 impl Serve for Context {
     /// Serves one agent's instructions to a calling plugin, as `bundle` builds them. Inputs:
-    /// the host bound to the context plugin, the project id, the agent id and the budget of
+    /// the host bound to the context plugin, the calling plugin's id, the project id, the agent id and the budget of
     /// the given part. Output: the bundle, or the refusal.
     fn bundle(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         project: String,
         agent: u64,
         budget: u32,
@@ -27,11 +28,12 @@ impl Serve for Context {
     /// Saves a calling plugin's order for a project over the stored settings it reads
     /// first, naming the version it read, so a save that lands in between makes this one
     /// stale. The budget is checked before any host call. Inputs: the host bound to the
-    /// context plugin, the project id and the order. Output: nothing, `BUDGET_FIXED`, or
+    /// context plugin, the calling plugin's id, the project id and the order. Output: nothing, `BUDGET_FIXED`, or
     /// the refusal.
     fn save_settings(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         project: String,
         order: Order,
     ) -> Result<(), Refusal> {
