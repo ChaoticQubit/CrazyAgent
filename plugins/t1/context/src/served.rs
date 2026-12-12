@@ -1,6 +1,7 @@
 use alloc::string::String;
+use alloc::vec::Vec;
 use sdk::Refusal;
-use sdk::generated::context::{self, Bundle, Order, Serve};
+use sdk::generated::context::{self, Bundle, Item, Order, Serve, Source, SourceSpec};
 use sdk::generated::context_rows;
 
 /// The context plugin's server for the `context` stem: it holds no state; every read and
@@ -44,6 +45,33 @@ impl Serve for Context {
         }
         let stored = crate::settings(host, project.clone())?;
         crate::save(host, project, rows_order(order), Some(stored.version))
+    }
+
+    /// Registers a calling plugin's source under the plugin the gateway bound, never one an
+    /// input names. Inputs: the host bound to the context plugin, the caller and the spec.
+    /// Output: nothing or the refusal.
+    fn register_source(
+        &self,
+        host: &dyn sdk::Host,
+        caller: &'static str,
+        spec: SourceSpec,
+    ) -> Result<(), Refusal> {
+        crate::register_source(host, caller, spec)
+    }
+
+    /// Searches one project's pushed items. Inputs: the host bound to the context plugin,
+    /// the caller, the project, the query, the sources and the budget. Output: the items or
+    /// the refusal.
+    fn search(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        query: String,
+        sources: Vec<Source>,
+        budget: u32,
+    ) -> Result<Vec<Item>, Refusal> {
+        crate::search(host, project, query, sources, budget)
     }
 }
 

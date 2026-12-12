@@ -24,6 +24,18 @@ pub trait Host {
         order: context::Order,
     ) -> Result<(), Refusal>;
 
+    /// Calls context.register_source (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_register_source(&self, spec: context::SourceSpec) -> Result<(), Refusal>;
+
+    /// Calls context.search (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_search(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+        sources: alloc::vec::Vec<context::Source>,
+        budget: u32,
+    ) -> Result<alloc::vec::Vec<context::Item>, Refusal>;
+
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
         &self,
