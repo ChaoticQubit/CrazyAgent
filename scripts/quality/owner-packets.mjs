@@ -14,8 +14,12 @@ export const HELPER = "crates/kernel/bus_gateway/src/owner_client/packet.rs";
 export const SCOPE =
   /^(crates\/crazyagent\/(src|tests)|apps\/host\/src|crates\/kernel\/bus_gateway\/src|apps\/desktop-shell\/src)\/.+\.rs$/;
 
-/** The host's owner auth module, where an owner token is compared only in constant time. */
-export const COMPARE_SCOPE = /^apps\/host\/src\/owner_auth(\.rs|\/.+\.rs)$/;
+/**
+ * The host's owner auth module and the bus gateway's owner client, where an owner token is
+ * compared only in constant time.
+ */
+export const COMPARE_SCOPE =
+  /^(apps\/host\/src\/owner_auth|crates\/kernel\/bus_gateway\/src\/owner_client)(\.rs|\/.+\.rs)$/;
 
 /**
  * A zeroed 37-byte array, the shape of a hand-built owner packet: `0`, `0u8` or `0_u8`, by
@@ -72,7 +76,7 @@ function matchLines(text, pattern) {
 
 /**
  * Checks the files' texts: a packet literal or a plain token anywhere but the helper file,
- * and a plain token compare in the owner auth module, is a problem.
+ * and a plain token compare in the owner auth module or the owner client, is a problem.
  * Input: a map of repository path to text. Output: one problem line per finding.
  */
 export function check(files) {
@@ -83,10 +87,10 @@ export function check(files) {
     }
     if (file !== HELPER) {
       for (const line of packetLines(text)) {
-        problems.push(`${file}:${line}: build the owner packet with secret_frame::owner_packet`);
+        problems.push(`${file}:${line}: build the owner packet with bus_gateway::owner_client::packet::owner_packet`);
       }
       for (const line of tokenLines(text)) {
-        problems.push(`${file}:${line}: hold the owner token in secret_frame::OwnerToken`);
+        problems.push(`${file}:${line}: hold the owner token in bus_gateway::owner_client::packet::OwnerToken`);
       }
     }
     if (COMPARE_SCOPE.test(file)) {
