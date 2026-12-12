@@ -1008,6 +1008,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-desktop-shell"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "crazyagent-host"
 version = "2.4.4"
 dependencies = [

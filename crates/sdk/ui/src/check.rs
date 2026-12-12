@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use crate::{
     ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
     DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint,
-    KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, REPLY_BYTES_MAX, RenderInput, RenderReply,
-    SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal,
-    WIDTH_CELLS_MAX,
+    KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, PageId, REPLY_BYTES_MAX, RenderInput,
+    RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow,
+    UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -32,6 +32,7 @@ pub fn check_input(input: &RenderInput) -> Result<(), UiRefusal> {
         check_text(text, 0).map_err(|refusal| refuse(refusal.code, None))?;
     }
     assert!(input.keys.len() <= ITEMS_MAX);
+    assert!(PageId::parse(input.page.as_str()).is_ok());
     assert!(glyphs.iter().all(|arrow| !arrow.is_empty()));
     Ok(())
 }
@@ -388,7 +389,7 @@ pub fn is_refused_control(char: char) -> bool {
 
 /// Whether a value is a well-formed id: 1 to [`ID_BYTES_MAX`] bytes of ASCII letters, digits,
 /// `_`, `.`, `:` or `-`. Input: the value. Output: the answer.
-fn is_id(value: &str) -> bool {
+pub(crate) fn is_id(value: &str) -> bool {
     let shaped = !value.is_empty() && value.len() <= ID_BYTES_MAX;
     shaped
         && value

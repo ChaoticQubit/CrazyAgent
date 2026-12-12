@@ -323,6 +323,8 @@ fn input(arrows: [&str; 4], keys: Vec<crate::KeyHint>) -> crate::RenderInput {
             down,
         },
         modifier: crate::Modifier::Ctrl,
+        page: crate::PageId::main(),
+        target: crate::Target::None,
     }
 }
 
@@ -381,6 +383,7 @@ fn a_render_input_key_that_is_unsafe_or_one_too_many_is_refused() {
 fn a_render_input_modifier_other_than_cmd_or_ctrl_does_not_decode() {
     let encoded = |modifier: &str| {
         json!({ "client": "desktop", "keys": [], "modifier": modifier,
+            "page": "main", "target": { "kind": "none" },
             "arrows": { "left": "<", "right": ">", "up": "^", "down": "v" } })
     };
     for modifier in ["Cmd", "Ctrl"] {
@@ -719,4 +722,118 @@ fn the_diff_line_builder_gives_each_shared_output_and_it_passes_the_diff_rule() 
         let page = reply(vec![diff("a.rs", &[(kind_name, line.text.as_str())])], 0);
         assert_eq!(verdict(&page), "ok", "case: {name}");
     }
+}
+
+/// A render input value with this page and target. Inputs: the page and the target values.
+/// Output: the input as JSON.
+fn routed(page: &Value, target: &Value) -> Value {
+    json!({ "client": "tui", "keys": [], "modifier": "Ctrl", "page": page, "target": target,
+        "arrows": { "left": "<", "right": ">", "up": "^", "down": "v" } })
+}
+
+/// Decodes a render input as a plugin host would. Input: the input value. Output: the input,
+/// or whether it was refused at decode.
+fn decoded(value: Value) -> Option<crate::RenderInput> {
+    serde_json::from_value(value).ok()
+}
+
+#[test]
+fn a_render_input_carries_its_page_and_target_through_json() {
+    let cases = [
+        (
+            json!("main"),
+            json!({ "kind": "none" }),
+            crate::Target::None,
+        ),
+        (
+            json!("project"),
+            json!({ "kind": "project", "id": "p-1" }),
+            crate::Target::Project {
+                id: crate::TargetId::parse("p-1").unwrap(),
+            },
+        ),
+        (
+            json!("run"),
+            json!({ "kind": "run", "id": "run:7" }),
+            crate::Target::Run {
+                id: crate::TargetId::parse("run:7").unwrap(),
+            },
+        ),
+    ];
+    for (page, target, want) in cases {
+        let value = routed(&page, &target);
+        let got = decoded(value.clone()).expect("a well-formed route decodes");
+        assert_eq!(got.page.as_str(), page.as_str().unwrap());
+        assert_eq!(got.target, want);
+        assert_eq!(input_verdict(&got), "ok");
+        assert_eq!(serde_json::to_value(&got).unwrap(), value);
+    }
+}
+
+#[test]
+fn a_render_input_without_a_page_or_target_does_not_decode() {
+    let mut no_page = routed(&json!("main"), &json!({ "kind": "none" }));
+    no_page.as_object_mut().unwrap().remove("page");
+    assert!(decoded(no_page).is_none());
+    let mut no_target = routed(&json!("main"), &json!({ "kind": "none" }));
+    no_target.as_object_mut().unwrap().remove("target");
+    assert!(decoded(no_target).is_none());
+}
+
+#[test]
+fn a_page_id_that_is_not_a_route_is_refused_at_decode() {
+    let none = json!({ "kind": "none" });
+    let long = "a".repeat(crate::PAGE_ID_BYTES_MAX + 1);
+    for page in [
+        "",
+        "Main",
+        "a b",
+        "pro/ject",
+        "-x",
+        "x\u{1b}",
+        "caf\u{e9}",
+        long.as_str(),
+    ] {
+        assert!(decoded(routed(&json!(page), &none)).is_none(), "{page:?}");
+        assert_eq!(crate::PageId::parse(page).unwrap_err().code, "ui_bad_page");
+    }
+    assert!(decoded(routed(&json!(7), &none)).is_none());
+    assert!(decoded(routed(&json!(null), &none)).is_none());
+    let longest = "a".repeat(crate::PAGE_ID_BYTES_MAX);
+    assert!(decoded(routed(&json!(longest), &none)).is_some());
+    for page in ["main", "project", "run-2", "a_b", "9"] {
+        assert!(crate::PageId::parse(page).is_ok(), "{page:?}");
+    }
+}
+
+#[test]
+fn a_target_that_is_malformed_is_refused_at_decode() {
+    let long = "p".repeat(crate::IDENTITY_BYTES_MAX + 1);
+    let bad = [
+        json!({ "kind": "none", "id": "p" }),
+        json!({ "kind": "project" }),
+        json!({ "kind": "project", "id": "" }),
+        json!({ "kind": "project", "id": "a b" }),
+        json!({ "kind": "project", "id": "x\u{202e}" }),
+        json!({ "kind": "project", "id": long }),
+        json!({ "kind": "run", "id": 5 }),
+        json!({ "kind": "run", "id": "ok", "extra": 1 }),
+        json!({ "kind": "agent", "id": "ok" }),
+        json!({ "id": "ok" }),
+        json!("none"),
+        json!(null),
+    ];
+    for target in bad {
+        assert!(
+            decoded(routed(&json!("main"), &target)).is_none(),
+            "{target}"
+        );
+    }
+    let longest = "p".repeat(crate::IDENTITY_BYTES_MAX);
+    let edge = json!({ "kind": "project", "id": longest });
+    assert!(decoded(routed(&json!("main"), &edge)).is_some());
+    assert_eq!(
+        crate::TargetId::parse("").unwrap_err().code,
+        "ui_bad_target"
+    );
 }

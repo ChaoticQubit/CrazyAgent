@@ -30,6 +30,7 @@ members = [
     "plugins/t2/harnesses",
     "apps/host",
     "apps/desktop/src-tauri",
+    "apps/desktop-shell",
     "apps/tui",
 ]
 default-members = ["crates/crazyagent"]
