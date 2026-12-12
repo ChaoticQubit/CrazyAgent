@@ -126,7 +126,7 @@ test("heading and text draw their words as text with the tone class", () => {
 test("markup in a text stays text: the view holds the words and no html field", () => {
   const node = drawn({ kind: "text", text: "<img src=x onerror=1>", tone: "normal" });
   assert.equal(node.text, "<img src=x onerror=1>");
-  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "on", "style", "tag", "text", "value"]);
+  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "ns", "on", "style", "tag", "text", "value"]);
 });
 
 test("status_chip draws a badge with its tone and marks a working word", () => {

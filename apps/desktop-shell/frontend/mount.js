@@ -1,3 +1,4 @@
+import { SVG_NS, SVG_TAGS } from "./icons.js";
 import { collect, resolve, settle } from "./view-inputs.js";
 
 const HANDLERS = Object.freeze({
@@ -12,6 +13,7 @@ const HANDLERS = Object.freeze({
   tab: { events: ["click"], needs: null },
   arrows: { events: ["keydown"], needs: null },
 });
+const LINK_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "data"]);
 const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 
 /** Throws when a mount belief is broken. Inputs: the belief and what it says. */
@@ -23,7 +25,15 @@ function checkNode(node) {
   invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
   invariant(node.on === null || Object.hasOwn(HANDLERS, node.on), `${node.on} is a known handler`);
   for (const name of Object.keys(node.attrs)) {
-    invariant(name !== "style" && !name.startsWith("on"), `${name} is not a view attribute`);
+    invariant(
+      name !== "style" && !name.startsWith("on") && !LINK_ATTRS.has(name) && !name.includes(":"),
+      `${name} is not a view attribute`,
+    );
+  }
+  if (node.ns !== null && node.ns !== undefined) {
+    invariant(node.ns === SVG_NS, `${node.ns} is not a drawn namespace`);
+    invariant(SVG_TAGS.includes(node.tag), `${node.tag} is not a drawn SVG tag`);
+    invariant(node.on === null, "an SVG node has no handler");
   }
   invariant(new Set(node.kids.map((kid) => kid.key)).size === node.kids.length, "sibling keys differ");
 }
@@ -37,6 +47,7 @@ function sameMap(left, right) {
 function same(left, right) {
   return left === right || (
     left.tag === right.tag && left.key === right.key && left.cls === right.cls
+    && (left.ns ?? null) === (right.ns ?? null)
     && left.text === right.text && left.on === right.on
     && (left.value ?? null) === (right.value ?? null)
     && JSON.stringify(left.arg ?? null) === JSON.stringify(right.arg ?? null)
@@ -44,6 +55,11 @@ function same(left, right) {
     && left.kids.length === right.kids.length
     && left.kids.every((kid, at) => same(kid, right.kids[at]))
   );
+}
+
+function setClass(element, node) {
+  if (node.ns === null || node.ns === undefined) element.className = node.cls;
+  else element.setAttribute("class", node.cls);
 }
 
 function syncMap(old, next, set, unset) {
@@ -113,8 +129,10 @@ export function createMount(document, container, host) {
 
   function build(node) {
     checkNode(node);
-    const element = document.createElement(node.tag);
-    if (node.cls !== "") element.className = node.cls;
+    const element = node.ns === null || node.ns === undefined
+      ? document.createElement(node.tag)
+      : document.createElementNS(node.ns, node.tag);
+    if (node.cls !== "") setClass(element, node);
     for (const [name, value] of Object.entries(node.attrs)) element.setAttribute(name, value);
     for (const [name, value] of Object.entries(node.style)) element.style.setProperty(name, value);
     const rec = { node, element, kids: [] };
@@ -134,11 +152,11 @@ export function createMount(document, container, host) {
     if (same(rec.node, node)) return rec;
     checkNode(node);
     const old = rec.node;
-    const rebuild = old.tag !== node.tag || old.on !== node.on
+    const rebuild = old.tag !== node.tag || old.on !== node.on || (old.ns ?? null) !== (node.ns ?? null)
       || (old.text === null) !== (node.text === null);
     if (rebuild) return build(node);
     const { element } = rec;
-    if (old.cls !== node.cls) element.className = node.cls;
+    if (old.cls !== node.cls) setClass(element, node);
     syncMap(old.attrs, node.attrs,
       (name, value) => element.setAttribute(name, value), (name) => element.removeAttribute(name));
     syncMap(old.style, node.style,

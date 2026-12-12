@@ -289,6 +289,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             && names.contains(&"route.js")
             && names.contains(&"keys.js")
             && names.contains(&"view-rich.js")
+            && names.contains(&"icons.js")
             && names.contains(&"markdown.js")
             && names.contains(&"inline.js")
             && names.contains(&"extent.js")
@@ -313,9 +314,9 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "view.js" {
             &["./view-inputs.js", "./view-rich.js"]
         } else if name == "mount.js" {
-            &["./view-inputs.js"]
+            &["./icons.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
-            &["./markdown.js", "./view-inputs.js"]
+            &["./icons.js", "./markdown.js", "./view-inputs.js"]
         } else if name == "markdown.js" {
             &["./inline.js"]
         } else if name == "inline.js" {
@@ -323,6 +324,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "extent.js" {
             &["./url.js"]
         } else if name == "view-inputs.js"
+            || name == "icons.js"
             || name == "url.js"
             || name == "places.js"
             || name == "route.js"
@@ -590,4 +592,36 @@ fn no_page_script_sets_a_style_attribute_or_writes_markup() {
     let mount = source("frontend/mount.js");
     assert!(mount.contains("style.setProperty("));
     assert!(mount.contains("textContent"));
+}
+
+#[test]
+fn icons_draw_from_a_fixed_table_with_no_link_script_or_image() {
+    let icons = source("frontend/icons.js");
+    for banned in [
+        "href",
+        "xlink",
+        "foreignObject",
+        "<use",
+        "\"use\"",
+        "\"image\"",
+        "\"script\"",
+        "style",
+        "onload",
+        "innerHTML",
+        "fetch(",
+        "import ",
+    ] {
+        assert!(!icons.contains(banned), "icons.js names {banned}");
+    }
+    assert!(icons.contains("Object.hasOwn(ICONS, name)"));
+    assert!(icons.contains("Object.freeze"));
+    let mount = source("frontend/mount.js");
+    assert!(mount.contains("createElementNS("));
+    assert!(mount.contains("SVG_NS"));
+    assert!(mount.contains("setAttribute(\"class\""));
+    let rich = source("frontend/view-rich.js");
+    assert!(
+        !rich.contains("createElementNS"),
+        "the view makes no element"
+    );
 }
