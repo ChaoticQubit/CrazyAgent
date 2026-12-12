@@ -18,6 +18,13 @@ pub const TOKENS_MAX: usize = 16;
 /// How long a session token may wait for its client to open a session, in milliseconds.
 pub const TOKEN_TTL_MS: u64 = 30_000;
 
+/// How long an open session may go without a poll before the host drops it, in
+/// milliseconds: 10 minutes, twenty times the token's wait. A connected client polls many
+/// times a minute, so only one that vanished without a `close` reaches it, and its place frees
+/// within one work break instead of staying lost until the host restarts. A client that was
+/// quiet longer opens a session again.
+pub const SESSION_IDLE_MS: u64 = 600_000;
+
 /// The bytes of a token or a session id.
 pub const SECRET_BYTES: usize = 32;
 
@@ -47,7 +54,9 @@ pub const KINDS_REFUSED: &str = "session_kinds_refused";
 /// The refusal of a poll the store could not answer.
 pub const STORE_FAILED: &str = "session_store_failed";
 
-const _: () = assert!(SESSIONS_MAX > 0 && TOKENS_MAX > 0 && SECRET_BYTES == 32);
+const _: () = assert!(
+    SESSIONS_MAX > 0 && TOKENS_MAX > 0 && SECRET_BYTES == 32 && SESSION_IDLE_MS > TOKEN_TTL_MS
+);
 
 /// A token or a session id: 32 random bytes on the heap, wiped when dropped, compared only in
 /// constant time. It has no `Debug`, no display and no `==`, so no log, error or comparison
@@ -158,10 +167,12 @@ struct Pending {
     expires_ms: u64,
 }
 
-/// One open session: its random id and the plugin it was opened for.
+/// One open session: its random id, the plugin it was opened for and the time of its last
+/// poll.
 struct Open {
     id: Secret,
     plugin: &'static str,
+    last_ms: u64,
 }
 
 /// The host's unused tokens and open sessions, held in memory only, so a restarted host
@@ -206,9 +217,12 @@ impl Sessions {
         Ok(secret)
     }
 
-    /// Drops every token past its time. Input: the time.
+    /// Drops every token past its time and every session idle for [`SESSION_IDLE_MS`]. Input:
+    /// the time.
     fn expire(&mut self, now_ms: u64) {
         self.pending.retain(|pending| pending.expires_ms > now_ms);
+        self.open
+            .retain(|open| now_ms.saturating_sub(open.last_ms) < SESSION_IDLE_MS);
     }
 
     /// Mints one single-use token for a plugin's session. Inputs: the plugin and the time.
@@ -242,7 +256,8 @@ impl Sessions {
     /// # Errors
     ///
     /// [`TOKEN_REFUSED`] for a token that is unknown, used or past its time,
-    /// [`SESSION_LIMIT`] while [`SESSIONS_MAX`] sessions are open, or [`ENTROPY`].
+    /// [`SESSION_LIMIT`] while [`SESSIONS_MAX`] sessions are open after those idle for
+    /// [`SESSION_IDLE_MS`] are dropped, or [`ENTROPY`].
     ///
     /// # Panics
     ///
@@ -259,14 +274,20 @@ impl Sessions {
         self.open.push(Open {
             id: id.copy(),
             plugin: used.plugin,
+            last_ms: now_ms,
         });
         Ok(id)
     }
 
-    /// The plugin an open session was opened for. Input: the id. Output: the plugin, or none
-    /// for an id that is closed or never opened.
-    pub fn plugin_of(&self, id: &Secret) -> Option<&'static str> {
-        position(self.open.iter().map(|open| &open.id), id).map(|at| self.open[at].plugin)
+    /// Renews an open session's idle time and names its plugin, after dropping what has idled
+    /// past [`SESSION_IDLE_MS`]. Inputs: the id and the time. Output: the plugin the session
+    /// was opened for, or none for an id that is closed, expired or never opened.
+    pub fn touch(&mut self, id: &Secret, now_ms: u64) -> Option<&'static str> {
+        self.expire(now_ms);
+        let at = position(self.open.iter().map(|open| &open.id), id)?;
+        let open = &mut self.open[at];
+        open.last_ms = open.last_ms.max(now_ms);
+        Some(open.plugin)
     }
 
     /// Closes a session. Input: the id. Output: whether one was open.
@@ -352,20 +373,23 @@ impl SessionStore {
 
     /// The `after` poll: the plugin events of one stem's kinds after a cursor, in seq order,
     /// one page. The session's plugin must read the stem, and each kind must be one the stem's
-    /// provider emits under it. Inputs: the session id, the stem, the bare kinds and the seq
-    /// the client last saw. Output: the page, its `next` the seq to poll after next.
+    /// provider emits under it. A poll of a live session renews its idle time, even when the
+    /// stem or kinds are refused. Inputs: the session id, the stem, the bare kinds, the seq the
+    /// client last saw and the time. Output: the page, its `next` the seq to poll after next.
     ///
     /// # Errors
     ///
-    /// [`SESSION_UNKNOWN`], [`KINDS_REFUSED`] or [`STORE_FAILED`].
+    /// [`SESSION_UNKNOWN`] for a session that is closed, idle past [`SESSION_IDLE_MS`] or
+    /// never opened, [`KINDS_REFUSED`] or [`STORE_FAILED`].
     pub fn after(
         &self,
         id: &Secret,
         stem: &str,
         kinds: &[&str],
         after: u64,
+        now_ms: u64,
     ) -> Result<Page, &'static str> {
-        let plugin = self.table().plugin_of(id).ok_or(SESSION_UNKNOWN)?;
+        let plugin = self.table().touch(id, now_ms).ok_or(SESSION_UNKNOWN)?;
         let provider = self.grants.provider_of(stem).ok_or(KINDS_REFUSED)?;
         if !self.grants.reads_events(plugin, stem)
             || kinds.is_empty()

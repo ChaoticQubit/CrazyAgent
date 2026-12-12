@@ -1,7 +1,7 @@
 use super::{
-    ENTROPY, Fill, KINDS_REFUSED, PLUGIN_UNKNOWN, SECRET_BYTES, SESSION_LIMIT, SESSION_UNKNOWN,
-    SESSIONS_MAX, STORE_FAILED, SessionStore, Sessions, TOKEN_LIMIT, TOKEN_REFUSED, TOKEN_TTL_MS,
-    TOKENS_MAX, secret_from_hex, secret_hex, system_fill,
+    ENTROPY, Fill, KINDS_REFUSED, PLUGIN_UNKNOWN, SECRET_BYTES, SESSION_IDLE_MS, SESSION_LIMIT,
+    SESSION_UNKNOWN, SESSIONS_MAX, STORE_FAILED, SessionStore, Sessions, TOKEN_LIMIT,
+    TOKEN_REFUSED, TOKEN_TTL_MS, TOKENS_MAX, secret_from_hex, secret_hex, system_fill,
 };
 use crate::sdk_storage::HostLog;
 use crate::store;
@@ -159,7 +159,7 @@ fn the_session_id_is_not_the_token_and_the_token_is_no_id() {
     assert!(!id.same(&copy));
     let refusal = rig
         .sessions
-        .after(&copy, "workflow", &[ENDED], 0)
+        .after(&copy, "workflow", &[ENDED], 0, AT)
         .err()
         .unwrap();
     assert_eq!(refusal, SESSION_UNKNOWN);
@@ -203,7 +203,7 @@ fn a_closed_session_is_unknown() {
     assert!(!rig.sessions.close(&id));
     assert_eq!(
         rig.sessions
-            .after(&id, "workflow", &[ENDED], 0)
+            .after(&id, "workflow", &[ENDED], 0, AT)
             .err()
             .unwrap(),
         SESSION_UNKNOWN
@@ -266,24 +266,24 @@ fn a_poll_with_after_returns_only_later_events() {
     };
     let all = rig
         .sessions
-        .after(&id, "workflow", &[ENDED, STEPPED], 0)
+        .after(&id, "workflow", &[ENDED, STEPPED], 0, AT)
         .unwrap();
     assert_eq!(seqs(&all), [first, second, third]);
     assert_eq!(all.events[0].body, b"one");
     assert_eq!(all.events[0].kind, "plugin.flow.WorkflowRunEnded");
     let later = rig
         .sessions
-        .after(&id, "workflow", &[ENDED, STEPPED], first)
+        .after(&id, "workflow", &[ENDED, STEPPED], first, AT)
         .unwrap();
     assert_eq!(seqs(&later), [second, third]);
     let ended = rig
         .sessions
-        .after(&id, "workflow", &[ENDED], first)
+        .after(&id, "workflow", &[ENDED], first, AT)
         .unwrap();
     assert_eq!(seqs(&ended), [third]);
     let none = rig
         .sessions
-        .after(&id, "workflow", &[ENDED, STEPPED], third)
+        .after(&id, "workflow", &[ENDED, STEPPED], third, AT)
         .unwrap();
     assert!(none.events.is_empty());
     assert_eq!(none.next, third);
@@ -299,12 +299,15 @@ fn a_poll_pages_and_continues_from_next() {
     for _ in 0..=PAGE_EVENTS_MAX {
         rig.emit(ENDED, b"x");
     }
-    let page = rig.sessions.after(&id, "workflow", &[ENDED], 0).unwrap();
+    let page = rig
+        .sessions
+        .after(&id, "workflow", &[ENDED], 0, AT)
+        .unwrap();
     assert_eq!(page.events.len(), PAGE_EVENTS_MAX);
     assert!(page.more);
     let rest = rig
         .sessions
-        .after(&id, "workflow", &[ENDED], page.next)
+        .after(&id, "workflow", &[ENDED], page.next, AT)
         .unwrap();
     assert_eq!(rest.events.len(), 1);
     assert!(!rest.more);
@@ -319,7 +322,7 @@ fn a_poll_outside_the_sessions_reads_is_refused() {
     let asker = rig.session(ASKER);
     assert_eq!(
         rig.sessions
-            .after(&asker, "workflow", &[ENDED], 0)
+            .after(&asker, "workflow", &[ENDED], 0, AT)
             .err()
             .unwrap(),
         KINDS_REFUSED
@@ -333,7 +336,10 @@ fn a_poll_outside_the_sessions_reads_is_refused() {
         ("workflow", vec![ENDED; PAGE_KINDS_MAX + 1]),
     ] {
         assert_eq!(
-            rig.sessions.after(&watcher, stem, &kinds, 0).err().unwrap(),
+            rig.sessions
+                .after(&watcher, stem, &kinds, 0, AT)
+                .err()
+                .unwrap(),
             KINDS_REFUSED,
             "{stem} {kinds:?}"
         );
@@ -345,6 +351,73 @@ fn a_poll_outside_the_sessions_reads_is_refused() {
 fn a_cursor_the_store_cannot_take_is_refused_with_a_fixed_code() {
     let rig = rig(system_fill);
     let id = rig.session(FLOW);
-    let broken = rig.sessions.after(&id, "workflow", &[ENDED], u64::MAX);
+    let broken = rig.sessions.after(&id, "workflow", &[ENDED], u64::MAX, AT);
     assert_eq!(broken.err().unwrap(), STORE_FAILED);
+}
+
+/// Sessions an idle window old are dropped by the next open, before its limit check, so
+/// clients that vanished without a close never fill the table for good. One a moment short of
+/// the window still holds its place.
+#[test]
+fn thirty_two_abandoned_sessions_do_not_block_a_new_open_after_the_idle_window() {
+    let mut table = Sessions::new(system_fill);
+    let mut ids = Vec::new();
+    for _ in 0..SESSIONS_MAX {
+        let token = table.mint(FLOW, AT).unwrap();
+        ids.push(table.open(&token, AT).unwrap());
+    }
+    let near = AT + SESSION_IDLE_MS - 1;
+    let token = table.mint(FLOW, near).unwrap();
+    assert_eq!(table.open(&token, near).err().unwrap(), SESSION_LIMIT);
+    let due = AT + SESSION_IDLE_MS;
+    let token = table.mint(FLOW, due).unwrap();
+    let fresh = table.open(&token, due).unwrap();
+    assert!(table.touch(&fresh, due).is_some());
+    assert!(ids.iter().all(|id| table.touch(id, due).is_none()));
+}
+
+/// A poll renews its session's idle time, so a client that keeps polling is never dropped,
+/// while a session beside it that stayed silent is.
+#[test]
+fn a_poll_renews_a_sessions_idle_time_and_a_silent_session_beside_it_expires() {
+    let rig = rig(system_fill);
+    let polling = rig.session(FLOW);
+    let silent = rig.session(FLOW);
+    let mut at = AT;
+    for _ in 0..4 {
+        at += SESSION_IDLE_MS - 1;
+        assert!(
+            rig.sessions
+                .after(&polling, "workflow", &[ENDED], 0, at)
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        rig.sessions
+            .after(&silent, "workflow", &[ENDED], 0, at)
+            .err()
+            .unwrap(),
+        SESSION_UNKNOWN
+    );
+    assert!(
+        rig.sessions
+            .after(&polling, "workflow", &[ENDED], 0, at)
+            .is_ok()
+    );
+}
+
+/// A poll after the window is refused as an unknown session even when no open has run since.
+#[test]
+fn a_session_idle_past_the_window_answers_no_poll() {
+    let rig = rig(system_fill);
+    let id = rig.session(FLOW);
+    let due = AT + SESSION_IDLE_MS;
+    assert_eq!(
+        rig.sessions
+            .after(&id, "workflow", &[ENDED], 0, due)
+            .err()
+            .unwrap(),
+        SESSION_UNKNOWN
+    );
+    assert!(!rig.sessions.close(&id));
 }

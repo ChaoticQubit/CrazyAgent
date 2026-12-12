@@ -164,7 +164,7 @@ impl Requests {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
-                match self.sessions.after(&id, stem, &kinds, after) {
+                match self.sessions.after(&id, stem, &kinds, after, now) {
                     Ok(page) => polled(page),
                     Err(code) => refused(code),
                 }
