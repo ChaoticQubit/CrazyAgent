@@ -188,6 +188,24 @@ impl<'a, 'c> Appender<'a, 'c> {
         self.revision
     }
 
+    /// How many events this appender has appended in its transaction, which the
+    /// transaction's allowance counts. Output: the count.
+    pub fn appended(&self) -> usize {
+        self.appended
+    }
+
+    /// Takes back the count of events a caller rolled back, so a refused batch leaves the
+    /// transaction's allowance as it found it. The caller must have rolled the rows back to
+    /// the state at which [`Self::appended`] returned `to`. Input: that count.
+    ///
+    /// # Panics
+    ///
+    /// When `to` is more than the count now, since a rewind only goes back.
+    pub fn rewind(&mut self, to: usize) {
+        assert!(to <= self.appended, "a rewind goes back, never forward");
+        self.appended = to;
+    }
+
     /// Appends one event; the snapshot kinds are written only by [`Self::snapshot`]. Input:
     /// the draft. Output: its `seq`, or `state_log_kind_reserved` or a bound's refusal.
     pub fn append(&mut self, draft: &Draft<'_>) -> Result<u64, StorageError> {
