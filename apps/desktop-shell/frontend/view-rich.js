@@ -10,6 +10,15 @@ const NAVIGATING_TAGS = new Set([
   "video", "audio", "source", "frame", "frameset",
 ]);
 const NAVIGATING_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "style", "data"]);
+/** Markdown source, in UTF-16 code units, one page draw may parse. */
+export const MARKDOWN_TEXT_BUDGET = 2_097_152;
+/** View nodes one page draw may emit, the shell notices included. */
+export const PAGE_NODE_BUDGET = 50_000;
+/** View nodes held back for the containers around the content and the shell notices. */
+export const CONTAINER_HOLD = 4_096;
+const NOTICE_NODES = 2;
+const TEXT_NOTICE = "This text is too large to show.";
+const PAGE_NOTICE = "Part of this page is too large to show.";
 const DIFF_MARKS = Object.freeze({ hunk: "", context: " ", add: "+", remove: "-", no_newline: "\\" });
 
 function emojiPart(chars, at) {
@@ -113,13 +122,73 @@ function block(item, at) {
   }
 }
 
+function inlineCost(nodes) {
+  let cost = 0;
+  for (const node of nodes) {
+    cost += 1;
+    if (node.kind === "link") cost += 1;
+    if (node.children !== undefined) cost += inlineCost(node.children);
+  }
+  return cost;
+}
+
+function rowCost(cells) {
+  return 1 + cells.reduce((sum, cell) => sum + 1 + inlineCost(cell), 0);
+}
+
+function blockCost(item) {
+  switch (item.kind) {
+    case "heading": return 2 + inlineCost(item.children);
+    case "paragraph": case "quote": return 1 + inlineCost(item.children);
+    case "rule": return 1;
+    case "code": return 2;
+    case "list": return 1 + item.items.reduce((sum, entry) => sum + 1 + inlineCost(entry), 0);
+    case "table": return 5 + rowCost(item.header) + item.rows.reduce((sum, cells) => sum + rowCost(cells), 0);
+    default: throw new Error(`view invariant: ${item.kind} is a block kind`);
+  }
+}
+
+/**
+ * The room one page draw has left. Inputs: none. Output: the text left to parse, the nodes
+ * left to emit, and whether the draw has stopped.
+ */
+export function newBudget() {
+  return { text: MARKDOWN_TEXT_BUDGET, nodes: PAGE_NODE_BUDGET - NOTICE_NODES, exhausted: false };
+}
+
+/** A muted shell notice for a text left out. Input: the key. Output: the view node. */
+export function textNotice(key) {
+  return el("p", key, "ui-text ui-tone-muted", { attrs: { "data-notice": "text" }, text: TEXT_NOTICE });
+}
+
+/** The muted shell notice that ends a page cut short. Input: the key. Output: the view node. */
+export function pageNotice(key) {
+  return el("p", key, "ui-text ui-tone-muted", {
+    attrs: { "data-notice": "page", role: "status" },
+    text: PAGE_NOTICE,
+  });
+}
+
 /**
  * A plugin's Markdown as view nodes. Every text goes through `displayText` and every link is a
- * span that shows its host and follows nothing, until the shell can open one. Inputs: the key
- * and the markdown component. Output: the view node.
+ * span that shows its host and follows nothing, until the shell can open one. A text over the
+ * budget's text left draws a notice and is not parsed; a parse that would pass the nodes left
+ * stops the draw. Inputs: the key, the markdown component and the budget. Output: the view node.
  */
-export function markdown(key, component) {
-  return el("div", key, "markdown", { kids: parseMarkdown(component.text).map(block) });
+export function markdown(key, component, budget = newBudget()) {
+  if (component.text.length > budget.text) return textNotice(key);
+  budget.text -= component.text.length;
+  const blocks = parseMarkdown(component.text);
+  const room = budget.nodes - CONTAINER_HOLD;
+  let cost = 1;
+  for (const item of blocks) {
+    cost += blockCost(item);
+    if (cost > room) {
+      budget.exhausted = true;
+      return el("div", key, "markdown");
+    }
+  }
+  return el("div", key, "markdown", { kids: blocks.map(block) });
 }
 
 /**
