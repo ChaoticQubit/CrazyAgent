@@ -24,10 +24,14 @@ fn main() -> ExitCode {
     let answered = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map(|runtime| runtime.block_on(sidecar.request(b"{\"kind\":\"hello\"}")));
+        .map(|runtime| runtime.block_on(link::connected(sidecar.endpoint())));
     match answered {
-        Ok(Ok(reply)) => println!("host_answered bytes={}", reply.len()),
-        Ok(Err(error)) | Err(error) => {
+        Ok(true) => println!("host_answered"),
+        Ok(false) => {
+            eprintln!("shell_host_unreachable");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
             eprintln!("shell_host_unreachable {error}");
             return ExitCode::FAILURE;
         }
