@@ -1,6 +1,9 @@
 enum Mode { project_only, app_only, both }
 enum Repeated { leave_out, keep }
 enum Edits { next_message, restart, badge }
+enum Source { instructions, sessions, files, logs, memory, qa }
+type SourceSpec { name: text, source: Source, weight: u16 }
+type Item { id: text, source: Source, text: text, score: u16 }
 type Order { mode: Mode, repeated: Repeated, edits: Edits, budget: u32 }
 type Bundle { items: list<text>, bytes: u32 }
 capability context.bundle(project: text, agent: u64, budget: u32) -> Bundle
@@ -13,3 +16,13 @@ capability context.save_settings(project: text, order: Order) -> unit
   needs: context.settings_write
   access: write
   words: "Change your project's instruction settings"
+capability context.register_source(spec: SourceSpec) -> unit
+  tier: t2
+  needs: context.provide
+  access: write
+  words: "Add a source the Context plugin can search"
+capability context.search(project: text, query: text, sources: list<Source>, budget: u32) -> list<Item>
+  tier: t1
+  needs: context.read
+  access: read
+  words: "Search the context sources of your project"

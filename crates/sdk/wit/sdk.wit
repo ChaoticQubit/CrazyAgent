@@ -33,6 +33,28 @@ interface context-types {
     badge,
   }
 
+  enum source {
+    instructions,
+    sessions,
+    files,
+    logs,
+    memory,
+    qa,
+  }
+
+  record source-spec {
+    name: string,
+    source: source,
+    weight: u16,
+  }
+
+  record item {
+    id: string,
+    source: source,
+    text: string,
+    score: u16,
+  }
+
   record order {
     mode: mode,
     repeated: repeated,
@@ -48,11 +70,20 @@ interface context-types {
 
 interface context {
   use sdk-types.{refusal};
-  use context-types.{bundle as context-bundle, order};
+  use context-types.{bundle as context-bundle, item, order, source, source-spec};
 
   bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
 
   save-settings: func(project: string, order: order) -> result<_, refusal>;
+
+  register-source: func(spec: source-spec) -> result<_, refusal>;
+
+  search: func(
+    project: string,
+    query: string,
+    sources: list<source>,
+    budget: u32,
+  ) -> result<list<item>, refusal>;
 }
 
 interface context-rows-types {
