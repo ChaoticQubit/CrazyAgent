@@ -11,6 +11,9 @@ use crate::fixture_served::{Bound, Providers, Served};
 /// The plugin every row calls `echo.ping` from.
 pub(super) const CALLER: &str = "app-plugin";
 
+/// A second plugin that calls `echo.ping`, to tell two callers apart.
+const OTHER: &str = "other-plugin";
+
 /// The plugin that serves the `echo` stem.
 pub(super) const ECHO: &str = "echo-plugin";
 
@@ -73,6 +76,7 @@ enum Lower {
 struct EchoPlugin {
     lower: Lower,
     runs: Cell<u8>,
+    callers: RefCell<Vec<&'static str>>,
 }
 
 impl EchoPlugin {
@@ -81,13 +85,15 @@ impl EchoPlugin {
         Self {
             lower,
             runs: Cell::new(0),
+            callers: RefCell::default(),
         }
     }
 }
 
 impl echo::Serve for EchoPlugin {
-    fn ping(&self, host: &dyn Host, n: u32) -> Result<u32, Refusal> {
+    fn ping(&self, host: &dyn Host, caller: &'static str, n: u32) -> Result<u32, Refusal> {
         self.runs.set(self.runs.get() + 1);
+        self.callers.borrow_mut().push(caller);
         match self.lower {
             Lower::Clock => clock::now(host).map(|_| n),
             Lower::Echo => echo::ping(host, n),
@@ -100,7 +106,7 @@ impl echo::Serve for EchoPlugin {
 struct TickPlugin;
 
 impl tick::Serve for TickPlugin {
-    fn count(&self, host: &dyn Host) -> Result<u32, Refusal> {
+    fn count(&self, host: &dyn Host, _caller: &'static str) -> Result<u32, Refusal> {
         clock::now(host).map(|_| 7)
     }
 }
@@ -126,6 +132,7 @@ pub(super) fn grants(caller: &'static [&'static str], provider: &'static [&'stat
     Grants::new_serving(
         &[
             (CALLER, Tier::T2, caller),
+            (OTHER, Tier::T2, caller),
             (ECHO, Tier::T1, provider),
             (TICK, Tier::T1, &["clock.read"]),
         ],
@@ -288,19 +295,45 @@ fn an_echo_plugin_calling_echo_ping_stops_at_the_hop_cap() {
     assert!(seen.refused.borrow().is_empty());
 }
 
-/// `Serve::ping` takes the host and the input, never a caller id: the shape is checked by
+/// `Serve::ping` takes the host, the caller's id and the input: the shape is checked by
 /// the compiler through a function pointer of exactly that type.
 #[test]
-fn the_provider_sees_no_caller_id() {
-    let shape: fn(&EchoPlugin, &dyn Host, u32) -> Result<u32, Refusal> =
+fn the_provider_takes_the_host_the_caller_and_the_input() {
+    let shape: fn(&EchoPlugin, &dyn Host, &'static str, u32) -> Result<u32, Refusal> =
         <EchoPlugin as echo::Serve>::ping;
     let (clock, seen) = (ClockProvider::default(), Seen::default());
     let grants = grants(&[], &["clock.read"]);
     let gateway = Gateway::new(&grants, &seen, &OneOff(""));
     let providers = Providers { clock: &clock };
     let host = Bound::new(gateway.bind(ECHO), &providers);
-    assert_eq!(shape(&EchoPlugin::new(Lower::Clock), &host, 3), Ok(3));
+    assert_eq!(
+        shape(&EchoPlugin::new(Lower::Clock), &host, CALLER, 3),
+        Ok(3)
+    );
     assert_eq!(*clock.callers.borrow(), [ECHO]);
+}
+
+#[test]
+fn the_provider_is_handed_the_plugin_the_gateway_bound() {
+    let (plugin, clock, seen) = (
+        EchoPlugin::new(Lower::Clock),
+        ClockProvider::default(),
+        Seen::default(),
+    );
+    let grants = grants(&["echo.call"], &["clock.read"]);
+    let gateway = Gateway::new(&grants, &seen, &OneOff(""));
+    let providers = Providers { clock: &clock };
+    let served = Served {
+        echo: &plugin,
+        tick: &TickPlugin,
+        ..Served::NONE
+    };
+    for caller in [CALLER, OTHER, CALLER] {
+        let host = Bound::serving(gateway.bind(caller), &providers, &served);
+        assert_eq!(echo::ping(&host, 5), Ok(5));
+    }
+    assert_eq!(*plugin.callers.borrow(), [CALLER, OTHER, CALLER]);
+    assert!(seen.refused.borrow().is_empty());
 }
 
 #[test]

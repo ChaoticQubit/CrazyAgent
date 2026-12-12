@@ -82,15 +82,15 @@ impl clock::Provide for NoClock {
 struct NotePlugin;
 
 impl note::Serve for NotePlugin {
-    fn write(&self, host: &dyn Host, text: String) -> Result<(), Refusal> {
+    fn write(&self, host: &dyn Host, _caller: &'static str, text: String) -> Result<(), Refusal> {
         note::emit_note_written(host, &note::NoteWritten { text })
     }
 
-    fn clear(&self, _: &dyn Host) -> Result<(), Refusal> {
+    fn clear(&self, _: &dyn Host, _: &'static str) -> Result<(), Refusal> {
         Ok(())
     }
 
-    fn peek(&self, _: &dyn Host) -> Result<u32, Refusal> {
+    fn peek(&self, _: &dyn Host, _: &'static str) -> Result<u32, Refusal> {
         Ok(0)
     }
 }

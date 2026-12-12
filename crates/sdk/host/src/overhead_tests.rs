@@ -801,8 +801,14 @@ impl sdk::fixture_served::clock::Provide for NoopClock {
 struct NoopEcho;
 
 impl sdk::fixture_served::echo::Serve for NoopEcho {
-    fn ping(&self, host: &dyn sdk::fixture_served::host::Host, n: u32) -> Result<u32, Refusal> {
+    fn ping(
+        &self,
+        host: &dyn sdk::fixture_served::host::Host,
+        caller: &'static str,
+        n: u32,
+    ) -> Result<u32, Refusal> {
         black_box(host);
+        black_box(caller);
         Ok(black_box(n))
     }
 }
@@ -815,7 +821,12 @@ struct TimedEcho {
 }
 
 impl sdk::fixture_served::echo::Serve for TimedEcho {
-    fn ping(&self, host: &dyn sdk::fixture_served::host::Host, n: u32) -> Result<u32, Refusal> {
+    fn ping(
+        &self,
+        host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
+        n: u32,
+    ) -> Result<u32, Refusal> {
         use sdk::fixture_served::clock::{self, Provide};
         let mut direct_call = || {
             black_box(NoopClock.now(black_box(crate::served_tests::ECHO))).unwrap();
@@ -861,7 +872,7 @@ fn served_hop_one_overhead_is_within_budget() {
         &served,
     );
     let mut direct_call = || {
-        black_box(NoopEcho.ping(&bound, black_box(5))).unwrap();
+        black_box(NoopEcho.ping(&bound, crate::served_tests::CALLER, black_box(5))).unwrap();
     };
     let mut sdk_call = || {
         black_box(echo::ping(&bound, black_box(5))).unwrap();
