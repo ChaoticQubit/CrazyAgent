@@ -15,9 +15,12 @@ use crate::sdk_exec;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
+use crate::switches::HostSwitches;
 
+mod dispatch;
 mod requests;
 
+use dispatch::Dispatch;
 use requests::{HostOwner, Requests, SocketCheck};
 
 /// The file name of the host's endpoint in its state root: the socket on Unix and the pipe
@@ -86,6 +89,7 @@ fn stopped() -> String {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
+    let switches = HostSwitches::load(&writer);
     let sessions = SessionStore::new(
         reader,
         gateway::bundled_grants(),
@@ -129,7 +133,12 @@ fn stopped() -> String {
                 return error.0;
             }
         };
-        let requests = Arc::new(Requests::new(sessions, owners, socket));
+        let dispatch = Dispatch::new(
+            layout.state_root().to_path_buf(),
+            gateway::bundled_grants(),
+            switches,
+        );
+        let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let running = Arc::new(Serving::new());
         let pruner = match prune::spawn(writer, Arc::clone(&running)) {
             Ok(pruner) => pruner,
@@ -141,7 +150,11 @@ fn stopped() -> String {
         serving(&endpoint);
         let served = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
-            async move { requests.answer(frame) }
+            async move {
+                tokio::task::spawn_blocking(move || requests.answer(frame))
+                    .await
+                    .unwrap_or_default()
+            }
         })
         .await;
         running.stop();

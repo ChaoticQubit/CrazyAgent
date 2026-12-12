@@ -1,8 +1,11 @@
+use super::dispatch::{Dispatch, Phase};
 use crate::owner_auth::packet::owner_packet_buffer;
 use crate::owner_auth::{Admitted, OwnerError, OwnerKeys};
 use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
 use bus_gateway::endpoint::Wiping;
+use bus_gateway::listener::WIRE_VERSION;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use kernel_plugin_host::permission::Tier;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -43,21 +46,38 @@ impl Admitted for HostOwner {
     }
 }
 
-/// The bundled plugin of an id. Input: the id. Output: the plugin, or none.
+/// The refusal of a hello whose wire version is missing or is not the host's.
+pub const WIRE_REFUSED: &str = "wire_version";
+
+/// The bundled UI plugin of an id: only a tier-3 plugin may open a client session. Input: the
+/// id. Output: the plugin, or none.
 pub fn bundled(id: &str) -> Option<&'static str> {
     BUNDLED_GRANTS
         .iter()
+        .filter(|grant| grant.tier == Tier::T3)
         .map(|grant| grant.plugin)
         .find(|plugin| *plugin == id)
 }
 
+/// The first look at a request body: its op and its wire version, with every other field
+/// ignored, so a hello of a newer wire with more fields still reads as a hello.
+#[derive(Deserialize)]
+struct Lenient {
+    op: String,
+    #[serde(default)]
+    wire: Option<serde_json::Value>,
+}
+
 /// One request of a client, one JSON object per connection. `hello` presents the owner packet
-/// in hex and names the plugin the session is for; `open` trades the token for a session id;
-/// `after` polls one stem's events after a seq; `close` ends a session.
+/// in hex and the wire version and names the plugin the session is for; `open` trades the
+/// token for a session id; `after` polls one stem's events after a seq; `close` ends a
+/// session; `call` runs one capability as the session's plugin in the phase of the export
+/// that made it.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
     Hello {
+        wire: u32,
         packet: &'a str,
         plugin: &'a str,
     },
@@ -73,6 +93,12 @@ enum Request<'a> {
     },
     Close {
         session: &'a str,
+    },
+    Call {
+        session: &'a str,
+        capability: &'a str,
+        phase: Phase,
+        input: String,
     },
 }
 
@@ -100,17 +126,25 @@ pub struct Requests {
     sessions: SessionStore,
     owners: OwnerKeys<HostOwner>,
     socket: SocketCheck,
+    dispatch: Dispatch,
     started: Instant,
 }
 
 impl Requests {
-    /// The answerer over a session store and the owner keys. Inputs: the sessions, the keys
-    /// and the socket check. Output: the answerer, whose clock starts now.
-    pub fn new(sessions: SessionStore, owners: OwnerKeys<HostOwner>, socket: SocketCheck) -> Self {
+    /// The answerer over a session store and the owner keys. Inputs: the sessions, the keys,
+    /// the socket check and the dispatcher of calls. Output: the answerer, whose clock starts
+    /// now.
+    pub fn new(
+        sessions: SessionStore,
+        owners: OwnerKeys<HostOwner>,
+        socket: SocketCheck,
+        dispatch: Dispatch,
+    ) -> Self {
         Self {
             sessions,
             owners,
             socket,
+            dispatch,
             started: Instant::now(),
         }
     }
@@ -147,14 +181,37 @@ impl Requests {
         serve(&guard.buffer()[LENGTH_BYTES..])
     }
 
+    /// The answer to a body the strict parse refused: a hello whose wire is missing or is not
+    /// the host's is told so, whatever else it carries, and any other body gets no bytes.
+    /// Input: the body. Output: the reply.
+    fn unparsed(body: &[u8]) -> Vec<u8> {
+        match serde_json::from_slice::<Lenient>(body) {
+            Ok(first)
+                if first.op == "hello"
+                    && first.wire != Some(serde_json::Value::from(WIRE_VERSION)) =>
+            {
+                refused(WIRE_REFUSED)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Parses and serves one request body. Input: the body. Output: the reply.
     fn reply(&self, body: &[u8]) -> Vec<u8> {
-        let Ok(request) = serde_json::from_slice::<Request<'_>>(body) else {
-            return Vec::new();
+        let request = match serde_json::from_slice::<Request<'_>>(body) {
+            Ok(request) => request,
+            Err(_) => return Self::unparsed(body),
         };
         let now = self.now_ms();
         match request {
-            Request::Hello { packet, plugin } => self.hello(packet, plugin, now),
+            Request::Hello {
+                wire,
+                packet,
+                plugin,
+            } => match wire == WIRE_VERSION {
+                true => self.hello(packet, plugin, now),
+                false => refused(WIRE_REFUSED),
+            },
             Request::Open { token } => {
                 let Some(token) = secret_from_hex(token.as_bytes()) else {
                     return refused(session::TOKEN_REFUSED);
@@ -184,6 +241,21 @@ impl Requests {
                 };
                 format!(r#"{{"closed":{}}}"#, self.sessions.close(&id)).into_bytes()
             }
+            Request::Call {
+                session,
+                capability,
+                phase,
+                input,
+            } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let Some(plugin) = self.sessions.touch(&id, now) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                self.dispatch
+                    .call(plugin, phase, capability, input.as_bytes())
+            }
         }
     }
 
@@ -210,7 +282,7 @@ impl Requests {
 }
 
 /// A refusal reply. Input: the fixed code. Output: the JSON.
-fn refused(code: &str) -> Vec<u8> {
+pub(super) fn refused(code: &str) -> Vec<u8> {
     format!(r#"{{"refused":"{code}"}}"#).into_bytes()
 }
 
