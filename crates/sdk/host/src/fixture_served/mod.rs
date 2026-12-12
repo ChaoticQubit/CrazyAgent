@@ -21,7 +21,12 @@ pub struct Served<'p> {
 pub struct Unserved;
 
 impl echo::Serve for Unserved {
-    fn ping(&self, _host: &dyn sdk::fixture_served::host::Host, _n: u32) -> Result<u32, Refusal> {
+    fn ping(
+        &self,
+        _host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
+        _n: u32,
+    ) -> Result<u32, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -32,6 +37,7 @@ impl note::Serve for Unserved {
     fn write(
         &self,
         _host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
         _text: alloc::string::String,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
@@ -39,13 +45,21 @@ impl note::Serve for Unserved {
         })
     }
 
-    fn clear(&self, _host: &dyn sdk::fixture_served::host::Host) -> Result<(), Refusal> {
+    fn clear(
+        &self,
+        _host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
+    ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
     }
 
-    fn peek(&self, _host: &dyn sdk::fixture_served::host::Host) -> Result<u32, Refusal> {
+    fn peek(
+        &self,
+        _host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
+    ) -> Result<u32, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -53,7 +67,11 @@ impl note::Serve for Unserved {
 }
 
 impl tick::Serve for Unserved {
-    fn count(&self, _host: &dyn sdk::fixture_served::host::Host) -> Result<u32, Refusal> {
+    fn count(
+        &self,
+        _host: &dyn sdk::fixture_served::host::Host,
+        _caller: &'static str,
+    ) -> Result<u32, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -130,7 +148,7 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.echo.ping(&host, n)
+                self.served.echo.ping(&host, self.caller.plugin(), n)
             },
             echo::check_ping_output,
         )
@@ -149,7 +167,7 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.note.write(&host, text)
+                self.served.note.write(&host, self.caller.plugin(), text)
             },
             note::check_write_output,
         )
@@ -202,7 +220,7 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.note.clear(&host)
+                self.served.note.clear(&host, self.caller.plugin())
             },
             note::check_clear_output,
         )
@@ -230,7 +248,7 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.note.peek(&host)
+                self.served.note.peek(&host, self.caller.plugin())
             },
             note::check_peek_output,
         )
@@ -249,7 +267,7 @@ impl sdk::fixture_served::host::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.tick.count(&host)
+                self.served.tick.count(&host, self.caller.plugin())
             },
             tick::check_count_output,
         )
