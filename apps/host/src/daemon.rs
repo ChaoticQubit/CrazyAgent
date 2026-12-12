@@ -124,7 +124,7 @@ fn serving(endpoint: &Path) {
         eprintln!(
             "host_serving endpoint_hex={} engine_root_hex={} endpoint={} engine_root={}",
             hex_of(endpoint),
-            hex_of(&found),
+            hex_of(found),
             endpoint.display(),
             found.display()
         );
