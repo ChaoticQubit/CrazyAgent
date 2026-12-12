@@ -405,3 +405,72 @@ async fn windows_bind_answers_one_owner_client() {
     assert_eq!(answered(&path, b"owner").await, frame(b"owner"));
     served.abort();
 }
+
+#[test]
+fn the_host_endpoint_is_the_named_file_in_the_state_root() {
+    let root = Path::new("state");
+    assert_eq!(listener::host_endpoint(root), root.join("host.sock"));
+    assert_eq!(listener::ENDPOINT_NAME, "host.sock");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exchange_returns_the_hosts_whole_reply() {
+    let folder = private_folder();
+    let path = folder.path().join("h.sock");
+    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let bound = listener::bind(&path, &limits).await.unwrap();
+    let served = tokio::spawn(listener::serve(
+        bound,
+        limits,
+        |request| async move { request },
+    ));
+    let reply = listener::exchange(&path, b"ping", WAIT).await.unwrap();
+    assert_eq!(reply, frame(b"ping"));
+    served.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exchange_reads_an_empty_reply_as_empty() {
+    let folder = private_folder();
+    let path = folder.path().join("h.sock");
+    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let bound = listener::bind(&path, &limits).await.unwrap();
+    let served = tokio::spawn(listener::serve(bound, limits, |_| async { Vec::new() }));
+    let reply = listener::exchange(&path, b"ping", WAIT).await.unwrap();
+    assert!(reply.is_empty());
+    served.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exchange_refuses_a_reply_over_the_bound() {
+    let folder = private_folder();
+    let path = folder.path().join("h.sock");
+    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let bound = listener::bind(&path, &limits).await.unwrap();
+    let served = tokio::spawn(listener::serve(bound, limits, |_| async {
+        vec![7; listener::REPLY_BYTES_MAX + 1]
+    }));
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "reply_too_long");
+    served.abort();
+}
+
+#[tokio::test]
+async fn an_exchange_refuses_an_empty_or_over_long_body_before_it_connects() {
+    let nowhere = Path::new("no-such-host.sock");
+    for body in [Vec::new(), vec![1; listener::FRAME_BYTES_MAX + 1]] {
+        let refused = listener::exchange(nowhere, &body, WAIT).await.unwrap_err();
+        assert_eq!(refused.to_string(), "invalid_frame_length");
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_with_no_host_is_the_connect_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("none.sock");
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_ne!(refused.to_string(), "invalid_frame_length");
+}

@@ -1,0 +1,97 @@
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use bus_gateway::listener;
+use kernel_processes::host_root;
+
+/// What the client prints for its help form and for any other argument.
+const USAGE: &str = "usage: crazyagent-tui\n";
+
+/// The exit code of a usage error, the plain form 2.4.4 uses for one.
+const USAGE_CODE: u8 = 2;
+
+/// How long the client waits for the host to answer before it reports a failure.
+const HOST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The request the client sends until the host serves page requests.
+const PROBE: &[u8] = b"tui_probe";
+
+/// Where the client stands with the host.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The host answered with this many reply bytes.
+    Connected { reply_bytes: usize },
+    /// The client could not reach or read the host, with the reason.
+    Failed(String),
+}
+
+impl Link {
+    /// Spells the link as the one line the client prints. Output: `tui_connected` with the
+    /// reply length, or `tui_connect_failed` with the reason.
+    pub fn status_line(&self) -> String {
+        match self {
+            Link::Connected { reply_bytes } => format!("tui_connected reply_bytes={reply_bytes}"),
+            Link::Failed(reason) => format!("tui_connect_failed {reason}"),
+        }
+    }
+}
+
+/// Connects to the host whose state root is `state_root` and sends it the probe request.
+/// Input: the state root. Output: the link, connected with the reply length, or failed with
+/// the connector's refusal.
+pub async fn connect(state_root: &Path) -> Link {
+    let endpoint = listener::host_endpoint(state_root);
+    match listener::exchange(&endpoint, PROBE, HOST_TIMEOUT).await {
+        Ok(reply) => Link::Connected {
+            reply_bytes: reply.len(),
+        },
+        Err(error) => Link::Failed(error.to_string()),
+    }
+}
+
+/// Runs the client: the help form, or one connect to this user's host.
+///
+/// Input: the arguments after the program name. Output: success with the status line on
+/// stdout when the host answered; 1 with the failure on stderr when it did not; 2 with the
+/// usage on stderr for any other argument; success with the usage on stdout for `--help`.
+pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<OsString> = args.collect();
+    match args.as_slice() {
+        [] => {}
+        [one] if one == "--help" => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprint!("{USAGE}");
+            return ExitCode::from(USAGE_CODE);
+        }
+    }
+    let Some(root) = host_root::host_data_root() else {
+        eprintln!("{}", Link::Failed("no_state_root".to_owned()).status_line());
+        return ExitCode::FAILURE;
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("{}", Link::Failed(format!("runtime {error}")).status_line());
+            return ExitCode::FAILURE;
+        }
+    };
+    let link = runtime.block_on(connect(&root));
+    match link {
+        Link::Connected { .. } => {
+            println!("{}", link.status_line());
+            ExitCode::SUCCESS
+        }
+        Link::Failed(_) => {
+            eprintln!("{}", link.status_line());
+            ExitCode::FAILURE
+        }
+    }
+}

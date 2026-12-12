@@ -1,17 +1,24 @@
 use std::future::Future;
 use std::io;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
 
 use crate::endpoint::{self, Listener, Stream};
 
 /// The request timeouts a host and the engine accept, in milliseconds, both ends included.
 pub const TIMEOUT_MS_BOUNDS: RangeInclusive<u64> = 10..=30000;
+
+/// The file name of the host's endpoint in its state root: the socket on Unix and the pipe
+/// purpose on Windows.
+pub const ENDPOINT_NAME: &str = "host.sock";
+
+/// The most reply bytes a client reads before it refuses the reply.
+pub const REPLY_BYTES_MAX: usize = 1024 * 1024;
 
 /// The most body bytes one request frame may carry; a longer frame is refused unread.
 pub const FRAME_BYTES_MAX: usize = 64 * 1024;
@@ -178,6 +185,62 @@ pub async fn connect(path: &Path, timeout: Duration) -> io::Result<Stream> {
         Ok::<Stream, io::Error>(stream)
     };
     tokio::time::timeout(timeout, connecting)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect_timed_out"))?
+}
+
+/// Names the host's endpoint inside its state root. Input: the state root.
+/// Output: the endpoint path, [`ENDPOINT_NAME`] in that root.
+pub fn host_endpoint(state_root: &Path) -> PathBuf {
+    state_root.join(ENDPOINT_NAME)
+}
+
+/// Sends one request to the host at `path` and reads its whole reply, all under `timeout`.
+///
+/// The body goes as one length-first frame; the reply is read to the end of the stream, which
+/// the host closes after answering; a stream the host closed without a byte reads as empty on
+/// every platform. Inputs: the endpoint path, the request body of 1 to
+/// [`FRAME_BYTES_MAX`] bytes and the timeout. Output: the reply bytes, empty when the host
+/// answered nothing.
+///
+/// # Errors
+///
+/// `invalid_frame_length` for a body outside its bounds, before any connect; what [`connect`]
+/// refuses; `reply_too_long` when the reply passes [`REPLY_BYTES_MAX`]; `connect_timed_out`
+/// when the whole exchange passes `timeout`; or the error reading or writing the stream.
+pub async fn exchange(path: &Path, body: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+    if body.is_empty() || body.len() > FRAME_BYTES_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid_frame_length",
+        ));
+    }
+    let length = u32::try_from(body.len()).expect("FRAME_BYTES_MAX fits a u32");
+    let asking = async {
+        let mut stream = connect(path, timeout).await?;
+        let mut frame = length.to_be_bytes().to_vec();
+        frame.extend_from_slice(body);
+        stream.write_all(&frame).await?;
+        let mut reply = Vec::new();
+        let limit = REPLY_BYTES_MAX as u64 + 1;
+        match (&mut stream).take(limit).read_to_end(&mut reply).await {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        if reply.len() > REPLY_BYTES_MAX {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "reply_too_long"));
+        }
+        assert!(reply.len() <= REPLY_BYTES_MAX);
+        Ok(reply)
+    };
+    tokio::time::timeout(timeout, asking)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect_timed_out"))?
 }
