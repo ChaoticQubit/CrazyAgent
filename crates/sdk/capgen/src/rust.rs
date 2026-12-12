@@ -270,7 +270,7 @@ fn check_names(stem: &str, file: &File) -> Result<(), CapgenError> {
 /// Whether a file's capabilities are served by a plugin: it holds some, none of tier
 /// kernel; [`check_names`] has refused a file mixing the two. Input: the file. Output: true
 /// for a plugin-served stem.
-fn is_served(file: &File) -> bool {
+pub(crate) fn is_served(file: &File) -> bool {
     !file.capabilities.is_empty()
         && file
             .capabilities
@@ -486,9 +486,11 @@ fn served_items(text: &mut String, calls: &[Call<'_>], served: &[&str], root: &R
             if index > 0 {
                 text.push('\n');
             }
+            let leading = ["&self".to_owned(), format!("_host: &dyn {}", root.host)]
+                .into_iter()
+                .chain(std::iter::once("_caller: &'static str".to_owned()));
             let params: Vec<String> =
-                ["&self".to_owned(), format!("_host: &dyn {}", root.host)]
-                    .into_iter()
+                leading
                     .chain(call.capability.inputs.iter().map(|input| {
                         format!("_{}: {}", input.name, bound_type(&input.ty, stem, root))
                     }))
@@ -595,6 +597,7 @@ fn bound_method(text: &mut String, call: &Call<'_>, served: bool, root: &Root) {
     };
     if served {
         let handed: Vec<&str> = std::iter::once("&host")
+            .chain(std::iter::once("self.caller.plugin()"))
             .chain(inputs.iter().copied())
             .collect();
         text.push_str(&format!(
@@ -1327,8 +1330,9 @@ fn provide(text: &mut String, stem: &str, calls: &[&Call<'_>]) {
 }
 
 /// Writes the `Serve` trait the plugin serving the file's capabilities implements: each
-/// method takes a host bound to that plugin, never the caller's id. Inputs: the text, the
-/// stem and the calls. Output: the text grows.
+/// method takes a host bound to that plugin, then the id of the plugin the gateway bound as
+/// the caller. Inputs: the text, the stem and
+/// the calls. Output: the text grows.
 fn serve(text: &mut String, stem: &str, calls: &[&Call<'_>]) {
     assert!(!calls.is_empty());
     text.push_str(&format!(
@@ -1339,12 +1343,14 @@ fn serve(text: &mut String, stem: &str, calls: &[&Call<'_>]) {
         if index > 0 {
             text.push('\n');
         }
+        let summary = "Inputs: a host bound to the serving plugin, the calling plugin's id the\n    /// gateway bound, and the call's inputs. Output: its result or the refusal.\n";
         text.push_str(&format!(
-            "    /// Serves {}. Inputs: a host bound to the serving plugin, and the call's inputs.\n    /// Output: its result or the refusal.\n",
+            "    /// Serves {}. {summary}",
             call.capability.name
         ));
         let params: Vec<String> = ["&self".to_owned(), "host: &dyn Host".to_owned()]
             .into_iter()
+            .chain(std::iter::once("caller: &'static str".to_owned()))
             .chain(inputs(call.capability))
             .collect();
         let tail = format!(") -> Result<{}, Refusal>;", output(call.capability, None));
