@@ -1,0 +1,266 @@
+/** Throws when a view belief is broken. Inputs: the belief and what it says. */
+export function invariant(condition, message) {
+  if (!condition) throw new Error(`view invariant: ${message}`);
+}
+
+/** One view node: plain data the mount turns into an element. Inputs: the tag, the key
+ * among its siblings, the class list and the optional attrs, style, text, on, kids, arg (the
+ * data its handler reads), input (the live value it holds) and value (a property to set). */
+export function h(tag, key, cls, parts = {}) {
+  const node = {
+    tag,
+    key,
+    cls,
+    attrs: parts.attrs ?? {},
+    style: parts.style ?? {},
+    text: parts.text ?? null,
+    on: parts.on ?? null,
+    kids: parts.kids ?? [],
+    arg: parts.arg ?? null,
+    input: parts.input ?? null,
+    value: parts.value ?? null,
+  };
+  invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
+  return node;
+}
+
+/** The value an input starts with, as text. Input: the component. Output: the value. */
+export function firstValue(component) {
+  if (component.kind === "field") return component.value;
+  if (component.kind === "switch") return String(component.on);
+  if (component.kind === "tabs") return String(component.selected);
+  invariant(component.kind === "select" || component.kind === "segmented", "an input holds a value");
+  return component.choices[component.selected].value;
+}
+
+/** The value a select or segmented input shows and sends: the owner's pick while the
+ * current choices still offer it, else the selected choice. Inputs: the component and the
+ * held value. Output: the value of one current choice. */
+export function offeredValue(component, value) {
+  invariant(component.choices.length > 0, "a choice input offers a choice");
+  const offered = component.choices.some((choice) => choice.value === value);
+  return offered ? value : firstValue(component);
+}
+
+const actionArg = (action) => ({ id: action.id, inputs: [...(action.inputs ?? [])] });
+
+/** A button that runs an action. Inputs: its key and the component. */
+export function button(key, component) {
+  return h("button", key, "btn", {
+    attrs: { type: "button" },
+    text: component.label,
+    on: "act",
+    arg: actionArg(component.action),
+  });
+}
+
+/** A list row or card, a pressable button when it has an action. Inputs: the kind, key,
+ * component and children. */
+export function pressable(kind, key, component, kids) {
+  const cls = kind === "card" ? "ui-card" : "ui-list-row";
+  if (component.action === null || component.action === undefined) return h("div", key, cls, { kids });
+  return h("button", key, `${cls} ui-pressable`, {
+    attrs: { type: "button" },
+    on: "act",
+    arg: actionArg(component.action),
+    kids,
+  });
+}
+
+/** The class and parts of a table row: pressable by click and key when it has an action.
+ * Input: the action or null. Output: the class and the node parts. */
+export function rowParts(action) {
+  if (action === null || action === undefined) return { cls: "", parts: {} };
+  return { cls: "ui-pressable", parts: { attrs: { tabindex: "0" }, on: "row", arg: actionArg(action) } };
+}
+
+function labelled(key, scope, component, control) {
+  const label = h("label", "label", "", { attrs: { for: `${scope}-${component.id}` }, text: component.label });
+  return h("div", key, "field", { kids: [label, control] });
+}
+
+/** A field: a labelled input or textarea. Inputs: key, component and the DOM id scope. */
+export function field(key, component, scope) {
+  const multiline = component.multiline;
+  const id = `${scope}-${component.id}`;
+  const control = h(multiline ? "textarea" : "input", "control", multiline ? "textarea" : "input", {
+    attrs: multiline ? { id, rows: "3" } : { id, type: "text" },
+    on: "type",
+    arg: { id: component.id },
+    input: { id: component.id, kind: "field", first: component.value },
+    value: component.value,
+  });
+  return labelled(key, scope, component, control);
+}
+
+/** A select: a labelled native select. Inputs: key, component and the DOM id scope. */
+export function select(key, component, scope) {
+  const first = firstValue(component);
+  const values = component.choices.map((choice) => choice.value);
+  const control = h("select", "control", "select", {
+    attrs: { id: `${scope}-${component.id}` },
+    on: "menu",
+    arg: { id: component.id, values },
+    input: choiceInput(component, first),
+    value: first,
+    kids: component.choices.map((choice, at) => h("option", `o${at}`, "", {
+      attrs: { value: choice.value },
+      text: choice.label,
+    })),
+  });
+  return labelled(key, scope, component, control);
+}
+
+function choiceInput(component, first) {
+  const { id, kind, choices, selected } = component;
+  return { id, kind, first, choices, selected };
+}
+
+function markChoices(node, value) {
+  return {
+    ...node,
+    kids: node.kids.map((radio) => {
+      const checked = radio.arg.value === value;
+      return {
+        ...radio,
+        attrs: { ...radio.attrs, "aria-checked": String(checked), tabindex: checked ? "0" : "-1" },
+      };
+    }),
+  };
+}
+
+/** A segmented control: a radio group of buttons. Inputs: key and component. */
+export function segmented(key, component) {
+  const first = firstValue(component);
+  const values = component.choices.map((choice) => choice.value);
+  const group = h("div", key, "segmented", {
+    attrs: { role: "radiogroup", "aria-label": component.label },
+    on: "arrows",
+    arg: { id: component.id, values },
+    input: choiceInput(component, first),
+    kids: component.choices.map((choice, at) => h("button", `b${at}`, "", {
+      attrs: { type: "button", role: "radio" },
+      text: choice.label,
+      on: "pick",
+      arg: { id: component.id, value: choice.value },
+    })),
+  });
+  return markChoices(group, first);
+}
+
+/** A switch: a button with the on or off word and its label. Inputs: key, component, scope. */
+export function toggle(key, component, scope) {
+  const id = `${scope}-${component.id}`;
+  const control = h("button", "control", "switch", {
+    attrs: {
+      id, type: "button", role: "switch", "aria-checked": String(component.on), "aria-labelledby": `${id}-label`,
+    },
+    on: "flip",
+    arg: { id: component.id },
+    input: { id: component.id, kind: "switch", first: firstValue(component) },
+  });
+  const label = h("span", "label", "", { attrs: { id: `${id}-label` }, text: component.label });
+  return h("span", key, "switch-label", { kids: [control, label] });
+}
+
+function markTabs(node, current) {
+  const [strip, ...panels] = node.kids;
+  const marked = strip.kids.map((tab, at) => ({
+    ...tab,
+    attrs: { ...tab.attrs, "aria-selected": String(at === current), tabindex: at === current ? "0" : "-1" },
+  }));
+  const shown = panels.map((panel, at) => {
+    const { hidden, ...rest } = panel.attrs;
+    return { ...panel, attrs: at === current ? rest : { ...rest, hidden: "" } };
+  });
+  return { ...node, kids: [{ ...strip, kids: marked }, ...shown] };
+}
+
+/** Tabs: a tab strip and one panel per child, all but the current one hidden. Inputs: key,
+ * component and the drawn children. */
+export function tabs(key, component, kids) {
+  invariant(kids.length === component.labels.length, "one child per tab");
+  const strip = h("div", "strip", "tabs", {
+    attrs: { role: "tablist" },
+    kids: component.labels.map((label, index) => h("button", `t${index}`, "tab", {
+      attrs: { type: "button", role: "tab" },
+      text: label,
+      on: "tab",
+      arg: { id: component.id, index },
+    })),
+  });
+  const panels = kids.map((kid, at) => h("div", `p${at}`, "", { attrs: { role: "tabpanel" }, kids: [kid] }));
+  const node = h("div", key, "ui-tabs", {
+    kids: [strip, ...panels],
+    input: { id: component.id, kind: "tabs", first: firstValue(component), count: kids.length },
+  });
+  return markTabs(node, component.selected);
+}
+
+/** A form: its children, then a submit button. It submits through its own handler. Inputs:
+ * key, component and children. */
+export function form(key, component, kids) {
+  const submit = h("button", "submit", "btn primary", { attrs: { type: "submit" }, text: component.label });
+  return h("form", key, "ui-form", {
+    on: "submit",
+    arg: actionArg(component.submit),
+    kids: [...kids, h("div", "actions", "ui-form-actions", { kids: [submit] })],
+  });
+}
+
+function inputsOf(node, found) {
+  if (node.input) found.push(node.input);
+  for (const kid of node.kids) inputsOf(kid, found);
+  return found;
+}
+
+function settled(input, old) {
+  if (input.kind === "tabs") {
+    const at = old === undefined ? Number(input.first) : Number(old.value);
+    return at < input.count ? String(at) : input.first;
+  }
+  const kept = old !== undefined && old.first === input.first ? old.value : input.first;
+  const choice = input.kind === "select" || input.kind === "segmented";
+  return choice ? offeredValue(input, kept) : kept;
+}
+
+/** Brings the held values up to date with a new view tree: a new input starts at its first
+ * value, a held value stays while its first value is unchanged, a pick the choices no longer
+ * offer falls back to the selected choice, and an input the tree no longer holds is dropped.
+ * Inputs: the tree and the map of input id to {first, value}. */
+export function settle(tree, held) {
+  const next = new Map();
+  for (const input of inputsOf(tree, [])) {
+    invariant(!next.has(input.id), "input ids are unique");
+    next.set(input.id, { first: input.first, value: settled(input, held.get(input.id)) });
+  }
+  held.clear();
+  for (const [id, entry] of next) held.set(id, entry);
+}
+
+function liveNode(node, held) {
+  const input = node.input;
+  const entry = held.get(input.id);
+  invariant(entry !== undefined, `${input.id} has a held value`);
+  switch (input.kind) {
+    case "field": case "select": return { ...node, value: entry.value };
+    case "switch": return { ...node, attrs: { ...node.attrs, "aria-checked": entry.value } };
+    case "segmented": return markChoices(node, entry.value);
+    default: return markTabs(node, Number(entry.value));
+  }
+}
+
+/** The view tree with every input's held value in it. A node with no input below it stays
+ * the same object. Inputs: the tree and the held values. Output: the tree to draw. */
+export function resolve(node, held) {
+  const kids = node.kids.map((kid) => resolve(kid, held));
+  const moved = kids.some((kid, at) => kid !== node.kids[at]);
+  const next = moved ? { ...node, kids } : node;
+  return node.input ? liveNode(next, held) : next;
+}
+
+/** The values an action sends: one text per input id it names, empty for an id not held.
+ * Inputs: the held values and the ids. Output: an object with own keys. */
+export function collect(held, ids) {
+  return Object.fromEntries(ids.map((id) => [id, held.get(id)?.value ?? ""]));
+}

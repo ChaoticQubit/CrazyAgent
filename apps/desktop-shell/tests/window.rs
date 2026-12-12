@@ -281,7 +281,9 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(!names.contains(&"keys-help.worker.js"), "{names:?}");
     assert!(names.contains(&"sdk/ui.js"), "{names:?}");
     assert!(
-        names.contains(&"view.js") && names.contains(&"mount.js"),
+        names.contains(&"view.js")
+            && names.contains(&"view-inputs.js")
+            && names.contains(&"mount.js"),
         "{names:?}"
     );
     for (name, text) in &scripts {
@@ -300,6 +302,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" || name == "mount.js" {
+            &["./view-inputs.js"]
+        } else if name == "view-inputs.js" {
             &[]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");

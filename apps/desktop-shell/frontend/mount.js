@@ -1,4 +1,18 @@
-const HANDLERS = Object.freeze(["retry"]);
+import { collect, resolve, settle } from "./view-inputs.js";
+
+const HANDLERS = Object.freeze({
+  retry: { events: ["click"], needs: "retry" },
+  act: { events: ["click"], needs: "act" },
+  row: { events: ["click", "keydown"], needs: "act" },
+  submit: { events: ["submit"], needs: "act" },
+  type: { events: ["input"], needs: null },
+  menu: { events: ["change"], needs: null },
+  pick: { events: ["click"], needs: null },
+  flip: { events: ["click"], needs: null },
+  tab: { events: ["click"], needs: null },
+  arrows: { events: ["keydown"], needs: null },
+});
+const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 
 /** Throws when a mount belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
@@ -7,7 +21,7 @@ function invariant(condition, message) {
 
 function checkNode(node) {
   invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
-  invariant(node.on === null || HANDLERS.includes(node.on), `${node.on} is a known handler`);
+  invariant(node.on === null || Object.hasOwn(HANDLERS, node.on), `${node.on} is a known handler`);
   for (const name of Object.keys(node.attrs)) {
     invariant(name !== "style" && !name.startsWith("on"), `${name} is not a view attribute`);
   }
@@ -24,6 +38,8 @@ function same(left, right) {
   return left === right || (
     left.tag === right.tag && left.key === right.key && left.cls === right.cls
     && left.text === right.text && left.on === right.on
+    && (left.value ?? null) === (right.value ?? null)
+    && JSON.stringify(left.arg ?? null) === JSON.stringify(right.arg ?? null)
     && sameMap(left.attrs, right.attrs) && sameMap(left.style, right.style)
     && left.kids.length === right.kids.length
     && left.kids.every((kid, at) => same(kid, right.kids[at]))
@@ -35,12 +51,65 @@ function syncMap(old, next, set, unset) {
   for (const name of Object.keys(next)) if (old[name] !== next[name]) set(name, next[name]);
 }
 
-/** Makes the tree under one container follow each view tree it is given. A subtree equal
- * to the last one keeps its element, and keyed children keep theirs through a reorder. Text
- * is set with textContent only, and style goes through setProperty. Inputs: the document,
- * the container and the host's handlers. Output: an object with update. */
+/** Makes the tree under one container follow each view tree, keeping the element of an
+ * unchanged subtree and of keyed children. Text goes by textContent and style by setProperty.
+ * Input values live here and outlast a redraw while the plugin's first value is unchanged.
+ * Only a trusted event runs a handler the view names. Inputs: the document, container, host. */
 export function createMount(document, container, host) {
   let root = null;
+  let tree = null;
+  const held = new Map();
+
+  function setHeld(id, value) {
+    const entry = held.get(id);
+    invariant(entry !== undefined, `${id} is a held input`);
+    entry.value = value;
+    draw();
+  }
+
+  function act(arg) {
+    host.act(arg.id, collect(held, arg.inputs));
+  }
+
+  function step(rec, event) {
+    const { id, values } = rec.node.arg;
+    const at = values.indexOf(held.get(id).value);
+    const next = (at + STEPS[event.key] + values.length) % values.length;
+    event.preventDefault();
+    setHeld(id, values[next]);
+    rec.kids[next].element.focus();
+  }
+
+  function dispatch(rec, type, event) {
+    if (type === "submit") event.preventDefault();
+    if (event.isTrusted !== true) return;
+    const { on, arg } = rec.node;
+    const pressed = event.key === "Enter" || event.key === " ";
+    if (type === "keydown" && on === "row") {
+      if (!pressed) return;
+      event.preventDefault();
+    }
+    if (type === "keydown" && on === "arrows") {
+      if (Object.hasOwn(STEPS, event.key)) step(rec, event);
+      return;
+    }
+    switch (on) {
+      case "retry": host.retry(); break;
+      case "act": case "row": case "submit": act(arg); break;
+      case "type": setHeld(arg.id, rec.element.value); break;
+      case "menu":
+        if (arg.values.includes(rec.element.value)) setHeld(arg.id, rec.element.value);
+        else rec.element.value = held.get(arg.id).value;
+        break;
+      case "pick": setHeld(arg.id, arg.value); break;
+      case "flip": setHeld(arg.id, held.get(arg.id).value === "true" ? "false" : "true"); break;
+      default: setHeld(arg.id, String(arg.index));
+    }
+  }
+
+  function setValue(element, value) {
+    if (value !== null && value !== undefined && element.value !== value) element.value = value;
+  }
 
   function build(node) {
     checkNode(node);
@@ -48,15 +117,17 @@ export function createMount(document, container, host) {
     if (node.cls !== "") element.className = node.cls;
     for (const [name, value] of Object.entries(node.attrs)) element.setAttribute(name, value);
     for (const [name, value] of Object.entries(node.style)) element.style.setProperty(name, value);
+    const rec = { node, element, kids: [] };
     if (node.on !== null) {
-      const handler = node.on;
-      invariant(typeof host[handler] === "function", `the host has ${handler}`);
-      element.addEventListener("click", () => host[handler]());
+      const handler = HANDLERS[node.on];
+      invariant(handler.needs === null || typeof host[handler.needs] === "function", `the host has ${handler.needs}`);
+      for (const type of handler.events) element.addEventListener(type, (event) => dispatch(rec, type, event));
     }
     if (node.text !== null) element.textContent = node.text;
-    const kids = node.kids.map(build);
-    for (const kid of kids) element.append(kid.element);
-    return { node, element, kids };
+    rec.kids = node.kids.map(build);
+    for (const kid of rec.kids) element.append(kid.element);
+    setValue(element, node.value);
+    return rec;
   }
 
   function patch(rec, node) {
@@ -74,6 +145,7 @@ export function createMount(document, container, host) {
       (name, value) => element.style.setProperty(name, value), (name) => element.style.removeProperty(name));
     if (node.text !== null && old.text !== node.text) element.textContent = node.text;
     if (node.text === null) rec.kids = reconcile(rec, node);
+    setValue(element, node.value);
     rec.node = node;
     return rec;
   }
@@ -100,17 +172,24 @@ export function createMount(document, container, host) {
     return kids;
   }
 
+  function draw() {
+    const node = resolve(tree, held);
+    if (root === null) {
+      root = build(node);
+      container.append(root.element);
+      return;
+    }
+    const patched = patch(root, node);
+    if (patched !== root) container.replaceChild(patched.element, root.element);
+    root = patched;
+    invariant(container.childNodes.length === 1, "the container holds the page");
+  }
+
   return {
-    update(node) {
-      if (root === null) {
-        root = build(node);
-        container.append(root.element);
-        return;
-      }
-      const patched = patch(root, node);
-      if (patched !== root) container.replaceChild(patched.element, root.element);
-      root = patched;
-      invariant(container.childNodes.length === 1, "the container holds the page");
+    update(next) {
+      tree = next;
+      settle(tree, held);
+      draw();
     },
   };
 }
