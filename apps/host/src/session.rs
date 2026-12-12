@@ -1,0 +1,390 @@
+use crate::owner_auth::packet::{OwnerToken, owner_token, owner_token_copy};
+use bus_gateway::Grants;
+use kernel_security::secret::Zeroizing;
+use kernel_storage::state_log::page::{self, PAGE_KINDS_MAX, Page};
+use rusqlite::Connection;
+use std::sync::Mutex;
+use subtle::ConstantTimeEq;
+
+#[cfg(test)]
+mod tests;
+
+/// The most client sessions the host holds open at once.
+pub const SESSIONS_MAX: usize = 32;
+
+/// The most session tokens the host holds unused at once.
+pub const TOKENS_MAX: usize = 16;
+
+/// How long a session token may wait for its client to open a session, in milliseconds.
+pub const TOKEN_TTL_MS: u64 = 30_000;
+
+/// The bytes of a token or a session id.
+pub const SECRET_BYTES: usize = 32;
+
+/// The refusal of a token that is unknown, already used or past its time. One code for all
+/// three, so a client learns nothing about which.
+pub const TOKEN_REFUSED: &str = "session_token_refused";
+
+/// The refusal of a mint while [`TOKENS_MAX`] tokens are unused.
+pub const TOKEN_LIMIT: &str = "session_token_limit";
+
+/// The refusal of an open while [`SESSIONS_MAX`] sessions are open.
+pub const SESSION_LIMIT: &str = "session_limit";
+
+/// The refusal of a call naming a session that is closed or was never opened.
+pub const SESSION_UNKNOWN: &str = "session_unknown";
+
+/// The refusal of a mint when the system has no random bytes to give.
+pub const ENTROPY: &str = "session_entropy_unavailable";
+
+/// The refusal of a mint for a plugin the host does not bundle.
+pub const PLUGIN_UNKNOWN: &str = "session_plugin_unknown";
+
+/// The refusal of a poll naming a stem the session's plugin may not read, or kinds the stem
+/// does not emit, or none, or too many.
+pub const KINDS_REFUSED: &str = "session_kinds_refused";
+
+/// The refusal of a poll the store could not answer.
+pub const STORE_FAILED: &str = "session_store_failed";
+
+const _: () = assert!(SESSIONS_MAX > 0 && TOKENS_MAX > 0 && SECRET_BYTES == 32);
+
+/// A token or a session id: 32 random bytes on the heap, wiped when dropped, compared only in
+/// constant time. It has no `Debug`, no display and no `==`, so no log, error or comparison
+/// can carry or time it.
+pub struct Secret(OwnerToken);
+
+impl Secret {
+    /// A zeroed secret to read bytes into. Output: the secret.
+    fn blank() -> Self {
+        Self(owner_token())
+    }
+
+    /// The bytes of the secret. Output: them.
+    pub fn bytes(&self) -> &[u8; SECRET_BYTES] {
+        &self.0
+    }
+
+    /// The bytes of the secret, to write. Output: them.
+    pub fn bytes_mut(&mut self) -> &mut [u8; SECRET_BYTES] {
+        &mut self.0
+    }
+
+    /// A second holder's copy, wiped when dropped as well. Output: the copy.
+    fn copy(&self) -> Self {
+        Self(owner_token_copy(self.bytes()))
+    }
+
+    /// Whether two secrets are equal, in time that does not depend on where they differ.
+    /// Input: the other secret. Output: the answer.
+    pub fn same(&self, other: &Self) -> bool {
+        bool::from(self.bytes()[..].ct_eq(&other.bytes()[..]))
+    }
+}
+
+/// Fills a buffer with random bytes. Input: the buffer. Output: false when the system has no
+/// random bytes to give.
+pub type Fill = fn(&mut [u8; SECRET_BYTES]) -> bool;
+
+/// The system's random bytes. Input: the buffer. Output: whether it was filled.
+pub fn system_fill(buffer: &mut [u8; SECRET_BYTES]) -> bool {
+    getrandom::fill(buffer).is_ok()
+}
+
+/// Reads hex text into a buffer, one byte per two digits, either case. Inputs: the text, which
+/// must be twice the buffer's length, and the buffer. Output: whether every digit read; on
+/// false the buffer holds no usable bytes.
+pub fn hex_into(text: &[u8], bytes: &mut [u8]) -> bool {
+    if text.len() != bytes.len() * 2 {
+        return false;
+    }
+    let mut valid = true;
+    let (pairs, _) = text.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        match (digit(*high), digit(*low)) {
+            (Some(high), Some(low)) => *byte = (high << 4) | low,
+            _ => valid = false,
+        }
+    }
+    valid
+}
+
+/// Reads a secret from its hex text, straight into a wiped buffer. Input: the text, exactly
+/// twice [`SECRET_BYTES`] hex digits. Output: the secret, or none for any other text.
+pub fn secret_from_hex(text: &[u8]) -> Option<Secret> {
+    let mut secret = Secret::blank();
+    hex_into(text, secret.bytes_mut()).then_some(secret)
+}
+
+/// The value of one hex digit. Input: the character. Output: its value, or none.
+fn digit(character: u8) -> Option<u8> {
+    match character {
+        b'0'..=b'9' => Some(character - b'0'),
+        b'a'..=b'f' => Some(character - b'a' + 10),
+        b'A'..=b'F' => Some(character - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A secret's lower-case hex text in a buffer wiped when dropped. Input: the secret. Output:
+/// the text.
+pub fn secret_hex(secret: &Secret) -> Zeroizing<Vec<u8>> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = Zeroizing::new(Vec::with_capacity(SECRET_BYTES * 2));
+    for byte in secret.bytes() {
+        text.push(DIGITS[usize::from(byte >> 4)]);
+        text.push(DIGITS[usize::from(byte & 15)]);
+    }
+    text
+}
+
+/// The place of a presented secret among held ones. Every held secret is compared, so the
+/// time depends only on how many are held. Inputs: the held secrets and the presented one.
+/// Output: the place of the one that equals it.
+fn position<'s>(held: impl Iterator<Item = &'s Secret>, presented: &Secret) -> Option<usize> {
+    let mut found = None;
+    for (place, secret) in held.enumerate() {
+        if secret.same(presented) {
+            found = Some(place);
+        }
+    }
+    found
+}
+
+/// One token waiting to open a session.
+struct Pending {
+    secret: Secret,
+    plugin: &'static str,
+    expires_ms: u64,
+}
+
+/// One open session: its random id and the plugin it was opened for.
+struct Open {
+    id: Secret,
+    plugin: &'static str,
+}
+
+/// The host's unused tokens and open sessions, held in memory only, so a restarted host
+/// honours none. An id names the one plugin it was opened for, and nothing a poll carries
+/// can change that.
+pub struct Sessions {
+    pending: Vec<Pending>,
+    open: Vec<Open>,
+    fill: Fill,
+}
+
+impl Sessions {
+    /// No tokens and no sessions. Input: the source of random bytes. Output: the table.
+    pub fn new(fill: Fill) -> Self {
+        Self {
+            pending: Vec::new(),
+            open: Vec::new(),
+            fill,
+        }
+    }
+
+    /// A fresh secret that no held token or session id equals. Output: the secret, or
+    /// [`ENTROPY`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source gives a secret already held, which 256 random bits never do.
+    fn fresh(&self) -> Result<Secret, &'static str> {
+        let mut secret = Secret::blank();
+        if !(self.fill)(secret.bytes_mut()) {
+            return Err(ENTROPY);
+        }
+        let held = self
+            .pending
+            .iter()
+            .map(|pending| &pending.secret)
+            .chain(self.open.iter().map(|open| &open.id));
+        assert!(
+            position(held, &secret).is_none(),
+            "a fresh secret equals no held secret"
+        );
+        Ok(secret)
+    }
+
+    /// Drops every token past its time. Input: the time.
+    fn expire(&mut self, now_ms: u64) {
+        self.pending.retain(|pending| pending.expires_ms > now_ms);
+    }
+
+    /// Mints one single-use token for a plugin's session. Inputs: the plugin and the time.
+    /// Output: the token.
+    ///
+    /// # Errors
+    ///
+    /// [`TOKEN_LIMIT`] while [`TOKENS_MAX`] tokens are unused, or [`ENTROPY`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source repeats a secret already held.
+    pub fn mint(&mut self, plugin: &'static str, now_ms: u64) -> Result<Secret, &'static str> {
+        self.expire(now_ms);
+        if self.pending.len() >= TOKENS_MAX {
+            return Err(TOKEN_LIMIT);
+        }
+        let secret = self.fresh()?;
+        self.pending.push(Pending {
+            secret: secret.copy(),
+            plugin,
+            expires_ms: now_ms.saturating_add(TOKEN_TTL_MS),
+        });
+        Ok(secret)
+    }
+
+    /// Opens a session with a token and uses the token up, even when the open is refused for
+    /// the limit, so a token never opens twice. Inputs: the token and the time. Output: the
+    /// session id.
+    ///
+    /// # Errors
+    ///
+    /// [`TOKEN_REFUSED`] for a token that is unknown, used or past its time,
+    /// [`SESSION_LIMIT`] while [`SESSIONS_MAX`] sessions are open, or [`ENTROPY`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source repeats a secret already held.
+    pub fn open(&mut self, token: &Secret, now_ms: u64) -> Result<Secret, &'static str> {
+        self.expire(now_ms);
+        let at = position(self.pending.iter().map(|pending| &pending.secret), token)
+            .ok_or(TOKEN_REFUSED)?;
+        let used = self.pending.swap_remove(at);
+        if self.open.len() >= SESSIONS_MAX {
+            return Err(SESSION_LIMIT);
+        }
+        let id = self.fresh()?;
+        self.open.push(Open {
+            id: id.copy(),
+            plugin: used.plugin,
+        });
+        Ok(id)
+    }
+
+    /// The plugin an open session was opened for. Input: the id. Output: the plugin, or none
+    /// for an id that is closed or never opened.
+    pub fn plugin_of(&self, id: &Secret) -> Option<&'static str> {
+        position(self.open.iter().map(|open| &open.id), id).map(|at| self.open[at].plugin)
+    }
+
+    /// Closes a session. Input: the id. Output: whether one was open.
+    pub fn close(&mut self, id: &Secret) -> bool {
+        match position(self.open.iter().map(|open| &open.id), id) {
+            Some(at) => {
+                self.open.swap_remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The host's client sessions over its store: single-use tokens, open sessions and the
+/// `after` poll over the store's plugin events.
+pub struct SessionStore {
+    sessions: Mutex<Sessions>,
+    db: Mutex<Connection>,
+    grants: &'static Grants,
+    known: fn(&str) -> Option<&'static str>,
+}
+
+impl SessionStore {
+    /// A store of sessions reading one connection. Inputs: the read connection, the grants
+    /// that say what a plugin may read, the lookup of a bundled plugin by id and the source
+    /// of random bytes. Output: the store, with no token and no session.
+    pub fn new(
+        db: Connection,
+        grants: &'static Grants,
+        known: fn(&str) -> Option<&'static str>,
+        fill: Fill,
+    ) -> Self {
+        Self {
+            sessions: Mutex::new(Sessions::new(fill)),
+            db: Mutex::new(db),
+            grants,
+            known,
+        }
+    }
+
+    /// The table, locked. A holder that panicked left it whole, since every change is one
+    /// step, so a poisoned lock is read through.
+    fn table(&self) -> std::sync::MutexGuard<'_, Sessions> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Mints a single-use token for a session of a bundled plugin. The caller has admitted
+    /// the owner. Inputs: the plugin id and the time. Output: the token.
+    ///
+    /// # Errors
+    ///
+    /// [`PLUGIN_UNKNOWN`], or the refusal of [`Sessions::mint`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source repeats a secret already held.
+    pub fn mint(&self, plugin: &str, now_ms: u64) -> Result<Secret, &'static str> {
+        let plugin = (self.known)(plugin).ok_or(PLUGIN_UNKNOWN)?;
+        self.table().mint(plugin, now_ms)
+    }
+
+    /// Opens a session with a token, once. Inputs: the token and the time. Output: the
+    /// session id.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Sessions::open`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source repeats a secret already held.
+    pub fn open(&self, token: &Secret, now_ms: u64) -> Result<Secret, &'static str> {
+        self.table().open(token, now_ms)
+    }
+
+    /// Closes a session. Input: the id. Output: whether one was open.
+    pub fn close(&self, id: &Secret) -> bool {
+        self.table().close(id)
+    }
+
+    /// The `after` poll: the plugin events of one stem's kinds after a cursor, in seq order,
+    /// one page. The session's plugin must read the stem, and each kind must be one the stem's
+    /// provider emits under it. Inputs: the session id, the stem, the bare kinds and the seq
+    /// the client last saw. Output: the page, its `next` the seq to poll after next.
+    ///
+    /// # Errors
+    ///
+    /// [`SESSION_UNKNOWN`], [`KINDS_REFUSED`] or [`STORE_FAILED`].
+    pub fn after(
+        &self,
+        id: &Secret,
+        stem: &str,
+        kinds: &[&str],
+        after: u64,
+    ) -> Result<Page, &'static str> {
+        let plugin = self.table().plugin_of(id).ok_or(SESSION_UNKNOWN)?;
+        let provider = self.grants.provider_of(stem).ok_or(KINDS_REFUSED)?;
+        if !self.grants.reads_events(plugin, stem)
+            || kinds.is_empty()
+            || kinds.len() > PAGE_KINDS_MAX
+            || kinds
+                .iter()
+                .any(|kind| self.grants.stem_of_kind(provider, kind) != Some(stem))
+        {
+            return Err(KINDS_REFUSED);
+        }
+        let stored: Vec<String> = kinds
+            .iter()
+            .map(|kind| format!("plugin.{provider}.{kind}"))
+            .collect();
+        let stored: Vec<&str> = stored.iter().map(String::as_str).collect();
+        let db = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        page::read(&db, &stored, after).map_err(|_| STORE_FAILED)
+    }
+}

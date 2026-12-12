@@ -43,5 +43,10 @@ pub mod sdk_storage;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
+/// The host's client sessions: single-use tokens, open sessions and the `after` poll over the
+/// store's plugin events.
+pub mod session;
+/// The host's own store in its state root: made on first start, read by the client sessions.
+pub mod store;
 #[cfg(test)]
 mod workflow_tests;
