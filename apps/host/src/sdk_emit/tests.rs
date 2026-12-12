@@ -1,13 +1,14 @@
 use super::{Floor, HostEmits};
 use crate::gateway::HostRefusals;
 use crate::sdk_storage::{HostLog, StorageCaps};
+use bus_gateway::Emits;
 use bus_gateway::{AllOn, Caller, EMIT_BATCH_MAX, Gateway, Grants};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_storage::StorageError;
 use kernel_storage::namespace::{self, PLUGINS};
 use kernel_storage::plugin_emits::{self, DAY_MS, EMITS_PER_MINUTE_MAX, MINUTE_MS};
-use kernel_storage::state_log::{FenceCheck, TOMBSTONE};
+use kernel_storage::state_log::{BODY_BYTES_MAX, FenceCheck, TOMBSTONE};
 use rusqlite::{Connection, Transaction};
 use sdk::generated::{storage, workflow};
 use sdk::{Refusal, Tier};
@@ -16,10 +17,10 @@ use sdk_host::{Bound, Providers};
 use std::cell::Cell;
 
 /// The plugin that serves `workflow` and emits.
-const FLOW: &str = "flow";
+pub(crate) const FLOW: &str = "flow";
 
 /// A plugin that only calls the served `workflow.resume`.
-const ASKER: &str = "asker";
+pub(crate) const ASKER: &str = "asker";
 
 /// The storage permissions FLOW holds.
 const STORE: &[&str] = &["storage.read", "storage.write"];
@@ -28,8 +29,8 @@ const STORE: &[&str] = &["storage.read", "storage.write"];
 const RESUME: &[&str] = &["workflow.resume"];
 
 /// An event `workflow.resume` declares, and the kind the log stores it under.
-const ENDED: &str = "WorkflowRunEnded";
-const ENDED_STORED: &str = "plugin.flow.WorkflowRunEnded";
+pub(crate) const ENDED: &str = "WorkflowRunEnded";
+pub(crate) const ENDED_STORED: &str = "plugin.flow.WorkflowRunEnded";
 
 /// A second event `workflow.resume` declares, and its stored kind.
 const STEPPED: &str = "WorkflowStepped";
@@ -39,8 +40,8 @@ const STEPPED_STORED: &str = "plugin.flow.WorkflowStepped";
 const STARTED_STORED: &str = "plugin.flow.WorkflowBlockStarted";
 
 /// The budget minute the rows emit in, and its time.
-const MINUTE: i64 = 1_000;
-const AT: u64 = MINUTE as u64 * MINUTE_MS;
+pub(crate) const MINUTE: i64 = 1_000;
+pub(crate) const AT: u64 = MINUTE as u64 * MINUTE_MS;
 
 /// The budget refusal and the one code of every other refusal of the sink.
 const BUDGET: &str = "capability_emit_budget";
@@ -48,7 +49,7 @@ const LOG: &str = "capability_emit_log";
 
 /// A host store at revision 0: `state` and `events` as the kernel's store fixture builds
 /// them, with the namespace and emit tables. Output: its folder and connection.
-fn store() -> (tempfile::TempDir, Connection) {
+pub(crate) fn store() -> (tempfile::TempDir, Connection) {
     let temp = tempfile::tempdir().unwrap();
     let db = Connection::open(temp.path().join(ENGINE_DATABASE)).unwrap();
     db.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -64,14 +65,14 @@ fn store() -> (tempfile::TempDir, Connection) {
 }
 
 /// The `events` body the rows' writes publish. Input: the revision. Output: the text.
-fn body(revision: u64) -> Result<String, StorageError> {
+pub(crate) fn body(revision: u64) -> Result<String, StorageError> {
     Ok(format!(
         r#"{{"cursor":{revision},"request_id":"row-{revision}","client_id":"row"}}"#
     ))
 }
 
 /// A fence that passes every check. Output: the hook.
-fn passing() -> FenceCheck {
+pub(crate) fn passing() -> FenceCheck {
     Box::new(|_| Ok(()))
 }
 
@@ -91,7 +92,7 @@ fn failing_floor(_: &Transaction<'_>) -> Result<Option<u64>, StorageError> {
 }
 
 /// The grants the rows run under: FLOW serves `workflow`, ASKER calls it. Output: the table.
-fn grants() -> Grants {
+pub(crate) fn grants() -> Grants {
     Grants::new_serving(
         &[(ASKER, Tier::T1, RESUME), (FLOW, Tier::T1, STORE)],
         &[("workflow", FLOW)],
@@ -102,7 +103,7 @@ fn grants() -> Grants {
 
 /// Runs FLOW's call for `workflow.resume` on a gateway whose sink is the host's. Inputs: the
 /// log, the time, the floor and the call. Output: its result.
-fn call(
+pub(crate) fn call(
     log: &HostLog<'_, '_>,
     at_ms: u64,
     floor: Floor<'_>,
@@ -117,12 +118,12 @@ fn call(
 
 /// Emits a batch at [`AT`] with nothing pending. Inputs: the log and the events. Output: the
 /// result.
-fn emit(log: &HostLog<'_, '_>, events: &[(&'static str, &[u8])]) -> Result<(), Refusal> {
+pub(crate) fn emit(log: &HostLog<'_, '_>, events: &[(&'static str, &[u8])]) -> Result<(), Refusal> {
     call(log, AT, &no_floor, |caller| caller.emit_batch(events))
 }
 
 /// The failure with a code. Input: the code. Output: the refusal.
-fn failed(code: &str) -> Refusal {
+pub(crate) fn failed(code: &str) -> Refusal {
     Refusal::Failed {
         code: code.to_owned(),
     }
@@ -130,7 +131,7 @@ fn failed(code: &str) -> Refusal {
 
 /// Every logged event as aggregate, kind, revision and body, in seq order; none when the
 /// store has no log yet. Input: the store. Output: them.
-fn logged(db: &Connection) -> Vec<(String, String, i64, Vec<u8>)> {
+pub(crate) fn logged(db: &Connection) -> Vec<(String, String, i64, Vec<u8>)> {
     let made: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='state_log'",
@@ -550,4 +551,26 @@ fn every_refusal_the_host_sink_returns_is_one_the_engine_sink_returns() {
         assert!(logged(&tx).is_empty(), "case {index}");
         assert_eq!(counts(&tx), (0, 0), "case {index}");
     }
+}
+
+#[test]
+fn a_batch_refused_part_way_leaves_the_requests_allowance_as_it_was() {
+    let (_temp, mut db) = store();
+    let tx = db.transaction().unwrap();
+    let log = HostLog::writing(&tx, passing(), body);
+    assert_eq!(emit(&log, &[(ENDED, b"{}")]), Ok(()));
+    let spent = |log: &HostLog<'_, '_>| log.with(|appender| Ok(appender.appended())).unwrap();
+    assert_eq!(spent(&log), 1);
+    let oversize = vec![b'x'; BODY_BYTES_MAX + 1];
+    let sink = HostEmits::new(&log, AT, &no_floor);
+    for _ in 0..3 {
+        let refused = sink.emitted(FLOW, &[(ENDED, b"{}"), (STEPPED, oversize.as_slice())]);
+        assert_eq!(refused, Err(failed(LOG)));
+        assert_eq!(spent(&log), 1, "the refused batch spent nothing");
+    }
+    assert_eq!(emit(&log, &[(ENDED, b"{}")]), Ok(()));
+    assert_eq!(spent(&log), 2);
+    drop(log);
+    tx.commit().unwrap();
+    assert_eq!(logged(&db).len(), 2);
 }
