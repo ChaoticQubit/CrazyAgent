@@ -43,3 +43,22 @@ fn the_git_helper_value_is_byte_equal() {
     );
     assert_eq!(GIT_HELPER_COMMAND, "git-credential");
 }
+
+#[test]
+fn exists_tells_an_item_from_a_missing_one_through_its_attributes() {
+    let namespace = "dev.crazyagent.exists";
+    let store = OsKeyring::new(namespace, Path::new(EXECUTABLE), mock, mock_entry, None).unwrap();
+    let service = "dev.crazyagent.exists.github";
+    let found = reference(service, "token").unwrap();
+    assert!(!store.exists(&found).unwrap());
+    store
+        .put(
+            service,
+            "token",
+            &SecretString::new(b"s3cret".to_vec()).unwrap(),
+        )
+        .unwrap();
+    assert!(store.exists(&found).unwrap());
+    store.delete(&found).unwrap();
+    assert!(!store.exists(&found).unwrap());
+}

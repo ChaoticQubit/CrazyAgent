@@ -172,6 +172,27 @@ impl Store for Keychain {
         found
     }
 
+    fn exists(&self, reference: &SecretRef) -> Result<bool, StoreError> {
+        let (service, account) = self.owned_parts(reference)?;
+        let ran = run(
+            &[
+                "find-generic-password".as_ref(),
+                "-s".as_ref(),
+                service.as_ref(),
+                "-a".as_ref(),
+                account.as_ref(),
+                self.keychain.as_os_str(),
+            ],
+            None,
+            None,
+        )?;
+        match ran.code {
+            Some(0) => Ok(true),
+            Some(ITEM_MISSING) => Ok(false),
+            _ => Err(unavailable()),
+        }
+    }
+
     fn delete(&self, reference: &SecretRef) -> Result<(), StoreError> {
         let (service, account) = self.owned_parts(reference)?;
         let ran = run(

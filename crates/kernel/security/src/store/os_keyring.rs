@@ -89,6 +89,15 @@ impl Store for OsKeyring {
         })
     }
 
+    fn exists(&self, reference: &SecretRef) -> Result<bool, StoreError> {
+        let entry = self.owned_entry(reference)?;
+        bounded(self.step_time, move || match entry.get_attributes() {
+            Ok(_) => Ok(true),
+            Err(keyring_core::Error::NoEntry) => Ok(false),
+            Err(error) => Err(failure(error)),
+        })
+    }
+
     fn delete(&self, reference: &SecretRef) -> Result<(), StoreError> {
         let entry = self.owned_entry(reference)?;
         bounded(self.step_time, move || match entry.delete_credential() {
