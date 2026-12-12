@@ -73,15 +73,15 @@ test("a hole in children or rows is refused as malformed", () => {
 test("a sparse reply of an engine-breaking length is refused without a scan", () => {
   const kinds = page([keys]);
   kinds.kinds = new Array(0xffffffff);
-  assert.equal(code(kinds), "ui_too_many_items");
+  assert.equal(code(kinds), "ui_malformed");
   const nodes = page([keys]);
   nodes.page.nodes = new Array(0xffffffff);
-  assert.equal(code(nodes), "ui_too_many_nodes");
-  assert.equal(code(structuredClone(kinds)), "ui_too_many_items");
+  assert.equal(code(nodes), "ui_malformed");
+  assert.equal(code(structuredClone(kinds)), "ui_malformed");
 });
 
 test("a lone surrogate in a render input or reply text is refused", () => {
-  const input = { client: "desktop", keys: [{ keys: "\ud800", meaning: "m" }], arrows: ARROWS, modifier: "Cmd" };
+  const input = { client: "desktop", keys: [{ keys: "\ud800", meaning: "m" }], arrows: ARROWS, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), "ui_malformed");
   const lone = { component: { kind: "key_list", title: "", rows: [{ keys: "a", meaning: "\udc00" }] } };
   assert.equal(code(page([lone])), "ui_malformed");
@@ -148,7 +148,7 @@ test("the checker refuses on the SDK codes", () => {
 });
 
 test("checkInput refuses a bad arrow, modifier and key count", () => {
-  const input = { client: "desktop", keys: [], arrows: ARROWS, modifier: "Cmd" };
+  const input = { client: "desktop", keys: [], arrows: ARROWS, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), null);
   assert.equal(checkInput({ ...input, modifier: "Alt" }), "ui_bad_modifier");
   assert.equal(checkInput({ ...input, arrows: { ...ARROWS, left: "" } }), "ui_bad_arrow");
@@ -157,7 +157,7 @@ test("checkInput refuses a bad arrow, modifier and key count", () => {
 });
 
 test("keys-help passes the checker as a dialog over a list of ten rows", async () => {
-  const input = { client: "desktop", keys: [], arrows: ARROWS, modifier: "Cmd" };
+  const input = { client: "desktop", keys: [], arrows: ARROWS, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), null);
   const verdict = checkReply(await keysHelp.render(null, input));
   assert.equal(verdict.ok, true);

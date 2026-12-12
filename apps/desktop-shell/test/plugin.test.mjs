@@ -78,6 +78,8 @@ test("opening shows loading, posts a checked render as call 0 and arms the wall 
       keys: [],
       arrows: { left: "←", right: "→", up: "↑", down: "↓" },
       modifier: "Cmd",
+      page: "main",
+      target: { kind: "none" },
     },
   });
   assert.equal(timers.length, 1);
@@ -327,6 +329,7 @@ test("the worker never names the Tauri bridge, a Blob or a script loader", () =>
 const DRIVER = `
 const [, , dir, name, script] = process.argv;
 const posted = [];
+const labelKeys = [];
 const remembered = {};
 const globalsNames = JSON.parse(process.env.GLOBALS);
 const navigatorNames = JSON.parse(process.env.NAVIGATOR);
@@ -343,6 +346,7 @@ globalThis.name = name;
 let waiters = [];
 globalThis.postMessage = (message) => {
   posted.push(structuredClone(message));
+  labelKeys.push(Object.keys(message.reply?.page?.nodes?.[0]?.component?.labels ?? {}));
   const ready = waiters.filter((waiter) => posted.length >= waiter.count);
   waiters = waiters.filter((waiter) => posted.length < waiter.count);
   for (const waiter of ready) waiter.resolve();
@@ -358,7 +362,7 @@ const reachable = [
 ];
 const steps = JSON.parse(script);
 process.once("beforeExit", () => {
-  console.log(JSON.stringify({ posted, reachable, marker: globalThis.__evaluated ?? null }));
+  console.log(JSON.stringify({ posted, labelKeys, reachable, marker: globalThis.__evaluated ?? null }));
 });
 (async () => {
   for (const step of steps) {
@@ -533,4 +537,61 @@ test("settled runs once after an act ends, with the plugin idle, and never after
   assert.equal(handle.act("go", {}), true);
   send({ type: "failed", call: 3 });
   assert.deepEqual(seen, [true]);
+});
+
+const tabsReply = (labels) => {
+  const text = { component: { kind: "text", text: "x", tone: "normal" } };
+  return {
+    page: { root: 0, nodes: [{ component: { kind: "tabs", id: "t", labels, selected: 0 }, children: [1, 2, 3] }, text, text, text] },
+    kinds: [],
+  };
+};
+const TABS = `
+const tabs = ${tabsReply};
+export function render(host, input) { return input.what === "exec" ? tabs(/(a)(b)/.exec("ab")) : input.what === "big" ? { page: 1n } : undefined; }
+`;
+const renderWhat = (what) => ({ type: "render", call: 0, input: { what } });
+
+test("a render returning an exec array with named keys is posted in its JSON form and drawn", () => {
+  const out = runWorker("demo", { "index.js": INDEX, "demo.js": TABS }, [renderWhat("exec")]);
+  assert.equal(out.posted[0].type, "rendered");
+  assert.deepEqual(out.labelKeys[0], ["0", "1", "2"]);
+  const { send, last } = harness();
+  send(out.posted[0]);
+  assert.equal(last().kind, "drawn");
+});
+
+test("the same exec array posted raw by a hostile worker is refused as ui_malformed", () => {
+  const { send, last } = harness();
+  send(rendered(0, tabsReply(/(a)(b)/.exec("ab"))));
+  assert.equal(last().kind, "stopped");
+  assert.deepEqual(last().stop, { kind: "refused", code: "ui_malformed" });
+});
+
+test("a render returning undefined is posted as undefined and a BigInt posts failed", () => {
+  const none = runWorker("demo", { "index.js": INDEX, "demo.js": TABS }, [renderWhat("none")]);
+  assert.deepEqual(none.posted, [{ type: "rendered", call: 0 }]);
+  const { send, last } = harness();
+  send({ ...none.posted[0], reply: undefined });
+  assert.deepEqual(last().stop, { kind: "refused", code: "ui_malformed" });
+  const big = runWorker("demo", { "index.js": INDEX, "demo.js": TABS }, [renderWhat("big")]);
+  assert.deepEqual(big.posted, [{ type: "failed", call: 0 }]);
+});
+
+test("a worker message that is not a plain object stops the plugin", () => {
+  const Tagged = class { constructor(fields) { Object.assign(this, fields); } };
+  for (const make of [
+    () => new Tagged({ type: "acted", call: 0 }),
+    () => new Tagged(rendered(0)),
+    () => new Tagged(hostCall(0)),
+    () => ({ ...hostCall(0), input: new Map() }),
+    () => ({ ...hostCall(0), input: new Uint8Array(4) }),
+    () => ({ ...hostCall(0), input: new Tagged({}) }),
+  ]) {
+    const { send, last, worker } = harness();
+    send(make());
+    assert.deepEqual(last().stop, { kind: "refused", code: "ui_plugin_message" });
+    assert.equal(worker.ended, 1);
+  }
+  assert.equal(readFromWorker({ __proto__: null, type: "acted", call: 3 })?.call, 3);
 });

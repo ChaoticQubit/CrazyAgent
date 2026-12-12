@@ -31,7 +31,7 @@ test("the table lists Cmd+/ and Esc and its hints name this platform's key", () 
     { keys: "Esc", meaning: "Close a dialog or panel" },
   ]);
   assert.deepEqual(keyHints(keyTable(false), "Ctrl").map((hint) => hint.keys), ["Ctrl+/", "Esc"]);
-  const input = { client: "desktop", keys: keyHints(table, "Cmd"), arrows: { left: "l", right: "r", up: "u", down: "d" }, modifier: "Cmd" };
+  const input = { client: "desktop", keys: keyHints(table, "Cmd"), arrows: { left: "l", right: "r", up: "u", down: "d" }, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), null);
 });
 

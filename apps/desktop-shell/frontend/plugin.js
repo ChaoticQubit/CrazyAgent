@@ -1,4 +1,4 @@
-import { checkInput, checkReply, ITEMS_MAX } from "./sdk/ui.js";
+import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 
 export const PLUGIN_WALL_MS_MAX = 2000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
@@ -10,6 +10,7 @@ export const DESKTOP_ARROWS = Object.freeze({ left: "←", right: "→", up: "�
 export const OFFLINE = Object.freeze({
   refused: Object.freeze({ kind: "failed", code: "sdk_transport_failed" }),
 });
+const NO_TARGET = Object.freeze({ kind: "none" });
 const NAME = /^[a-z0-9-]{1,64}$/u;
 const INPUT_ID = /^[A-Za-z0-9_.:-]{1,192}$/u;
 const encoder = new TextEncoder();
@@ -19,10 +20,18 @@ function invariant(condition, message) {
   if (!condition) throw new Error(`plugin host invariant: ${message}`);
 }
 
+/** Whether a value is a plain object: a prototype of `Object.prototype` or none, so a typed
+ * array, map or string object is not one. Input: the value. Output: the answer. */
+function isPlain(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 /** Whether a value is a plain object with exactly these keys. Inputs: the value and the
  * keys. Output: the answer. */
 function exactly(value, keys) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!isPlain(value)) return false;
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
@@ -44,8 +53,7 @@ export function readFromWorker(data) {
       && data.capability.length > 0
       && encoder.encode(data.capability).length <= CAPABILITY_BYTES_MAX;
     const input = data.input;
-    const object = typeof input === "object" && input !== null && !Array.isArray(input);
-    if (!isNumber(data.id) || !named || !object) return null;
+    if (!isNumber(data.id) || !named || !isPlain(input)) return null;
     return { type: "host_call", id: data.id, capability: data.capability, input };
   }
   return null;
@@ -159,6 +167,7 @@ class Running {
   render(keys) {
     const input = {
       client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
+      page: PAGE_MAIN, target: NO_TARGET,
     };
     const refused = checkInput(input);
     if (refused !== null) {

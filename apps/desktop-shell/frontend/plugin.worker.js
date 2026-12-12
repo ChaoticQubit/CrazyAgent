@@ -57,10 +57,18 @@ loaded.catch(() => {});
 const isCall = (value) => Number.isSafeInteger(value) && value >= 0;
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** A value as its JSON form: a named key on an array and an undefined key are dropped, shared
+ * values are expanded. A value JSON cannot encode throws; undefined stays undefined. Input: the
+ * value. Output: the copy. */
+function asJson(value) {
+  const text = JSON.stringify(value);
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
 function run(call, entry, render) {
   loaded
     .then(entry)
-    .then((reply) => post(render ? { type: "rendered", call, reply } : { type: "acted", call }))
+    .then((reply) => post(render ? { type: "rendered", call, reply: asJson(reply) } : { type: "acted", call }))
     .catch(() => post({ type: "failed", call }));
 }
 
