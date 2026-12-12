@@ -671,11 +671,11 @@ fn a_text_question_takes_no_options_and_a_short_recommendation() {
 
 #[test]
 fn hidden_characters_are_refused() {
-    invalid(NewQuestion {
+    hidden_ask(NewQuestion {
         question: "a\u{0}b".into(),
         ..new("p1", "k")
     });
-    invalid(NewQuestion {
+    hidden_ask(NewQuestion {
         question: "a\u{1b}[31mb".into(),
         ..new("p1", "k")
     });
@@ -758,4 +758,253 @@ fn initialize_twice_keeps_the_rows() {
     let id = ask_one(&mut db, "a", &new("p1", "k")).unwrap();
     initialize(&db).unwrap();
     assert!(read(&db, id).unwrap().is_some());
+}
+
+const HIDDEN: [char; 23] = [
+    '\u{00ad}',
+    '\u{034f}',
+    '\u{061c}',
+    '\u{115f}',
+    '\u{1160}',
+    '\u{17b4}',
+    '\u{17b5}',
+    '\u{180e}',
+    '\u{2028}',
+    '\u{2029}',
+    '\u{202e}',
+    '\u{206a}',
+    '\u{3164}',
+    '\u{fe0f}',
+    '\u{feff}',
+    '\u{ffa0}',
+    '\u{fffb}',
+    '\u{1bca0}',
+    '\u{1d173}',
+    '\u{e0041}',
+    '\u{200b}',
+    '\u{85}',
+    '\u{7f}',
+];
+
+fn hidden_ask(ask_new: NewQuestion) {
+    let mut db = store();
+    assert_eq!(
+        refused(ask_one(&mut db, "a", &ask_new)),
+        "questions_text_invalid",
+        "{ask_new:?}"
+    );
+    assert_eq!(row_count(&db), 0);
+}
+
+#[test]
+fn every_hidden_character_class_2_4_4_refuses_is_refused_in_each_text() {
+    for hidden in HIDDEN {
+        let word = format!("a{hidden}b");
+        hidden_ask(NewQuestion {
+            question: word.clone(),
+            ..new("p1", "k")
+        });
+        hidden_ask(NewQuestion {
+            context: Some(word.clone()),
+            ..new("p1", "k")
+        });
+        hidden_ask(NewQuestion {
+            options: vec![word.clone(), "No".into()],
+            recommended: Some("No".into()),
+            ..new("p1", "k")
+        });
+        hidden_ask(NewQuestion {
+            recommended: Some(word.clone()),
+            ..text("p1", "k")
+        });
+        let mut db = store();
+        let id = ask_one(&mut db, "a", &new("p1", "k")).unwrap();
+        assert_eq!(
+            settle_one(&mut db, id, 1, How::Answer(word)),
+            Err(error("questions_text_invalid")),
+            "{hidden:?}"
+        );
+        assert_eq!(read(&db, id).unwrap().unwrap().status, Status::Pending);
+    }
+}
+
+#[test]
+fn a_zwj_emoji_sequence_is_accepted_in_every_text() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let mut db = store();
+    let id = ask_one(
+        &mut db,
+        "a",
+        &NewQuestion {
+            question: format!("Ship {family}?"),
+            options: vec![family.into(), "No".into()],
+            recommended: Some(family.into()),
+            context: Some(format!("for {family}")),
+            ..new("p1", "k")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settle_one(&mut db, id, 1, How::Answer(family.into())),
+        Ok(Settlement::Settled)
+    );
+    assert_eq!(
+        read(&db, id).unwrap().unwrap().answer.as_deref(),
+        Some(family)
+    );
+}
+
+#[test]
+fn options_are_compared_after_trimming() {
+    invalid(NewQuestion {
+        options: vec!["Yes".into(), "Yes ".into(), " Yes".into()],
+        recommended: Some("Yes".into()),
+        ..new("p1", "k")
+    });
+    invalid(NewQuestion {
+        options: vec!["Yes".into(), "Yes ".into()],
+        recommended: Some("Yes ".into()),
+        ..new("p1", "k")
+    });
+}
+
+#[test]
+fn every_text_is_stored_trimmed() {
+    let mut db = store();
+    let id = ask_one(
+        &mut db,
+        "a",
+        &NewQuestion {
+            question: " Deploy now? \n".into(),
+            options: vec![" Yes".into(), "No ".into()],
+            recommended: Some(" Yes ".into()),
+            context: Some("\twhy\n".into()),
+            ..new("p1", "k")
+        },
+    )
+    .unwrap();
+    let stored = read(&db, id).unwrap().unwrap();
+    assert_eq!(stored.question, "Deploy now?");
+    assert_eq!(stored.options, vec!["Yes".to_string(), "No".to_string()]);
+    assert_eq!(stored.recommended.as_deref(), Some("Yes"));
+    assert_eq!(stored.context.as_deref(), Some("why"));
+    assert_eq!(
+        settle_one(&mut db, id, 1, How::Answer("  Yes \n".into())),
+        Ok(Settlement::Settled)
+    );
+    assert_eq!(
+        read(&db, id).unwrap().unwrap().answer.as_deref(),
+        Some("Yes")
+    );
+}
+
+#[test]
+fn the_bounds_count_trimmed_bytes() {
+    valid(NewQuestion {
+        question: format!("q{}", " ".repeat(2048)),
+        ..new("p1", "k")
+    });
+    valid(NewQuestion {
+        options: vec![format!("{}o", " ".repeat(300)), "No".into()],
+        recommended: Some("No".into()),
+        ..new("p1", "k")
+    });
+}
+
+#[test]
+fn two_askers_with_one_key_each_get_their_own_question() {
+    let mut db = store();
+    let first = ask_one(&mut db, "workflow:run1.w", &new("p1", "run1.s1")).unwrap();
+    let other = NewQuestion {
+        question: "Another question?".into(),
+        ..new("p1", "run1.s1")
+    };
+    let second = ask_one(&mut db, "workflow:run2.w", &other).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(read(&db, first).unwrap().unwrap().asker, "workflow:run1.w");
+    let theirs = read(&db, second).unwrap().unwrap();
+    assert_eq!(theirs.asker, "workflow:run2.w");
+    assert_eq!(theirs.question, "Another question?");
+    assert_eq!(ask_one(&mut db, "workflow:run2.w", &other), Ok(second));
+    assert_eq!(row_count(&db), 2);
+}
+
+#[test]
+fn an_asker_is_one_visible_line_without_padding() {
+    let mut db = store();
+    for (index, asker) in [
+        "\u{1}".to_string(),
+        "a\nb".to_string(),
+        "a\tb".to_string(),
+        "a\u{202e}b".to_string(),
+        "a\u{3164}b".to_string(),
+        " a".to_string(),
+        "a ".to_string(),
+        "\u{1}".repeat(ASKER_NAME_BYTES_MAX),
+        "\u{1}".repeat(344),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            refused(ask_one(&mut db, &asker, &new("p1", &format!("k{index}")))),
+            "questions_ask_invalid",
+            "{asker:?}"
+        );
+    }
+    assert_eq!(row_count(&db), 0);
+    assert!(ask_one(&mut db, "workflow:run1.fix-it_2", &new("p1", "k")).is_ok());
+}
+
+#[test]
+fn a_page_of_rows_with_every_field_at_its_maximum_never_panics() {
+    let mut db = store();
+    let worst = |index: usize, ch: char| NewQuestion {
+        project: "p1".into(),
+        key: format!("k{index}"),
+        question: ch.to_string().repeat(QUESTION_BYTES_MAX),
+        kind: Kind::Multi,
+        options: (0..OPTIONS_MAX)
+            .map(|n| format!("{n}{}", ch.to_string().repeat(OPTION_BYTES_MAX - 1)))
+            .collect(),
+        recommended: Some(format!("0{}", ch.to_string().repeat(OPTION_BYTES_MAX - 1))),
+        context: Some(ch.to_string().repeat(CONTEXT_BYTES_MAX)),
+    };
+    let mut ids = Vec::new();
+    for (index, ch) in ['"', '\\', '\n', '\t'].into_iter().enumerate() {
+        let asker = format!("{}{index}", ch.to_string().repeat(ASKER_NAME_BYTES_MAX - 1));
+        if let Ok(id) = ask_one(&mut db, &asker, &worst(index, ch)) {
+            assert_eq!(
+                settle_one(
+                    &mut db,
+                    id,
+                    1,
+                    How::Answer(ch.to_string().repeat(ANSWER_BYTES_MAX))
+                ),
+                Ok(Settlement::Settled)
+            );
+            ids.push(id);
+        }
+    }
+    assert!(!ids.is_empty());
+    let mut seen = 0;
+    let mut after = None;
+    loop {
+        let listed = page(&db, "p1", after).unwrap();
+        seen += listed.items.len();
+        after = listed.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, ids.len());
+}
+
+#[test]
+fn a_page_serves_a_cursor_in_range_and_lists_nothing_of_other_projects() {
+    let mut db = store();
+    many(&mut db, "p1", 3, "a");
+    many(&mut db, "p2", 3, "b");
+    let listed = page(&db, "p1", Some(1 << 3)).unwrap();
+    assert!(listed.items.iter().all(|q| q.project == "p1"));
 }

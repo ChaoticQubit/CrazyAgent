@@ -2,6 +2,7 @@ use crate::StorageError;
 use crate::state_log::error;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
+use ui::hidden_text;
 
 #[cfg(test)]
 mod tests;
@@ -46,7 +47,8 @@ const STORED_BYTES_MAX: usize = QUESTION_BYTES_MAX
     + ANSWER_BYTES_MAX
     + ASKER_NAME_BYTES_MAX
     + 256;
-const QUESTION_JSON_BYTES_MAX: usize = 2 * STORED_BYTES_MAX + 1024;
+const JSON_ESCAPE_FACTOR: usize = 2;
+const QUESTION_JSON_BYTES_MAX: usize = JSON_ESCAPE_FACTOR * STORED_BYTES_MAX + 1024;
 const ID_MAX: u64 = (1 << 62) - 1;
 
 const _: () = assert!(QUESTION_JSON_BYTES_MAX <= LISTED_BYTES_MAX);
@@ -74,7 +76,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS questions (
     settled_ms INTEGER CHECK(settled_ms IS NULL OR settled_ms >= 0),
     closed_by TEXT CHECK(closed_by IS NULL OR closed_by IN ('asker','replaced','run_ended'))
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS questions_pending_key ON questions(project, key) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS questions_pending_key ON questions(project, asker, key) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS questions_status ON questions(project, status, id);
 CREATE INDEX IF NOT EXISTS questions_asker ON questions(project, asker, status);";
 
@@ -262,69 +264,91 @@ fn unsigned(value: i64) -> Result<u64, StorageError> {
     u64::try_from(value).map_err(error)
 }
 
-fn hidden(text: &str, allow_layout: bool) -> bool {
-    text.chars().any(|c| {
-        let layout = allow_layout && (c == '\n' || c == '\t');
-        (c.is_control() && !layout)
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-    })
+fn plain(text: &str, max: usize, multiline: bool) -> Option<String> {
+    let text = text.trim();
+    let allowed = |c: char| !c.is_control() || (multiline && (c == '\n' || c == '\t'));
+    (!text.is_empty() && text.len() <= max && text.chars().all(allowed)).then(|| text.to_owned())
 }
 
-fn plain(text: &str, max: usize, multiline: bool) -> bool {
-    !text.trim().is_empty()
-        && text.len() <= max
-        && !hidden(text, multiline)
-        && (multiline || !text.contains('\n'))
+fn check_asker(asker: &str) -> Result<(), StorageError> {
+    let one_line = asker.trim() == asker
+        && !asker.is_empty()
+        && asker.len() <= ASKER_NAME_BYTES_MAX
+        && !asker.chars().any(char::is_control)
+        && !hidden_text(asker);
+    if one_line { Ok(()) } else { Err(invalid()) }
 }
 
-fn check_ask(asker: &str, new: &NewQuestion) -> Result<(), StorageError> {
-    if asker.is_empty() || asker.len() > ASKER_NAME_BYTES_MAX {
-        return Err(invalid());
-    }
+struct Checked {
+    question: String,
+    options: Vec<String>,
+    recommended: Option<String>,
+    context: Option<String>,
+}
+
+fn check_ask(asker: &str, new: &NewQuestion) -> Result<Checked, StorageError> {
+    check_asker(asker)?;
     if new.key.is_empty() || new.key.len() > KEY_BYTES_MAX {
         return Err(invalid());
     }
     if kernel_common::names::validate_identity(&new.project).is_err() {
         return Err(invalid());
     }
-    if !plain(&new.question, QUESTION_BYTES_MAX, true) {
-        return Err(invalid());
-    }
-    if let Some(context) = &new.context
-        && !plain(context, CONTEXT_BYTES_MAX, true)
+    if [
+        Some(&new.question),
+        new.recommended.as_ref(),
+        new.context.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(&new.options)
+    .any(|text| hidden_text(text))
     {
+        return Err(error("questions_text_invalid"));
+    }
+    if new.options.len() > OPTIONS_MAX {
         return Err(invalid());
     }
-    if new.options.len() > OPTIONS_MAX
-        || new
-            .options
-            .iter()
-            .any(|o| !plain(o, OPTION_BYTES_MAX, false))
-    {
-        return Err(invalid());
-    }
-    let mut distinct: Vec<&String> = new.options.iter().collect();
+    let options = new
+        .options
+        .iter()
+        .map(|option| plain(option, OPTION_BYTES_MAX, false))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
+    let mut distinct = options.clone();
     distinct.sort_unstable();
     distinct.dedup();
-    if distinct.len() != new.options.len() {
+    if distinct.len() != options.len() {
         return Err(invalid());
     }
-    if let Some(recommended) = &new.recommended {
-        if !plain(recommended, RECOMMENDED_BYTES_MAX, false) {
-            return Err(invalid());
+    let recommended = match &new.recommended {
+        None => None,
+        Some(text) => {
+            let text = plain(text, RECOMMENDED_BYTES_MAX, false).ok_or_else(invalid)?;
+            if !options.is_empty() && !options.contains(&text) {
+                return Err(invalid());
+            }
+            Some(text)
         }
-        if !new.options.is_empty() && !new.options.contains(recommended) {
-            return Err(invalid());
-        }
-    }
+    };
     let fits = match new.kind {
-        Kind::Text => new.options.is_empty(),
-        Kind::Single | Kind::Multi => new.options.len() >= OPTIONS_MIN && new.recommended.is_some(),
+        Kind::Text => options.is_empty(),
+        Kind::Single | Kind::Multi => options.len() >= OPTIONS_MIN && recommended.is_some(),
     };
     if !fits {
         return Err(invalid());
     }
-    Ok(())
+    let context = match &new.context {
+        None => None,
+        Some(text) => Some(plain(text, CONTEXT_BYTES_MAX, true).ok_or_else(invalid)?),
+    };
+    let question = plain(&new.question, QUESTION_BYTES_MAX, true).ok_or_else(invalid)?;
+    Ok(Checked {
+        question,
+        options,
+        recommended,
+        context,
+    })
 }
 
 /// Creates the `questions` table and its indexes when the store has none.
@@ -354,11 +378,13 @@ pub fn pending_count(db: &Connection, project: &str) -> Result<u32, StorageError
 }
 
 /// Asks one question inside the caller's transaction. A pending question of the same
-/// project and key is returned instead of a new one. Inputs: the transaction, the asker's
-/// stored name, the question and the clock in milliseconds. Output: the question id.
+/// project, asker and key is returned instead of a new one. Every text is stored trimmed.
+/// Inputs: the transaction, the asker's stored name (one visible line without padding), the
+/// question and the clock in milliseconds. Output: the question id.
 ///
 /// # Errors
 ///
+/// `questions_text_invalid` for a text with hidden characters,
 /// `questions_ask_invalid` for a text, key, project or asker out of bounds,
 /// `questions_asker_full` at 8 pending questions of the asker in the project,
 /// `questions_full` at 64 pending in the project, or the store's refusal.
@@ -368,11 +394,12 @@ pub fn ask(
     new: &NewQuestion,
     now_ms: u64,
 ) -> Result<u64, StorageError> {
-    check_ask(asker, new)?;
+    let checked = check_ask(asker, new)?;
     let same: Option<i64> = tx
         .query_row(
-            "SELECT id FROM questions WHERE project = ?1 AND key = ?2 AND status = 'pending'",
-            params![new.project, new.key],
+            "SELECT id FROM questions WHERE project = ?1 AND asker = ?2 AND key = ?3 \
+             AND status = 'pending'",
+            params![new.project, asker, new.key],
             |row| row.get(0),
         )
         .optional()
@@ -394,7 +421,7 @@ pub fn ask(
         return Err(error("questions_full"));
     }
     assert!(
-        new.kind != Kind::Text || new.options.is_empty(),
+        new.kind != Kind::Text || checked.options.is_empty(),
         "a text question never has options"
     );
     let now = i64::try_from(now_ms).map_err(|_| invalid())?;
@@ -407,11 +434,11 @@ pub fn ask(
                 new.project,
                 new.key,
                 asker,
-                new.question,
+                checked.question,
                 new.kind.as_str(),
-                serde_json::to_string(&new.options).map_err(error)?,
-                new.recommended,
-                new.context,
+                serde_json::to_string(&checked.options).map_err(error)?,
+                checked.recommended,
+                checked.context,
                 now
             ],
         )
@@ -443,8 +470,9 @@ fn prune(tx: &Transaction<'_>, project: &str) -> Result<(), StorageError> {
 ///
 /// # Errors
 ///
-/// `questions_not_found` for an id with no row, `questions_answer_invalid` for an answer
-/// that is empty, hidden text or over 4096 bytes, or the store's refusal.
+/// `questions_not_found` for an id with no row, `questions_text_invalid` for an answer with
+/// hidden characters, `questions_answer_invalid` for an answer that is blank or over 4096
+/// bytes, or the store's refusal. An answer is stored trimmed.
 pub fn settle(
     tx: &Transaction<'_>,
     id: u64,
@@ -452,11 +480,18 @@ pub fn settle(
     how: How,
     now_ms: u64,
 ) -> Result<Settlement, StorageError> {
-    if let How::Answer(text) = &how
-        && !plain(text, ANSWER_BYTES_MAX, true)
-    {
-        return Err(error("questions_answer_invalid"));
-    }
+    let answer_text = match &how {
+        How::Answer(text) => {
+            if hidden_text(text) {
+                return Err(error("questions_text_invalid"));
+            }
+            Some(
+                plain(text, ANSWER_BYTES_MAX, true)
+                    .ok_or_else(|| error("questions_answer_invalid"))?,
+            )
+        }
+        How::Dismiss | How::Close(_) => None,
+    };
     let Ok(row_id) = i64::try_from(id) else {
         return Err(error("questions_not_found"));
     };
@@ -474,7 +509,7 @@ pub fn settle(
         return Ok(Settlement::Stale);
     };
     let (status, answer, closed_by) = match &how {
-        How::Answer(text) => (Status::Answered, Some(text.as_str()), None),
+        How::Answer(_) => (Status::Answered, answer_text.as_deref(), None),
         How::Dismiss => (Status::Dismissed, None, None),
         How::Close(by) => (Status::Dismissed, None, Some(by.as_str())),
     };
@@ -594,11 +629,15 @@ pub fn read(db: &Connection, id: u64) -> Result<Option<Question>, StorageError> 
 
 /// Reads one page of a project's questions: the pending ones oldest first, then the settled
 /// ones newest first, at most 50 and 48 KiB of JSON. Pass `next` back as `after` for the
-/// rest. Inputs: the project and the `next` of the page before. Output: the page.
+/// rest. Both reads run in one read transaction, so a question settled meanwhile is listed
+/// once; the connection must not already be inside a transaction. Inputs: the project and
+/// the `next` of the page before. Output: the page.
 ///
 /// # Errors
 ///
-/// `questions_page_invalid` for an `after` that no page gave, or the store's refusal.
+/// `questions_page_invalid` for an `after` past the largest cursor a page gives; any cursor
+/// in range is served as given, and lists only the project's own questions. Or the store's
+/// refusal.
 ///
 /// # Panics
 ///
@@ -615,10 +654,11 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
         }
     };
     let limit = (LISTED_MAX + 1) as i64;
+    let tx = db.unchecked_transaction().map_err(error)?;
     let mut rows = Vec::new();
     if !settled_part {
         rows = select(
-            db,
+            &tx,
             &format!(
                 "SELECT {COLUMNS} FROM questions WHERE project = ?1 AND status = 'pending' \
                  AND id > ?2 ORDER BY id LIMIT ?3"
@@ -629,7 +669,7 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
     if rows.len() < LISTED_MAX + 1 {
         let below = if settled_part { from } else { i64::MAX };
         rows.extend(select(
-            db,
+            &tx,
             &format!(
                 "SELECT {COLUMNS} FROM questions WHERE project = ?1 AND status != 'pending' \
                  AND id < ?2 ORDER BY id DESC LIMIT ?3"
@@ -637,6 +677,7 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
             &[&project, &below, &limit],
         )?);
     }
+    drop(tx);
     let mut items = Vec::new();
     let mut bytes = 0;
     let mut more = false;
@@ -663,14 +704,16 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
 
 /// Counts the pending questions of each project that has any, in project order, 64 projects
 /// a page and 256 over all pages. Input: the last project of the page before. Output: the
-/// page.
+/// page. Both reads run in one read transaction; the connection must not already be inside
+/// a transaction.
 ///
 /// # Errors
 ///
 /// Returns the store's refusal.
 pub fn counts(db: &Connection, after: Option<&str>) -> Result<CountPage, StorageError> {
     let after = after.unwrap_or("");
-    let before: i64 = db
+    let tx = db.unchecked_transaction().map_err(error)?;
+    let before: i64 = tx
         .query_row(
             "SELECT COUNT(DISTINCT project) FROM questions WHERE status = 'pending' AND project <= ?1",
             [after],
@@ -685,7 +728,7 @@ pub fn counts(db: &Connection, after: Option<&str>) -> Result<CountPage, Storage
         });
     }
     let limit = remaining.min(COUNT_PAGE_MAX as i64);
-    let mut statement = db
+    let mut statement = tx
         .prepare_cached(
             "SELECT project, COUNT(*) FROM questions WHERE status = 'pending' AND project > ?1 \
              GROUP BY project ORDER BY project LIMIT ?2",
