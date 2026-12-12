@@ -10,12 +10,9 @@ const DRAWN = [
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message",
+  "diff", "message", "icon",
 ];
 const ACTION = { id: "act:1", inputs: [] };
-const LATER = {
-  icon: { kind: "icon", name: "file" },
-};
 
 function checked(nodes, root = 0) {
   const verdict = checkReply({ page: { root, nodes }, kinds: [] });
@@ -37,19 +34,16 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds and the 3 rich kinds", () => {
+test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds, the 3 rich kinds and icon", () => {
   const sdk = sdkKinds();
   assert.equal(sdk.length, 31);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");
-  assert.deepEqual(later.sort(), Object.keys(LATER).sort());
+  assert.deepEqual(later, []);
 });
 
-test("a kind the view does not draw yet is refused by name, and the reserved kind is refused", () => {
-  for (const [kind, component] of Object.entries(LATER)) {
-    assert.throws(() => drawn(component), /ui_unsupported_component/, kind);
-  }
+test("the reserved kind is refused", () => {
   const page = { root: 0, nodes: [{ component: { kind: "owner_confirmation" } }] };
   assert.throws(() => view(page), /ui_unsupported_component/);
 });
@@ -158,14 +152,16 @@ test("notice draws its tone class and its words", () => {
   });
   const node = drawn({ kind: "notice", text: "careful", tone: "warning" });
   assert.equal(node.tag, "div");
-  assert.equal(node.kids[0].text, "careful");
+  assert.equal(node.kids[0].tag, "svg");
+  assert.equal(node.kids[1].text, "careful");
 });
 
 test("empty draws a compact empty state labelled with its words", () => {
   const node = drawn({ kind: "empty", text: "Nothing here" });
   assert.deepEqual([node.tag, node.cls, node.attrs], ["section", "empty-state compact", { "aria-label": "Nothing here" }]);
-  assert.equal(node.kids[0].tag, "h2");
-  assert.equal(node.kids[0].text, "Nothing here");
+  assert.equal(node.kids[0].tag, "svg");
+  assert.equal(node.kids[1].tag, "h2");
+  assert.equal(node.kids[1].text, "Nothing here");
 });
 
 test("loading draws a muted status line", () => {
@@ -176,8 +172,8 @@ test("loading draws a muted status line", () => {
 test("load_error draws an alert with its words and a Try again button wired to retry", () => {
   const node = drawn({ kind: "load_error", text: "It broke" });
   assert.deepEqual([node.tag, node.cls, node.attrs], ["section", "empty-state compact", { role: "alert" }]);
-  assert.equal(node.kids[0].text, "It broke");
-  const button = node.kids[1];
+  assert.equal(node.kids[1].text, "It broke");
+  const button = node.kids[2];
   assert.deepEqual([button.tag, button.cls, button.text, button.on], ["button", "btn", "Try again", "retry"]);
   assert.deepEqual(button.attrs, { type: "button" });
 });
@@ -272,5 +268,5 @@ test("view keeps the loading, load_error and stopped pages of the runner drawabl
   const node = view(stopped);
   assert.equal(node.cls, "dialog");
   assert.equal(node.kids[1].kids[0].attrs.role, "alert");
-  assert.equal(node.kids[1].kids[0].kids[0].text, "This plugin took too long and was stopped.");
+  assert.equal(node.kids[1].kids[0].kids[1].text, "This plugin took too long and was stopped.");
 });

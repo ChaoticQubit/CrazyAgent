@@ -1,4 +1,5 @@
 import { linkTargetHost, parseMarkdown, pluginHref } from "./markdown.js";
+import { SVG_NS, iconShapes } from "./icons.js";
 import { h, invariant } from "./view-inputs.js";
 
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
@@ -162,5 +163,25 @@ export function message(key, component, toneClass) {
       el("header", "head", "ui-stack ui-row ui-gap-2", { kids: head }),
       el("p", "text", "ui-text", { text: component.text }),
     ],
+  });
+}
+
+/**
+ * A named line icon as an SVG node in the SVG namespace, its shapes from the fixed table. A
+ * name the table does not own, a prototype key included, draws an empty hidden span. Inputs: the
+ * key, the name and the pixel size. Output: the view node.
+ */
+export function icon(key, name, size = 16) {
+  const shapes = iconShapes(name);
+  if (shapes === null) return h("span", key, "icon-none", { attrs: { "aria-hidden": "true" } });
+  const side = String(size);
+  return h("svg", key, "icon", {
+    ns: SVG_NS,
+    attrs: {
+      width: side, height: side, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round",
+      focusable: "false", "aria-hidden": "true",
+    },
+    kids: shapes.map((part, at) => h(part.tag, `s${at}`, "", { ns: SVG_NS, attrs: { ...part.attrs } })),
   });
 }
