@@ -280,6 +280,10 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(names.contains(&"plugin.worker.js"), "{names:?}");
     assert!(!names.contains(&"keys-help.worker.js"), "{names:?}");
     assert!(names.contains(&"sdk/ui.js"), "{names:?}");
+    assert!(
+        names.contains(&"view.js") && names.contains(&"mount.js"),
+        "{names:?}"
+    );
     for (name, text) in &scripts {
         if name.ends_with(".worker.js") {
             continue;
@@ -295,9 +299,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./ui_shape.js", "./plain.js"]
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
+        } else if name == "view.js" || name == "mount.js" {
+            &[]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
-            &["./plugin.js"]
+            &["./plugin.js", "./view.js", "./mount.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
@@ -315,6 +321,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     let shell = source("frontend/shell.js");
     assert!(shell.contains("new Worker(\"plugin.worker.js\", { type: \"module\", name })"));
     assert!(shell.contains("openPlugin("));
+    assert!(shell.contains("mount.update(view(page))"));
+    assert!(
+        !shell.contains("createElement(\"h1\")"),
+        "shell.js draws no page node itself"
+    );
     let runner = source("frontend/plugin.js");
     assert!(runner.contains("checkReply(message.reply)"));
     assert!(runner.contains("PLUGIN_WALL_MS_MAX"));
@@ -459,4 +470,83 @@ fn the_reply_checker_bounds_depth_nodes_text_and_cycles() {
         "kinds_over": "ui_too_many_items"
     });
     assert_eq!(verdicts, expected);
+}
+
+const FONT_FILES: [&str; 2] = ["InstrumentSans.woff2", "JetBrainsMono.woff2"];
+
+fn css_urls(css: &str) -> Vec<String> {
+    css.split("url(")
+        .skip(1)
+        .map(|rest| {
+            let end = rest.find(')').expect("url( closes");
+            rest[..end]
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_stylesheet_is_local_and_loads_only_the_two_bundled_fonts() {
+    let css = source("frontend/page.css");
+    let urls = css_urls(&css);
+    let mut files: Vec<&str> = urls.iter().map(String::as_str).collect();
+    files.sort_unstable();
+    assert_eq!(
+        files, FONT_FILES,
+        "the stylesheet's only url( are the two fonts"
+    );
+    for font in FONT_FILES {
+        let bytes = std::fs::read(root().join("frontend").join(font)).unwrap();
+        assert_eq!(&bytes[..4], b"wOF2", "{font} is a woff2 file");
+    }
+    for url in &urls {
+        assert!(
+            !url.contains(':') && !url.contains('/') && !url.contains(".."),
+            "{url}"
+        );
+    }
+    assert!(!css.contains("@import"));
+    assert!(!css.contains("http://") && !css.contains("https://") && !css.contains("data:"));
+    assert!(!css.contains("/*"), "no comment in the stylesheet");
+    for class in [
+        ".ui-stack",
+        ".ui-split",
+        ".ui-table",
+        ".ui-kv",
+        ".shortcuts",
+        ".notice",
+        ".badge",
+        ".empty-state",
+        ".dialog",
+        ".drawer",
+    ] {
+        assert!(css.contains(class), "the 2.4.4 look keeps {class}");
+    }
+    let page = source("frontend/index.html");
+    assert!(page.contains("<link rel=\"stylesheet\" href=\"page.css\">"));
+    assert!(
+        !page.contains("style=") && !page.contains("<style"),
+        "no inline style in the page"
+    );
+}
+
+#[test]
+fn no_page_script_sets_a_style_attribute_or_writes_markup() {
+    for (name, text) in frontend_scripts() {
+        for banned in [
+            "setAttribute(\"style\"",
+            "setAttribute('style'",
+            "cssText",
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+        ] {
+            assert!(!text.contains(banned), "{name} uses {banned}");
+        }
+    }
+    let mount = source("frontend/mount.js");
+    assert!(mount.contains("style.setProperty("));
+    assert!(mount.contains("textContent"));
 }
