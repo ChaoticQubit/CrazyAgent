@@ -5,6 +5,7 @@ use super::{
 use crate::gateway::HostRefusals;
 use crate::poll_support::poll_until;
 use bus_gateway::{AllOn, Gateway, Grants};
+use kernel_exec_cap::GIT_KIND_ENV;
 use kernel_processes::exec::{KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs};
 use landing::diff::DIFF_BYTES_MAX;
 use sdk::generated::exec::{self, Launch, Output, Run};
@@ -12,8 +13,9 @@ use sdk::generated::landing::{self as capability, DiffStatus};
 use sdk::{Refusal, Tier};
 use sdk_host::{Bound, Providers};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -21,18 +23,40 @@ const READER: &str = "landing-reader";
 const NO_GRANT: &str = "landing-none";
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Runs git in a folder with the user's and the system's config out of the way.
-fn git(folder: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args(args)
+/// Puts the user's and the system's git config out of the way for a command run in `folder`:
+/// the global config names a file that does not exist, which git reads as empty on every OS.
+fn isolated(command: &mut Command, folder: &Path) {
+    command
         .current_dir(folder)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", folder.join("no-global.gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .expect("git runs");
+        .env_remove("GIT_INDEX_FILE");
+}
+
+/// Runs git in a folder with the user's and the system's config out of the way.
+fn git(folder: &Path, args: &[&str]) -> String {
+    git_fed(folder, args, "")
+}
+
+/// Runs git as [`git`] does with `input` on its standard input.
+fn git_fed(folder: &Path, args: &[&str], input: &str) -> String {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    isolated(&mut command, folder);
+    let mut child = command.spawn().expect("git runs");
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(input.as_bytes())
+        .expect("git reads its input");
+    let out = child.wait_with_output().expect("git ends");
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -92,7 +116,7 @@ fn failed(code: &str) -> Refusal {
 }
 
 /// An exec provider over a real run table that starts the launch's real git, unconfined, in
-/// the launch's folder. With `settle` it waits for each run to end before it returns, so the
+/// the launch's folder, with the variables the sandbox sets on every git launch. With `settle` it waits for each run to end before it returns, so the
 /// run's output is read after the ring has moved on.
 struct RealRuns {
     runs: Runs,
@@ -113,17 +137,12 @@ impl RealRuns {
 impl exec::Provide for RealRuns {
     fn start(&self, _: &'static str, launch: Launch) -> Result<Run, Refusal> {
         let mut command = Command::new("git");
-        command
-            .args(&launch.args)
-            .current_dir(&launch.folder)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE");
+        command.args(&launch.args);
+        isolated(&mut command, Path::new(&launch.folder));
+        command.envs(GIT_KIND_ENV);
         let id = self
             .runs
-            .start(Owner(1), &mut command, Path::new("/"), false)
+            .start(Owner(1), &mut command, &std::env::temp_dir(), false)
             .map_err(failed)?;
         if self.settle {
             assert!(poll_until(Instant::now() + WAIT, || {
@@ -373,7 +392,7 @@ fn output_over_four_mib_reads_as_cut_with_whole_files_kept() {
             &head,
         ])
         .current_dir(repo.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", repo.path().join("no-global.gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git runs")
@@ -432,7 +451,8 @@ fn a_missing_repo_or_a_bad_ref_gives_a_clear_error() {
         Err(failed(REF_UNKNOWN))
     );
     let silent = Scripted::new(Script::Silent);
-    for bad in ["", "--output=x", "-p", "a b", "a\nb"] {
+    let range = format!("{head}..{head}");
+    for bad in ["", "--output=x", "-p", "a b", "a\nb", "a..b", &range] {
         assert_eq!(
             diff_of(&silent, &repo.folder(), bad, &head, 0),
             Err(Refusal::Rejected {
@@ -515,4 +535,110 @@ fn the_capability_is_refused_to_a_plugin_without_the_grant() {
     let granted = call(READER).expect("the grant reads");
     assert_eq!((granted.files.len(), granted.cut), (0, false));
     assert_eq!(silent.starts.load(Ordering::SeqCst), 1);
+}
+
+/// A replace ref the agent wrote does not change what the diff lists: the file a replaced tip
+/// hides is still in the diff.
+#[test]
+fn a_replace_ref_does_not_hide_a_file() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    let base = repo.commit("base");
+    repo.write("a.txt", "two\n");
+    repo.write("backdoor.sh", "evil\n");
+    let tip = repo.commit("tip");
+    git(repo.path(), &["checkout", "-q", "--detach", &base]);
+    repo.write("a.txt", "two\n");
+    let fake = repo.commit("fake");
+    git(repo.path(), &["replace", &tip, &fake]);
+    let runs = RealRuns::new(false);
+    let diff = diff_of(&runs, &repo.folder(), &base, &tip, 0).expect("the diff reads");
+    let mut paths: Vec<_> = diff
+        .files
+        .iter()
+        .filter_map(|f| f.new_path.clone())
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["a.txt", "backdoor.sh"]);
+}
+
+/// A shell command for a config value that creates `marker` when git runs it.
+fn touching(marker: &Path) -> String {
+    format!(
+        "touch '{}'",
+        marker.to_str().expect("a UTF-8 path").replace('\\', "/")
+    )
+}
+
+/// A repo-local `core.fsmonitor` command does not run during the diff.
+#[test]
+fn a_repo_local_fsmonitor_command_does_not_run() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    let base = repo.commit("base");
+    repo.write("a.txt", "two\n");
+    let head = repo.commit("head");
+    let marks = tempfile::tempdir().expect("a folder");
+    let marker = marks.path().join("fsmonitor");
+    git(
+        repo.path(),
+        &["config", "core.fsmonitor", &touching(&marker)],
+    );
+    let runs = RealRuns::new(false);
+    diff_of(&runs, &repo.folder(), &base, &head, 0).expect("the diff reads");
+    assert!(!marker.exists(), "the fsmonitor command ran");
+}
+
+/// A lazy fetch for a missing blob does not reach a transport, so a repo-local
+/// `core.sshCommand` does not run.
+#[test]
+fn a_lazy_fetch_does_not_run_the_ssh_command() {
+    let source = Repo::new();
+    source.write("f.txt", "one\n");
+    let first = source.commit("one");
+    source.write("f.txt", "two\n");
+    let second = source.commit("two");
+    let blob = |rev: &str| git(source.path(), &["rev-parse", &format!("{rev}:f.txt")]);
+    let (old, new) = (blob(&first), blob(&second));
+    let repo = Repo::new();
+    let marks = tempfile::tempdir().expect("a folder");
+    let marker = marks.path().join("ssh");
+    for (key, value) in [
+        ("extensions.partialClone", "origin".to_owned()),
+        ("remote.origin.promisor", "true".to_owned()),
+        ("remote.origin.url", "ssh://example.invalid/x".to_owned()),
+        ("core.sshCommand", touching(&marker)),
+    ] {
+        git(repo.path(), &["config", key, &value]);
+    }
+    let tree = |blob: &str| {
+        git_fed(
+            repo.path(),
+            &["mktree", "--missing"],
+            &format!("100644 blob {}\tf.txt\n", blob.trim()),
+        )
+        .trim()
+        .to_owned()
+    };
+    let (from, to) = (tree(&old), tree(&new));
+    let runs = RealRuns::new(false);
+    let _ = diff_of(&runs, &repo.folder(), &from, &to, 0);
+    assert!(!marker.exists(), "the ssh command ran");
+}
+
+/// A range is refused as a ref, and a file name as the second ref is an unknown revision, not
+/// a pathspec.
+#[test]
+fn a_file_name_is_not_read_as_a_revision_or_pathspec() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    let base = repo.commit("base");
+    repo.write("a.txt", "two\n");
+    let head = repo.commit("head");
+    let runs = RealRuns::new(false);
+    assert_eq!(
+        diff_of(&runs, &repo.folder(), &base, "a.txt", 0),
+        Err(failed(REF_UNKNOWN))
+    );
+    assert!(diff_of(&runs, &repo.folder(), &base, &head, 0).is_ok());
 }
