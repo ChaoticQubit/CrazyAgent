@@ -373,6 +373,7 @@ fn capability_calls() {
         context_rows: &Noop,
         editor: &Noop,
         exec: &crate::generated::Unprovided,
+        landing: &crate::generated::Unprovided,
         events: &Noop,
         fs: &Noop,
         net: &Noop,
