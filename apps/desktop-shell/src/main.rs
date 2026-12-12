@@ -7,8 +7,8 @@ use std::process::ExitCode;
 /// stops it when standard input closes. Output: success after a clean stop, failure with the
 /// reason on stderr when the host does not start.
 fn main() -> ExitCode {
-    let program = match std::env::current_exe() {
-        Ok(exe) => link::host_program_beside(&exe),
+    let program = match std::env::current_exe().and_then(|exe| link::host_program_for(&exe)) {
+        Ok(program) => program,
         Err(error) => {
             eprintln!("shell_exe_unknown {error}");
             return ExitCode::FAILURE;

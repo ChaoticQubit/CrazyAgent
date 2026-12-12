@@ -38,6 +38,18 @@ pub fn host_program_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(format!("crazyagent-host{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// The host program's path beside the shell executable's resolved file, so a symlinked launch
+/// finds the host next to the link's target.
+/// Input: the shell executable as the OS reports it.
+/// Output: the host's file beside the resolved executable.
+///
+/// # Errors
+///
+/// When the executable cannot be resolved.
+pub fn host_program_for(exe: &Path) -> io::Result<PathBuf> {
+    Ok(host_program_beside(&exe.canonicalize()?))
+}
+
 /// The endpoint a `host_serving` line names, without the Linux data-root tail.
 /// Input: one stderr line. Output: the endpoint, or none for any other line.
 pub fn endpoint_of(line: &str) -> Option<PathBuf> {
@@ -73,9 +85,10 @@ impl Sidecar {
         let stderr = child.stderr.take().expect("stderr was piped");
         let (lines, heard) = mpsc::channel();
         std::thread::spawn(move || {
+            let mut forwarding = true;
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if lines.send(line).is_err() {
-                    break;
+                if forwarding && lines.send(line).is_err() {
+                    forwarding = false;
                 }
             }
         });
@@ -202,11 +215,76 @@ mod tests {
         command
     }
 
+    const STAND_IN_ENV: &str = "CRAZYAGENT_SHELL_STAND_IN";
+
+    #[test]
+    fn stand_in_host() {
+        use std::io::Write;
+        if std::env::var_os(STAND_IN_ENV).is_none() {
+            return;
+        }
+        let mut err = io::stderr();
+        let serving = std::env::temp_dir().join("host.sock");
+        writeln!(err, "host_serving {}", serving.display()).unwrap();
+        let filler = "x".repeat(100);
+        for _ in 0..20_000 {
+            if writeln!(err, "{filler}").is_err() {
+                std::process::exit(3);
+            }
+        }
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn the_sidecar_keeps_draining_the_hosts_stderr_for_its_life() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "link::tests::stand_in_host", "--nocapture"])
+            .env(STAND_IN_ENV, "1");
+        let mut sidecar = Sidecar::launch(command).unwrap();
+        let status = sidecar.child.wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "the host's later stderr lines are read"
+        );
+    }
+
+    #[test]
+    fn the_host_is_found_beside_the_resolved_shell() {
+        let real = tempfile::tempdir().unwrap();
+        let exe = real.path().join("shell");
+        std::fs::write(&exe, b"").unwrap();
+        let resolved = real.path().canonicalize().unwrap();
+        assert_eq!(
+            host_program_for(&exe).unwrap().parent(),
+            Some(resolved.as_path())
+        );
+        assert!(host_program_for(&real.path().join("absent")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_launch_finds_the_host_beside_the_target() {
+        let real = tempfile::tempdir().unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let exe = real.path().join("shell");
+        std::fs::write(&exe, b"").unwrap();
+        let link = links.path().join("shell");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        let resolved = real.path().canonicalize().unwrap();
+        assert_eq!(
+            host_program_for(&link).unwrap().parent(),
+            Some(resolved.as_path())
+        );
+    }
+
     #[test]
     fn the_host_comes_up_with_the_sidecar_and_stops_with_it() {
         let base = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::launch(host_over(base.path())).unwrap();
         let endpoint = sidecar.endpoint().to_path_buf();
+        #[cfg(unix)]
         assert!(endpoint.exists(), "the host's socket exists once it serves");
         assert!(
             endpoint.with_file_name("host.lock").is_file(),
