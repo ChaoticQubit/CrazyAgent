@@ -127,9 +127,11 @@ pub(super) fn bind_with(
 
 /// Serves one pipe name until the listener drops (advisor 08:2x): waits for a client on the
 /// listening instance, makes its replacement before the connected one is handed out or
-/// dropped, reads its client (D9), then hands it to `accept`. Inputs: the name, the cap, the
-/// listening instance and the sender. Output: none; it ends with the listener or a failed
-/// create.
+/// dropped, reads its client (D9), then hands it to `accept`. A client that connects while
+/// every other instance is in use is past the cap: its instance is closed with no byte read, as
+/// the Unix listener closes a stream over `clients_max`, and the replacement is made in its
+/// place. Inputs: the name, the cap, the listening instance and the sender. Output: none; it
+/// ends with the listener or a failed create.
 async fn serve(
     name: String,
     instances: u32,
@@ -138,28 +140,37 @@ async fn serve(
 ) {
     loop {
         let connected = listening.connect().await;
-        let Some(next) = replacement(&name, instances, &handed).await else {
-            return;
-        };
-        let server = std::mem::replace(&mut listening, next);
-        if connected.is_err() {
-            drop(server);
-            continue;
-        }
-        let peer = client_of(&server).await;
-        let stream = PipeStream {
-            end: End::Served { server, peer },
-        };
-        if handed.send(stream).await.is_err() {
-            return;
+        match pipe::instance(&name, false, instances) {
+            Ok(next) => {
+                let server = std::mem::replace(&mut listening, next);
+                if connected.is_err() {
+                    drop(server);
+                    continue;
+                }
+                let peer = client_of(&server).await;
+                let stream = PipeStream {
+                    end: End::Served { server, peer },
+                };
+                if handed.send(stream).await.is_err() {
+                    return;
+                }
+            }
+            Err(error) if error.raw_os_error() == Some(PIPE_BUSY) && !handed.is_closed() => {
+                drop(listening);
+                let Some(next) = replacement(&name, instances, &handed).await else {
+                    return;
+                };
+                listening = next;
+            }
+            Err(_) => return,
         }
     }
 }
 
-/// Makes the instance that replaces the one a client just connected to, so the engine always
-/// holds a handle on its name. A busy name means every instance is still in use, so it waits
-/// for a stream to end and tries again while the listener lives. Inputs: the name, the cap
-/// and the sender. Output: the new instance, or None once the listener or the create failed.
+/// Makes the instance that replaces one just closed, so the engine always holds a handle on
+/// its name. A busy name means a stream still holds the instance, so it tries again while the
+/// listener lives. Inputs: the name, the cap and the sender. Output: the new instance, or None
+/// once the listener or the create failed.
 async fn replacement(
     name: &str,
     instances: u32,

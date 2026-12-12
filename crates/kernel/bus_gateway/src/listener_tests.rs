@@ -587,10 +587,8 @@ async fn the_client_past_clients_max_gets_an_error_not_a_connection() {
     for _ in 0..16 {
         held.push(listener::connect(&path, WAIT).await.unwrap());
     }
-    let refused = listener::exchange(&path, b"seventeen", WAIT)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.to_string(), "host_unanswered");
+    let refused = listener::exchange(&path, b"seventeen", WAIT).await;
+    assert!(refused.is_err(), "the client past the cap is never served");
     drop(held);
     served.abort();
 }
