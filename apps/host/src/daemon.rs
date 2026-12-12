@@ -7,7 +7,9 @@ use bus_gateway::listener::{self, ClientLimits};
 
 use crate::gateway;
 use crate::layout::{self, HostLayout};
-use crate::owner_auth::{Created, Identity, KEYS, KeyRoot, OwnerError, OwnerKeys};
+#[cfg(unix)]
+use crate::owner_auth::Identity;
+use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
 use crate::sdk_exec;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
