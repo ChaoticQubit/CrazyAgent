@@ -1,38 +1,10 @@
-import { checkInput, checkReply } from "./sdk/ui.js";
+import { openPlugin } from "./plugin.js";
 
-const WORKER_FILE = "keys-help.worker.js";
-const PLUGIN_WALL_MS_MAX = 2000;
-const CALL = 0;
+const PLUGIN = "keys-help";
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
-function renderInWorker(input) {
-  return new Promise((resolve, reject) => {
-    const refused = checkInput(input);
-    if (refused !== null) return reject(new Error(refused));
-    const worker = new Worker(WORKER_FILE, { type: "module" });
-    const end = (settle, value) => {
-      clearTimeout(timer);
-      worker.onmessage = null;
-      worker.onerror = null;
-      worker.onmessageerror = null;
-      worker.terminate();
-      settle(value);
-    };
-    const timer = setTimeout(() => end(reject, new Error("ui_plugin_time")), PLUGIN_WALL_MS_MAX);
-    worker.onerror = () => end(reject, new Error("ui_plugin_failed"));
-    worker.onmessageerror = () => end(reject, new Error("ui_plugin_message"));
-    worker.onmessage = (event) => {
-      const message = event.data;
-      const named = message !== null && typeof message === "object" && message.call === CALL;
-      if (!named || message.type !== "rendered") {
-        return end(reject, new Error("ui_plugin_message"));
-      }
-      const verdict = checkReply(message.reply);
-      if (!verdict.ok) return end(reject, new Error(verdict.code));
-      end(resolve, verdict.reply.page);
-    };
-    worker.postMessage({ type: "render", call: CALL, input });
-  });
+function startWorker(name) {
+  return new Worker("plugin.worker.js", { type: "module", name });
 }
 
 function draw(page, index, into) {
@@ -49,11 +21,20 @@ function draw(page, index, into) {
       line.textContent = `${row.keys}  ${row.meaning}`;
       element.append(line);
     }
+  } else if (component.kind === "loading" || component.kind === "load_error") {
+    element.textContent = component.text;
   } else {
     throw new Error("ui_unsupported_component");
   }
   into.append(element);
   for (const child of node.children ?? []) draw(page, child, element);
+}
+
+function fail(error) {
+  const failed = document.createElement("p");
+  failed.id = "shell-error";
+  failed.textContent = `shell error ${error.message}`;
+  document.getElementById("root").append(failed);
 }
 
 async function main() {
@@ -70,18 +51,26 @@ async function main() {
     failure.textContent = status.failure;
     root.append(failure);
   }
-  const page = await renderInWorker({
-    client: "desktop",
-    keys: [],
-    arrows: { left: "←", right: "→", up: "↑", down: "↓" },
+  const view = document.createElement("div");
+  view.id = "plugin-view";
+  root.append(view);
+  const show = (state) => {
+    try {
+      const page = state.kind === "drawn" ? state.reply.page : state.page;
+      view.textContent = "";
+      draw(page, page.root, view);
+    } catch (error) {
+      fail(error);
+    }
+  };
+  openPlugin({
+    title: "",
     modifier,
-  });
-  draw(page, page.root, root);
+    name: PLUGIN,
+    start: startWorker,
+    timers: { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle) },
+    show,
+  }, []);
 }
 
-main().catch((error) => {
-  const failed = document.createElement("p");
-  failed.id = "shell-error";
-  failed.textContent = `shell error ${error.message}`;
-  document.getElementById("root").append(failed);
-});
+main().catch(fail);

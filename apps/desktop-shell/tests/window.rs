@@ -161,14 +161,50 @@ fn the_shell_has_no_tauri_plugin_and_no_webview_socket_feature() {
     assert!(!tauri_line.contains("devtools"), "{tauri_line}");
 }
 
+fn t3_names() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join("../../plugins/t3"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn the_frontend_pulls_no_remote_script_and_ships_the_keys_help_bundle() {
+fn the_frontend_pulls_no_remote_script_and_ships_every_t3_bundle_with_an_index() {
     let page = std::fs::read_to_string(root().join("frontend/index.html")).unwrap();
     assert!(!page.contains("http://") && !page.contains("https://"));
     assert!(!page.contains("<script>"), "no inline script");
-    let built = std::fs::read(root().join("frontend/keys-help.js")).unwrap();
-    let source = std::fs::read(root().join("../../plugins/t3/keys-help/dist/plugin.js")).unwrap();
-    assert_eq!(built, source, "the window ships the plugin's own bundle");
+    let names = t3_names();
+    assert!(names.iter().any(|name| name == "keys-help"), "{names:?}");
+    for name in &names {
+        let built = std::fs::read(root().join(format!("frontend/plugins/{name}.js"))).unwrap();
+        let source =
+            std::fs::read(root().join(format!("../../plugins/t3/{name}/dist/plugin.js"))).unwrap();
+        assert_eq!(
+            built, source,
+            "the window ships the {name} plugin's own bundle"
+        );
+    }
+    let listed: Vec<String> = std::fs::read_dir(root().join("frontend/plugins"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|file| file != "index.js")
+        .map(|file| file.trim_end_matches(".js").to_owned())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        listed, names,
+        "the folder holds exactly the t3 bundles and the index"
+    );
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    assert_eq!(
+        source("frontend/plugins/index.js"),
+        format!("export const PLUGINS = [{}];\n", quoted.join(", "))
+    );
 }
 
 fn word_at(bytes: &[u8], at: usize, word: &str) -> bool {
@@ -225,14 +261,27 @@ fn the_import_scan_reads_every_static_and_dynamic_form() {
     assert!(!loads_at_run_time("import a from \"./x.js\";"));
 }
 
+fn quoted_list(text: &str, name: &str) -> Vec<String> {
+    let after = &text[text.find(&format!("{name} =")).expect("the list is named")..];
+    let open = after.find('[').unwrap() + 1;
+    let close = open + after[open..].find(']').unwrap();
+    after[open..close]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn no_page_script_imports_or_loads_a_plugin_bundle() {
     let scripts = frontend_scripts();
     let names: Vec<&str> = scripts.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(names.contains(&"keys-help.worker.js"), "{names:?}");
+    assert!(names.contains(&"plugin.worker.js"), "{names:?}");
+    assert!(!names.contains(&"keys-help.worker.js"), "{names:?}");
     assert!(names.contains(&"sdk/ui.js"), "{names:?}");
     for (name, text) in &scripts {
-        if name == "keys-help.js" || name.ends_with(".worker.js") {
+        if name.ends_with(".worker.js") {
             continue;
         }
         assert!(
@@ -240,17 +289,20 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             "{name} loads a module at run time"
         );
         assert!(!text.contains("importScripts"), "{name}");
-        assert!(!text.contains("plugin.js"), "{name}");
+        assert!(!text.contains("plugins/"), "{name} names a plugin bundle");
         assert!(!text.contains("keys-help.js"), "{name}");
         let allowed: &[&str] = if name.starts_with("sdk/") {
             &["./ui_shape.js", "./plain.js"]
-        } else {
+        } else if name == "plugin.js" {
             &["./sdk/ui.js"]
+        } else {
+            assert_eq!(name, "shell.js", "an unexpected page script");
+            &["./plugin.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
                 allowed.contains(&specifier.as_str()),
-                "{name} imports only the SDK checker files: {specifier}"
+                "{name} imports only its allowed files: {specifier}"
             );
         }
         assert!(!text.contains("innerHTML"), "{name}");
@@ -261,15 +313,53 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert_eq!(page.matches("<script").count(), 1);
     assert!(page.contains("src=\"shell.js\""));
     let shell = source("frontend/shell.js");
-    assert!(shell.contains("new Worker(WORKER_FILE, { type: \"module\" })"));
-    assert!(shell.contains("const WORKER_FILE = \"keys-help.worker.js\";"));
-    assert!(shell.contains("checkReply(message.reply)"));
-    assert!(shell.contains("PLUGIN_WALL_MS_MAX"));
-    assert!(!shell.contains("innerHTML"));
-    let worker = source("frontend/keys-help.worker.js");
-    assert!(worker.contains("import(\"./keys-help.js\")"));
+    assert!(shell.contains("new Worker(\"plugin.worker.js\", { type: \"module\", name })"));
+    assert!(shell.contains("openPlugin("));
+    let runner = source("frontend/plugin.js");
+    assert!(runner.contains("checkReply(message.reply)"));
+    assert!(runner.contains("PLUGIN_WALL_MS_MAX"));
+    assert!(runner.contains("HOST_CALLS_PER_CALL_MAX"));
+}
+
+#[test]
+fn the_plugin_worker_is_locked_as_the_desktop_worker_is() {
+    let worker = source("frontend/plugin.worker.js");
+    let desktop = source("../desktop/src/plugins/lockdown.ts");
+    for list in ["REMOVED_GLOBALS", "REMOVED_NAVIGATOR"] {
+        let removed = quoted_list(&worker, list);
+        assert!(!removed.is_empty(), "{list}");
+        assert_eq!(removed, quoted_list(&desktop, list), "{list}");
+    }
+    let navigator = quoted_list(&worker, "REMOVED_NAVIGATOR");
+    assert!(
+        navigator.contains(&"serviceWorker".to_owned()),
+        "{navigator:?}"
+    );
+    assert!(navigator.contains(&"storage".to_owned()), "{navigator:?}");
+    let globals = quoted_list(&worker, "REMOVED_GLOBALS");
+    for required in [
+        "fetch",
+        "WebSocket",
+        "Worker",
+        "SharedWorker",
+        "importScripts",
+        "indexedDB",
+    ] {
+        assert!(globals.contains(&required.to_owned()), "{required}");
+    }
+    assert!(worker.contains("remove(globalThis, REMOVED_GLOBALS, \"\")"));
+    assert!(worker.contains("remove(globalThis.navigator, REMOVED_NAVIGATOR, \"navigator.\")"));
+    assert!(worker.contains("import(\"./plugins/index.js\")"));
+    assert!(worker.contains("import(`./plugins/${name}.js`)"));
+    let lock_at = worker.find("remove(globalThis, REMOVED_GLOBALS").unwrap();
+    let load_at = worker.find("const loaded = load()").unwrap();
+    assert!(
+        lock_at < load_at,
+        "the lockdown runs before any plugin loads"
+    );
     assert!(!worker.contains("__TAURI"));
     assert!(!worker.contains("blob:") && !worker.contains("Blob"));
+    assert!(!worker.contains("new Worker"));
 }
 
 #[test]
