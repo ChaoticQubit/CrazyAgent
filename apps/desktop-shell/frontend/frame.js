@@ -1,0 +1,286 @@
+import { dispatch, keyHints, keyTable } from "./keys.js";
+import { createMount } from "./mount.js";
+import { openPlugin } from "./plugin.js";
+import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
+import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
+import { view } from "./view.js";
+
+export const LAST_PROJECT_KEY = "crazyagent.last-project";
+const PROJECT_ID_MAX = 256;
+const LINKS = Object.freeze([
+  { label: "Home", route: { name: "home" } },
+  { label: "Settings", route: { name: "settings", area: "accounts" } },
+]);
+
+/** Throws when a frame belief is broken. Inputs: the belief and what it says. */
+function invariant(condition, message) {
+  if (!condition) throw new Error(`frame invariant: ${message}`);
+}
+
+/** Builds the app frame in a root element and runs it: hash routes, the placement table's
+ * pages in the nav, tab strip, main column and overlay layer, the key table, and the redraw
+ * feed. Text goes by textContent only. Only trusted events act. Input: the environment
+ * (document, root, target, location, history, storage, start, timers, modifier, places).
+ * Output: the frame with go, key, open, close and feed. */
+export function createFrame(env) {
+  const places = checkPlaces(env.places ?? PLACES);
+  const doc = env.document;
+  const mac = env.modifier === "Cmd";
+  const table = keyTable(mac);
+  const keys = keyHints(table, env.modifier);
+  const placed = new Map();
+  const plugins = new Map();
+  const overlays = [];
+  let route = parseRoute("");
+
+  function el(tag, cls = "", text = null) {
+    const node = doc.createElement(tag);
+    if (cls !== "") node.className = cls;
+    if (text !== null) node.textContent = text;
+    return node;
+  }
+
+  const shell = el("div", "frame");
+  const nav = el("nav", "frame-nav");
+  nav.setAttribute("aria-label", "App");
+  const links = el("div", "frame-links");
+  const navPages = el("div", "frame-nav-pages");
+  const body = el("div", "frame-body");
+  const tabs = el("nav", "frame-tabs");
+  tabs.setAttribute("aria-label", "Sections");
+  const main = el("main", "frame-main");
+  const layer = el("div", "overlay-layer");
+  nav.append(links, navPages);
+  body.append(tabs, main);
+  shell.append(nav, body);
+  env.root.append(shell, layer);
+
+  function drawEntry(entry, state) {
+    try {
+      const shown = state.kind === "drawn" ? state.reply.page : state.page;
+      entry.mount.update(view(shown, entry.scope));
+      entry.note.textContent = "";
+    } catch (error) {
+      entry.note.textContent = `page error ${error.message}`;
+    }
+  }
+
+  function show(plugin, state) {
+    plugin.last = state;
+    if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
+    for (const entry of plugin.users) drawEntry(entry, state);
+    if (state.kind === "drawn" && plugin.dirty && plugin.handle !== null) {
+      plugin.dirty = false;
+      plugin.handle.render(keys);
+    }
+  }
+
+  function start(plugin) {
+    plugin.last = null;
+    plugin.kinds = [];
+    plugin.dirty = false;
+    plugin.handle = openPlugin({
+      title: plugin.title,
+      modifier: env.modifier,
+      name: plugin.name,
+      start: env.start,
+      timers: env.timers,
+      show: (state) => show(plugin, state),
+    }, keys);
+  }
+
+  function reopen(plugin) {
+    plugin.handle?.close();
+    plugin.handle = null;
+    start(plugin);
+  }
+
+  function acquire(entry) {
+    const name = entry.place.plugin;
+    let plugin = plugins.get(name);
+    const first = plugin === undefined;
+    if (first) {
+      plugin = { name, title: entry.place.label, handle: null, users: new Set(), last: null, kinds: [], dirty: false };
+      plugins.set(name, plugin);
+    }
+    plugin.users.add(entry);
+    entry.plugin = plugin;
+    if (first) start(plugin);
+    else if (plugin.last !== null) drawEntry(entry, plugin.last);
+  }
+
+  function release(entry) {
+    const plugin = entry.plugin;
+    plugin.users.delete(entry);
+    if (plugin.users.size > 0) return;
+    plugin.handle?.close();
+    plugins.delete(plugin.name);
+  }
+
+  function entryFor(index, parent) {
+    const place = places[index];
+    const wrap = el("section", "frame-page");
+    const container = el("div", "frame-view");
+    const note = el("p", "frame-error");
+    wrap.append(container, note);
+    const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
+    entry.mount = createMount(doc, container, {
+      retry: () => reopen(entry.plugin),
+      act: (id, inputs) => entry.plugin.handle?.act(id, inputs),
+    });
+    parent.append(wrap);
+    acquire(entry);
+    return entry;
+  }
+
+  function wanted(slot) {
+    const found = [];
+    places.forEach((place, index) => {
+      if (place.slot === slot && matches(place.route, route)) found.push(index);
+    });
+    return found;
+  }
+
+  function syncRegion(slot, region) {
+    const indexes = wanted(slot);
+    const ids = new Set(indexes.map((index) => `p${index}`));
+    for (const [id, entry] of placed) {
+      if (entry.place.slot !== slot || ids.has(id)) continue;
+      release(entry);
+      region.removeChild(entry.wrap);
+      placed.delete(id);
+    }
+    for (const index of indexes) {
+      if (!placed.has(`p${index}`)) placed.set(`p${index}`, entryFor(index, region));
+    }
+    let ref = null;
+    for (let at = indexes.length - 1; at >= 0; at -= 1) {
+      const entry = placed.get(`p${indexes[at]}`);
+      if (entry.wrap.parentNode !== region || entry.wrap.nextSibling !== ref) region.insertBefore(entry.wrap, ref);
+      ref = entry.wrap;
+    }
+    invariant(region.childNodes.length === indexes.length, "a region holds exactly its placed pages");
+  }
+
+  function link(label, target, current) {
+    const anchor = el("a", "frame-link", label);
+    anchor.setAttribute("href", formatRoute(target));
+    if (current) anchor.setAttribute("aria-current", "page");
+    return anchor;
+  }
+
+  function drawLinks() {
+    links.textContent = "";
+    for (const entry of LINKS) links.append(link(entry.label, entry.route, entry.route.name === route.name));
+  }
+
+  function drawTabs() {
+    tabs.textContent = "";
+    if (route.name === "home") return;
+    const seen = new Set();
+    for (const place of places) {
+      const [family, segment] = place.route.split("/");
+      if (place.slot !== "tabs" || family !== route.name || seen.has(place.route)) continue;
+      const hasPage = places.some((other) => other.slot === "main" && other.route === place.route);
+      if (!hasPage) continue;
+      seen.add(place.route);
+      const current = matches(place.route, route);
+      tabs.append(link(place.label, withSegment(route, segment), current));
+    }
+  }
+
+  function saveLastProject() {
+    if (route.name !== "project" || route.id.length > PROJECT_ID_MAX) return;
+    try {
+      env.storage.setItem(LAST_PROJECT_KEY, route.id);
+    } catch {
+      return;
+    }
+  }
+
+  function go(hash) {
+    route = parseRoute(hash);
+    const canonical = formatRoute(route);
+    if (hash !== canonical) env.history.replaceState(null, "", canonical);
+    saveLastProject();
+    drawLinks();
+    drawTabs();
+    syncRegion("nav", navPages);
+    syncRegion("main", main);
+  }
+
+  function refreshInert() {
+    if (overlays.length > 0) shell.setAttribute("inert", "");
+    else shell.removeAttribute("inert");
+    overlays.forEach((overlay, at) => {
+      if (at === overlays.length - 1) overlay.backdrop.removeAttribute("inert");
+      else overlay.backdrop.setAttribute("inert", "");
+    });
+  }
+
+  function open(plugin, page) {
+    const index = places.findIndex((place) => place.slot === "overlay" && place.plugin === plugin
+      && place.page === page && matches(place.route, route));
+    if (index < 0) return false;
+    const held = overlays.find((overlay) => overlay.entry.id === `p${index}`);
+    if (held !== undefined) {
+      held.close.focus();
+      return true;
+    }
+    const opener = doc.activeElement ?? null;
+    const backdrop = el("div", "overlay-backdrop");
+    const panel = el("div", "overlay-panel");
+    const bar = el("div", "overlay-bar");
+    const close = el("button", "btn", "Close");
+    close.setAttribute("type", "button");
+    close.addEventListener("click", (event) => {
+      if (event.isTrusted === true) closeTop();
+    });
+    bar.append(close);
+    panel.append(bar);
+    backdrop.append(panel);
+    layer.append(backdrop);
+    const entry = entryFor(index, panel);
+    overlays.push({ backdrop, close, entry, opener });
+    refreshInert();
+    close.focus();
+    invariant(overlays.length === layer.childNodes.length, "every open overlay is in the layer");
+    return true;
+  }
+
+  function closeTop() {
+    const top = overlays.pop();
+    if (top === undefined) return false;
+    release(top.entry);
+    layer.removeChild(top.backdrop);
+    refreshInert();
+    const next = overlays.at(-1);
+    const back = top.opener?.isConnected ? top.opener : next?.close;
+    back?.focus();
+    return true;
+  }
+
+  function key(event) {
+    return dispatch(table, event, (action) => (action === "keys-help" ? open(KEYS_HELP.plugin, KEYS_HELP.page) : closeTop()));
+  }
+
+  /** Draws again each plugin whose last reply named one of these kinds, and only those. A
+   * plugin still running a call draws once it settles. Input: the kind words. Output: how
+   * many plugins started a draw. */
+  function feed(kinds) {
+    invariant(Array.isArray(kinds) && kinds.every((kind) => typeof kind === "string"), "kinds are text");
+    const named = new Set(kinds);
+    let started = 0;
+    for (const plugin of plugins.values()) {
+      if (!plugin.kinds.some((kind) => named.has(kind))) continue;
+      if (plugin.handle?.render(keys)) started += 1;
+      else plugin.dirty = true;
+    }
+    return started;
+  }
+
+  env.target.addEventListener("hashchange", () => go(env.location.hash));
+  env.target.addEventListener("keydown", (event) => key(event));
+  go(env.location.hash);
+  return { go, key, open, close: closeTop, feed };
+}

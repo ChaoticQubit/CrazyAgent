@@ -318,3 +318,25 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: pointer; color: var(--text-2); font-weight: var(--weight-ui); white-space: nowrap; margin-bottom: -1px; text-decoration: none; }
 .tab:hover { color: var(--text); }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--primary); }
+
+#frame { height: 100%; }
+.frame { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--bg); color: var(--text); }
+.frame-nav { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); overflow: auto; border-right: 1px solid var(--border); background: var(--surface); }
+.frame-links { display: flex; flex-direction: column; gap: var(--space-1); }
+.frame-link { display: block; padding: 6px 10px; border-radius: var(--radius-control); color: var(--text-2); text-decoration: none; font-weight: var(--weight-ui); }
+.frame-link:hover { background: var(--surface-2); color: var(--text); }
+.frame-link[aria-current="page"] { background: var(--surface-3); color: var(--text); }
+.frame-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.frame-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.frame-tabs { display: flex; gap: var(--space-1); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); overflow-x: auto; }
+.frame-tabs:empty { display: none; }
+.frame-main { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); display: grid; gap: var(--space-4); align-content: start; }
+.frame-error:empty { display: none; }
+.frame-error { color: var(--danger); }
+.frame[inert] { pointer-events: none; opacity: 0.6; }
+.overlay-layer:empty { display: none; }
+.overlay-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; background: rgba(24, 24, 27, 0.4); }
+.overlay-backdrop[inert] { pointer-events: none; }
+.overlay-panel { max-height: calc(100dvh - 32px); overflow: auto; display: flex; flex-direction: column; gap: var(--space-2); }
+.overlay-bar { display: flex; justify-content: flex-end; }
+.overlay-panel .dialog, .overlay-panel .drawer { margin: 0; }
