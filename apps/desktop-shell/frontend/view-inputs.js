@@ -5,7 +5,8 @@ export function invariant(condition, message) {
 
 /** One view node: plain data the mount turns into an element. Inputs: the tag, the key
  * among its siblings, the class list and the optional attrs, style, text, on, kids, arg (the
- * data its handler reads), input (the live value it holds) and value (a property to set). */
+ * data its handler reads), input (the live value it holds), value (a property to set) and ns
+ * (the namespace its element is made in, null for HTML). */
 export function h(tag, key, cls, parts = {}) {
   const node = {
     tag,
@@ -19,6 +20,7 @@ export function h(tag, key, cls, parts = {}) {
     arg: parts.arg ?? null,
     input: parts.input ?? null,
     value: parts.value ?? null,
+    ns: parts.ns ?? null,
   };
   invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
   return node;
