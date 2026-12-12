@@ -159,8 +159,8 @@ async fn serve_client<H, F>(
     let exchange = async {
         peer_check(&stream)?;
         let frame = endpoint::read_frame(&mut stream, FRAME_BYTES_MAX).await?;
-        let reply = handler(frame).await;
-        stream.write_all(&reply).await?;
+        let mut reply = handler(frame).await;
+        endpoint::write_reply(&mut stream, &mut reply).await?;
         Ok::<(), io::Error>(())
     };
     if let Ok(Ok(())) = tokio::time::timeout(timeout, exchange).await {
