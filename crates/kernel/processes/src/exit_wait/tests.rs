@@ -480,11 +480,20 @@ fn a_readable_descriptor_wakes_the_wait_first() {
 #[test]
 fn a_refused_process_descriptor_falls_back_and_says_so_once() {
     use std::sync::atomic::Ordering;
+    let folder = tempfile::tempdir().unwrap();
     hooks::refuse_pidfd(Some(Errno::PERM));
-    for _ in 0..2 {
-        let mut child = quick();
+    for round in 0..2 {
+        let release = folder.path().join(format!("refused-{round}"));
+        let mut child = crate::spawn_gate::spawn(
+            hooks::held_until(&release, ":", "")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
         let mut watch = watch(&mut child).unwrap();
         assert!(matches!(watch.arm, Arm::Waiter(_)));
+        std::fs::write(&release, b"").unwrap();
         assert!(
             watch
                 .exited_by(&child, Instant::now() + Duration::from_secs(30))
