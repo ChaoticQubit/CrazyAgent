@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 
 import {
   ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, DIFF_BYTES_MAX, DIFF_LINES_MAX, ITEMS_MAX,
-  MARKDOWN_BYTES_MAX, NODES_MAX, TEXT_BYTES_MAX, checkInput, checkReply, diffLine, plainText,
-  tuiForm,
+  IDENTITY_BYTES_MAX, MARKDOWN_BYTES_MAX, NODES_MAX, PAGE_ID_BYTES_MAX, TEXT_BYTES_MAX,
+  checkInput, checkReply, diffLine, plainText, tuiForm,
 } from "../src/ui.ts";
 
 const shared = JSON.parse(
@@ -135,7 +135,10 @@ test("a direction control is refused", () => {
 /** A desktop render input with these arrows, keys and modifier. */
 function input(arrows, keys = [], modifier = "Cmd") {
   const [left, right, up, down] = arrows;
-  return { client: "desktop", keys, arrows: { left, right, up, down }, modifier };
+  return {
+    client: "desktop", keys, arrows: { left, right, up, down }, modifier,
+    page: "main", target: { kind: "none" },
+  };
 }
 
 test("a render input arrow that is empty, too long or unsafe is refused", () => {
@@ -161,6 +164,33 @@ test("a render input modifier other than Cmd or Ctrl is refused", () => {
   assert.equal(checkInput(input(arrows, [], "Ctrl")), null);
   for (const modifier of ["Alt", "cmd", "Meta", ""]) {
     assert.equal(checkInput(input(arrows, [], modifier)), "ui_bad_modifier", modifier);
+  }
+});
+
+test("a render input page that is not a route id is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  const routed = (page) => ({ ...input(arrows), page });
+  for (const page of ["main", "project", "run-2", "a_b", "9", "a".repeat(PAGE_ID_BYTES_MAX)]) {
+    assert.equal(checkInput(routed(page)), null, page);
+  }
+  const bad = ["", "Main", "a b", "pro/ject", "-x", "_x", "caf\u00e9", "x\u001b",
+    "a".repeat(PAGE_ID_BYTES_MAX + 1), 7, null, undefined];
+  for (const page of bad) assert.equal(checkInput(routed(page)), "ui_bad_page", String(page));
+});
+
+test("a render input target that is malformed is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  const routed = (target) => ({ ...input(arrows), target });
+  const good = [{ kind: "none" }, { kind: "project", id: "p-1" }, { kind: "run", id: "run:7" },
+    { kind: "project", id: "p".repeat(IDENTITY_BYTES_MAX) }];
+  for (const target of good) assert.equal(checkInput(routed(target)), null, JSON.stringify(target));
+  const bad = [{ kind: "none", id: "p" }, { kind: "project" }, { kind: "project", id: "" },
+    { kind: "project", id: "a b" }, { kind: "run", id: "x\u202e" },
+    { kind: "run", id: "p".repeat(IDENTITY_BYTES_MAX + 1) }, { kind: "run", id: 5 },
+    { kind: "run", id: "ok", extra: 1 }, { kind: "agent", id: "ok" }, { id: "ok" },
+    "none", null, undefined, []];
+  for (const target of bad) {
+    assert.equal(checkInput(routed(target)), "ui_bad_target", JSON.stringify(target));
   }
 });
 

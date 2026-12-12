@@ -275,3 +275,22 @@ fn a_wall_cap_over_the_maximum_is_refused_at_open() {
     };
     let _ = JsPlugin::open("probe", &heading_plugin("\"a\""), limits);
 }
+
+#[test]
+fn a_plugin_is_handed_the_page_and_target_it_is_started_at_and_main_by_default() {
+    let source = heading_plugin("input.page + ' ' + JSON.stringify(input.target)");
+    let mut plugin = JsPlugin::open("probe", &source, Limits::standard()).expect("opens");
+    let target = ::ui::Target::Run {
+        id: ::ui::TargetId::parse("run:7").expect("a run id"),
+    };
+    let page = ::ui::PageId::parse("run").expect("a page id");
+    plugin
+        .start_render_at(page, target, Vec::new(), arrows(), Instant::now())
+        .expect("the render starts");
+    assert_eq!(
+        heading(settle(&mut plugin)),
+        "run {\"kind\":\"run\",\"id\":\"run:7\"}"
+    );
+    let (_, pump) = rendered(&source, Limits::standard());
+    assert_eq!(heading(pump), "main {\"kind\":\"none\"}");
+}
