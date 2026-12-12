@@ -85,6 +85,7 @@ crazyagent-kernel-sandbox = { path = "../kernel/sandbox", features = ["test-supp
 crazyagent-cap = { path = "../sdk/cap" }
 crazyagent-plugin-check = { path = "../sdk/plugin_check" }
 crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
+crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["trace"] }
 tempfile = "=3.27.0"
 minisign = "=0.10.0"

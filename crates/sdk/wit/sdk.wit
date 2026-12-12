@@ -218,6 +218,49 @@ interface fs {
   move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
+interface installer-types {
+  enum update-mode {
+    check-and-update,
+    check-only,
+    off,
+  }
+
+  enum check-when {
+    on-button,
+    on-open,
+  }
+
+  enum online-lookup {
+    on,
+    off,
+  }
+
+  enum install-from-app {
+    on,
+    off,
+  }
+
+  record update-settings {
+    mode: update-mode,
+    when: check-when,
+    online: online-lookup,
+    install: install-from-app,
+  }
+
+  record harness-update-settings-saved {
+    settings: update-settings,
+  }
+}
+
+interface installer {
+  use sdk-types.{refusal};
+  use installer-types.{update-settings};
+
+  settings: func() -> result<update-settings, refusal>;
+
+  save-settings: func(settings: update-settings) -> result<_, refusal>;
+}
+
 interface message-rows-types {
   enum party-kind {
     owner,
@@ -848,6 +891,7 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import installer;
   import message-rows;
   import model;
   import model-rows;

@@ -1,7 +1,7 @@
 use super::{
-    context, context_rows, editor, events, exec, fs, message_rows, model, model_rows, net, process,
-    project_rows, projects, sandbox, secrets, service, settings, storage, update, workflow,
-    workflow_graphs,
+    context, context_rows, editor, events, exec, fs, installer, message_rows, model, model_rows,
+    net, process, project_rows, projects, sandbox, secrets, service, settings, storage, update,
+    workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -86,6 +86,23 @@ pub trait Host {
 
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
+    /// Calls installer.settings (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_settings(&self) -> Result<installer::UpdateSettings, Refusal>;
+
+    /// Emits a batch of installer.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn installer_emit_batch(&self, events: &[installer::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls installer.save_settings (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_save_settings(&self, settings: installer::UpdateSettings) -> Result<(), Refusal>;
+
+    /// Emits HarnessUpdateSettingsSaved (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_update_settings_saved(
+        &self,
+        body: &installer::HarnessUpdateSettingsSaved,
+    ) -> Result<(), Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(

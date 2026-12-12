@@ -28,6 +28,7 @@ members = [
     "plugins/t1/workflow",
     "plugins/t2/agent-quit",
     "plugins/t2/harnesses",
+    "plugins/t2/installers",
     "apps/host",
     "apps/desktop/src-tauri",
     "apps/tui",
