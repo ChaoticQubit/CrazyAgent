@@ -89,6 +89,7 @@ function recording() {
   const doc = {
     activeElement: null,
     createElement: (tag) => new Node(doc, tag),
+    createElementNS: (ns, tag) => Object.assign(new Node(doc, tag), { ns }),
   };
   doc.body = doc.createElement("body");
   return doc;

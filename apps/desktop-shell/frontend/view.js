@@ -2,16 +2,17 @@ import {
   button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
 } from "./view-inputs.js";
 import {
-  CONTAINER_HOLD, diff, markdown, message, newBudget, pageNotice,
+  CONTAINER_HOLD, diff, icon, markdown, message, newBudget, pageNotice,
 } from "./view-rich.js";
 
 export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message",
+  "diff", "message", "icon",
 ]);
 
+const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "circle-check", danger: "circle-alert" });
 const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
@@ -144,13 +145,13 @@ function drawComponent(component, key, kids, scope, budget) {
     case "notice": {
       const tone = noticeTone(component.tone);
       return h("div", key, tone === "warn" ? "notice" : `notice ${tone}`, {
-        kids: [h("div", "text", "", { text: component.text })],
+        kids: [icon("icon", NOTICE_ICONS[tone], 14), h("div", "text", "", { text: component.text })],
       });
     }
     case "empty":
       return h("section", key, "empty-state compact", {
         attrs: { "aria-label": component.text },
-        kids: [h("h2", "title", "", { text: component.text })],
+        kids: [icon("icon", "inbox", 28), h("h2", "title", "", { text: component.text })],
       });
     case "loading":
       return h("p", key, "ui-text ui-tone-muted", { attrs: { role: "status" }, text: component.text });
@@ -158,10 +159,12 @@ function drawComponent(component, key, kids, scope, budget) {
       return h("section", key, "empty-state compact", {
         attrs: { role: "alert" },
         kids: [
+          icon("icon", "circle-alert", 24),
           h("p", "text", "", { text: component.text }),
           h("button", "retry", "btn", { attrs: { type: "button" }, text: "Try again", on: "retry" }),
         ],
       });
+    case "icon": return icon(key, component.name);
     case "markdown": return markdown(key, component, budget);
     case "diff": return diff(key, component);
     case "message": return message(key, component, textClass(component.tone));
