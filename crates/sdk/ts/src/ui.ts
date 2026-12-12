@@ -1,15 +1,16 @@
 import { BIDI_CONTROL, REFUSED_CONTROL, TEXT_BYTES_MAX } from "./plain.ts";
-import { invariant, isReply, utf8Bytes } from "./ui_shape.ts";
+import {
+  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, TABLE_COLUMNS_MAX, invariant, replyShape,
+  utf8Bytes,
+} from "./ui_shape.ts";
 
 export { TEXT_BYTES_MAX, diffLine, plainText } from "./plain.ts";
-export { utf8Bytes } from "./ui_shape.ts";
+export {
+  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, utf8Bytes,
+} from "./ui_shape.ts";
 
-/** The most nodes one page may hold. */
-export const NODES_MAX = 2_048;
 /** The most levels from the root to the deepest node, the root counting as one. */
 export const DEPTH_MAX = 16;
-/** The most items one list inside a node, or the reply's kinds, may hold. */
-export const ITEMS_MAX = 64;
 /** The most characters one of a client's arrow glyphs may hold. */
 export const ARROW_CHARS_MAX = 4;
 /** The most bytes one field id, action id or event kind may hold. */
@@ -20,8 +21,10 @@ export const WIDTH_CELLS_MAX = 1_024;
 export const ACTION_NAME_BYTES_MAX = 63;
 /** The most bytes of an engine identity an action id may carry as its target. */
 export const IDENTITY_BYTES_MAX = 128;
-/** The most columns one table may hold. */
-export const TABLE_COLUMNS_MAX = 8;
+/** The most bytes one route id may hold. */
+export const PAGE_ID_BYTES_MAX = 63;
+/** The page a plugin with a single page serves: the default route. */
+export const PAGE_MAIN = "main";
 /** The smallest share, in percent, a split gives its first child. */
 export const SPLIT_RATIO_MIN = 10;
 /** The largest share, in percent, a split gives its first child. */
@@ -30,8 +33,6 @@ export const SPLIT_RATIO_MAX = 90;
 export const GRID_COLUMNS_MAX = 4;
 /** The most UTF-8 bytes one Markdown document may hold. */
 export const MARKDOWN_BYTES_MAX = 1_048_576;
-/** The most lines one diff may hold. */
-export const DIFF_LINES_MAX = 512;
 /** The most UTF-8 bytes all the line texts of one diff may hold together. */
 export const DIFF_BYTES_MAX = 98_304;
 /** The line the TUI shows in place of a desktop-only view. */
@@ -51,13 +52,21 @@ export type Arrows = {
 /** The key a client names its shortcuts with: Cmd on the macOS desktop, Ctrl elsewhere. */
 export type Modifier = "Cmd" | "Ctrl";
 /** What a client hands a plugin's `render`: which client it is, its own screen's keys, its
- * arrow glyphs and its shortcut key. The host passes it through checkInput first. */
+ * arrow glyphs and its shortcut key, the page to draw and what it is drawn for. The host
+ * passes it through checkInput first. */
 export type RenderInput = {
   readonly client: Client;
   readonly keys: readonly KeyHint[];
   readonly arrows: Arrows;
   readonly modifier: Modifier;
+  readonly page: string;
+  readonly target: Target;
 };
+/** What a page is drawn for: nothing in particular, one project or one run. */
+export type Target =
+  | { readonly kind: "none" }
+  | { readonly kind: "project"; readonly id: string }
+  | { readonly kind: "run"; readonly id: string };
 /** What an owner key or click asks `act` to do: a page-unique id and the input ids it takes. */
 export type Action = { readonly id: string; readonly inputs?: readonly string[] };
 /** One option of a select or segmented control: the value sent and the label shown. */
@@ -184,12 +193,14 @@ function isId(value: string): boolean {
  * overrides and isolates, which could reorder what the owner reads. */
 /** C0 other than a line feed, DEL and C1: controls a terminal could act on. */
 
-/** Refuses a text over its byte bound, TEXT_BYTES_MAX unless given, or holding a control
- * other than a line feed, since the TUI writes it into terminal cells. Inputs: the text, its
- * node and the bound. */
+/** Refuses a text that holds a lone surrogate (`ui_malformed`), a text over its byte bound,
+ * TEXT_BYTES_MAX unless given, or one holding a control other than a line feed, since the TUI
+ * writes it into terminal cells. Inputs: the text, its node and the bound. */
 function text(value: string, at: number, bytesMax: number = TEXT_BYTES_MAX): void {
   invariant(bytesMax === TEXT_BYTES_MAX || bytesMax === MARKDOWN_BYTES_MAX, "a known text bound");
-  if (utf8Bytes(value) > bytesMax) refuse("ui_text_too_long", at);
+  const bytes = utf8Bytes(value);
+  if (bytes < 0) refuse("ui_malformed", at);
+  if (bytes > bytesMax) refuse("ui_text_too_long", at);
   if (REFUSED_CONTROL.test(value)) refuse("ui_text_control", at);
   if (BIDI_CONTROL.test(value)) refuse("ui_text_bidi", at);
 }
@@ -288,6 +299,7 @@ function diff(path: string, lines: readonly DiffLine[], at: number): void {
   }
   if (lines.length > DIFF_LINES_MAX) refuse("ui_too_many_items", at);
   const bytes = lines.reduce((sum, line) => sum + utf8Bytes(line.text), 0);
+  invariant(bytes >= 0, "every checked line text is valid");
   if (bytes > DIFF_BYTES_MAX) refuse("ui_text_too_long", at);
   invariant(lines.length <= DIFF_LINES_MAX && bytes <= DIFF_BYTES_MAX, "a checked diff is bounded");
 }
@@ -445,10 +457,30 @@ function page(value: Page): void {
   forms(value);
 }
 
+/** Whether a value is a well-formed route id: 1 to PAGE_ID_BYTES_MAX bytes of lowercase ASCII
+ * letters, digits, `_` or `-`, starting with a letter or digit. Input: the value. Output: the
+ * answer. */
+function isPageId(value: unknown): boolean {
+  return typeof value === "string" && value.length <= PAGE_ID_BYTES_MAX
+    && /^[a-z0-9][a-z0-9_-]*$/.test(value);
+}
+
+/** Whether a value is a well-formed target: `none` alone, or `project` or `run` with an
+ * identity of 1 to IDENTITY_BYTES_MAX bytes of ASCII letters, digits, `_`, `.`, `:` or `-`,
+ * and no other key. Input: the value. Output: the answer. */
+function isTarget(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const { kind, id, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return false;
+  if (kind === "none") return !("id" in value);
+  if (kind !== "project" && kind !== "run") return false;
+  return typeof id === "string" && id.length <= IDENTITY_BYTES_MAX && isId(id);
+}
+
 /** Checks what a host is about to hand a plugin's `render`, as the Rust `ui::check_input`
  * does, with the same text rules as a reply. Input: the input. Output: null, or the refusal
  * code: `ui_too_many_items`, `ui_bad_arrow` (0 or more than ARROW_CHARS_MAX characters),
- * `ui_bad_modifier`, or a text refusal. */
+ * `ui_bad_modifier`, `ui_bad_page`, `ui_bad_target`, or a text refusal. */
 export function checkInput(input: RenderInput): string | null {
   try {
     if (input.keys.length > ITEMS_MAX) refuse("ui_too_many_items");
@@ -459,6 +491,8 @@ export function checkInput(input: RenderInput): string | null {
       if (chars === 0 || chars > ARROW_CHARS_MAX) refuse("ui_bad_arrow");
     }
     if (input.modifier !== "Cmd" && input.modifier !== "Ctrl") refuse("ui_bad_modifier");
+    if (!isPageId(input.page)) refuse("ui_bad_page");
+    if (!isTarget(input.target)) refuse("ui_bad_target");
     for (const value of [...input.keys.flatMap((hint) => [hint.keys, hint.meaning]), ...glyphs]) {
       text(value, 0);
     }
@@ -470,21 +504,26 @@ export function checkInput(input: RenderInput): string | null {
   return null;
 }
 
-/** Checks a reply a plugin returned, as the Rust `ui::decode_reply` does after decoding:
- * shape first (`ui_malformed`), then the page, then the kinds. A duplicated JSON key cannot
- * reach here, since the value is already parsed. Input: the reply value. Output: the verdict. */
+/** Checks a reply a plugin returned: the shape walk, which spends a work budget bounded by the
+ * reply's compact JSON size (`ui_reply_too_large`; a reply Rust refuses as too large may pass
+ * here, never the reverse), then the page, then the kinds. A duplicated JSON key cannot reach
+ * here, since the value is already parsed. Input: the reply value. Output: the verdict. */
 export function checkReply(value: unknown): Verdict {
-  if (!isReply(value)) return { ok: false, code: "ui_malformed", node: null };
+  const shape = replyShape(value);
+  if (shape === "too_large") return { ok: false, code: "ui_reply_too_large", node: null };
+  if (shape === "malformed") return { ok: false, code: "ui_malformed", node: null };
+  const reply = value as RenderReply;
   try {
-    page(value.page);
-    if (value.kinds.length > ITEMS_MAX) refuse("ui_too_many_items");
-    if (value.kinds.some((kind) => !isId(kind))) refuse("ui_bad_kind");
+    page(reply.page);
+    if (reply.kinds.length > ITEMS_MAX) refuse("ui_too_many_items");
+    if (reply.kinds.some((kind) => !isId(kind))) refuse("ui_bad_kind");
   } catch (error) {
     if (error instanceof Refused) return { ok: false, code: error.code, node: error.node };
     throw error;
   }
-  invariant(value.page.nodes.length <= NODES_MAX, "a checked page is within the node limit");
-  return { ok: true, reply: { page: value.page as CheckedPage, kinds: value.kinds } };
+  invariant(reply.page.nodes.length <= NODES_MAX, "a checked page is within the node limit");
+  invariant(reply.kinds.length <= ITEMS_MAX, "checked kinds are within the item limit");
+  return { ok: true, reply: { page: reply.page as CheckedPage, kinds: reply.kinds } };
 }
 
 /** How the TUI draws a component. Input: the component. Output: nothing for an icon, the

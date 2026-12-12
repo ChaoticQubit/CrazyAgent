@@ -136,11 +136,12 @@ pub static MODEL: Model = Model;
 impl Serve for Model {
     /// Serves one page of saved accounts in `accounts.seq` order, each with whether its
     /// limits leave it out now and whether it can sign in from stored state. Inputs: the
-    /// host, the seq the page starts after and the page size, 1 to 32. Output: the page,
+    /// host, the calling plugin's id, the seq the page starts after and the page size, 1 to 32. Output: the page,
     /// `model_accounts_limit` for another size, or the refusal.
     fn accounts(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         after: Option<u64>,
         limit: u16,
     ) -> Result<AccountPage, Refusal> {
@@ -174,13 +175,14 @@ impl Serve for Model {
 
     /// Picks the account the stored state puts first for a harness in a project: the
     /// role and task do not move it. It reads stored state only, never live workers, so
-    /// it is not the launch decision. Inputs: the host, the harness, the role, the
+    /// it is not the launch decision. Inputs: the host, the calling plugin's id, the harness, the role, the
     /// project and the task. Output: the account seq and its model, `model_pick_project`
     /// with no project before any read, `model_pick_none` when no account can take work,
     /// or the refusal.
     fn pick(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         harness: String,
         _role: Option<String>,
         project: Option<String>,
@@ -205,9 +207,15 @@ impl Serve for Model {
     }
 
     /// Reads one account's usage since the start of the hour holding `since_ms`, as the
-    /// usage report counts it. Inputs: the host, the account seq and the start. Output:
+    /// usage report counts it. Inputs: the host, the calling plugin's id, the account seq and the start. Output:
     /// the usage, or the refusal.
-    fn usage(&self, host: &dyn sdk::Host, account: u64, since_ms: u64) -> Result<Usage, Refusal> {
+    fn usage(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+        since_ms: u64,
+    ) -> Result<Usage, Refusal> {
         let hour = since_ms - since_ms % HOUR_MS;
         assert!(hour <= since_ms && since_ms - hour < HOUR_MS);
         let sums = model_rows::usage(host, account, hour)?;

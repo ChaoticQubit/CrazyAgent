@@ -126,20 +126,47 @@ fn lock_held(path: &Path) -> bool {
     std::fs::File::open(path).is_ok_and(|file| file.try_lock().is_err())
 }
 
+/// The finished `pids` line a child wrote, wherever on its line the words start. Input: the
+/// output read. Output: the numbers after `pids `, or none until that line ends.
+#[cfg(unix)]
+fn pids_line(all: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(all);
+    let (_, rest) = text.split_once("pids ")?;
+    let (line, _) = rest.split_once('\n')?;
+    Some(line.to_owned())
+}
+
 /// The process numbers a `group` or `leave` child named on its `pids` line. Input: the
 /// output read. Output: the child's and the grandchild's numbers.
 #[cfg(unix)]
 fn named_pids(all: &[u8]) -> Vec<rustix::process::Pid> {
-    let text = String::from_utf8_lossy(all);
-    let pids: Vec<rustix::process::Pid> = text
-        .lines()
-        .find_map(|line| line.strip_prefix("pids "))
+    let pids: Vec<rustix::process::Pid> = pids_line(all)
         .expect("the child named its pids")
         .split(' ')
         .map(|pid| rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap())
         .collect();
     assert_eq!(pids.len(), 2);
     pids
+}
+
+/// Waits until a run's output holds `held` and, on Unix, a finished `pids` line. Inputs: the
+/// table, the owner and the run. Output: every byte read so far.
+fn waited_for_held_and_pids(runs: &Runs, owner: Owner, run: RunId) -> Vec<u8> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    let seen = poll_until(Instant::now() + WAIT, || {
+        let read = runs.read(owner, run, from).unwrap();
+        from = read.next;
+        all.extend_from_slice(&read.data);
+        let held = all.windows(5).any(|window| window == b"held\n");
+        #[cfg(unix)]
+        let named = pids_line(&all).is_some();
+        #[cfg(not(unix))]
+        let named = true;
+        held && named
+    });
+    assert!(seen, "the run never wrote held and its pids");
+    all
 }
 
 /// Waits until no process has the number `pid`. Input: the number. Output: none; panics
@@ -254,7 +281,7 @@ fn stop_ends_the_whole_group_and_the_run_is_then_unknown() {
     let runs = Runs::default();
     let owner = Owner(1);
     let run = started(&runs, owner, &format!("group:{}", held.display()));
-    let all = waited_for(&runs, owner, run, b"held\n");
+    let all = waited_for_held_and_pids(&runs, owner, run);
     assert!(!lock_free(&held), "the grandchild holds its lock");
     let started_at = Instant::now();
     runs.stop(owner, run).unwrap();
@@ -557,9 +584,7 @@ fn escaped(runs: &Runs, owner: Owner, exit_at: &Path) -> (RunId, Escaped) {
         let read = runs.read(owner, run, from).unwrap();
         from = read.next;
         all.extend_from_slice(&read.data);
-        String::from_utf8_lossy(&all)
-            .split_once("pids ")
-            .is_some_and(|(_, rest)| rest.contains('\n'))
+        pids_line(&all).is_some()
     });
     assert!(named, "the escape child never named its pids");
     let pids = named_pids(&all);
@@ -740,7 +765,8 @@ fn child_process() {
         "group" => {
             let mut grandchild =
                 crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
-            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            let line = format!("\npids {} {}\n", std::process::id(), grandchild.id());
+            out.write_all(line.as_bytes()).unwrap();
             out.flush().unwrap();
             drop(out);
             let _ = grandchild.wait();
@@ -752,7 +778,8 @@ fn child_process() {
             let grandchild = crate::spawn_gate::spawn(&mut child(&format!("hold:{arg}"))).unwrap();
             let path = Path::new(arg);
             assert!(poll_until(Instant::now() + WAIT, || lock_held(path)));
-            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            let line = format!("\npids {} {}\n", std::process::id(), grandchild.id());
+            out.write_all(line.as_bytes()).unwrap();
             out.flush().unwrap();
             std::process::exit(0);
         }
@@ -762,7 +789,8 @@ fn child_process() {
             let mut hold = child("hold");
             hold.process_group(0);
             let mut grandchild = crate::spawn_gate::spawn(&mut hold).unwrap();
-            writeln!(out, "pids {} {}", std::process::id(), grandchild.id()).unwrap();
+            let line = format!("\npids {} {}\n", std::process::id(), grandchild.id());
+            out.write_all(line.as_bytes()).unwrap();
             out.flush().unwrap();
             drop(out);
             if poll_until(Instant::now() + WAIT, || Path::new(arg).exists()) {

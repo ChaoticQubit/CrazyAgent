@@ -128,11 +128,12 @@ pub static PROJECTS: Projects = Projects;
 
 impl Serve for Projects {
     /// Serves one page of projects to a calling plugin, read through `project_rows.page`
-    /// with the host the gateway bound to the projects plugin. Inputs: that host, the id
-    /// the page starts after and the page size, 1 to 32. Output: the page, or the refusal.
+    /// with the host the gateway bound to the projects plugin. Inputs: that host, the calling plugin's
+    /// id, the id the page starts after and the page size, 1 to 32. Output: the page, or the refusal.
     fn list(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         after: Option<String>,
         limit: u16,
     ) -> Result<ProjectPage, Refusal> {
