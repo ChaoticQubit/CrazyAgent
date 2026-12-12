@@ -15,6 +15,9 @@ pub mod namespace;
 /// The per-plugin emit budget: counts per clock minute, read as the minute and the last 60
 /// minutes before a plugin's events are appended.
 pub mod plugin_emits;
+/// The owner's questions in the engine store: an idempotent ask by key, a once-only versioned
+/// settle, pages with the pending ones first, and the pending count per project.
+pub mod questions;
 /// The owner's restore of the pinned 2.4 backup, with the engine's parts as hooks, and the
 /// private record that says how the last restore stands while no engine answers.
 #[cfg(unix)]

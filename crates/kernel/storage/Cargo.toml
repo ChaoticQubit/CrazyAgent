@@ -15,6 +15,7 @@ test-support = []
 [dependencies]
 base64 = "=0.22.1"
 crazyagent-kernel-common = { path = "../common" }
+crazyagent-ui = { path = "../../sdk/ui" }
 getrandom = "=0.4.3"
 notify = "=8.2.0"
 rusqlite = { version = "=0.40.2", default-features = false, features = ["backup", "cache", "hooks", "limits"] }
