@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ::ui::{
-    Arrows, CheckedPage, CheckedReply, Client, Component, KeyHint, Modifier, Node, Page,
-    RenderInput,
+    Arrows, CheckedPage, CheckedReply, Client, Component, KeyHint, Modifier, Node, Page, PageId,
+    RenderInput, Target,
 };
 use rquickjs::context::intrinsic::{Date, Eval, Json, MapSet, RegExp, RegExpCompiler};
 use rquickjs::promise::PromiseState;
@@ -169,12 +169,25 @@ impl JsPlugin {
         self.running.is_some()
     }
 
-    /// Starts a render for the TUI, whose shortcut key is Ctrl. The input passes
-    /// `ui::check_input` first; a refused input stops the plugin before it runs. Inputs: the
-    /// screen's keys, the TUI's arrow glyphs and the time now. Output: nothing, or the stop
-    /// that ended this plugin.
+    /// Starts a render of the plugin's main page with no target. Inputs and output as
+    /// [`JsPlugin::start_render_at`].
     pub fn start_render(
         &mut self,
+        keys: Vec<KeyHint>,
+        arrows: Arrows,
+        now: Instant,
+    ) -> Result<(), Stop> {
+        self.start_render_at(PageId::main(), Target::None, keys, arrows, now)
+    }
+
+    /// Starts a render for the TUI, whose shortcut key is Ctrl. The input passes
+    /// `ui::check_input` first; a refused input stops the plugin before it runs. Inputs: the
+    /// page to draw, what it is drawn for, the screen's keys, the TUI's arrow glyphs and the
+    /// time now. Output: nothing, or the stop that ended this plugin.
+    pub fn start_render_at(
+        &mut self,
+        page: PageId,
+        target: Target,
         keys: Vec<KeyHint>,
         arrows: Arrows,
         now: Instant,
@@ -187,6 +200,8 @@ impl JsPlugin {
             keys,
             arrows,
             modifier: Modifier::Ctrl,
+            page,
+            target,
         };
         if let Err(refusal) = ::ui::check_input(&input) {
             return Err(self.stop(Stop::Refused(refusal.code)));

@@ -31,10 +31,18 @@ export type FromWorker =
     readonly input: { readonly [key: string]: Wire };
   };
 
+/** Whether a value is a plain object: a prototype of `Object.prototype` or none, so a typed
+ * array, map or string object is not one. Input: the value. Output: the answer. */
+function isPlain(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 /** Whether a value is a plain object with exactly these keys. Inputs: the value and the
  * keys. Output: the answer. */
 function exactly(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!isPlain(value)) return false;
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
@@ -60,8 +68,7 @@ export function readFromWorker(data: unknown): FromWorker | null {
       && data.capability.length > 0
       && new TextEncoder().encode(data.capability).length <= CAPABILITY_BYTES_MAX;
     const input = data.input;
-    const object = typeof input === "object" && input !== null && !Array.isArray(input);
-    if (!isNumber(data.id) || !named || !object) return null;
+    if (!isNumber(data.id) || !named || !isPlain(input)) return null;
     return {
       type: "host_call",
       id: data.id,

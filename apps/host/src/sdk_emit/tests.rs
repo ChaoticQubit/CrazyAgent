@@ -221,17 +221,30 @@ fn unserved() -> Refusal {
 }
 
 impl workflow::Serve for PutAndEmit {
-    fn start(&self, _: &dyn sdk::Host, _: String, _: String, _: Vec<u8>) -> Result<u64, Refusal> {
+    fn start(
+        &self,
+        _: &dyn sdk::Host,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: Vec<u8>,
+    ) -> Result<u64, Refusal> {
         Err(unserved())
     }
 
-    fn status(&self, _: &dyn sdk::Host, _: u64) -> Result<workflow::RunView, Refusal> {
+    fn status(
+        &self,
+        _: &dyn sdk::Host,
+        _: &'static str,
+        _: u64,
+    ) -> Result<workflow::RunView, Refusal> {
         Err(unserved())
     }
 
     fn runs(
         &self,
         _: &dyn sdk::Host,
+        _: &'static str,
         _: Option<u64>,
         _: u16,
     ) -> Result<workflow::RunPage, Refusal> {
@@ -241,6 +254,7 @@ impl workflow::Serve for PutAndEmit {
     fn block_done(
         &self,
         _: &dyn sdk::Host,
+        _: &'static str,
         _: u64,
         _: u32,
         _: String,
@@ -251,11 +265,11 @@ impl workflow::Serve for PutAndEmit {
         Err(unserved())
     }
 
-    fn cancel(&self, _: &dyn sdk::Host, _: u64) -> Result<(), Refusal> {
+    fn cancel(&self, _: &dyn sdk::Host, _: &'static str, _: u64) -> Result<(), Refusal> {
         Err(unserved())
     }
 
-    fn resume(&self, host: &dyn sdk::Host) -> Result<u32, Refusal> {
+    fn resume(&self, host: &dyn sdk::Host, _: &'static str) -> Result<u32, Refusal> {
         storage::put(host, "run/1".to_owned(), b"head".to_vec())?;
         let started = workflow::WorkflowBlockStarted {
             run: 1,

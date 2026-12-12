@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 
 import {
   ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, DIFF_BYTES_MAX, DIFF_LINES_MAX, ITEMS_MAX,
-  MARKDOWN_BYTES_MAX, NODES_MAX, TEXT_BYTES_MAX, checkInput, checkReply, diffLine, plainText,
-  tuiForm,
+  IDENTITY_BYTES_MAX, MARKDOWN_BYTES_MAX, NODES_MAX, PAGE_ID_BYTES_MAX, TEXT_BYTES_MAX,
+  checkInput, checkReply, diffLine, plainText, tuiForm,
 } from "../src/ui.ts";
 
 const shared = JSON.parse(
@@ -84,30 +84,30 @@ test("a lone surrogate, which no Rust string holds, is malformed", () => {
   assert.equal(verdict(reply([text("😀")])), "ok");
 });
 
-test("a sparse array longer than its limit is refused by its length, not scanned", () => {
+test("a sparse array longer than its limit is refused as malformed at its first hole, not scanned", () => {
   const sparse = () => new Array(0xffffffff);
   const kinds = reply([text("")]);
   kinds.kinds = sparse();
-  assert.equal(verdict(kinds), "ui_too_many_items");
+  assert.equal(verdict(kinds), "ui_malformed");
   const nodes = reply([text("")]);
   nodes.page.nodes = sparse();
-  assert.equal(verdict(nodes), "ui_too_many_nodes");
+  assert.equal(verdict(nodes), "ui_malformed");
   const children = reply([{ component: stack([]).component, children: sparse() }]);
-  assert.equal(verdict(children), "ui_too_many_items");
+  assert.equal(verdict(children), "ui_malformed");
   const rows = reply([{ component: { kind: "key_list", title: "", rows: sparse() } }]);
-  assert.deepEqual(checkReply(rows), { ok: false, code: "ui_too_many_items", node: 0 });
+  assert.deepEqual(checkReply(rows), { ok: false, code: "ui_malformed", node: null });
   const inputs = reply([{
     component: { kind: "button", label: "b", action: { id: "go", inputs: sparse() } },
   }]);
-  assert.equal(verdict(inputs), "ui_too_many_items");
+  assert.equal(verdict(inputs), "ui_malformed");
   const lines = reply([{ component: { kind: "diff", path: "a", lines: sparse() } }]);
-  assert.equal(verdict(lines), "ui_too_many_items");
+  assert.equal(verdict(lines), "ui_malformed");
   const cells = reply([{
     component: {
       kind: "table", columns: [{ label: "c" }], rows: [{ cells: sparse() }],
     },
   }]);
-  assert.equal(verdict(cells), "ui_table_cells");
+  assert.equal(verdict(cells), "ui_malformed");
 });
 
 test("arrays at exactly their limits still pass", () => {
@@ -186,7 +186,10 @@ test("a direction control is refused", () => {
 /** A desktop render input with these arrows, keys and modifier. */
 function input(arrows, keys = [], modifier = "Cmd") {
   const [left, right, up, down] = arrows;
-  return { client: "desktop", keys, arrows: { left, right, up, down }, modifier };
+  return {
+    client: "desktop", keys, arrows: { left, right, up, down }, modifier,
+    page: "main", target: { kind: "none" },
+  };
 }
 
 test("a render input arrow that is empty, too long or unsafe is refused", () => {
@@ -220,6 +223,49 @@ test("a render input modifier other than Cmd or Ctrl is refused", () => {
   assert.equal(checkInput(input(arrows, [], "Ctrl")), null);
   for (const modifier of ["Alt", "cmd", "Meta", ""]) {
     assert.equal(checkInput(input(arrows, [], modifier)), "ui_bad_modifier", modifier);
+  }
+});
+
+test("a render input page that is not a route id is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  const routed = (page) => ({ ...input(arrows), page });
+  for (const page of ["main", "project", "run-2", "a_b", "9", "a".repeat(PAGE_ID_BYTES_MAX)]) {
+    assert.equal(checkInput(routed(page)), null, page);
+  }
+  const bad = ["", "Main", "a b", "pro/ject", "-x", "_x", "caf\u00e9", "x\u001b",
+    "a".repeat(PAGE_ID_BYTES_MAX + 1), 7, null, undefined];
+  for (const page of bad) assert.equal(checkInput(routed(page)), "ui_bad_page", String(page));
+});
+
+test("a render input page or target id that holds a lone surrogate is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  for (const page of ["\ud800", "a\udc00", "ma\ud800in"]) {
+    assert.equal(checkInput({ ...input(arrows), page }), "ui_bad_page", JSON.stringify(page));
+  }
+  for (const id of ["\ud800", "p\udc00"]) {
+    const target = { kind: "run", id };
+    assert.equal(checkInput({ ...input(arrows), target }), "ui_bad_target", JSON.stringify(id));
+  }
+});
+
+test("a render input keys array longer than its limit is refused by its length", () => {
+  const arrows = ["<", ">", "^", "v"];
+  assert.equal(checkInput(input(arrows, new Array(0xffffffff))), "ui_too_many_items");
+});
+
+test("a render input target that is malformed is refused", () => {
+  const arrows = ["<", ">", "^", "v"];
+  const routed = (target) => ({ ...input(arrows), target });
+  const good = [{ kind: "none" }, { kind: "project", id: "p-1" }, { kind: "run", id: "run:7" },
+    { kind: "project", id: "p".repeat(IDENTITY_BYTES_MAX) }];
+  for (const target of good) assert.equal(checkInput(routed(target)), null, JSON.stringify(target));
+  const bad = [{ kind: "none", id: "p" }, { kind: "project" }, { kind: "project", id: "" },
+    { kind: "project", id: "a b" }, { kind: "run", id: "x\u202e" },
+    { kind: "run", id: "p".repeat(IDENTITY_BYTES_MAX + 1) }, { kind: "run", id: 5 },
+    { kind: "run", id: "ok", extra: 1 }, { kind: "agent", id: "ok" }, { id: "ok" },
+    "none", null, undefined, []];
+  for (const target of bad) {
+    assert.equal(checkInput(routed(target)), "ui_bad_target", JSON.stringify(target));
   }
 });
 
