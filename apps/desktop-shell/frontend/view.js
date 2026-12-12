@@ -1,7 +1,9 @@
 import {
   button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
 } from "./view-inputs.js";
-import { diff, markdown, message } from "./view-rich.js";
+import {
+  CONTAINER_HOLD, diff, markdown, message, newBudget, pageNotice,
+} from "./view-rich.js";
 
 export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
@@ -105,7 +107,7 @@ function split(key, component, kids) {
   });
 }
 
-function drawComponent(component, key, kids, scope) {
+function drawComponent(component, key, kids, scope, budget) {
   switch (component.kind) {
     case "stack": {
       const gap = Math.min(component.gap, GAP_CLASS_MAX);
@@ -160,7 +162,7 @@ function drawComponent(component, key, kids, scope) {
           h("button", "retry", "btn", { attrs: { type: "button" }, text: "Try again", on: "retry" }),
         ],
       });
-    case "markdown": return markdown(key, component);
+    case "markdown": return markdown(key, component, budget);
     case "diff": return diff(key, component);
     case "message": return message(key, component, textClass(component.tone));
     case "key_list": return keyList(key, component);
@@ -180,20 +182,61 @@ function drawComponent(component, key, kids, scope) {
   }
 }
 
-function build(page, at, depth, scope) {
+function ownCost(drawn, charged) {
+  let cost = 0;
+  const pending = [drawn];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (charged.has(next)) continue;
+    cost += 1;
+    for (const kid of next.kids) pending.push(kid);
+  }
+  return cost;
+}
+
+function arityBroken(component, kids) {
+  if (component.kind === "split") return kids.length !== 2;
+  return component.kind === "tabs" && kids.length !== component.labels.length;
+}
+
+function build(page, at, depth, scope, budget) {
   invariant(depth < DEPTH_GUARD, "a checked page is shallow");
   const node = page.nodes[at];
   invariant(node !== undefined, "a child is in the page");
-  const kids = (node.children ?? []).map((child) => build(page, child, depth + 1, scope));
-  const drawn = drawComponent(node.component, nodeKey(node.component, at), kids, scope);
+  if (budget.exhausted) return null;
+  const kids = [];
+  for (const child of node.children ?? []) {
+    const kid = build(page, child, depth + 1, scope, budget);
+    if (kid === null) break;
+    kids.push(kid);
+  }
+  const key = nodeKey(node.component, at);
+  const whole = kids.length === (node.children ?? []).length;
+  const drawn = whole || !arityBroken(node.component, kids)
+    ? drawComponent(node.component, key, kids, scope, budget)
+    : h("div", key, "ui-stack ui-column ui-gap-2", { kids });
+  if (node.component.kind === "markdown" && budget.exhausted) return null;
   invariant(new Set(drawn.kids.map((kid) => kid.key)).size === drawn.kids.length, "sibling keys differ");
+  const container = (node.children ?? []).length > 0;
+  const cost = ownCost(drawn, budget.charged);
+  if (cost > budget.nodes - (container ? 0 : CONTAINER_HOLD)) {
+    budget.exhausted = true;
+    return null;
+  }
+  budget.nodes -= cost;
+  budget.charged.add(drawn);
   return drawn;
 }
 
 /** Turns a checked page into a view tree of plain data. A kind the view does not draw
- * throws ui_unsupported_component. Inputs: the checked page and the scope that prefixes
+ * throws ui_unsupported_component. A draw that passes the markdown or node budget stops
+ * emitting and ends with a shell notice. Inputs: the checked page and the scope that prefixes
  * every DOM id. Output: the root view node. */
 export function view(page, scope = "ui") {
   invariant(page.root < page.nodes.length, "the root is in the page");
-  return build(page, page.root, 0, scope);
+  const budget = { ...newBudget(), charged: new WeakSet() };
+  const root = build(page, page.root, 0, scope, budget);
+  if (!budget.exhausted) return root;
+  const kids = root === null ? [] : [root];
+  return h("div", "page", "ui-stack ui-column ui-gap-2", { kids: [...kids, pageNotice("budget")] });
 }
