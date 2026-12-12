@@ -287,7 +287,12 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             && names.contains(&"frame.js")
             && names.contains(&"places.js")
             && names.contains(&"route.js")
-            && names.contains(&"keys.js"),
+            && names.contains(&"keys.js")
+            && names.contains(&"view-rich.js")
+            && names.contains(&"markdown.js")
+            && names.contains(&"inline.js")
+            && names.contains(&"extent.js")
+            && names.contains(&"url.js"),
         "{names:?}"
     );
     for (name, text) in &scripts {
@@ -305,9 +310,20 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./ui_shape.js", "./plain.js"]
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
-        } else if name == "view.js" || name == "mount.js" {
+        } else if name == "view.js" {
+            &["./view-inputs.js", "./view-rich.js"]
+        } else if name == "mount.js" {
             &["./view-inputs.js"]
+        } else if name == "view-rich.js" {
+            &["./markdown.js", "./view-inputs.js"]
+        } else if name == "markdown.js" {
+            &["./inline.js"]
+        } else if name == "inline.js" {
+            &["./extent.js", "./url.js"]
+        } else if name == "extent.js" {
+            &["./url.js"]
         } else if name == "view-inputs.js"
+            || name == "url.js"
             || name == "places.js"
             || name == "route.js"
             || name == "keys.js"
