@@ -340,17 +340,32 @@ for (const key of navigatorNames) {
 Object.defineProperty(globalThis, "navigator", { value: Object.create(proto), configurable: true });
 globalThis.self = globalThis;
 globalThis.name = name;
-globalThis.postMessage = (message) => posted.push(structuredClone(message));
+let waiters = [];
+globalThis.postMessage = (message) => {
+  posted.push(structuredClone(message));
+  const ready = waiters.filter((waiter) => posted.length >= waiter.count);
+  waiters = waiters.filter((waiter) => posted.length < waiter.count);
+  for (const waiter of ready) waiter.resolve();
+};
+const posts = (count) => new Promise((resolve) => {
+  if (posted.length >= count) resolve();
+  else waiters.push({ count, resolve });
+});
 await import(dir + "/plugin.worker.js");
 const reachable = [
   ...globalsNames.filter((key) => key in globalThis),
   ...navigatorNames.filter((key) => key in globalThis.navigator).map((key) => "navigator." + key),
 ];
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-const deliver = async (data) => { globalThis.onmessage({ data }); await settle(); };
 const steps = JSON.parse(script);
-for (const step of steps) await deliver(step);
-console.log(JSON.stringify({ posted, reachable, marker: globalThis.__evaluated ?? null }));
+process.once("beforeExit", () => {
+  console.log(JSON.stringify({ posted, reachable, marker: globalThis.__evaluated ?? null }));
+});
+(async () => {
+  for (const step of steps) {
+    if (step !== null && typeof step === "object" && "$wait" in step) await posts(step.$wait);
+    else globalThis.onmessage({ data: step });
+  }
+})();
 `;
 
 function runWorker(name, files, steps, text = worker) {
@@ -400,7 +415,9 @@ test("the worker removes every listed global and navigator member before a plugi
 test("the worker serves render and act and answers a throw as failed", () => {
   const out = runWorker("demo", { "index.js": INDEX, "demo.js": DEMO }, [
     render(0),
+    { $wait: 1 },
     { type: "act", call: 1, id: "go", inputs: {} },
+    { $wait: 2 },
     { type: "act", call: 2, id: "throw", inputs: {} },
   ]);
   assert.deepEqual(out.posted, [
@@ -413,6 +430,7 @@ test("the worker serves render and act and answers a throw as failed", () => {
 test("the worker forwards a host call and resumes with the page's reply", () => {
   const out = runWorker("demo", { "index.js": INDEX, "demo.js": DEMO }, [
     { type: "act", call: 0, id: "call", inputs: {} },
+    { $wait: 1 },
     { type: "host_reply", id: 0, reply: { ok: true } },
   ]);
   assert.deepEqual(out.posted, [
@@ -475,6 +493,22 @@ export async function render(host) {
   const out = runWorker("demo", { "index.js": INDEX, "demo.js": many }, [render(0)]);
   assert.equal(out.posted.filter((message) => message.type === "host_call").length, 256);
   assert.deepEqual(out.posted.at(-1), { type: "rendered", call: 0, reply: { first: "RangeError" } });
+});
+
+test("a render that resolves after chained awaits and a dynamic import is posted before the run ends", () => {
+  const files = {
+    "index.js": INDEX,
+    "demo.js": `
+export async function render() {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  const second = await import("./second.js");
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => queueMicrotask(resolve));
+  return { late: second.value };
+}`,
+    "second.js": "export const value = 42;",
+  };
+  const out = runWorker("demo", files, [render(0)]);
+  assert.deepEqual(out.posted, [{ type: "rendered", call: 0, reply: { late: 42 } }]);
 });
 
 test("a worker that drops a lockdown name leaves it reachable, so the rows above would fail", () => {
