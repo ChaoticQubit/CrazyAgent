@@ -11,8 +11,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
+#[cfg(unix)]
+use host::sdk_storage::HostLog;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::{host_root, spawn_gate};
+#[cfg(unix)]
+use kernel_storage::namespace::PLUGINS;
+#[cfg(unix)]
+use kernel_storage::state_log::Draft;
+#[cfg(unix)]
+use serde_json::{Value, json};
 
 /// The host's usage line, which both the help form and a usage error print.
 const USAGE: &str = "usage: crazyagent-host";
@@ -324,4 +332,170 @@ fn the_windows_state_root_is_private() {
     let held = crazyagent_win_sandbox::private::open_dir(&root)
         .unwrap_or_else(|error| panic!("the host's state root is not private: {error}"));
     drop(held);
+}
+
+#[cfg(unix)]
+/// The `events` body of a revision, as the host's own appends build it.
+/// Input: the revision. Output: the text.
+fn event_body(revision: u64) -> Result<String, kernel_storage::StorageError> {
+    Ok(format!(
+        r#"{{"cursor":{revision},"request_id":"r","client_id":"c"}}"#
+    ))
+}
+
+#[cfg(unix)]
+/// Appends one `workflow` event to a started host's store, in its own committed request, from a
+/// second connection. Inputs: the state root and the body. Output: the seq.
+fn logged(root: &Path, body: &[u8]) -> u64 {
+    let mut db = host::store::open(root).unwrap();
+    let tx = db.transaction().unwrap();
+    let seq = {
+        let log = HostLog::writing(&tx, Box::new(|_| Ok(())), event_body);
+        log.with(|appender| {
+            appender.append_plugin(
+                "workflow",
+                &Draft {
+                    aggregate: PLUGINS,
+                    kind: "WorkflowRunEnded",
+                    schema: 1,
+                    at_ms: 1_000,
+                    body,
+                },
+            )
+        })
+        .unwrap()
+    };
+    tx.commit().unwrap();
+    seq
+}
+
+#[cfg(unix)]
+/// The hex of the owner packet for the desktop capability file the host made.
+/// Input: the state root. Output: the text.
+fn desktop_packet(root: &Path) -> String {
+    let token = fs::read(root.join("owner-desktop.cap")).unwrap();
+    let mut packet = b"CAO1".to_vec();
+    packet.push(1);
+    packet.extend_from_slice(&token);
+    packet.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(unix)]
+/// Sends one JSON request and parses the answer. Inputs: the endpoint and the request.
+/// Output: the JSON, or null for no bytes.
+fn call(endpoint: &Path, request: &Value) -> Value {
+    let answer = asked(endpoint, &serde_json::to_vec(request).unwrap());
+    if answer.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&answer).unwrap()
+}
+
+#[test]
+fn a_fresh_host_makes_its_store_at_revision_zero() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (_endpoint, _line) = host.serving();
+    assert!(root.join(ENGINE_DATABASE).is_file());
+    let read = host::store::reader(&root).unwrap();
+    let revision: i64 = read
+        .query_row("SELECT revision FROM state WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(revision, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_owner_client_reads_events_after_a_cursor_with_a_single_use_token() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let first = logged(&root, b"one");
+    let second = logged(&root, b"two");
+
+    let hello = call(
+        &endpoint,
+        &json!({"op":"hello","packet":desktop_packet(&root),"plugin":"workflow"}),
+    );
+    let token = hello["token"].as_str().expect("a token").to_owned();
+    let opened = call(&endpoint, &json!({"op":"open","token":token}));
+    let id = opened["session"].as_str().expect("a session").to_owned();
+    assert_eq!(
+        call(&endpoint, &json!({"op":"open","token":token}))["refused"],
+        "session_token_refused"
+    );
+
+    let poll = |after: u64| {
+        call(
+            &endpoint,
+            &json!({"op":"after","session":id,"stem":"workflow","kinds":["WorkflowRunEnded"],"after":after}),
+        )
+    };
+    let all = poll(0);
+    assert_eq!(all["events"].as_array().unwrap().len(), 2);
+    let later = poll(first);
+    let events = later["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["seq"], second);
+    assert_eq!(events[0]["body_hex"], "74776f");
+    assert_eq!(poll(second)["events"].as_array().unwrap().len(), 0);
+
+    let refused = call(
+        &endpoint,
+        &json!({"op":"hello","packet":format!("{}{}", "43414f31", "01".to_owned() + &"00".repeat(32)),"plugin":"workflow"}),
+    );
+    assert_eq!(refused["refused"], "hello_refused");
+    assert_eq!(
+        call(&endpoint, &json!({"op":"close","session":id}))["closed"],
+        true
+    );
+    assert_eq!(poll(0)["refused"], "session_unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_host_leaves_old_capabilities_that_its_successor_replaces() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut first = Host::start(&base);
+    let (_endpoint, _line) = first.serving();
+    let old = desktop_packet(&root);
+    drop(first);
+
+    let mut second = Host::start(&base);
+    let (endpoint, _line) = second.serving();
+    let new = desktop_packet(&root);
+    assert_ne!(old, new);
+    let refused = call(
+        &endpoint,
+        &json!({"op":"hello","packet":old,"plugin":"workflow"}),
+    );
+    assert_eq!(refused["refused"], "hello_refused");
+    let admitted = call(
+        &endpoint,
+        &json!({"op":"hello","packet":new,"plugin":"workflow"}),
+    );
+    assert!(admitted["token"].is_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_behind_a_link_still_serves_an_owner_hello() {
+    let (_folder, base) = fixture_base();
+    let real = base.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut host = Host::start(&link);
+    let (endpoint, _line) = host.serving();
+    let root = state_root(&real);
+    let hello = call(
+        &endpoint,
+        &json!({"op":"hello","packet":desktop_packet(&root),"plugin":"workflow"}),
+    );
+    assert!(hello["token"].is_string(), "{hello}");
 }
