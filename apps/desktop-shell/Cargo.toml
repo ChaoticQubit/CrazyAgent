@@ -14,9 +14,9 @@ tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
+serde_json = "=1.0.154"
 tauri = { version = "=2.12.4", features = ["custom-protocol"] }
 tokio = { version = "=1.53.2", features = ["rt", "net", "time", "io-util"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-serde_json = "=1.0.154"
