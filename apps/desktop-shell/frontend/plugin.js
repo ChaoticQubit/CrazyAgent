@@ -114,7 +114,8 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers, show, and an optional answer to host calls) and the keys. Output: the
+ * name, start, timers, show, and optionally settled, run when an act ends, and an answer to
+ * host calls) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
@@ -218,7 +219,9 @@ class Running {
     if (message.type === "failed") return this.stop({ kind: "threw" });
     if (message.type === "acted") {
       const wrong = { kind: "refused", code: "ui_plugin_message" };
-      return call.render ? this.stop(wrong) : this.settle();
+      if (call.render) return this.stop(wrong);
+      this.settle();
+      return this.opening.settled?.();
     }
     if (!call.render) return this.stop({ kind: "refused", code: "ui_plugin_message" });
     const verdict = checkReply(message.reply);

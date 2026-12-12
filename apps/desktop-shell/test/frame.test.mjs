@@ -129,6 +129,7 @@ function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) 
   const root = doc.createElement("div");
   doc.body.append(root);
   const workers = [];
+  const control = { fail: null };
   const calls = { replaced: [], saved: [] };
   const target = {
     on: new Map(),
@@ -144,6 +145,7 @@ function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) 
     history: { replaceState: (_state, _title, next) => calls.replaced.push(next) },
     storage: storage ?? { setItem: (name, value) => calls.saved.push([name, value]) },
     start: (name) => {
+      if (control.fail === name) throw new Error(`start ${name}`);
       const worker = {
         name, posted: [], ended: 0, onmessage: null, onerror: null, onmessageerror: null,
         postMessage(message) { this.posted.push(structuredClone(message)); },
@@ -160,7 +162,7 @@ function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) 
     modifier: mac ? "Cmd" : "Ctrl",
     places,
   });
-  return { doc, root, workers, calls, target, location, frame, mac };
+  return { doc, root, workers, calls, target, location, frame, mac, control };
 }
 
 const row = (extra) => ({ route: "home", slot: "main", plugin: "alpha", page: "one", label: "One", target: null, ...extra });
@@ -411,4 +413,79 @@ test("the frame names no markup writer and sets no style attribute", async () =>
       assert.ok(!text.includes(banned), `${name} uses ${banned}`);
     }
   }
+});
+
+const GO = { kind: "button", label: "Go", action: { id: "act:go", inputs: [] } };
+const rendersOf = (worker) => worker.posted.filter((message) => message.type === "render").length;
+const actsOf = (worker) => worker.posted.filter((message) => message.type === "act");
+
+test("a feed that arrives during an act redraws once when the act settles, and a second submit is dropped", () => {
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home" });
+  const [alpha] = workers;
+  alpha.reply({ ...page("A", [GO]), kinds: ["runs"] });
+  const go = where(root, (node) => node.tag === "button" && node.own === "Go")[0];
+  go.click();
+  assert.equal(actsOf(alpha).length, 1);
+  assert.equal(frame.feed(["runs"]), 0);
+  go.click();
+  assert.equal(actsOf(alpha).length, 1);
+  alpha.onmessage({ data: { type: "acted", call: actsOf(alpha)[0].call } });
+  assert.equal(rendersOf(alpha), 2);
+  alpha.reply({ ...page("A2", [GO]), kinds: ["runs"] });
+  assert.equal(rendersOf(alpha), 2);
+  assert.equal(actsOf(alpha).length, 1);
+});
+
+test("an act that settles with nothing fed starts no render, and a failed act stops the plugin without one", () => {
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home" });
+  const [alpha] = workers;
+  alpha.reply({ ...page("A", [GO]), kinds: ["runs"] });
+  const go = () => where(root, (node) => node.tag === "button" && node.own === "Go")[0];
+  go().click();
+  alpha.onmessage({ data: { type: "acted", call: actsOf(alpha)[0].call } });
+  assert.equal(rendersOf(alpha), 1);
+  go().click();
+  assert.equal(frame.feed(["runs"]), 0);
+  alpha.onmessage({ data: { type: "failed", call: actsOf(alpha)[1].call } });
+  assert.equal(rendersOf(alpha), 1);
+  assert.equal(alpha.ended, 1);
+  assert.ok(texts(root).some((text) => text.includes("stopped")));
+});
+
+test("an overlay that fails to open leaves no backdrop, no inert shell and no started plugin, and reports the error", () => {
+  const places = place({ slot: "overlay", route: "*", plugin: "gamma", page: "sheet", label: "Sheet" });
+  const { root, workers, frame, control } = setup({ places, hash: "#/home" });
+  const layer = withClass(root, "overlay-layer")[0];
+  control.fail = "gamma";
+  assert.throws(() => frame.open("gamma", "sheet"), /start gamma/u);
+  assert.equal(layer.childNodes.length, 0);
+  assert.equal(withClass(root, "frame")[0].attrs.has("inert"), false);
+  control.fail = null;
+  assert.equal(frame.open("gamma", "sheet"), true);
+  assert.equal(layer.childNodes.length, 1);
+  assert.equal(workers.length, 1);
+  assert.equal(frame.close(), true);
+  assert.equal(layer.childNodes.length, 0);
+});
+
+test("focus goes to the main region when the opener is gone and when a focused nav link is rebuilt", () => {
+  const { doc, root, workers, frame, target, location } = setup({ hash: "#/home" });
+  const main = withClass(root, "frame-main")[0];
+  assert.equal(main.attrs.get("tabindex"), "-1");
+  const opener = doc.createElement("button");
+  root.append(opener);
+  opener.focus();
+  frame.open("keys-help", "keys-help");
+  workers[0].reply(page("Keys"));
+  root.removeChild(opener);
+  frame.close();
+  assert.equal(doc.activeElement, main);
+  doc.activeElement = null;
+  location.hash = "#/settings/accounts";
+  target.emit("hashchange", {});
+  assert.equal(doc.activeElement, null);
+  where(root, (node) => node.tag === "a" && node.own === "Home")[0].focus();
+  location.hash = "#/home";
+  target.emit("hashchange", {});
+  assert.equal(doc.activeElement, main);
 });
