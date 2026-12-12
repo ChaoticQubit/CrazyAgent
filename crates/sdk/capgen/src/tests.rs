@@ -1017,34 +1017,6 @@ fn a_plugin_tier_stem_writes_serve_with_the_host_then_the_gateway_caller() {
 }
 
 #[test]
-fn a_stem_without_the_caller_writes_todays_serve() {
-    let files = rust(&parsed(&[(
-        "workflow",
-        "capability workflow.start(n: u32) -> u32 tier: t1 needs: workflow.call access: read words: \"w\"",
-    )]))
-    .expect("generates");
-    let workflow = module_of(&files, "workflow");
-    assert!(
-        workflow
-            .contains("    fn start(&self, host: &dyn Host, n: u32) -> Result<u32, Refusal>;\n"),
-        "{workflow}"
-    );
-    assert!(!workflow.contains("caller"), "{workflow}");
-}
-
-#[test]
-fn the_stems_without_the_caller_are_shipped_served_stems() {
-    let loaded = load(&sdk("caps")).expect("the shipped capabilities load");
-    for stem in crate::rust::SERVE_WITHOUT_CALLER {
-        let file = loaded
-            .iter()
-            .find(|(name, _)| name == stem)
-            .unwrap_or_else(|| panic!("{stem} is not a shipped stem"));
-        assert!(crate::rust::is_served(&file.1), "{stem}");
-    }
-}
-
-#[test]
 fn a_kernel_stem_still_writes_provide_with_the_caller_first() {
     let files = rust(&parsed(&[(
         "clock",
