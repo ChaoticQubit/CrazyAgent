@@ -20,6 +20,10 @@ export const WIDTH_CELLS_MAX = 1_024;
 export const ACTION_NAME_BYTES_MAX = 63;
 /** The most bytes of an engine identity an action id may carry as its target. */
 export const IDENTITY_BYTES_MAX = 128;
+/** The most bytes one route id may hold. */
+export const PAGE_ID_BYTES_MAX = 63;
+/** The page a plugin with a single page serves: the default route. */
+export const PAGE_MAIN = "main";
 /** The most columns one table may hold. */
 export const TABLE_COLUMNS_MAX = 8;
 /** The smallest share, in percent, a split gives its first child. */
@@ -51,13 +55,21 @@ export type Arrows = {
 /** The key a client names its shortcuts with: Cmd on the macOS desktop, Ctrl elsewhere. */
 export type Modifier = "Cmd" | "Ctrl";
 /** What a client hands a plugin's `render`: which client it is, its own screen's keys, its
- * arrow glyphs and its shortcut key. The host passes it through checkInput first. */
+ * arrow glyphs and its shortcut key, the page to draw and what it is drawn for. The host
+ * passes it through checkInput first. */
 export type RenderInput = {
   readonly client: Client;
   readonly keys: readonly KeyHint[];
   readonly arrows: Arrows;
   readonly modifier: Modifier;
+  readonly page: string;
+  readonly target: Target;
 };
+/** What a page is drawn for: nothing in particular, one project or one run. */
+export type Target =
+  | { readonly kind: "none" }
+  | { readonly kind: "project"; readonly id: string }
+  | { readonly kind: "run"; readonly id: string };
 /** What an owner key or click asks `act` to do: a page-unique id and the input ids it takes. */
 export type Action = { readonly id: string; readonly inputs?: readonly string[] };
 /** One option of a select or segmented control: the value sent and the label shown. */
@@ -445,10 +457,30 @@ function page(value: Page): void {
   forms(value);
 }
 
+/** Whether a value is a well-formed route id: 1 to PAGE_ID_BYTES_MAX bytes of lowercase ASCII
+ * letters, digits, `_` or `-`, starting with a letter or digit. Input: the value. Output: the
+ * answer. */
+function isPageId(value: unknown): boolean {
+  return typeof value === "string" && value.length <= PAGE_ID_BYTES_MAX
+    && /^[a-z0-9][a-z0-9_-]*$/.test(value);
+}
+
+/** Whether a value is a well-formed target: `none` alone, or `project` or `run` with an
+ * identity of 1 to IDENTITY_BYTES_MAX bytes of ASCII letters, digits, `_`, `.`, `:` or `-`,
+ * and no other key. Input: the value. Output: the answer. */
+function isTarget(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const { kind, id, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return false;
+  if (kind === "none") return !("id" in value);
+  if (kind !== "project" && kind !== "run") return false;
+  return typeof id === "string" && id.length <= IDENTITY_BYTES_MAX && isId(id);
+}
+
 /** Checks what a host is about to hand a plugin's `render`, as the Rust `ui::check_input`
  * does, with the same text rules as a reply. Input: the input. Output: null, or the refusal
  * code: `ui_too_many_items`, `ui_bad_arrow` (0 or more than ARROW_CHARS_MAX characters),
- * `ui_bad_modifier`, or a text refusal. */
+ * `ui_bad_modifier`, `ui_bad_page`, `ui_bad_target`, or a text refusal. */
 export function checkInput(input: RenderInput): string | null {
   try {
     if (input.keys.length > ITEMS_MAX) refuse("ui_too_many_items");
@@ -459,6 +491,8 @@ export function checkInput(input: RenderInput): string | null {
       if (chars === 0 || chars > ARROW_CHARS_MAX) refuse("ui_bad_arrow");
     }
     if (input.modifier !== "Cmd" && input.modifier !== "Ctrl") refuse("ui_bad_modifier");
+    if (!isPageId(input.page)) refuse("ui_bad_page");
+    if (!isTarget(input.target)) refuse("ui_bad_target");
     for (const value of [...input.keys.flatMap((hint) => [hint.keys, hint.meaning]), ...glyphs]) {
       text(value, 0);
     }
