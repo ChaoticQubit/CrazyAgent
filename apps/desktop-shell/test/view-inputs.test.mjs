@@ -330,3 +330,24 @@ test("a null-prototype inputs object and an input named __proto__ are sent as ow
   const second = runner();
   assert.equal(second.handle.act("go", bare), true);
 });
+
+test("every DOM id on a page is unique and every label reference names one, for names that end in -label", () => {
+  const components = [
+    { kind: "switch", id: "a", label: "A", on: false },
+    field("a-label"),
+    { kind: "switch", id: "b", label: "B", on: false },
+    { kind: "switch", id: "b-label", label: "BL", on: true },
+    { kind: "select", id: "c", label: "C", selected: 0, choices: choices("x", "y") },
+    field("c-label"),
+  ];
+  const { tree } = seeded(components);
+  const nodes = all(tree);
+  const ids = nodes.filter((node) => node.attrs.id !== undefined).map((node) => node.attrs.id);
+  assert.equal(ids.length, 9);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const node of nodes) {
+    for (const name of ["for", "aria-labelledby"]) {
+      if (node.attrs[name] !== undefined) assert.ok(ids.includes(node.attrs[name]), `${name} ${node.attrs[name]}`);
+    }
+  }
+});

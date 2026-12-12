@@ -49,6 +49,7 @@ export function createFrame(env) {
   const tabs = el("nav", "frame-tabs");
   tabs.setAttribute("aria-label", "Sections");
   const main = el("main", "frame-main");
+  main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
   nav.append(links, navPages);
   body.append(tabs, main);
@@ -69,10 +70,11 @@ export function createFrame(env) {
     plugin.last = state;
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
-    if (state.kind === "drawn" && plugin.dirty && plugin.handle !== null) {
-      plugin.dirty = false;
-      plugin.handle.render(keys);
-    }
+    if (state.kind === "drawn") flush(plugin);
+  }
+
+  function flush(plugin) {
+    if (plugin.dirty && plugin.handle !== null && plugin.handle.render(keys)) plugin.dirty = false;
   }
 
   function start(plugin) {
@@ -86,6 +88,7 @@ export function createFrame(env) {
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
+      settled: () => flush(plugin),
     }, keys);
   }
 
@@ -93,6 +96,15 @@ export function createFrame(env) {
     plugin.handle?.close();
     plugin.handle = null;
     start(plugin);
+  }
+
+  function startOrDrop(plugin) {
+    try {
+      start(plugin);
+    } catch (error) {
+      plugins.delete(plugin.name);
+      throw error;
+    }
   }
 
   function acquire(entry) {
@@ -105,7 +117,7 @@ export function createFrame(env) {
     }
     plugin.users.add(entry);
     entry.plugin = plugin;
-    if (first) start(plugin);
+    if (first) startOrDrop(plugin);
     else if (plugin.last !== null) drawEntry(entry, plugin.last);
   }
 
@@ -126,7 +138,11 @@ export function createFrame(env) {
     const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
-      act: (id, inputs) => entry.plugin.handle?.act(id, inputs),
+      act: (id, inputs) => {
+        const started = entry.plugin.handle?.act(id, inputs) ?? false;
+        if (!started) flush(entry.plugin);
+        return started;
+      },
     });
     parent.append(wrap);
     acquire(entry);
@@ -198,7 +214,13 @@ export function createFrame(env) {
     }
   }
 
+  function within(node, root) {
+    for (let at = node; at !== null && at !== undefined; at = at.parentNode) if (at === root) return true;
+    return false;
+  }
+
   function go(hash) {
+    const lost = within(doc.activeElement, links) || within(doc.activeElement, tabs);
     route = parseRoute(hash);
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
@@ -207,6 +229,7 @@ export function createFrame(env) {
     drawTabs();
     syncRegion("nav", navPages);
     syncRegion("main", main);
+    if (lost) main.focus();
   }
 
   function refreshInert() {
@@ -239,8 +262,8 @@ export function createFrame(env) {
     bar.append(close);
     panel.append(bar);
     backdrop.append(panel);
-    layer.append(backdrop);
     const entry = entryFor(index, panel);
+    layer.append(backdrop);
     overlays.push({ backdrop, close, entry, opener });
     refreshInert();
     close.focus();
@@ -255,8 +278,8 @@ export function createFrame(env) {
     layer.removeChild(top.backdrop);
     refreshInert();
     const next = overlays.at(-1);
-    const back = top.opener?.isConnected ? top.opener : next?.close;
-    back?.focus();
+    const back = top.opener?.isConnected ? top.opener : next?.close ?? main;
+    back.focus();
     return true;
   }
 
