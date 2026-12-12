@@ -989,7 +989,7 @@ fn module_of(files: &[(String, String)], stem: &str) -> String {
 }
 
 #[test]
-fn a_plugin_tier_stem_writes_serve_with_the_host_first_and_no_caller() {
+fn a_plugin_tier_stem_writes_serve_with_the_host_then_the_gateway_caller() {
     let files = rust(&parsed(&[(
         "echo",
         "capability echo.ping(n: u32) -> u32 tier: t1 needs: echo.call access: read words: \"w\"\n\
@@ -999,18 +999,49 @@ fn a_plugin_tier_stem_writes_serve_with_the_host_first_and_no_caller() {
     let echo = module_of(&files, "echo");
     assert!(echo.contains("pub trait Serve {\n"), "{echo}");
     assert!(
-        echo.contains("    fn ping(&self, host: &dyn Host, n: u32) -> Result<u32, Refusal>;\n"),
+        echo.contains(
+            "    fn ping(&self, host: &dyn Host, caller: &'static str, n: u32) -> Result<u32, Refusal>;\n"
+        ),
         "{echo}"
     );
     assert!(
-        echo.contains("    fn loud(&self, host: &dyn Host, n: u32) -> Result<u32, Refusal>;\n"),
+        echo.contains(
+            "    fn loud(&self, host: &dyn Host, caller: &'static str, n: u32) -> Result<u32, Refusal>;\n"
+        ),
         "{echo}"
     );
     assert!(!echo.contains("trait Provide"), "{echo}");
-    assert!(!echo.contains("caller"), "{echo}");
     assert!(echo.contains(
         "pub fn ping(host: &dyn Host, n: u32) -> Result<u32, Refusal> {\n    host.echo_ping(n)\n}\n"
     ));
+}
+
+#[test]
+fn a_stem_without_the_caller_writes_todays_serve() {
+    let files = rust(&parsed(&[(
+        "workflow",
+        "capability workflow.start(n: u32) -> u32 tier: t1 needs: workflow.call access: read words: \"w\"",
+    )]))
+    .expect("generates");
+    let workflow = module_of(&files, "workflow");
+    assert!(
+        workflow
+            .contains("    fn start(&self, host: &dyn Host, n: u32) -> Result<u32, Refusal>;\n"),
+        "{workflow}"
+    );
+    assert!(!workflow.contains("caller"), "{workflow}");
+}
+
+#[test]
+fn the_stems_without_the_caller_are_shipped_served_stems() {
+    let loaded = load(&sdk("caps")).expect("the shipped capabilities load");
+    for stem in crate::rust::SERVE_WITHOUT_CALLER {
+        let file = loaded
+            .iter()
+            .find(|(name, _)| name == stem)
+            .unwrap_or_else(|| panic!("{stem} is not a shipped stem"));
+        assert!(crate::rust::is_served(&file.1), "{stem}");
+    }
 }
 
 #[test]
