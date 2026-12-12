@@ -20,15 +20,19 @@ fn source(relative: &str) -> String {
 }
 
 fn frontend_scripts() -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = std::fs::read_dir(root().join("frontend"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".js"))
-        .map(|name| {
-            let text = source(&format!("frontend/{name}"));
-            (name, text)
-        })
-        .collect();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for folder in ["frontend", "frontend/sdk"] {
+        for entry in std::fs::read_dir(root().join(folder)).unwrap() {
+            let file = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if file.ends_with(".js") {
+                let name = folder
+                    .strip_prefix("frontend/")
+                    .map_or(file.clone(), |dir| format!("{dir}/{file}"));
+                let text = source(&format!("{folder}/{file}"));
+                found.push((name, text));
+            }
+        }
+    }
     found.sort();
     found
 }
@@ -172,6 +176,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     let scripts = frontend_scripts();
     let names: Vec<&str> = scripts.iter().map(|(name, _)| name.as_str()).collect();
     assert!(names.contains(&"keys-help.worker.js"), "{names:?}");
+    assert!(names.contains(&"sdk/ui.js"), "{names:?}");
     for (name, text) in &scripts {
         if name == "keys-help.js" || name.ends_with(".worker.js") {
             continue;
@@ -183,15 +188,21 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         assert!(!text.contains("importScripts"), "{name}");
         assert!(!text.contains("plugin.js"), "{name}");
         assert!(!text.contains("keys-help.js"), "{name}");
+        let allowed: &[&str] = if name.starts_with("sdk/") {
+            &["from \"./ui_shape.js\";", "from \"./plain.js\";"]
+        } else {
+            &["from \"./sdk/ui.js\";"]
+        };
         for line in text
             .lines()
             .filter(|line| line.trim_start().starts_with("import "))
         {
             assert!(
-                line.ends_with("from \"./check.js\";"),
-                "{name} imports only the reply checker: {line}"
+                allowed.iter().any(|tail| line.ends_with(tail)),
+                "{name} imports only the SDK checker files: {line}"
             );
         }
+        assert!(!text.contains("innerHTML"), "{name}");
         assert!(!text.contains("<script"), "{name}");
     }
     let page = source("frontend/index.html");
@@ -238,11 +249,16 @@ fn the_plugin_worker_is_served_under_the_desktop_worker_policy() {
 
 fn run_checker(cases: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    let module = dir.path().join("check.mjs");
-    std::fs::copy(root().join("frontend/check.js"), &module).unwrap();
+    for name in ["ui.js", "plain.js", "ui_shape.js"] {
+        std::fs::copy(
+            root().join("frontend/sdk").join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
+    }
     let script = dir.path().join("probe.mjs");
     let text = format!(
-        "import {{ checkReply }} from \"./check.mjs\";\nconst page = (nodes, root = 0) => ({{ page: {{ nodes, root }}, kinds: [] }});\nconst dialog = (children) => ({{ component: {{ kind: \"dialog\", title: \"t\" }}, children }});\nconst keys = {{ component: {{ kind: \"key_list\", title: \"\", rows: [{{ keys: \"a\", meaning: \"b\" }}] }} }};\nconst out = {{}};\nconst cases = {{\n{cases}\n}};\nfor (const [name, reply] of Object.entries(cases)) {{ const v = checkReply(reply); out[name] = v.ok ? \"ok\" : v.code; }}\nconsole.log(JSON.stringify(out));\n"
+        "import {{ checkReply }} from \"./ui.js\";\nconst page = (nodes, root = 0) => ({{ page: {{ nodes, root }}, kinds: [] }});\nconst dialog = (children) => ({{ component: {{ kind: \"dialog\", title: \"t\" }}, children }});\nconst keys = {{ component: {{ kind: \"key_list\", title: \"\", rows: [{{ keys: \"a\", meaning: \"b\" }}] }} }};\nconst out = {{}};\nconst cases = {{\n{cases}\n}};\nfor (const [name, reply] of Object.entries(cases)) {{ const v = checkReply(reply); out[name] = v.ok ? \"ok\" : v.code; }}\nconsole.log(JSON.stringify(out));\n"
     );
     std::fs::write(&script, text).unwrap();
     let output = std::process::Command::new("node")
@@ -283,8 +299,8 @@ fn the_reply_checker_bounds_depth_nodes_text_and_cycles() {
     );
     let expected = serde_json::json!({
         "good": "ok",
-        "cycle": "ui_node_reused",
-        "reused": "ui_node_reused",
+        "cycle": "ui_cycle",
+        "reused": "ui_shared_child",
         "deep_ok": "ok",
         "deep_over": "ui_too_deep",
         "many_nodes": "ui_too_many_nodes",
@@ -292,13 +308,13 @@ fn the_reply_checker_bounds_depth_nodes_text_and_cycles() {
         "multibyte_text": "ui_text_too_long",
         "control": "ui_text_control",
         "bidi": "ui_text_bidi",
-        "unsupported": "ui_unsupported_component",
+        "unsupported": "ui_malformed",
         "leaf_children": "ui_leaf_has_children",
-        "root_out": "ui_child_out_of_range",
+        "root_out": "ui_root_out_of_range",
         "child_out": "ui_child_out_of_range",
         "too_many_rows": "ui_too_many_items",
-        "not_object": "ui_bad_shape",
-        "no_page": "ui_bad_shape",
+        "not_object": "ui_malformed",
+        "no_page": "ui_malformed",
         "kinds_over": "ui_too_many_items"
     });
     assert_eq!(verdicts, expected);
