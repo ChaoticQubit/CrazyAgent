@@ -37,6 +37,11 @@ jobs:
             if ! npm_config_prefix="$prefix" npm install -g --ignore-scripts "$spec"; then
               echo "FAIL $RUNNER_OS $name install"; fail=1; return
             fi
+            if [ "$bin" = claude ]; then
+              if ! bash scripts/probe/place-claude.sh "$prefix"; then
+                echo "FAIL $RUNNER_OS $name place"; fail=1; return
+              fi
+            fi
             if [ "$RUNNER_OS" = "Windows" ]; then cmd="$prefix/$bin.cmd"; else cmd="$prefix/bin/$bin"; fi
             if ! out="$("$cmd" --version 2>&1)"; then
               echo "$out" | tail -5
