@@ -14,6 +14,14 @@ const START_WAIT: Duration = Duration::from_secs(30);
 /// How long one request waits to connect.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 
+/// How long one request may take in all, connect excluded, far above any reply the host makes.
+const REQUEST_WAIT: Duration = Duration::from_secs(30);
+
+/// The most reply bytes one request reads, far above any reply the host makes.
+const REPLY_BYTES_MAX: usize = 1024 * 1024;
+
+const HELLO: &[u8] = b"{\"kind\":\"hello\"}";
+
 /// Why a sidecar did not come up.
 #[derive(Debug)]
 pub enum LinkError {
@@ -52,14 +60,125 @@ pub fn host_program_for(exe: &Path) -> io::Result<PathBuf> {
     Ok(host_program_beside(&exe.canonicalize()?))
 }
 
-/// The endpoint a `host_serving` line names, without the Linux data-root tail.
-/// Input: one stderr line. Output: the endpoint, or none for any other line.
-pub fn endpoint_of(line: &str) -> Option<PathBuf> {
-    let named = line.strip_prefix("host_serving ")?;
-    let path = named
-        .rsplit_once(" engine_root=")
-        .map_or(named, |(path, _)| path);
-    Some(PathBuf::from(path))
+fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                _ => None,
+            };
+            Some(digit(pair[0])? << 4 | digit(pair[1])?)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn path_of_hex(text: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes_of_hex(
+        text,
+    )?)))
+}
+
+#[cfg(windows)]
+fn path_of_hex(text: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let bytes = bytes_of_hex(text)?;
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&units)))
+}
+
+const MALFORMED: &str = "host_serving_record_malformed";
+
+/// The endpoint a `host_serving` line names, read from its first token `endpoint_hex=` (the
+/// path's platform bytes, or UTF-16 units of four digits on Windows, in lowercase hex). A second
+/// token `engine_root_hex=` is checked the same way; the lossy tokens after are never read.
+/// Input: one stderr line. Output: none for any other line, else the endpoint or the reason the
+/// record is malformed.
+pub fn endpoint_of(line: &str) -> Option<Result<PathBuf, &'static str>> {
+    let record = line.strip_prefix("host_serving ")?;
+    let mut tokens = record.split(' ');
+    let endpoint = tokens
+        .next()
+        .and_then(|token| token.strip_prefix("endpoint_hex="))
+        .and_then(path_of_hex);
+    let Some(endpoint) = endpoint else {
+        return Some(Err(MALFORMED));
+    };
+    if let Some(root) = tokens
+        .next()
+        .and_then(|token| token.strip_prefix("engine_root_hex="))
+        && path_of_hex(root).is_none()
+    {
+        return Some(Err(MALFORMED));
+    }
+    Some(Ok(endpoint))
+}
+
+/// Stops the child it holds when dropped, so every error path after a spawn ends the host.
+struct Pending(Option<Child>);
+
+impl Pending {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().expect("a pending host holds its child")
+    }
+
+    fn release(mut self) -> Child {
+        self.0.take().expect("a pending host holds its child")
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            stop(child);
+        }
+    }
+}
+
+/// Reads host stderr lines from `heard` until one names the serving endpoint.
+/// Input: the lines and the one deadline; a line received at or after it is not accepted.
+/// Output: the absolute endpoint, or the refusal, or a timeout.
+fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<PathBuf, LinkError> {
+    let mut said = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match heard.recv_timeout(left) {
+            Ok(_) if Instant::now() >= deadline => {
+                return Err(LinkError::TimedOut(said.join("\n")));
+            }
+            Ok(line) => match endpoint_of(&line) {
+                Some(Ok(endpoint)) if endpoint.is_absolute() => return Ok(endpoint),
+                Some(Ok(endpoint)) => {
+                    return Err(LinkError::Refused(format!(
+                        "host_endpoint_not_absolute {}",
+                        endpoint.display()
+                    )));
+                }
+                Some(Err(reason)) => {
+                    return Err(LinkError::Refused(format!("{reason} {line}")));
+                }
+                None => said.push(line),
+            },
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(LinkError::Refused(said.join("\n")));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(LinkError::TimedOut(said.join("\n")));
+            }
+        }
+    }
 }
 
 /// A running host daemon owned by the shell.
@@ -91,55 +210,35 @@ impl Sidecar {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(LinkError::Spawn)?;
-        let stderr = child.stderr.take().expect("stderr was piped");
+        let mut pending = Pending(Some(command.spawn().map_err(LinkError::Spawn)?));
+        let stderr = pending.child().stderr.take().expect("stderr was piped");
         let (lines, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut forwarding = true;
-            let mut reader = BufReader::new(stderr);
-            let mut raw = Vec::new();
-            loop {
-                raw.clear();
-                match reader.read_until(b'\n', &mut raw) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                if forwarding {
-                    let text = String::from_utf8_lossy(&raw);
-                    let line = text.strip_suffix('\n').unwrap_or(&text);
-                    let line = line.strip_suffix('\r').unwrap_or(line);
-                    forwarding = lines.send(line.to_owned()).is_ok();
-                }
-            }
-        });
-        let deadline = Instant::now() + wait;
-        let mut said = Vec::new();
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match heard.recv_timeout(left) {
-                Ok(line) => match endpoint_of(&line) {
-                    Some(endpoint) if endpoint.is_absolute() => {
-                        return Ok(Self { child, endpoint });
+        std::thread::Builder::new()
+            .name("host-stderr".to_owned())
+            .spawn(move || {
+                let mut forwarding = true;
+                let mut reader = BufReader::new(stderr);
+                let mut raw = Vec::new();
+                loop {
+                    raw.clear();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
                     }
-                    Some(endpoint) => {
-                        stop(&mut child);
-                        return Err(LinkError::Refused(format!(
-                            "host_endpoint_not_absolute {}",
-                            endpoint.display()
-                        )));
+                    if forwarding {
+                        let text = String::from_utf8_lossy(&raw);
+                        let line = text.strip_suffix('\n').unwrap_or(&text);
+                        let line = line.strip_suffix('\r').unwrap_or(line);
+                        forwarding = lines.send(line.to_owned()).is_ok();
                     }
-                    None => said.push(line),
-                },
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    stop(&mut child);
-                    return Err(LinkError::Refused(said.join("\n")));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    stop(&mut child);
-                    return Err(LinkError::TimedOut(said.join("\n")));
-                }
-            }
-        }
+            })
+            .map_err(LinkError::Spawn)?;
+        let endpoint = await_serving(&heard, Instant::now() + wait)?;
+        Ok(Self {
+            child: pending.release(),
+            endpoint,
+        })
     }
 
     /// Where the host serves. Output: the endpoint path.
@@ -150,12 +249,17 @@ impl Sidecar {
 
 /// Sends one framed request to the host at `endpoint` and reads the reply to the close.
 /// Input: where the host serves and the request body, at most the listener's frame bound.
-/// Output: the reply bytes.
+/// Output: the reply bytes, at most [`REPLY_BYTES_MAX`], all within [`REQUEST_WAIT`].
 ///
 /// # Errors
 ///
-/// When the body is too long, or the connect or the exchange fails.
+/// When the body is too long, the connect or the exchange fails, the reply is longer than its
+/// bound, or the exchange outlasts its deadline.
 pub async fn request_at(endpoint: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
+    request_within(endpoint, body, REQUEST_WAIT).await
+}
+
+async fn request_within(endpoint: &Path, body: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
     let length = u32::try_from(body.len())
         .ok()
         .filter(|length| *length as usize <= listener::FRAME_BYTES_MAX)
@@ -163,16 +267,31 @@ pub async fn request_at(endpoint: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
     let mut stream = listener::connect(endpoint, CONNECT_WAIT).await?;
     let mut frame = length.to_be_bytes().to_vec();
     frame.extend_from_slice(body);
-    stream.write_all(&frame).await?;
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).await?;
-    Ok(reply)
+    let exchange = async {
+        stream.write_all(&frame).await?;
+        let mut reply = Vec::new();
+        (&mut stream)
+            .take(REPLY_BYTES_MAX as u64 + 1)
+            .read_to_end(&mut reply)
+            .await?;
+        if reply.len() > REPLY_BYTES_MAX {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "reply_too_long"));
+        }
+        Ok(reply)
+    };
+    tokio::time::timeout(wait, exchange)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request_timed_out"))?
 }
 
 /// Whether the host at `endpoint` answers a hello over the link.
-/// Input: where the host serves. Output: true when the exchange completes.
-pub async fn connected(endpoint: &Path) -> bool {
-    request_at(endpoint, b"{\"kind\":\"hello\"}").await.is_ok()
+/// Input: where the host serves. Output: nothing when the exchange completes, else why not.
+///
+/// # Errors
+///
+/// What [`request_at`] refuses.
+pub async fn reach(endpoint: &Path) -> io::Result<()> {
+    request_at(endpoint, HELLO).await.map(drop)
 }
 
 /// Stops `child` and reaps it, whether or not it already exited.
@@ -192,13 +311,17 @@ pub enum Link {
 
 impl Link {
     /// The link's status for the page. Output: an object with `connected`, true when a started
-    /// host answers, and `failure`, the start failure's reason or null. The page never receives
+    /// host answers, and `failure`, the start or request failure's reason or null. The page never receives
     /// the endpoint or a socket.
     pub async fn status(&self) -> serde_json::Value {
         match self {
-            Self::Serving(endpoint) => {
-                serde_json::json!({ "connected": connected(endpoint).await, "failure": null })
-            }
+            Self::Serving(endpoint) => match reach(endpoint).await {
+                Ok(()) => serde_json::json!({ "connected": true, "failure": null }),
+                Err(error) => serde_json::json!({
+                    "connected": false,
+                    "failure": clipped(&format!("host_request_failed {error}")),
+                }),
+            },
             Self::Failed(reason) => serde_json::json!({ "connected": false, "failure": reason }),
         }
     }
@@ -311,11 +434,37 @@ mod tests {
         command
     }
 
-    fn serving_line() -> String {
+    #[cfg(unix)]
+    fn hex_of(path: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn hex_of(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str()
+            .encode_wide()
+            .map(|unit| format!("{unit:04x}"))
+            .collect()
+    }
+
+    fn record_of(path: &Path) -> String {
         format!(
-            "host_serving {}",
-            std::env::temp_dir().join("host.sock").display()
+            "host_serving endpoint_hex={} engine_root_hex={} endpoint={} engine_root={}",
+            hex_of(path),
+            hex_of(path),
+            path.display(),
+            path.display()
         )
+    }
+
+    fn serving_line() -> String {
+        record_of(&std::env::temp_dir().join("host.sock"))
     }
 
     #[test]
@@ -337,7 +486,7 @@ mod tests {
                 std::process::exit(0);
             }
             "relative" => {
-                writeln!(err, "host_serving relative.sock").unwrap();
+                writeln!(err, "{}", record_of(Path::new("relative.sock"))).unwrap();
                 loop {
                     std::thread::park();
                 }
@@ -457,9 +606,15 @@ mod tests {
             block_on(request_at(sidecar.endpoint(), b"{\"kind\":\"hello\"}")).unwrap(),
             b""
         );
-        assert!(block_on(connected(&endpoint)), "the link reports connected");
+        assert!(
+            block_on(reach(&endpoint)).is_ok(),
+            "the link reports connected"
+        );
         drop(sidecar);
-        assert!(!block_on(connected(&endpoint)), "the link reports the stop");
+        assert!(
+            block_on(reach(&endpoint)).is_err(),
+            "the link reports the stop"
+        );
         let gone = block_on(listener::connect(&endpoint, Duration::from_secs(2)));
         assert!(gone.is_err(), "nothing answers once the sidecar is dropped");
         let again = Sidecar::launch(host_over(base.path())).unwrap();
@@ -493,17 +648,167 @@ mod tests {
         assert!(matches!(Sidecar::start(&gone), Err(LinkError::Spawn(_))));
     }
 
+    fn endpoint_in(line: &str) -> PathBuf {
+        endpoint_of(line).unwrap().unwrap()
+    }
+
     #[test]
-    fn the_endpoint_line_is_read_whole_and_the_linux_tail_is_cut() {
-        assert_eq!(
-            endpoint_of("host_serving /a b/Application Support/host.sock"),
-            Some(PathBuf::from("/a b/Application Support/host.sock"))
+    fn a_record_round_trips_paths_that_text_cannot_split() {
+        let marker = Path::new("/data/ engine_root=/x/host.sock");
+        let spaced = Path::new("/a b/Application Support/host.sock");
+        for path in [marker, spaced] {
+            assert_eq!(endpoint_in(&record_of(path)), path);
+        }
+        assert!(endpoint_of("host_swept runs=0").is_none());
+    }
+
+    #[test]
+    fn only_the_hex_tokens_are_read() {
+        let path = std::env::temp_dir().join("host.sock");
+        let hex = hex_of(&path);
+        let line = format!("host_serving endpoint_hex={hex} endpoint=/lies engine_root=/lies");
+        assert_eq!(endpoint_in(&line), path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_path_round_trips_exactly() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/data/\xff\xfe/host.sock"));
+        assert_eq!(endpoint_in(&record_of(path)), path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lone_surrogate_round_trips_exactly() {
+        use std::os::windows::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800, 0x5c, 0x68]);
+        let path = PathBuf::from(name);
+        assert_eq!(endpoint_in(&record_of(&path)), path);
+    }
+
+    #[test]
+    fn a_malformed_record_is_refused() {
+        for line in [
+            "host_serving ",
+            "host_serving /plain/host.sock",
+            "host_serving endpoint_hex=",
+            "host_serving endpoint_hex=abc",
+            "host_serving endpoint_hex=zz",
+            "host_serving endpoint_hex=2F61",
+            "host_serving endpoint_hex=2f61 engine_root_hex=",
+            "host_serving endpoint_hex=2f61 engine_root_hex=0",
+            "host_serving engine_root_hex=2f61 endpoint_hex=2f61",
+        ] {
+            assert!(endpoint_of(line).unwrap().is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_record_ends_the_start() {
+        let (lines, heard) = mpsc::channel();
+        lines
+            .send("host_serving endpoint_hex=zz".to_owned())
+            .unwrap();
+        let outcome = await_serving(&heard, Instant::now() + Duration::from_secs(5));
+        let Err(LinkError::Refused(text)) = outcome else {
+            panic!("a malformed record must be refused");
+        };
+        assert!(text.contains(MALFORMED), "{text}");
+    }
+
+    #[test]
+    fn a_serving_line_after_the_deadline_is_not_accepted() {
+        let (lines, heard) = mpsc::channel();
+        for step in 0..50 {
+            lines.send(format!("starting {step}")).unwrap();
+        }
+        lines.send(serving_line()).unwrap();
+        let outcome = await_serving(&heard, Instant::now());
+        assert!(
+            matches!(outcome, Err(LinkError::TimedOut(_))),
+            "{outcome:?}"
         );
-        assert_eq!(
-            endpoint_of("host_serving /s/host.sock engine_root=/s"),
-            Some(PathBuf::from("/s/host.sock"))
-        );
-        assert_eq!(endpoint_of("host_swept runs=0"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pending_host_is_stopped_when_dropped() {
+        use std::io::Read;
+        let mut command = Command::new("tail");
+        command.args(["-f", "/dev/null"]).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        drop(Pending(Some(child)));
+        let mut rest = Vec::new();
+        out.read_to_end(&mut rest).unwrap();
+    }
+
+    #[cfg(unix)]
+    mod served {
+        use super::*;
+        use std::os::unix::fs::DirBuilderExt;
+
+        fn serve_with<F>(handler: fn(Vec<u8>) -> F, wait: Duration) -> io::Result<Vec<u8>>
+        where
+            F: std::future::Future<Output = Vec<u8>> + Send + 'static,
+        {
+            let base = tempfile::tempdir().unwrap();
+            let run = base.path().join("run");
+            std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+            let endpoint = run.join("host.sock");
+            block_on(async {
+                let limits = listener::ClientLimits {
+                    timeout_ms: 30_000,
+                    ..listener::ClientLimits::default()
+                };
+                let bound = listener::bind(&endpoint, &limits).await.unwrap();
+                let server = tokio::spawn(listener::serve(bound, limits, handler));
+                let reply = request_within(&endpoint, HELLO, wait).await;
+                server.abort();
+                reply
+            })
+        }
+
+        async fn small(_frame: Vec<u8>) -> Vec<u8> {
+            b"ok".to_vec()
+        }
+
+        async fn huge(_frame: Vec<u8>) -> Vec<u8> {
+            vec![0; REPLY_BYTES_MAX + 1]
+        }
+
+        async fn stalled(_frame: Vec<u8>) -> Vec<u8> {
+            std::future::pending().await
+        }
+
+        #[test]
+        fn a_reply_within_its_bound_is_read() {
+            let reply = serve_with(small, Duration::from_secs(20)).unwrap();
+            assert_eq!(reply, b"ok");
+        }
+
+        #[test]
+        fn a_reply_over_its_bound_is_an_error() {
+            let error = serve_with(huge, Duration::from_secs(20)).unwrap_err();
+            assert_eq!(error.to_string(), "reply_too_long");
+        }
+
+        #[test]
+        fn a_stopped_host_ends_the_request_at_its_deadline() {
+            let error = serve_with(stalled, Duration::from_millis(300)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        }
+    }
+
+    #[test]
+    fn a_failed_request_is_the_failure_the_window_shows() {
+        let base = tempfile::tempdir().unwrap();
+        let link = Link::Serving(base.path().join("absent.sock"));
+        let status = block_on(link.status());
+        assert_eq!(status["connected"], false);
+        let reason = status["failure"].as_str().unwrap();
+        assert!(reason.starts_with("host_request_failed"), "{reason}");
     }
 
     #[test]

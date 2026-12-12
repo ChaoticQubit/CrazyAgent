@@ -90,8 +90,31 @@ fn stopped() -> String {
     })
 }
 
+/// The path's platform bytes as lowercase hex: its bytes on Unix, each UTF-16 unit as four
+/// digits on Windows. Input: the path. Output: the hex text, lossless for any path.
+fn hex_of(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str()
+            .encode_wide()
+            .map(|unit| format!("{unit:04x}"))
+            .collect()
+    }
+}
+
 /// Prints the line a client waits for before it connects: the endpoint the host serves, and
 /// on the one platform that reads it back the data root the program finding now looks in.
+/// Each path is given as hex a client decodes and as lossy text for a person reading the log.
 /// Input: the endpoint path. Output: none.
 fn serving(endpoint: &Path) {
     #[cfg(target_os = "linux")]
@@ -99,11 +122,29 @@ fn serving(endpoint: &Path) {
         let found = kernel_processes::finding::engine_root()
             .expect("the host recorded its data root before it bound");
         eprintln!(
-            "host_serving {} engine_root={}",
+            "host_serving endpoint_hex={} engine_root_hex={} endpoint={} engine_root={}",
+            hex_of(endpoint),
+            hex_of(found),
             endpoint.display(),
             found.display()
         );
     }
     #[cfg(not(target_os = "linux"))]
-    eprintln!("host_serving {}", endpoint.display());
+    eprintln!(
+        "host_serving endpoint_hex={} endpoint={}",
+        hex_of(endpoint),
+        endpoint.display()
+    );
+}
+
+#[cfg(all(test, unix))]
+mod hex_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn a_path_is_written_as_its_bytes() {
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xff"));
+        assert_eq!(hex_of(path), "2f612062ff");
+    }
 }
