@@ -1,33 +1,12 @@
+import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
+import { view } from "./view.js";
 
 const PLUGIN = "keys-help";
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
 function startWorker(name) {
   return new Worker("plugin.worker.js", { type: "module", name });
-}
-
-function draw(page, index, into) {
-  const node = page.nodes[index];
-  const component = node.component;
-  const element = document.createElement("div");
-  if (component.kind === "dialog") {
-    const title = document.createElement("h1");
-    title.textContent = component.title;
-    element.append(title);
-  } else if (component.kind === "key_list") {
-    for (const row of component.rows) {
-      const line = document.createElement("div");
-      line.textContent = `${row.keys}  ${row.meaning}`;
-      element.append(line);
-    }
-  } else if (component.kind === "loading" || component.kind === "load_error") {
-    element.textContent = component.text;
-  } else {
-    throw new Error("ui_unsupported_component");
-  }
-  into.append(element);
-  for (const child of node.children ?? []) draw(page, child, element);
 }
 
 function fail(error) {
@@ -51,26 +30,31 @@ async function main() {
     failure.textContent = status.failure;
     root.append(failure);
   }
-  const view = document.createElement("div");
-  view.id = "plugin-view";
-  root.append(view);
+  const stage = document.createElement("div");
+  stage.id = "plugin-view";
+  root.append(stage);
+  let handle = null;
+  const mount = createMount(document, stage, { retry: () => reopen() });
   const show = (state) => {
     try {
       const page = state.kind === "drawn" ? state.reply.page : state.page;
-      view.textContent = "";
-      draw(page, page.root, view);
+      mount.update(view(page));
     } catch (error) {
       fail(error);
     }
   };
-  openPlugin({
-    title: "",
-    modifier,
-    name: PLUGIN,
-    start: startWorker,
-    timers: { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle) },
-    show,
-  }, []);
+  const reopen = () => {
+    handle?.close();
+    handle = openPlugin({
+      title: "",
+      modifier,
+      name: PLUGIN,
+      start: startWorker,
+      timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer) },
+      show,
+    }, []);
+  };
+  reopen();
 }
 
 main().catch(fail);
