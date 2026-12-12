@@ -283,7 +283,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(
         names.contains(&"view.js")
             && names.contains(&"view-inputs.js")
-            && names.contains(&"mount.js"),
+            && names.contains(&"mount.js")
+            && names.contains(&"frame.js")
+            && names.contains(&"places.js")
+            && names.contains(&"route.js")
+            && names.contains(&"keys.js"),
         "{names:?}"
     );
     for (name, text) in &scripts {
@@ -303,11 +307,24 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./sdk/ui.js"]
         } else if name == "view.js" || name == "mount.js" {
             &["./view-inputs.js"]
-        } else if name == "view-inputs.js" {
+        } else if name == "view-inputs.js"
+            || name == "places.js"
+            || name == "route.js"
+            || name == "keys.js"
+        {
             &[]
+        } else if name == "frame.js" {
+            &[
+                "./keys.js",
+                "./mount.js",
+                "./plugin.js",
+                "./places.js",
+                "./route.js",
+                "./view.js",
+            ]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
-            &["./plugin.js", "./view.js", "./mount.js"]
+            &["./frame.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
@@ -324,8 +341,12 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(page.contains("src=\"shell.js\""));
     let shell = source("frontend/shell.js");
     assert!(shell.contains("new Worker(\"plugin.worker.js\", { type: \"module\", name })"));
-    assert!(shell.contains("openPlugin("));
-    assert!(shell.contains("mount.update(view(page))"));
+    assert!(shell.contains("createFrame("));
+    let frame = source("frontend/frame.js");
+    assert!(frame.contains("openPlugin("));
+    assert!(frame.contains("entry.mount.update(view(shown, entry.scope))"));
+    assert!(frame.contains("event.isTrusted === true"));
+    assert!(frame.contains("textContent"));
     assert!(
         !shell.contains("createElement(\"h1\")"),
         "shell.js draws no page node itself"

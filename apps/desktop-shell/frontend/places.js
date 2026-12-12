@@ -1,0 +1,50 @@
+export const SLOTS = Object.freeze(["nav", "tabs", "main", "overlay"]);
+export const TARGETS = Object.freeze(["id", "tab", "area"]);
+export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" });
+const PLACES_MAX = 64;
+const TEXT_MAX = 64;
+const PLUGIN = /^[a-z0-9-]{1,64}$/u;
+const ROUTE = /^(\*|home|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
+const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
+
+/** Throws when a placement belief is broken. Inputs: the belief and what it says. */
+function invariant(condition, message) {
+  if (!condition) throw new Error(`places invariant: ${message}`);
+}
+
+function checkRow(row) {
+  invariant(typeof row === "object" && row !== null && !Array.isArray(row), "a row is an object");
+  const own = Object.keys(row);
+  invariant(own.length === KEYS.length && KEYS.every((key) => Object.hasOwn(row, key)), "a row has exactly its keys");
+  invariant(typeof row.route === "string" && ROUTE.test(row.route), `${row.route} is a route pattern`);
+  invariant(SLOTS.includes(row.slot), `${row.slot} is a slot`);
+  invariant(row.slot !== "tabs" || /^(project|settings)\//u.test(row.route), "a tab row names a project or settings tab");
+  invariant(typeof row.plugin === "string" && PLUGIN.test(row.plugin), `${row.plugin} is a bundle name`);
+  for (const text of [row.page, row.label]) {
+    invariant(typeof text === "string" && text.length > 0 && text.length <= TEXT_MAX, "page and label are short text");
+  }
+  invariant(row.target === null || TARGETS.includes(row.target), `${row.target} is a route parameter`);
+}
+
+/** Checks a placement table: at most 64 rows, each exactly route, slot, plugin, page, label
+ * and target, and no two rows placing the same page in the same slot on the same route. Input:
+ * the table. Output: the same table. */
+export function checkPlaces(places) {
+  invariant(Array.isArray(places) && places.length <= PLACES_MAX, "the table is a short list");
+  const seen = new Set();
+  for (const row of places) {
+    checkRow(row);
+    const id = [row.route, row.slot, row.plugin, row.page].join("|");
+    invariant(!seen.has(id), `${id} is placed once`);
+    seen.add(id);
+  }
+  return places;
+}
+
+/** The frozen placement table. Each row puts one bundled plugin's page in a slot on a route:
+ * nav (sidebar), tabs (a tab's label), main (the column) or overlay (opened on demand). */
+export const PLACES = Object.freeze(checkPlaces([
+  Object.freeze({
+    route: "*", slot: "overlay", plugin: "keys-help", page: "keys-help", label: "Keyboard shortcuts", target: null,
+  }),
+]));
