@@ -29,6 +29,7 @@ tokio = { version = "=1.53.2", features = ["rt", "time", "net"] }
 [dev-dependencies]
 crazyagent-host = { path = "../host" }
 tempfile = "=3.27.0"
+tokio = { version = "=1.53.2", features = ["macros", "rt", "test-util", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
