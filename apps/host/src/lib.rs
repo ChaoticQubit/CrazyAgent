@@ -22,6 +22,8 @@ pub mod owner_auth;
 mod poll_support;
 #[cfg(test)]
 mod projects_ns_tests;
+/// The periodic prune of plugin events, and the floor an emit's prune stops under.
+pub mod prune;
 /// The sink of plugin events over the 2.5 state: each batch counted against its plugin's
 /// budget and appended through the request's state-log appender.
 pub mod sdk_emit;
@@ -43,6 +45,8 @@ pub mod sdk_storage;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
+/// The flag that says the host serves, the fence of its writes and its production log.
+pub mod serving;
 /// The host's client sessions: single-use tokens, open sessions and the `after` poll over the
 /// store's plugin events.
 pub mod session;

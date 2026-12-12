@@ -10,7 +10,9 @@ use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
+use crate::prune;
 use crate::sdk_exec;
+use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 
@@ -32,8 +34,8 @@ const USAGE_CODE: u8 = 2;
 ///
 /// The help form, then the layout of this process's environment, this state root's
 /// single-instance lock, the host folders, the layout and data root every later call reads,
-/// the leftover runs of an earlier host, and the accept loop on the endpoint, which only an
-/// accept failure ends. Input: the arguments after the program name. Output: success for the
+/// the leftover runs of an earlier host, the periodic prune of plugin events, and the accept
+/// loop on the endpoint, which only an accept failure ends. Input: the arguments after the program name. Output: success for the
 /// help form, 2 for any other argument, and failure with the reason on stderr for every
 /// refusal and for the end of the accept loop.
 ///
@@ -76,7 +78,7 @@ fn stopped() -> String {
     let layout = layout::record_host_layout(layout);
     kernel_processes::finding::record_engine_root(layout.state_root());
     eprintln!("host_swept runs={}", sdk_exec::sweep_leftovers(layout));
-    let _writer = match store::open(layout.state_root()) {
+    let writer = match store::open(layout.state_root()) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
@@ -128,12 +130,22 @@ fn stopped() -> String {
             }
         };
         let requests = Arc::new(Requests::new(sessions, owners, socket));
+        let running = Arc::new(Serving::new());
+        let pruner = match prune::spawn(writer, Arc::clone(&running)) {
+            Ok(pruner) => pruner,
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_prune_unavailable {error}");
+            }
+        };
         serving(&endpoint);
         let served = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
             async move { requests.answer(frame) }
         })
         .await;
+        running.stop();
+        let _ = pruner.join();
         unlink(&root, &created);
         match served {
             Ok(()) => "host_serve_ended".to_owned(),
