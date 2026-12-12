@@ -6,7 +6,8 @@ export const ITEMS_MAX = 64;
 export const TABLE_COLUMNS_MAX = 8;
 /** The most lines one diff may hold. */
 export const DIFF_LINES_MAX = 512;
-/** The most bytes of work one reply may cost to check, the Rust `REPLY_BYTES_MAX`. */
+/** The work one reply may cost to check, in units bounded by its compact JSON size. It is not
+ * the Rust byte cap: this check may accept a reply Rust refuses as too large, never the reverse. */
 export const REPLY_BYTES_MAX = 4_194_304;
 
 type Spec =
@@ -64,7 +65,7 @@ type Budget = { left: number };
 class Spent {}
 
 /** Takes work off the budget and throws `Spent` when none is left. Inputs: the budget and the
- * work, in bytes: one per value visited, a text's UTF-8 length, one per array index. */
+ * work: one per value visited, a text's UTF-8 length, one per array index and one per bag key. */
 function charge(budget: Budget, work: number): void {
   budget.left -= work;
   if (budget.left < 0) throw new Spent();
@@ -140,9 +141,9 @@ function isAbsent(value: unknown, budget: Budget): boolean {
 }
 
 /** Whether a value is a plain array with every index present and no other key, all of whose
- * items pass a test. Each index is charged, holes included, so a sparse array of any length
- * costs at most the budget. No method of the value is called, since a plain array holds none
- * of its own. Inputs: the value, the test and the budget. Output: the answer. */
+ * items pass a test. Each index is charged, holes included, so a sparse array costs at most
+ * the budget; listing its keys is not charged. No method of the value is called. Inputs: the
+ * value, the test and the budget. Output: the answer. */
 function isArrayOf(
   value: unknown,
   item: (each: unknown) => boolean,

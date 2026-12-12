@@ -504,10 +504,10 @@ export function checkInput(input: RenderInput): string | null {
   return null;
 }
 
-/** Checks a reply a plugin returned, as the Rust `ui::decode_reply` does: the work budget first
- * (`ui_reply_too_large`), then the shape (`ui_malformed`), then the page, then the kinds. A
- * duplicated JSON key cannot reach here, since the value is already parsed. Input: the reply
- * value. Output: the verdict. */
+/** Checks a reply a plugin returned: the shape walk, which spends a work budget bounded by the
+ * reply's compact JSON size (`ui_reply_too_large`; a reply Rust refuses as too large may pass
+ * here, never the reverse), then the page, then the kinds. A duplicated JSON key cannot reach
+ * here, since the value is already parsed. Input: the reply value. Output: the verdict. */
 export function checkReply(value: unknown): Verdict {
   const shape = replyShape(value);
   if (shape === "too_large") return { ok: false, code: "ui_reply_too_large", node: null };

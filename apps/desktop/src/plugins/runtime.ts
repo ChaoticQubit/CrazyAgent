@@ -5,6 +5,14 @@ import type { FromWorker, ToWorker } from "./protocol.ts";
 /** The most host calls waiting for their reply inside one worker. */
 const PENDING_CALLS_MAX = 256;
 
+/** A render's value in its JSON form, the shape the Rust decoder reads: named keys on an
+ * array and undefined keys are dropped, shared values are expanded. A value JSON cannot
+ * encode (a BigInt, a cycle) throws; undefined stays undefined. Input: the value. Output: the copy. */
+function asJson(value: unknown): unknown {
+  const text = JSON.stringify(value) as string | undefined;
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
 /** What a UI plugin module exports: render, and act if it has actions. */
 export interface UiPlugin {
   render(host: PluginHostApi, input: RenderInput): unknown;
@@ -48,7 +56,7 @@ export function serve(plugin: UiPlugin, scope: Scope): void {
   const run = (call: number, entry: () => unknown, render: boolean): void => {
     Promise.resolve()
       .then(entry)
-      .then((reply) => post(render ? { type: "rendered", call, reply } : { type: "acted", call }))
+      .then((reply) => post(render ? { type: "rendered", call, reply: asJson(reply) } : { type: "acted", call }))
       .catch(() => post({ type: "failed", call }));
   };
   scope.onmessage = (event) => {
