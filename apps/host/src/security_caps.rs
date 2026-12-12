@@ -2,8 +2,8 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    context_rows, editor, events, fs, message_rows, model_rows, project_rows, sandbox, service,
-    update, workflow_graphs,
+    context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, sandbox,
+    service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
@@ -433,6 +433,19 @@ impl workflow_graphs::Provide for Absent {
         _: &'static str,
         _: String,
     ) -> Result<Option<workflow_graphs::LoadedGraph>, Refusal> {
+        Err(absent())
+    }
+}
+
+impl landing::Provide for Absent {
+    fn diff(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+        _: u32,
+    ) -> Result<landing::Diff, Refusal> {
         Err(absent())
     }
 }

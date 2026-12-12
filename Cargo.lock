@@ -1018,6 +1018,7 @@ dependencies = [
  "crazyagent-kernel-sandbox",
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
+ "crazyagent-landing",
  "crazyagent-plugin-context",
  "crazyagent-plugin-model-access",
  "crazyagent-plugin-projects",
