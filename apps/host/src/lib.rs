@@ -52,5 +52,7 @@ pub mod serving;
 pub mod session;
 /// The host's own store in its state root: made on first start, read by the client sessions.
 pub mod store;
+/// The host's one periodic tick: its jobs, each on a blocking task of its own, prune first.
+pub mod tick;
 #[cfg(test)]
 mod workflow_tests;
