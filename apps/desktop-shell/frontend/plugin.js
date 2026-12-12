@@ -1,0 +1,239 @@
+import { checkInput, checkReply, PAGE_MAIN } from "./sdk/ui.js";
+
+export const PLUGIN_WALL_MS_MAX = 2000;
+export const HOST_CALLS_PER_CALL_MAX = 256;
+export const ACTION_ID_BYTES_MAX = 192;
+export const CAPABILITY_BYTES_MAX = 128;
+export const PLUGIN_TITLE_FALLBACK = "Plugin";
+export const DESKTOP_ARROWS = Object.freeze({ left: "←", right: "→", up: "↑", down: "↓" });
+export const OFFLINE = Object.freeze({
+  refused: Object.freeze({ kind: "failed", code: "sdk_transport_failed" }),
+});
+const NO_TARGET = Object.freeze({ kind: "none" });
+const NAME = /^[a-z0-9-]{1,64}$/u;
+const encoder = new TextEncoder();
+
+/** Throws when a host belief is broken. Inputs: the belief and what it says. */
+function invariant(condition, message) {
+  if (!condition) throw new Error(`plugin host invariant: ${message}`);
+}
+
+/** Whether a value is a plain object: a prototype of `Object.prototype` or none, so a typed
+ * array, map or string object is not one. Input: the value. Output: the answer. */
+function isPlain(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Whether a value is a plain object with exactly these keys. Inputs: the value and the
+ * keys. Output: the answer. */
+function exactly(value, keys) {
+  if (!isPlain(value)) return false;
+  const own = Object.keys(value);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+const isNumber = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/** Reads a worker message into its typed form, or null when it is not one the protocol
+ * names. A rendered reply stays unchecked here. Input: the message data. Output: the
+ * message or null. */
+export function readFromWorker(data) {
+  if (exactly(data, ["type", "call", "reply"]) && data.type === "rendered") {
+    return isNumber(data.call) ? { type: "rendered", call: data.call, reply: data.reply } : null;
+  }
+  if (exactly(data, ["type", "call"]) && (data.type === "acted" || data.type === "failed")) {
+    return isNumber(data.call) ? { type: data.type, call: data.call } : null;
+  }
+  if (exactly(data, ["type", "id", "capability", "input"]) && data.type === "host_call") {
+    const named = typeof data.capability === "string"
+      && data.capability.length > 0
+      && encoder.encode(data.capability).length <= CAPABILITY_BYTES_MAX;
+    const input = data.input;
+    if (!isNumber(data.id) || !named || !isPlain(input)) return null;
+    return { type: "host_call", id: data.id, capability: data.capability, input };
+  }
+  return null;
+}
+
+/** A dialog under the title holding one component, checked, or null when the title does
+ * not pass. Inputs: the title and the component. Output: the checked page or null. */
+function hostPage(title, component) {
+  const verdict = checkReply({
+    page: {
+      root: 0,
+      nodes: [{ component: { kind: "dialog", title }, children: [1] }, { component }],
+    },
+    kinds: [],
+  });
+  return verdict.ok ? verdict.reply.page : null;
+}
+
+/** The title the host draws for a plugin: its own when the checker passes it in a dialog,
+ * else the fixed host title. Input: the title. Output: the title to draw. */
+export function pluginTitle(title) {
+  const drawable = title.length > 0 && hostPage(title, { kind: "loading", text: "Loading" }) !== null;
+  const shown = drawable ? title : PLUGIN_TITLE_FALLBACK;
+  invariant(shown.length > 0, "a drawn plugin title is not empty");
+  return shown;
+}
+
+/** The load-error page for a stopped plugin. Inputs: the drawable title and why it stopped.
+ * Output: the checked page. */
+export function stoppedPage(title, stop) {
+  const text = stop.kind === "time"
+    ? "This plugin took too long and was stopped."
+    : stop.kind === "threw"
+      ? "This plugin failed and was stopped."
+      : "This plugin's page could not be drawn, so it was stopped.";
+  const page = hostPage(pluginTitle(title), { kind: "load_error", text });
+  invariant(page !== null, "the host's own pages pass the checker");
+  return page;
+}
+
+/** Opens a plugin in its own worker and starts its first render with the client's keys.
+ * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
+ * name, start, timers, show, and an optional answer to host calls) and the keys. Output: the
+ * handle with render, act and close, each false once the plugin is stopped or busy. */
+export function openPlugin(opening, keys) {
+  const title = pluginTitle(opening.title);
+  if (!NAME.test(opening.name)) {
+    const stop = { kind: "refused", code: "ui_plugin_worker_name" };
+    opening.show({ kind: "stopped", page: stoppedPage(title, stop), stop });
+    return { render: () => false, act: () => false, close() {} };
+  }
+  const worker = opening.start(opening.name);
+  const running = new Running(worker, title, opening);
+  running.listen();
+  const loading = hostPage(title, { kind: "loading", text: "Loading" });
+  invariant(loading !== null, "the loading page passes the checker");
+  opening.show({ kind: "loading", page: loading });
+  running.render(keys);
+  return running.handle();
+}
+
+/** The app-side state of one open plugin: its worker, the running call if any, and whether
+ * it is stopped. Every worker message is read, and every reply checked, before use. */
+class Running {
+  call = null;
+  next = 0;
+  done = false;
+
+  constructor(worker, title, opening) {
+    invariant(title.length > 0, "the title is drawable");
+    this.worker = worker;
+    this.title = title;
+    this.opening = opening;
+  }
+
+  listen() {
+    this.worker.onmessage = (event) => this.message(event.data);
+    this.worker.onerror = () => this.stop({ kind: "threw" });
+    this.worker.onmessageerror = () => this.stop({ kind: "refused", code: "ui_plugin_message" });
+  }
+
+  handle() {
+    return {
+      render: (keys) => this.idle() && this.render(keys),
+      act: (id, inputs) => this.idle() && this.act(id, inputs),
+      close: () => this.end(),
+    };
+  }
+
+  /** Starts a render with the desktop's input, checked first: a refused input stops the
+   * plugin before its worker sees it. Input: the screen's keys. Output: whether it started. */
+  render(keys) {
+    const input = {
+      client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
+      page: PAGE_MAIN, target: NO_TARGET,
+    };
+    const refused = checkInput(input);
+    if (refused !== null) {
+      this.stop({ kind: "refused", code: refused });
+      return false;
+    }
+    return this.start({ type: "render", call: this.next, input });
+  }
+
+  idle() {
+    return !this.done && this.call === null;
+  }
+
+  act(id, inputs) {
+    if (id.length === 0 || encoder.encode(id).length > ACTION_ID_BYTES_MAX) return false;
+    return this.start({ type: "act", call: this.next, id, inputs: { ...inputs } });
+  }
+
+  /** Sends one call and arms its wall-clock cap. Input: the message. Output: true. */
+  start(message) {
+    invariant(this.idle(), "one call at a time");
+    invariant(message.call === this.next, "calls are numbered in order");
+    this.next += 1;
+    const timer = this.opening.timers.set(() => this.stop({ kind: "time" }), PLUGIN_WALL_MS_MAX);
+    this.call = { call: message.call, render: message.type === "render", timer, hostCalls: 0 };
+    this.worker.postMessage(message);
+    return true;
+  }
+
+  /** Takes one worker message: an unknown message, one for a call not running, or a reply
+   * that fails the checker ends the plugin. Input: the message data. */
+  message(data) {
+    if (this.done) return;
+    const message = readFromWorker(data);
+    const call = this.call;
+    if (message === null) return this.stop({ kind: "refused", code: "ui_plugin_message" });
+    if (message.type === "host_call") return this.hostCall(message);
+    if (call === null || message.call !== call.call) {
+      return this.stop({ kind: "refused", code: "ui_plugin_message" });
+    }
+    if (message.type === "failed") return this.stop({ kind: "threw" });
+    if (message.type === "acted") {
+      const wrong = { kind: "refused", code: "ui_plugin_message" };
+      return call.render ? this.stop(wrong) : this.settle();
+    }
+    if (!call.render) return this.stop({ kind: "refused", code: "ui_plugin_message" });
+    const verdict = checkReply(message.reply);
+    if (!verdict.ok) return this.stop({ kind: "refused", code: verdict.code });
+    this.settle();
+    this.opening.show({ kind: "drawn", reply: verdict.reply });
+  }
+
+  /** Answers a host call. The phase is the export the runner is running, never a field of
+   * the message. Until the engine session exists the answer is the offline refusal. A host
+   * call with no call running, or past the per-call budget, ends the plugin. Input: the
+   * host call. */
+  hostCall(message) {
+    const call = this.call;
+    if (call === null || call.hostCalls >= HOST_CALLS_PER_CALL_MAX) {
+      return this.stop({ kind: "refused", code: "ui_plugin_host_calls" });
+    }
+    call.hostCalls += 1;
+    invariant(call.hostCalls <= HOST_CALLS_PER_CALL_MAX, "host calls stay within budget");
+    const phase = call.render ? "render" : "act";
+    const reply = this.opening.answer ? this.opening.answer(phase, message) : OFFLINE;
+    this.worker.postMessage({ type: "host_reply", id: message.id, reply });
+  }
+
+  settle() {
+    invariant(this.call !== null, "a call is running when it settles");
+    this.opening.timers.clear(this.call.timer);
+    this.call = null;
+  }
+
+  /** Stops the plugin for good: ends its worker and shows its load error. Input: why. */
+  stop(stop) {
+    if (this.done) return;
+    this.end();
+    this.opening.show({ kind: "stopped", page: stoppedPage(this.title, stop), stop });
+    invariant(this.done && this.call === null, "a stopped plugin runs nothing");
+  }
+
+  end() {
+    if (this.call !== null) this.opening.timers.clear(this.call.timer);
+    this.call = null;
+    this.done = true;
+    this.worker.onmessage = null;
+    this.worker.terminate();
+  }
+}
