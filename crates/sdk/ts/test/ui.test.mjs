@@ -84,30 +84,30 @@ test("a lone surrogate, which no Rust string holds, is malformed", () => {
   assert.equal(verdict(reply([text("😀")])), "ok");
 });
 
-test("a sparse array longer than its limit is refused by its length, not scanned", () => {
+test("a sparse array longer than its limit is refused as malformed at its first hole, not scanned", () => {
   const sparse = () => new Array(0xffffffff);
   const kinds = reply([text("")]);
   kinds.kinds = sparse();
-  assert.equal(verdict(kinds), "ui_too_many_items");
+  assert.equal(verdict(kinds), "ui_malformed");
   const nodes = reply([text("")]);
   nodes.page.nodes = sparse();
-  assert.equal(verdict(nodes), "ui_too_many_nodes");
+  assert.equal(verdict(nodes), "ui_malformed");
   const children = reply([{ component: stack([]).component, children: sparse() }]);
-  assert.equal(verdict(children), "ui_too_many_items");
+  assert.equal(verdict(children), "ui_malformed");
   const rows = reply([{ component: { kind: "key_list", title: "", rows: sparse() } }]);
-  assert.deepEqual(checkReply(rows), { ok: false, code: "ui_too_many_items", node: 0 });
+  assert.deepEqual(checkReply(rows), { ok: false, code: "ui_malformed", node: null });
   const inputs = reply([{
     component: { kind: "button", label: "b", action: { id: "go", inputs: sparse() } },
   }]);
-  assert.equal(verdict(inputs), "ui_too_many_items");
+  assert.equal(verdict(inputs), "ui_malformed");
   const lines = reply([{ component: { kind: "diff", path: "a", lines: sparse() } }]);
-  assert.equal(verdict(lines), "ui_too_many_items");
+  assert.equal(verdict(lines), "ui_malformed");
   const cells = reply([{
     component: {
       kind: "table", columns: [{ label: "c" }], rows: [{ cells: sparse() }],
     },
   }]);
-  assert.equal(verdict(cells), "ui_table_cells");
+  assert.equal(verdict(cells), "ui_malformed");
 });
 
 test("arrays at exactly their limits still pass", () => {

@@ -1,11 +1,12 @@
 import { BIDI_CONTROL, REFUSED_CONTROL, TEXT_BYTES_MAX } from "./plain.ts";
 import {
-  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, TABLE_COLUMNS_MAX, invariant, replyShape, utf8Bytes,
+  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, TABLE_COLUMNS_MAX, invariant, replyShape,
+  utf8Bytes,
 } from "./ui_shape.ts";
 
 export { TEXT_BYTES_MAX, diffLine, plainText } from "./plain.ts";
 export {
-  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, TABLE_COLUMNS_MAX, utf8Bytes,
+  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, utf8Bytes,
 } from "./ui_shape.ts";
 
 /** The most levels from the root to the deepest node, the root counting as one. */
@@ -503,18 +504,18 @@ export function checkInput(input: RenderInput): string | null {
   return null;
 }
 
-/** Checks a reply a plugin returned, as the Rust `ui::decode_reply` does after decoding:
- * shape first (`ui_malformed`, or the refusal of an array past its limit, found without
- * scanning it), then the page, then the kinds. A duplicated JSON key cannot
- * reach here, since the value is already parsed. Input: the reply value. Output: the verdict. */
+/** Checks a reply a plugin returned, as the Rust `ui::decode_reply` does: the work budget first
+ * (`ui_reply_too_large`), then the shape (`ui_malformed`), then the page, then the kinds. A
+ * duplicated JSON key cannot reach here, since the value is already parsed. Input: the reply
+ * value. Output: the verdict. */
 export function checkReply(value: unknown): Verdict {
   const shape = replyShape(value);
+  if (shape === "too_large") return { ok: false, code: "ui_reply_too_large", node: null };
   if (shape === "malformed") return { ok: false, code: "ui_malformed", node: null };
-  if (shape !== "fits" && !shape.late) return { ok: false, code: shape.code, node: shape.node };
   const reply = value as RenderReply;
   try {
     page(reply.page);
-    if (shape !== "fits") refuse(shape.code, shape.node);
+    if (reply.kinds.length > ITEMS_MAX) refuse("ui_too_many_items");
     if (reply.kinds.some((kind) => !isId(kind))) refuse("ui_bad_kind");
   } catch (error) {
     if (error instanceof Refused) return { ok: false, code: error.code, node: error.node };

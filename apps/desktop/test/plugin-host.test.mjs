@@ -119,6 +119,35 @@ test("every worker message is checked: an unknown or out-of-turn message stops t
   }
 });
 
+test("a worker message holding a typed array or a map where an object is expected is refused", () => {
+  const big = new Uint8Array(50_000_000);
+  for (const data of [
+    big,
+    new Map(),
+    Object.assign(Object.create(Uint8Array.prototype), { type: "acted", call: 0 }),
+    { type: "host_call", id: 0, capability: "projects.cards", input: big },
+  ]) {
+    const start = performance.now();
+    assert.equal(protocol.readFromWorker(data), null);
+    assert.ok(performance.now() - start < 250, "a message check does not walk the object");
+  }
+});
+
+test("a reply that repeats one node past the reply byte cap stops the plugin as too large", () => {
+  const cells = Array.from({ length: 8 }, () => "a".repeat(8192));
+  const columns = Array.from({ length: 8 }, () => ({ label: "c" }));
+  const rows = Array.from({ length: 64 }, () => ({ cells }));
+  const table = { component: { kind: "table", columns, rows } };
+  const { worker, shown } = opened();
+  worker.emit({
+    type: "rendered", call: 0,
+    reply: { page: { root: 0, nodes: Array.from({ length: 2048 }, () => table) }, kinds: [] },
+  });
+  assert.equal(last(shown).kind, "stopped");
+  assert.deepEqual(last(shown).stop, { kind: "refused", code: "ui_reply_too_large" });
+  assert.equal(worker.ended, true);
+});
+
 test("a host call with no engine session is answered with a transport failure", () => {
   const { worker, shown } = opened();
   worker.emit({ type: "host_call", id: 3, capability: "projects.cards", input: {} });
