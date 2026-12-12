@@ -14,6 +14,8 @@ const HANDLERS = Object.freeze({
   arrows: { events: ["keydown"], needs: null },
 });
 const LINK_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "data"]);
+const CONTROL_TAGS = new Set(["button", "input", "select", "textarea", "a"]);
+const CONTROL_ROLES = new Set(["switch", "tab", "radio", "button", "link", "checkbox"]);
 const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 
 /** Throws when a mount belief is broken. Inputs: the belief and what it says. */
@@ -75,6 +77,21 @@ export function createMount(document, container, host) {
   let root = null;
   let tree = null;
   const held = new Map();
+  const recs = new WeakMap();
+
+  function control(node) {
+    return node.on !== null || CONTROL_TAGS.has(node.tag) || CONTROL_ROLES.has(node.attrs.role);
+  }
+
+  /** Whether the event came from a control inside this element, not from the element itself
+   * or its plain content. Inputs: the element's record and the event. Output: a boolean. */
+  function fromControl(rec, event) {
+    for (let at = event.target ?? rec.element; at !== null && at !== rec.element; at = at.parentNode) {
+      const inner = recs.get(at);
+      if (inner !== undefined && control(inner.node)) return true;
+    }
+    return false;
+  }
 
   function setHeld(id, value) {
     const entry = held.get(id);
@@ -101,9 +118,11 @@ export function createMount(document, container, host) {
     if (event.isTrusted !== true) return;
     const { on, arg } = rec.node;
     const pressed = event.key === "Enter" || event.key === " ";
+    if ((on === "act" || on === "row") && fromControl(rec, event)) return;
     if (type === "keydown" && on === "row") {
-      if (!pressed) return;
+      if (!pressed || event.metaKey || event.ctrlKey || event.altKey) return;
       event.preventDefault();
+      if (event.repeat) return;
     }
     if (type === "keydown" && on === "arrows") {
       if (Object.hasOwn(STEPS, event.key)) step(rec, event);
@@ -136,6 +155,7 @@ export function createMount(document, container, host) {
     for (const [name, value] of Object.entries(node.attrs)) element.setAttribute(name, value);
     for (const [name, value] of Object.entries(node.style)) element.style.setProperty(name, value);
     const rec = { node, element, kids: [] };
+    recs.set(element, rec);
     if (node.on !== null) {
       const handler = HANDLERS[node.on];
       invariant(handler.needs === null || typeof host[handler.needs] === "function", `the host has ${handler.needs}`);

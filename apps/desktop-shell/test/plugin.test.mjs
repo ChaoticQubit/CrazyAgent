@@ -520,3 +520,17 @@ test("a worker that drops a lockdown name leaves it reachable, so the rows above
   assert.notEqual(noFetch, worker);
   assert.deepEqual(runWorker("demo", files, [render(0)], noFetch).reachable, ["fetch"]);
 });
+
+test("settled runs once after an act ends, with the plugin idle, and never after a failed act", () => {
+  const seen = [];
+  const { send, handle } = harness({ settled: () => seen.push(handle.render([])) });
+  send(rendered(0));
+  assert.equal(handle.act("go", {}), true);
+  assert.deepEqual(seen, []);
+  send({ type: "acted", call: 1 });
+  assert.deepEqual(seen, [true]);
+  send(rendered(2));
+  assert.equal(handle.act("go", {}), true);
+  send({ type: "failed", call: 3 });
+  assert.deepEqual(seen, [true]);
+});

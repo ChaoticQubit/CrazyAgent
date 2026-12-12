@@ -76,15 +76,22 @@ export function rowParts(action) {
   return { cls: "ui-pressable", parts: { attrs: { tabindex: "0" }, on: "row", arg: actionArg(action) } };
 }
 
+/** The DOM id of one part of an input: scope, a kind word with no dash, then the input id.
+ * The first dash after the scope ends the kind word, so no two parts of any ids share an id.
+ * Inputs: scope, kind word and input id. */
+function domId(scope, kind, id) {
+  return `${scope}-${kind}-${id}`;
+}
+
 function labelled(key, scope, component, control) {
-  const label = h("label", "label", "", { attrs: { for: `${scope}-${component.id}` }, text: component.label });
+  const label = h("label", "label", "", { attrs: { for: control.attrs.id }, text: component.label });
   return h("div", key, "field", { kids: [label, control] });
 }
 
 /** A field: a labelled input or textarea. Inputs: key, component and the DOM id scope. */
 export function field(key, component, scope) {
   const multiline = component.multiline;
-  const id = `${scope}-${component.id}`;
+  const id = domId(scope, "field", component.id);
   const control = h(multiline ? "textarea" : "input", "control", multiline ? "textarea" : "input", {
     attrs: multiline ? { id, rows: "3" } : { id, type: "text" },
     on: "type",
@@ -100,7 +107,7 @@ export function select(key, component, scope) {
   const first = firstValue(component);
   const values = component.choices.map((choice) => choice.value);
   const control = h("select", "control", "select", {
-    attrs: { id: `${scope}-${component.id}` },
+    attrs: { id: domId(scope, "select", component.id) },
     on: "menu",
     arg: { id: component.id, values },
     input: choiceInput(component, first),
@@ -152,16 +159,17 @@ export function segmented(key, component) {
 
 /** A switch: a button with the on or off word and its label. Inputs: key, component, scope. */
 export function toggle(key, component, scope) {
-  const id = `${scope}-${component.id}`;
+  const id = domId(scope, "switch", component.id);
+  const labelId = domId(scope, "switchlabel", component.id);
   const control = h("button", "control", "switch", {
     attrs: {
-      id, type: "button", role: "switch", "aria-checked": String(component.on), "aria-labelledby": `${id}-label`,
+      id, type: "button", role: "switch", "aria-checked": String(component.on), "aria-labelledby": labelId,
     },
     on: "flip",
     arg: { id: component.id },
     input: { id: component.id, kind: "switch", first: firstValue(component) },
   });
-  const label = h("span", "label", "", { attrs: { id: `${id}-label` }, text: component.label });
+  const label = h("span", "label", "", { attrs: { id: labelId }, text: component.label });
   return h("span", key, "switch-label", { kids: [control, label] });
 }
 
