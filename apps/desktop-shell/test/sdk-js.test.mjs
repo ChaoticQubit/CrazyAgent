@@ -70,6 +70,23 @@ test("a hole in children or rows is refused as malformed", () => {
   assert.equal(code(wholeChildren), "ok");
 });
 
+test("a sparse reply of an engine-breaking length is refused without a scan", () => {
+  const kinds = page([keys]);
+  kinds.kinds = new Array(0xffffffff);
+  assert.equal(code(kinds), "ui_too_many_items");
+  const nodes = page([keys]);
+  nodes.page.nodes = new Array(0xffffffff);
+  assert.equal(code(nodes), "ui_too_many_nodes");
+  assert.equal(code(structuredClone(kinds)), "ui_too_many_items");
+});
+
+test("a lone surrogate in a render input or reply text is refused", () => {
+  const input = { client: "desktop", keys: [{ keys: "\ud800", meaning: "m" }], arrows: ARROWS, modifier: "Cmd" };
+  assert.equal(checkInput(input), "ui_malformed");
+  const lone = { component: { kind: "key_list", title: "", rows: [{ keys: "a", meaning: "\udc00" }] } };
+  assert.equal(code(page([lone])), "ui_malformed");
+});
+
 test("an extra key is refused as malformed", () => {
   assert.equal(code(page([{ component: { ...keys.component, extra: 1 } }])), "ui_malformed");
   assert.equal(code({ ...page([keys]), extra: 1 }), "ui_malformed");

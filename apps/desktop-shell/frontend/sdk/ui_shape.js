@@ -1,3 +1,17 @@
+/** The most nodes one page may hold. */
+export const NODES_MAX = 2_048;
+/** The most items one list inside a node, or the reply's kinds, may hold. */
+export const ITEMS_MAX = 64;
+/** The most columns one table may hold. */
+export const TABLE_COLUMNS_MAX = 8;
+/** The most lines one diff may hold. */
+export const DIFF_LINES_MAX = 512;
+
+
+
+
+
+
 const TONES = ["normal", "muted", "accent", "success", "warning", "danger"]         ;
 const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"]         ;
 const SPECS                                                                  = {
@@ -40,7 +54,6 @@ export function invariant(belief         , name        )                 {
     throw new Error(`ui invariant broken: ${name}`);
   }
 }
-
 
 
 
@@ -87,29 +100,47 @@ function isUint(value         , max        )                  {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
-/** Whether a value is an array with no missing entry whose every item passes a test.
- * `every` visits only present entries, so a count of the visits below the length is a hole.
- * Inputs: the value and the test. Output: the answer. */
-function isArrayOf(value         , item                            )                     {
+/** An array found longer than its item limit: the refusal code and the node it sits in, null
+ * for the page or the reply. `late` marks the reply's kinds, which the page check precedes. */
+
+const TOO_MANY = "ui_too_many_items";
+
+
+/** Whether a value is an array with no missing entry whose every item passes a test. An array
+ * longer than `max` is not scanned: its refusal is recorded in `scan` and it counts as
+ * fitting, so a sparse array of any length costs nothing. `every` visits only present
+ * entries, so a count of the visits below the length is a hole.
+ * Inputs: the value, the test, the limit, the refusal code and the scan. Output: the answer. */
+function isArrayOf(
+  value         ,
+  item                                           ,
+  max        ,
+  code        ,
+  scan      ,
+)                     {
   if (!Array.isArray(value)) return false;
+  if (value.length > max) {
+    scan.over ??= { code, node: scan.at, late: false };
+    return true;
+  }
   let visited = 0;
-  const passed = value.every((each) => {
+  const passed = value.every((each, index) => {
     visited += 1;
-    return item(each);
+    return item(each, index);
   });
   invariant(visited <= value.length, "every visits at most the length");
   return passed && visited === value.length;
 }
 
 /** Whether a value has the shape of an action. Input: the value. Output: the answer. */
-function isAction(value         )          {
+function isAction(value         , scan      )          {
   return isBag(value) && hasKeys(value, ["id"], ["inputs"]) && isText(value.id)
-    && (value.inputs === undefined || isArrayOf(value.inputs, isText));
+    && (value.inputs === undefined || isArrayOf(value.inputs, isText, ITEMS_MAX, TOO_MANY, scan));
 }
 
-/** Whether one field value has the shape its spec names. Inputs: the value and the spec.
- * Output: the answer. */
-function fits(value         , spec      )          {
+/** Whether one field value has the shape its spec names. Inputs: the value, the spec and the
+ * scan. Output: the answer. */
+function fits(value         , spec      , scan      )          {
   if (typeof spec !== "string") return typeof value === "string" && spec.includes(value);
   switch (spec) {
     case "text": case "id": return isText(value);
@@ -118,31 +149,38 @@ function fits(value         , spec      )          {
     case "u8?": return value === undefined || value === null || isUint(value, 0xff);
     case "u16": return isUint(value, 0xffff);
     case "bool": return typeof value === "boolean";
-    case "action": return isAction(value);
-    case "action?": return value === undefined || value === null || isAction(value);
-    case "labels": return isArrayOf(value, isText);
+    case "action": return isAction(value, scan);
+    case "action?": return value === undefined || value === null || isAction(value, scan);
+    case "labels": return isArrayOf(value, isText, ITEMS_MAX, TOO_MANY, scan);
     case "rows": return isArrayOf(value, (row) => isBag(row)
-      && hasKeys(row, ["keys", "meaning"], []) && isText(row.keys) && isText(row.meaning));
+      && hasKeys(row, ["keys", "meaning"], []) && isText(row.keys) && isText(row.meaning),
+    ITEMS_MAX, TOO_MANY, scan);
     case "choices": return isArrayOf(value, (choice) => isBag(choice)
-      && hasKeys(choice, ["value", "label"], []) && isText(choice.value) && isText(choice.label));
+      && hasKeys(choice, ["value", "label"], []) && isText(choice.value) && isText(choice.label),
+    ITEMS_MAX, TOO_MANY, scan);
     case "columns": return isArrayOf(value, (column) => isBag(column)
       && hasKeys(column, ["label"], ["width"]) && isText(column.label)
-      && (column.width === undefined || column.width === null || isUint(column.width, 0xff)));
+      && (column.width === undefined || column.width === null || isUint(column.width, 0xff)),
+    TABLE_COLUMNS_MAX, TOO_MANY, scan);
     case "table_rows": return isArrayOf(value, (row) => isBag(row)
-      && hasKeys(row, ["cells"], ["action"]) && isArrayOf(row.cells, isText)
-      && (row.action === undefined || row.action === null || isAction(row.action)));
+      && hasKeys(row, ["cells"], ["action"])
+      && isArrayOf(row.cells, isText, TABLE_COLUMNS_MAX, "ui_table_cells", scan)
+      && (row.action === undefined || row.action === null || isAction(row.action, scan)),
+    ITEMS_MAX, TOO_MANY, scan);
     case "kv_rows": return isArrayOf(value, (row) => isBag(row)
       && hasKeys(row, ["key", "value", "tone"], []) && isText(row.key) && isText(row.value)
-      && fits(row.tone, TONES));
+      && fits(row.tone, TONES, scan),
+    ITEMS_MAX, TOO_MANY, scan);
     case "diff_lines": return isArrayOf(value, (line) => isBag(line)
-      && hasKeys(line, ["kind", "text", "clipped"], []) && fits(line.kind, DIFF_KINDS)
-      && isText(line.text) && typeof line.clipped === "boolean");
+      && hasKeys(line, ["kind", "text", "clipped"], []) && fits(line.kind, DIFF_KINDS, scan)
+      && isText(line.text) && typeof line.clipped === "boolean",
+    DIFF_LINES_MAX, TOO_MANY, scan);
   }
 }
 
 /** Whether a value has the shape of a component: a known kind and exactly its fields.
- * Input: the value. Output: the answer. */
-function isComponent(value         )          {
+ * Inputs: the value and the scan. Output: the answer. */
+function isComponent(value         , scan      )          {
   if (!isBag(value) || typeof value.kind !== "string" || !Object.hasOwn(SPECS, value.kind)) {
     return false;
   }
@@ -155,19 +193,34 @@ function isComponent(value         )          {
   });
   const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
   return hasKeys(value, required, optional)
-    && fields.every((field) => fits(value[field], spec[field] ));
+    && fields.every((field) => fits(value[field], spec[field] , scan));
 }
 
+/** How a reply's shape came out: malformed, fitting, or fitting but for one array longer than
+ * its limit, which was not scanned. */
+
+
 /** Whether a value has the shape of a reply, as the Rust decoder reads one: no unknown or
- * missing field, every value in its type. Input: the value. Output: the answer. */
-export function isReply(value         )                       {
-  if (!isBag(value) || !hasKeys(value, ["page", "kinds"], [])) return false;
+ * missing field, every value in its type. An array past its item limit is not scanned, and a
+ * malformed field anywhere wins over it. Input: the value. Output: the shape. */
+export function replyShape(value         )        {
+  if (!isBag(value) || !hasKeys(value, ["page", "kinds"], [])) return "malformed";
   const page = value.page;
   if (!isBag(page) || !hasKeys(page, ["nodes", "root"], []) || !isUint(page.root, 0xffff)) {
-    return false;
+    return "malformed";
   }
-  return isArrayOf(value.kinds, isText) && isArrayOf(page.nodes, (node) => isBag(node)
-    && hasKeys(node, ["component"], ["children", "width"]) && isComponent(node.component)
-    && (node.width === undefined || node.width === null || isUint(node.width, 0xffff))
-    && (node.children === undefined || isArrayOf(node.children, (at) => isUint(at, 0xffff))));
+  const scan       = { at: null, over: null };
+  const nodes = isArrayOf(page.nodes, (node, index) => {
+    scan.at = index;
+    return isBag(node)
+      && hasKeys(node, ["component"], ["children", "width"]) && isComponent(node.component, scan)
+      && (node.width === undefined || node.width === null || isUint(node.width, 0xffff))
+      && (node.children === undefined
+        || isArrayOf(node.children, (at) => isUint(at, 0xffff), NODES_MAX, TOO_MANY, scan));
+  }, NODES_MAX, "ui_too_many_nodes", scan);
+  const kindsScan       = { at: null, over: null };
+  const kinds = isArrayOf(value.kinds, isText, ITEMS_MAX, TOO_MANY, kindsScan);
+  if (!nodes || !kinds) return "malformed";
+  if (scan.over !== null) return scan.over;
+  return kindsScan.over === null ? "fits" : { ...kindsScan.over, late: true };
 }
