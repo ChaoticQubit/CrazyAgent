@@ -547,6 +547,7 @@ impl workflow::Serve for Workflow {
     fn start(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _project: String,
         _workflow: String,
         _input: Vec<u8>,
@@ -554,13 +555,19 @@ impl workflow::Serve for Workflow {
         Err(unserved())
     }
 
-    fn status(&self, host: &dyn sdk::Host, run: u64) -> Result<RunView, Refusal> {
+    fn status(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        run: u64,
+    ) -> Result<RunView, Refusal> {
         status(host, run)
     }
 
     fn runs(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         after: Option<u64>,
         limit: u16,
     ) -> Result<RunPage, Refusal> {
@@ -570,6 +577,7 @@ impl workflow::Serve for Workflow {
     fn block_done(
         &self,
         host: &dyn sdk::Host,
+        _caller: &'static str,
         run: u64,
         step: u32,
         block: String,
@@ -589,11 +597,16 @@ impl workflow::Serve for Workflow {
         )
     }
 
-    fn cancel(&self, _host: &dyn sdk::Host, _run: u64) -> Result<(), Refusal> {
+    fn cancel(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _run: u64,
+    ) -> Result<(), Refusal> {
         Err(unserved())
     }
 
-    fn resume(&self, host: &dyn sdk::Host) -> Result<u32, Refusal> {
+    fn resume(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<u32, Refusal> {
         resume(host)
     }
 }

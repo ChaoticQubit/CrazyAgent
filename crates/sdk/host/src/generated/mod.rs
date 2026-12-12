@@ -126,6 +126,7 @@ impl workflow::Serve for Unserved {
     fn start(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _project: alloc::string::String,
         _workflow: alloc::string::String,
         _input: alloc::vec::Vec<u8>,
@@ -138,6 +139,7 @@ impl workflow::Serve for Unserved {
     fn status(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _run: u64,
     ) -> Result<sdk::generated::workflow::RunView, Refusal> {
         Err(Refusal::Failed {
@@ -148,6 +150,7 @@ impl workflow::Serve for Unserved {
     fn runs(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _after: core::option::Option<u64>,
         _limit: u16,
     ) -> Result<sdk::generated::workflow::RunPage, Refusal> {
@@ -159,6 +162,7 @@ impl workflow::Serve for Unserved {
     fn block_done(
         &self,
         _host: &dyn sdk::Host,
+        _caller: &'static str,
         _run: u64,
         _step: u32,
         _block: alloc::string::String,
@@ -171,13 +175,18 @@ impl workflow::Serve for Unserved {
         })
     }
 
-    fn cancel(&self, _host: &dyn sdk::Host, _run: u64) -> Result<(), Refusal> {
+    fn cancel(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _run: u64,
+    ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
     }
 
-    fn resume(&self, _host: &dyn sdk::Host) -> Result<u32, Refusal> {
+    fn resume(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<u32, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -1208,7 +1217,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.workflow.start(&host, project, workflow, input)
+                self.served
+                    .workflow
+                    .start(&host, self.caller.plugin(), project, workflow, input)
             },
             workflow::check_start_output,
         )
@@ -1278,7 +1289,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.workflow.status(&host, run)
+                self.served
+                    .workflow
+                    .status(&host, self.caller.plugin(), run)
             },
             workflow::check_status_output,
         )
@@ -1301,7 +1314,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.workflow.runs(&host, after, limit)
+                self.served
+                    .workflow
+                    .runs(&host, self.caller.plugin(), after, limit)
             },
             workflow::check_runs_output,
         )
@@ -1330,9 +1345,16 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served
-                    .workflow
-                    .block_done(&host, run, step, block, item, outcome, output)
+                self.served.workflow.block_done(
+                    &host,
+                    self.caller.plugin(),
+                    run,
+                    step,
+                    block,
+                    item,
+                    outcome,
+                    output,
+                )
             },
             workflow::check_block_done_output,
         )
@@ -1369,7 +1391,9 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.workflow.cancel(&host, run)
+                self.served
+                    .workflow
+                    .cancel(&host, self.caller.plugin(), run)
             },
             workflow::check_cancel_output,
         )
@@ -1388,7 +1412,7 @@ impl sdk::Host for Bound<'_, '_> {
                     providers: self.providers,
                     served: self.served,
                 };
-                self.served.workflow.resume(&host)
+                self.served.workflow.resume(&host, self.caller.plugin())
             },
             workflow::check_resume_output,
         )
