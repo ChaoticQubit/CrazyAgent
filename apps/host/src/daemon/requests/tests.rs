@@ -162,6 +162,34 @@ fn a_frame_with_no_body_trips_the_assertion() {
     let _ = rig.requests.answer(vec![0, 0, 0, 0]);
 }
 
+/// A request that panics while it is served leaves its frame wiped and empty, and the
+/// answered frame is wiped too, so a packet or token in either never stays in freed memory.
+#[test]
+fn a_frame_is_wiped_when_the_request_panics_and_when_it_is_answered() {
+    let rig = rig();
+    let mut frame = vec![0, 0, 0, 6];
+    frame.extend_from_slice(b"secret");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig.requests.answer_with(&mut frame, |_| panic!("served"))
+    }));
+    assert!(panicked.is_err());
+    assert!(
+        frame.is_empty(),
+        "the frame of a panicked request was wiped"
+    );
+    let mut frame = vec![0, 0, 0, 6];
+    frame.extend_from_slice(b"secret");
+    assert!(
+        rig.requests
+            .answer_with(&mut frame, |_| Vec::new())
+            .is_empty()
+    );
+    assert!(
+        frame.is_empty(),
+        "the frame of an answered request was wiped"
+    );
+}
+
 /// The whole path over the wire shape: the owner's hello, the token's open, a poll for events
 /// after a cursor, and a close.
 #[test]
