@@ -17,8 +17,27 @@ pub const TIMEOUT_MS_BOUNDS: RangeInclusive<u64> = 10..=30000;
 /// purpose on Windows.
 pub const ENDPOINT_NAME: &str = "host.sock";
 
-/// The most reply bytes a client reads before it refuses the reply.
-pub const REPLY_BYTES_MAX: usize = 1024 * 1024;
+/// The most body bytes one reply frame may carry. A reply of a full `after` page or a full
+/// call output fits; a client refuses a longer length before it allocates.
+pub const REPLY_BYTES_MAX: usize = 2 * 1024 * 1024;
+
+/// The longest the host's handler may run for one request, in milliseconds. Past it the stream
+/// is dropped with no frame.
+pub const HANDLER_MS_MAX: u64 = 10_000;
+
+/// The whole of one client exchange, connect included, in milliseconds.
+pub const EXCHANGE_MS: u64 = 15_000;
+
+/// The version a `hello` request carries.
+pub const WIRE_VERSION: u32 = 1;
+
+/// The reply body the host sends in place of a reply over [`REPLY_BYTES_MAX`].
+pub const REPLY_TOO_LARGE: &[u8] = br#"{"refused":"reply_too_large"}"#;
+
+const _: () = assert!(REPLY_BYTES_MAX >= sdk::wire::CALL_BYTES_MAX + 12);
+const _: () = assert!(REPLY_BYTES_MAX <= u32::MAX as usize);
+const _: () = assert!(REPLY_TOO_LARGE.len() <= REPLY_BYTES_MAX);
+const _: () = assert!(2 * 1000 + HANDLER_MS_MAX < EXCHANGE_MS);
 
 /// The most body bytes one request frame may carry; a longer frame is refused unread.
 pub const FRAME_BYTES_MAX: usize = 64 * 1024;
@@ -96,22 +115,43 @@ pub async fn bind(path: &Path, limits: &ClientLimits) -> io::Result<Listener> {
 
 /// Serves clients until an accept fails: at most `clients_max` at once, one over that closed
 /// before any byte is read, each checked as this user's before its one request is read and
-/// answered by `handler` under `timeout_ms`. Inputs: the listener, the limits and the
-/// handler from a request frame (length first) to the reply bytes. Output: the accept error.
+/// answered by `handler`. The peer check and the request read share `timeout_ms`, the handler
+/// gets [`HANDLER_MS_MAX`], and the reply write gets a second `timeout_ms`. The reply goes as
+/// one frame: its length as a big-endian u32, then the handler's bytes. An empty reply, a
+/// handler past its limit or a handler that panicked sends no frame; a reply over
+/// [`REPLY_BYTES_MAX`] sends [`REPLY_TOO_LARGE`] in its place.
+///
+/// Inputs: the listener, the limits and the handler from a request frame (length first) to the
+/// reply body. Output: the accept error.
+///
+/// # Errors
+///
+/// `setting exceeds supported bounds` for a limit outside its range, or
+/// `timeouts_exceed_exchange` unless `2 * timeout_ms + HANDLER_MS_MAX < EXCHANGE_MS`, both
+/// before any accept.
 pub async fn serve<H, F>(listener: Listener, limits: ClientLimits, handler: H) -> io::Result<()>
 where
     H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
     F: Future<Output = Vec<u8>> + Send + 'static,
 {
-    serve_checked(listener, limits, handler, endpoint::verify_client).await
+    serve_checked(
+        listener,
+        limits,
+        HANDLER_MS_MAX,
+        handler,
+        endpoint::verify_client,
+    )
+    .await
 }
 
-/// [`serve`] with the peer check given, so a row can refuse a peer of this user. Inputs: as
-/// for [`serve`], and the check run on each accepted stream before its first read. Output:
-/// the accept error, or the limits' refusal before any accept.
+/// [`serve`] with the handler's limit and the peer check given, so a row can refuse a peer of
+/// this user or cut a hung handler short. Inputs: as for [`serve`], the handler limit in
+/// milliseconds, and the check run on each accepted stream before its first read. Output: the
+/// accept error, or the refusal before any accept.
 pub(crate) async fn serve_checked<H, F>(
     listener: Listener,
     limits: ClientLimits,
+    handler_ms: u64,
     handler: H,
     peer_check: fn(&Stream) -> io::Result<()>,
 ) -> io::Result<()>
@@ -120,8 +160,14 @@ where
     F: Future<Output = Vec<u8>> + Send + 'static,
 {
     limits.check()?;
+    if 2 * limits.timeout_ms + handler_ms >= EXCHANGE_MS {
+        return Err(io::Error::other("timeouts_exceed_exchange"));
+    }
     let handler = Arc::new(handler);
-    let timeout = Duration::from_millis(limits.timeout_ms);
+    let deadlines = Deadlines {
+        io: Duration::from_millis(limits.timeout_ms),
+        handler: Duration::from_millis(handler_ms),
+    };
     let mut clients = JoinSet::new();
     let result = loop {
         let accepted = endpoint::owner_accept(&listener).await;
@@ -141,7 +187,7 @@ where
             continue;
         }
         let handler = Arc::clone(&handler);
-        clients.spawn(serve_client(stream, handler, timeout, peer_check));
+        clients.spawn(serve_client(stream, handler, deadlines, peer_check));
         assert!(clients.len() <= limits.clients_max);
     };
     clients.abort_all();
@@ -150,29 +196,64 @@ where
     result
 }
 
-/// One client's exchange under `timeout`: the peer check, one frame of at most
-/// [`FRAME_BYTES_MAX`] body bytes, the handler's reply, then a clean close. A refusal, an
-/// error or the timeout drops the stream unanswered. Inputs: the stream, the handler, the
-/// timeout and the peer check. No output.
+/// The time each stage of one client's exchange gets.
+#[derive(Clone, Copy)]
+struct Deadlines {
+    io: Duration,
+    handler: Duration,
+}
+
+/// Builds the reply frame for a handler's body. Input: the body. Output: the length then the
+/// body, the [`REPLY_TOO_LARGE`] frame for a body over [`REPLY_BYTES_MAX`], or none for an
+/// empty body.
+fn reply_frame(body: Vec<u8>) -> Option<Vec<u8>> {
+    if body.is_empty() {
+        return None;
+    }
+    let body = if body.len() > REPLY_BYTES_MAX {
+        REPLY_TOO_LARGE.to_vec()
+    } else {
+        body
+    };
+    let length = u32::try_from(body.len()).expect("REPLY_BYTES_MAX fits a u32");
+    let mut frame = length.to_be_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    assert_eq!(frame.len(), body.len() + 4);
+    Some(frame)
+}
+
+/// One client's exchange: the peer check and one frame of at most [`FRAME_BYTES_MAX`] body
+/// bytes under the io deadline, the handler under its own, then the reply frame under a second
+/// io deadline and a clean close. A refusal, an error, a deadline or an empty reply drops the
+/// stream with no frame. Inputs: the stream, the handler, the deadlines and the peer check. No
+/// output.
 async fn serve_client<H, F>(
     mut stream: Stream,
     handler: Arc<H>,
-    timeout: Duration,
+    deadlines: Deadlines,
     peer_check: fn(&Stream) -> io::Result<()>,
 ) where
     H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
     F: Future<Output = Vec<u8>> + Send + 'static,
 {
-    let exchange = async {
+    let reading = async {
         peer_check(&stream)?;
-        let frame = endpoint::read_frame(&mut stream, FRAME_BYTES_MAX).await?;
-        let reply = handler(frame).await;
-        stream.write_all(&reply).await?;
-        Ok::<(), io::Error>(())
+        endpoint::read_frame(&mut stream, FRAME_BYTES_MAX).await
     };
-    if let Ok(Ok(())) = tokio::time::timeout(timeout, exchange).await {
-        let _ = stream.shutdown().await;
-    }
+    let Ok(Ok(request)) = tokio::time::timeout(deadlines.io, reading).await else {
+        return;
+    };
+    let Ok(reply) = tokio::time::timeout(deadlines.handler, handler(request)).await else {
+        return;
+    };
+    let Some(frame) = reply_frame(reply) else {
+        return;
+    };
+    let writing = async {
+        stream.write_all(&frame).await?;
+        stream.shutdown().await
+    };
+    let _ = tokio::time::timeout(deadlines.io, writing).await;
 }
 
 /// Connects to the host at `path` and checks it runs as this user, all under `timeout`.
@@ -195,19 +276,80 @@ pub fn host_endpoint(state_root: &Path) -> PathBuf {
     state_root.join(ENDPOINT_NAME)
 }
 
-/// Sends one request to the host at `path` and reads its whole reply, all under `timeout`.
+/// Whether a read or write error is how a platform reports a stream the peer closed.
+fn peer_closed(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// Reads until `buffer` is full or the peer closes. Inputs: the stream and the buffer.
+/// Output: how many bytes were read; a close or a reset ends the read without an error.
+async fn fill(stream: &mut Stream, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut read = 0;
+    while read < buffer.len() {
+        match stream.read(&mut buffer[read..]).await {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if peer_closed(&error) => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(read)
+}
+
+/// Reads one reply frame. Input: the stream after the request. Output: the body, or
+/// `host_unanswered` when the stream ends before the four length bytes, `invalid_frame_length`
+/// for a length of zero, `reply_too_long` for a length over [`REPLY_BYTES_MAX`] (refused
+/// before any body is allocated), or `reply_truncated` when the stream ends inside the body.
+async fn read_reply(stream: &mut Stream) -> io::Result<Vec<u8>> {
+    let mut head = [0u8; 4];
+    if fill(stream, &mut head).await? < head.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "host_unanswered",
+        ));
+    }
+    let length = u32::from_be_bytes(head) as usize;
+    if length == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid_frame_length",
+        ));
+    }
+    if length > REPLY_BYTES_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "reply_too_long"));
+    }
+    let mut body = vec![0; length];
+    if fill(stream, &mut body).await? < length {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "reply_truncated",
+        ));
+    }
+    assert_eq!(body.len(), length);
+    Ok(body)
+}
+
+/// Sends one request to the host at `path` and reads its one reply frame, all under `timeout`.
 ///
-/// The body goes as one length-first frame; the reply is read to the end of the stream, which
-/// the host closes after answering; a stream the host closed without a byte reads as empty on
-/// every platform. Inputs: the endpoint path, the request body of 1 to
-/// [`FRAME_BYTES_MAX`] bytes and the timeout. Output: the reply bytes, empty when the host
-/// answered nothing.
+/// The body goes as one length-first frame and the reply comes back the same way, so a stream
+/// that closes with no frame is always an error, never an empty answer. Inputs: the endpoint
+/// path, the request body of 1 to [`FRAME_BYTES_MAX`] bytes and the timeout, [`EXCHANGE_MS`]
+/// for a client. Output: the reply body, 1 to [`REPLY_BYTES_MAX`] bytes.
 ///
 /// # Errors
 ///
-/// `invalid_frame_length` for a body outside its bounds, before any connect; what [`connect`]
-/// refuses; `reply_too_long` when the reply passes [`REPLY_BYTES_MAX`]; `connect_timed_out`
-/// when the whole exchange passes `timeout`; or the error reading or writing the stream.
+/// `invalid_frame_length` for a request body outside its bounds, before any connect, or a
+/// reply frame of length zero; what [`connect`] refuses other than its timeout; `host_unanswered`
+/// when the stream closes or resets before four reply bytes; `reply_too_long` for a reply
+/// length over [`REPLY_BYTES_MAX`]; `reply_truncated` when the stream ends inside the reply;
+/// `exchange_timed_out` when the whole exchange, connect included, passes `timeout`; or the
+/// error reading or writing the stream.
 pub async fn exchange(path: &Path, body: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
     if body.is_empty() || body.len() > FRAME_BYTES_MAX {
         return Err(io::Error::new(
@@ -217,30 +359,23 @@ pub async fn exchange(path: &Path, body: &[u8], timeout: Duration) -> io::Result
     }
     let length = u32::try_from(body.len()).expect("FRAME_BYTES_MAX fits a u32");
     let asking = async {
-        let mut stream = connect(path, timeout).await?;
+        let mut stream = endpoint::owner_connect(path).await?;
+        endpoint::verify_server(&stream)?;
         let mut frame = length.to_be_bytes().to_vec();
         frame.extend_from_slice(body);
-        stream.write_all(&frame).await?;
-        let mut reply = Vec::new();
-        let limit = REPLY_BYTES_MAX as u64 + 1;
-        match (&mut stream).take(limit).read_to_end(&mut reply).await {
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                ) => {}
+        match stream.write_all(&frame).await {
+            Ok(()) => {}
+            Err(error) if peer_closed(&error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "host_unanswered",
+                ));
+            }
             Err(error) => return Err(error),
         }
-        if reply.len() > REPLY_BYTES_MAX {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "reply_too_long"));
-        }
-        assert!(reply.len() <= REPLY_BYTES_MAX);
-        Ok(reply)
+        read_reply(&mut stream).await
     };
     tokio::time::timeout(timeout, asking)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect_timed_out"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "exchange_timed_out"))?
 }

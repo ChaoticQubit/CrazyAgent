@@ -7,8 +7,6 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
 use kernel_common::names::ENGINE_DATABASE;
@@ -145,9 +143,10 @@ impl Drop for Host {
     }
 }
 
-/// Sends one request frame to a host and reads what it answers, in a runtime of its own.
-/// A stream the host closed with no byte written reads as no answer on every platform.
-/// Inputs: the endpoint path and the request body. Output: the answer bytes.
+/// Sends one request to a host through the client's own exchange and reads its reply frame, in
+/// a runtime of its own. A host that sends no frame reads as no answer on every platform.
+/// Inputs: the endpoint path and the request body. Output: the reply body, empty when the
+/// exchange failed with `host_unanswered`.
 fn asked(endpoint: &Path, body: &[u8]) -> Vec<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -155,30 +154,12 @@ fn asked(endpoint: &Path, body: &[u8]) -> Vec<u8> {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut stream = listener::connect(endpoint, WAIT).await.unwrap();
-        let mut request = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
-        request.extend_from_slice(body);
-        stream.write_all(&request).await.unwrap();
-        let mut answer = Vec::new();
-        match tokio::time::timeout(WAIT, stream.read_to_end(&mut answer)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) if closed(&error) && answer.is_empty() => {}
-            Ok(Err(error)) => panic!("the host's answer did not read: {error}"),
-            Err(_) => panic!("the host neither answered nor closed within {WAIT:?}"),
+        match listener::exchange(endpoint, body, WAIT).await {
+            Ok(answer) => answer,
+            Err(error) if error.to_string() == "host_unanswered" => Vec::new(),
+            Err(error) => panic!("the host's answer did not read: {error}"),
         }
-        answer
     })
-}
-
-/// Whether an error is how a platform reads a stream the host closed without writing a byte.
-/// Input: the error. Output: the answer.
-fn closed(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionAborted
-    )
 }
 
 /// Every entry of a folder by name with its length, bytes and modification time, so a row

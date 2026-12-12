@@ -142,7 +142,7 @@ fn tui(base: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn the_tui_connects_to_the_real_host() {
+fn the_tui_does_not_print_connected_for_a_host_that_sends_no_frame() {
     let (_folder, base) = fixture_base();
     let mut host = Host::start(&base);
     let serving = host.serving();
@@ -152,13 +152,59 @@ fn the_tui_connects_to_the_real_host() {
         "{serving}"
     );
     let out = tui(&base, &[]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(text, "tui_connect_failed host_unanswered\n");
+}
+
+#[test]
+fn the_link_is_connected_only_on_a_reply_frame() {
+    use crazyagent_tui::cli::{Link, link_of};
+    let body = br#"{"refused":"session_unknown"}"#.to_vec();
+    assert_eq!(
+        link_of(Ok(body.clone())),
+        Link::Connected {
+            reply_bytes: body.len()
+        }
     );
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text, "tui_connected reply_bytes=0\n");
+    let none = io::Error::new(io::ErrorKind::UnexpectedEof, "host_unanswered");
+    assert_eq!(
+        link_of(Err(none)).status_line(),
+        "tui_connect_failed host_unanswered"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_tui_connects_to_a_host_that_answers_the_close_probe_with_a_frame() {
+    use bus_gateway::listener::{self, ClientLimits};
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let answer: &[u8] = br#"{"refused":"session_unknown"}"#;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let link = runtime.block_on(async {
+        let limits = ClientLimits::default();
+        let endpoint = listener::host_endpoint(folder.path());
+        let bound = listener::bind(&endpoint, &limits).await.unwrap();
+        let served = tokio::spawn(listener::serve(bound, limits, move |request| async move {
+            assert_eq!(&request[4..], br#"{"op":"close","session":"probe"}"#);
+            answer.to_vec()
+        }));
+        let link = crazyagent_tui::cli::connect(folder.path()).await;
+        served.abort();
+        link
+    });
+    assert_eq!(
+        link,
+        crazyagent_tui::cli::Link::Connected {
+            reply_bytes: answer.len()
+        }
+    );
 }
 
 #[test]

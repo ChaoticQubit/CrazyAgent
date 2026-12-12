@@ -1,9 +1,6 @@
-#[cfg(unix)]
 use std::io;
 use std::path::Path;
-#[cfg(unix)]
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 #[cfg(unix)]
@@ -19,6 +16,15 @@ use crate::listener::{ClientLimits, TIMEOUT_MS_BOUNDS};
 /// How long a row waits for a stream to end or answer before it fails, far above any limit
 /// the rows set.
 const WAIT: Duration = Duration::from_secs(10);
+
+/// The request timeout the serving rows set, low enough that serving accepts it.
+const ROW_TIMEOUT_MS: u64 = 2000;
+
+/// The handler that answers each request with its own body. Input: the request frame, length
+/// first. Output: the body.
+async fn echoed(request: Vec<u8>) -> Vec<u8> {
+    request[4..].to_vec()
+}
 
 /// The limits the serving rows use: the defaults with `clients_max` and `timeout_ms` as given.
 /// Inputs: the client bound and the request timeout. Output: the limits.
@@ -120,13 +126,9 @@ async fn closed_unanswered(stream: &mut endpoint::Stream) -> bool {
 async fn a_client_over_clients_max_is_refused() {
     let folder = private_folder();
     let path = folder.path().join("h.sock");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let limits = limits(2, ROW_TIMEOUT_MS);
     let bound = listener::bind(&path, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, echoed));
 
     let mut held = Vec::new();
     for _ in 0..limits.clients_max {
@@ -151,7 +153,7 @@ async fn a_client_over_clients_max_is_refused() {
 async fn a_client_is_read_only_after_the_peer_check() {
     let folder = private_folder();
     let path = folder.path().join("h.sock");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let limits = limits(2, ROW_TIMEOUT_MS);
     let reads = Arc::new(AtomicUsize::new(0));
 
     /// The refusing peer check the row serves under: every peer is another user's.
@@ -163,9 +165,10 @@ async fn a_client_is_read_only_after_the_peer_check() {
     let served = tokio::spawn(listener::serve_checked(
         bound,
         limits,
+        listener::HANDLER_MS_MAX,
         move |request| {
             counted.fetch_add(1, Ordering::SeqCst);
-            async move { request }
+            echoed(request)
         },
         refused,
     ));
@@ -187,7 +190,7 @@ async fn a_client_is_read_only_after_the_peer_check() {
     let counted = Arc::clone(&reads);
     let served = tokio::spawn(listener::serve(bound, limits, move |request| {
         counted.fetch_add(1, Ordering::SeqCst);
-        async move { request }
+        echoed(request)
     }));
     assert_eq!(ask(&path, b"read").await, frame(b"read"));
     assert_eq!(reads.load(Ordering::SeqCst), 1);
@@ -230,28 +233,20 @@ async fn the_socket_folder_is_owner_only() {
 #[tokio::test]
 async fn a_stale_socket_file_is_replaced_and_a_live_one_is_not() {
     let folder = private_folder();
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let limits = limits(2, ROW_TIMEOUT_MS);
 
     let stale = folder.path().join("stale.sock");
     drop(listener::bind(&stale, &limits).await.unwrap());
     assert!(stale.exists(), "a dropped listener leaves its socket file");
     endpoint::private_socket(&stale).unwrap();
     let bound = listener::bind(&stale, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, echoed));
     assert_eq!(ask(&stale, b"stale").await, frame(b"stale"));
     served.abort();
 
     let live = folder.path().join("live.sock");
     let bound = listener::bind(&live, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, echoed));
     assert!(listener::bind(&live, &limits).await.is_err());
     assert_eq!(ask(&live, b"live").await, frame(b"live"));
     served.abort();
@@ -269,11 +264,7 @@ async fn a_request_times_out_at_timeout_ms() {
     let path = folder.path().join("h.sock");
     let limits = limits(1, 100);
     let bound = listener::bind(&path, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, echoed));
 
     let started = Instant::now();
     let mut half = listener::connect(&path, WAIT).await.unwrap();
@@ -390,17 +381,13 @@ async fn windows_bind_checks_the_limits_before_any_pipe() {
 async fn windows_bind_answers_one_owner_client() {
     let (_folder, root) = private_root();
     let path = root.join("host");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+    let limits = limits(2, ROW_TIMEOUT_MS);
     let bound = listener::bind(&path, &limits).await.unwrap();
     assert!(
         root.join("pipes").is_file(),
         "a bound listener published no pipes file"
     );
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, echoed));
 
     assert_eq!(answered(&path, b"owner").await, frame(b"owner"));
     served.abort();
@@ -413,49 +400,217 @@ fn the_host_endpoint_is_the_named_file_in_the_state_root() {
     assert_eq!(listener::ENDPOINT_NAME, "host.sock");
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn an_exchange_returns_the_hosts_whole_reply() {
-    let folder = private_folder();
-    let path = folder.path().join("h.sock");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
+/// A folder or root to bind in and the endpoint path inside it, on either platform. No input.
+/// Output: the guard that removes the folder on drop, and the endpoint path.
+fn endpoint_path() -> (tempfile::TempDir, std::path::PathBuf) {
+    #[cfg(unix)]
+    {
+        let folder = private_folder();
+        let path = folder.path().join("h.sock");
+        (folder, path)
+    }
+    #[cfg(windows)]
+    {
+        let (folder, root) = private_root();
+        (folder, root.join("host"))
+    }
+}
+
+/// Binds an endpoint and serves it with `handler` under the row limits. Inputs: the client
+/// bound and the handler. Output: the folder guard, the endpoint path and the serving task.
+async fn hosted<H, F>(
+    clients_max: usize,
+    handler: H,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    tokio::task::JoinHandle<io::Result<()>>,
+)
+where
+    H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
+    F: std::future::Future<Output = Vec<u8>> + Send + 'static,
+{
+    let (folder, path) = endpoint_path();
+    let limits = limits(clients_max, ROW_TIMEOUT_MS);
     let bound = listener::bind(&path, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(
-        bound,
-        limits,
-        |request| async move { request },
-    ));
+    let served = tokio::spawn(listener::serve(bound, limits, handler));
+    (folder, path, served)
+}
+
+/// Binds an endpoint, accepts one client, reads its request and writes `bytes` raw before it
+/// closes, so a row can hand a client any reply shape. Input: the bytes. Output: the folder
+/// guard, the endpoint path and the task.
+async fn scripted(
+    bytes: Vec<u8>,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    tokio::task::JoinHandle<()>,
+) {
+    let (folder, path) = endpoint_path();
+    let bound = listener::bind(&path, &limits(1, ROW_TIMEOUT_MS))
+        .await
+        .unwrap();
+    let task = tokio::spawn(async move {
+        let mut stream = crate::endpoint::owner_accept(&bound).await.unwrap();
+        crate::endpoint::read_frame(&mut stream, listener::FRAME_BYTES_MAX)
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    (folder, path, task)
+}
+
+#[tokio::test]
+async fn an_exchange_returns_the_hosts_reply_body() {
+    let (_folder, path, served) = hosted(2, echoed).await;
     let reply = listener::exchange(&path, b"ping", WAIT).await.unwrap();
-    assert_eq!(reply, frame(b"ping"));
+    assert_eq!(reply, b"ping");
     served.abort();
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn an_exchange_reads_an_empty_reply_as_empty() {
-    let folder = private_folder();
-    let path = folder.path().join("h.sock");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
-    let bound = listener::bind(&path, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(bound, limits, |_| async { Vec::new() }));
+async fn an_exchange_reads_a_reply_of_the_largest_size() {
+    let (_folder, path, served) = hosted(2, |_| async { vec![7; listener::REPLY_BYTES_MAX] }).await;
     let reply = listener::exchange(&path, b"ping", WAIT).await.unwrap();
-    assert!(reply.is_empty());
+    assert_eq!(reply.len(), listener::REPLY_BYTES_MAX);
     served.abort();
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn an_exchange_refuses_a_reply_over_the_bound() {
-    let folder = private_folder();
-    let path = folder.path().join("h.sock");
-    let limits = limits(2, *TIMEOUT_MS_BOUNDS.end());
-    let bound = listener::bind(&path, &limits).await.unwrap();
-    let served = tokio::spawn(listener::serve(bound, limits, |_| async {
-        vec![7; listener::REPLY_BYTES_MAX + 1]
-    }));
+async fn an_empty_stream_is_host_unanswered() {
+    let (_folder, path, served) = hosted(2, |_| async { Vec::new() }).await;
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "host_unanswered");
+    served.abort();
+}
+
+#[tokio::test]
+async fn a_short_length_prefix_is_host_unanswered() {
+    let (_folder, path, task) = scripted(vec![0, 0]).await;
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "host_unanswered");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_short_reply_is_reply_truncated() {
+    let mut bytes = 100u32.to_be_bytes().to_vec();
+    bytes.extend_from_slice(b"only ten b");
+    let (_folder, path, task) = scripted(bytes).await;
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "reply_truncated");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_of_length_zero_is_invalid_frame_length() {
+    let (_folder, path, task) = scripted(0u32.to_be_bytes().to_vec()).await;
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "invalid_frame_length");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_length_over_the_bound_is_refused_before_its_body_is_read() {
+    let over = u32::try_from(listener::REPLY_BYTES_MAX + 1).unwrap();
+    let (_folder, path, task) = scripted(over.to_be_bytes().to_vec()).await;
     let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
     assert_eq!(refused.to_string(), "reply_too_long");
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_handler_reply_over_the_bound_is_answered_as_too_large() {
+    let (_folder, path, served) =
+        hosted(2, |_| async { vec![7; listener::REPLY_BYTES_MAX + 1] }).await;
+    let reply = listener::exchange(&path, b"ping", WAIT).await.unwrap();
+    assert_eq!(reply, listener::REPLY_TOO_LARGE);
     served.abort();
+}
+
+#[tokio::test]
+async fn a_hang_after_connect_is_exchange_timed_out() {
+    let (_folder, path, served) = hosted(2, |_| std::future::pending()).await;
+    let started = std::time::Instant::now();
+    let refused = listener::exchange(&path, b"ping", Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "exchange_timed_out");
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    served.abort();
+}
+
+#[tokio::test]
+async fn a_handler_past_its_limit_sends_no_frame() {
+    let (_folder, path) = endpoint_path();
+    let limits = limits(2, ROW_TIMEOUT_MS);
+    let bound = listener::bind(&path, &limits).await.unwrap();
+    let served = tokio::spawn(listener::serve_checked(
+        bound,
+        limits,
+        100,
+        |_| std::future::pending(),
+        crate::endpoint::verify_client,
+    ));
+    let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "host_unanswered");
+    served.abort();
+}
+
+#[tokio::test]
+async fn a_handler_that_panics_sends_no_frame_and_the_host_serves_on() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let (_folder, path, served) = hosted(2, move |request| {
+        let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            assert!(!first, "the first request panics");
+            request[4..].to_vec()
+        }
+    })
+    .await;
+    let refused = listener::exchange(&path, b"one", WAIT).await.unwrap_err();
+    assert_eq!(refused.to_string(), "host_unanswered");
+    assert_eq!(
+        listener::exchange(&path, b"two", WAIT).await.unwrap(),
+        b"two"
+    );
+    served.abort();
+}
+
+#[tokio::test]
+async fn the_client_past_clients_max_gets_an_error_not_a_connection() {
+    let (_folder, path, served) = hosted(16, echoed).await;
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(listener::connect(&path, WAIT).await.unwrap());
+    }
+    let refused = listener::exchange(&path, b"seventeen", WAIT)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "host_unanswered");
+    drop(held);
+    served.abort();
+}
+
+#[tokio::test]
+async fn serving_refuses_timeouts_the_client_deadline_would_not_outlast() {
+    for (timeout_ms, served) in [(2499, true), (2500, false)] {
+        let (_folder, path) = endpoint_path();
+        let limits = limits(1, timeout_ms);
+        let bound = listener::bind(&path, &limits).await.unwrap();
+        let task = tokio::spawn(listener::serve(bound, limits, echoed));
+        tokio::task::yield_now().await;
+        if served {
+            assert!(!task.is_finished());
+            task.abort();
+        } else {
+            let refused = task.await.unwrap().unwrap_err();
+            assert_eq!(refused.to_string(), "timeouts_exceed_exchange");
+        }
+    }
 }
 
 #[tokio::test]
