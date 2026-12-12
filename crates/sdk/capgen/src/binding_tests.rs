@@ -314,8 +314,8 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
         "pubstructProviders<'p>{pubclock:&'pdynclock::Provide,}",
         "pubstructServed<'p>{pubecho:&'pdynecho::Serve,pubnote:&'pdynnote::Serve,pubtick:&'pdyntick::Serve,}",
         "pubstructUnserved;",
-        "implecho::ServeforUnserved{fnping(&self,_host:&dynsdk::fixture_served::host::Host,_n:u32)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
-        "impltick::ServeforUnserved{fncount(&self,_host:&dynsdk::fixture_served::host::Host)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
+        "implecho::ServeforUnserved{fnping(&self,_host:&dynsdk::fixture_served::host::Host,_caller:&'staticstr,_n:u32,)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
+        "impltick::ServeforUnserved{fncount(&self,_host:&dynsdk::fixture_served::host::Host,_caller:&'staticstr,)->Result<u32,Refusal>{Err(Refusal::Failed{code:\"capability_unserved\".into(),})}}",
         "implServed<'static>{",
         "pubconstNONE:Served<'static>=Served{echo:&Unserved,note:&Unserved,tick:&Unserved,};",
         "pubstructBound<'g,'p>{caller:Caller<'g>,providers:&'pProviders<'p>,served:&'pServed<'p>,}",
@@ -331,15 +331,15 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
 fn a_served_method_calls_caller_serve_and_a_fresh_bound() {
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     for part in [
-        "fnecho_ping(&self,n:u32)->Result<u32,Refusal>{self.caller.serve(&echo::PING,n,echo::check_ping_input,|provider,n|{lethost=Bound{caller:provider,providers:self.providers,served:self.served,};self.served.echo.ping(&host,n)},echo::check_ping_output,)}",
-        "fntick_count(&self)->Result<u32,Refusal>{self.caller.serve(&tick::COUNT,(),|_|tick::check_count_input(),|provider,_|{lethost=Bound{caller:provider,providers:self.providers,served:self.served,};self.served.tick.count(&host)},tick::check_count_output,)}",
+        "fnecho_ping(&self,n:u32)->Result<u32,Refusal>{self.caller.serve(&echo::PING,n,echo::check_ping_input,|provider,n|{lethost=Bound{caller:provider,providers:self.providers,served:self.served,};self.served.echo.ping(&host,self.caller.plugin(),n)},echo::check_ping_output,)}",
+        "fntick_count(&self)->Result<u32,Refusal>{self.caller.serve(&tick::COUNT,(),|_|tick::check_count_input(),|provider,_|{lethost=Bound{caller:provider,providers:self.providers,served:self.served,};self.served.tick.count(&host,self.caller.plugin())},tick::check_count_output,)}",
         "fnclock_now(&self)->Result<u64,Refusal>{self.caller.call(&clock::NOW,(),|_|clock::check_now_input(),|_|self.providers.clock.now(self.caller.plugin()),clock::check_now_output,)}",
     ] {
         assert!(flat.contains(part), "{part}\n{flat}");
     }
     assert_eq!(flat.matches("self.caller.serve(").count(), 5);
     assert_eq!(flat.matches("self.caller.call(").count(), 1);
-    assert!(!flat.contains("self.caller.plugin(),"), "{flat}");
+    assert_eq!(flat.matches("self.caller.plugin()").count(), 6, "{flat}");
 }
 
 #[test]
