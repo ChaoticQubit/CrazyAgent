@@ -9,13 +9,11 @@ const { checkReply } = await import(new URL("sdk/ui.js", FRONTEND).href);
 const DRAWN = [
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form",
+  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
+  "diff", "message",
 ];
 const ACTION = { id: "act:1", inputs: [] };
 const LATER = {
-  markdown: { kind: "markdown", text: "x" },
-  diff: { kind: "diff", path: "p", lines: [] },
-  message: { kind: "message", author: "a", tone: "normal", text: "t" },
   icon: { kind: "icon", name: "file" },
 };
 
@@ -39,7 +37,7 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 19 layout and display kinds and the 7 input kinds", () => {
+test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds and the 3 rich kinds", () => {
   const sdk = sdkKinds();
   assert.equal(sdk.length, 31);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());

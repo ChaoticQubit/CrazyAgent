@@ -1,11 +1,13 @@
 import {
   button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
 } from "./view-inputs.js";
+import { diff, markdown, message } from "./view-rich.js";
 
 export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
-  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form",
+  "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
+  "diff", "message",
 ]);
 
 const GAP_CLASS_MAX = 6;
@@ -158,6 +160,9 @@ function drawComponent(component, key, kids, scope) {
           h("button", "retry", "btn", { attrs: { type: "button" }, text: "Try again", on: "retry" }),
         ],
       });
+    case "markdown": return markdown(key, component);
+    case "diff": return diff(key, component);
+    case "message": return message(key, component, textClass(component.tone));
     case "key_list": return keyList(key, component);
     case "table": return table(key, component);
     case "kv": return kv(key, component);
