@@ -527,12 +527,13 @@ fn a_host_secret_variable_is_absent_in_the_confined_child() {
 
 /// The git settings a confined git child holds: the kind's own pairs and the ones every agent
 /// process already gets.
-const GIT_PAIRS: [(&str, &str); 5] = [
+const GIT_PAIRS: [(&str, &str); 6] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_ATTR_NOSYSTEM", "1"),
     ("GIT_GRAFT_FILE", "/dev/null"),
+    ("GIT_ALLOW_PROTOCOL", ""),
 ];
 
 /// A git launch's child holds each fixed git setting and the caller's allowed variable; a plain
@@ -598,13 +599,17 @@ fn a_caller_set_git_variable_is_refused_for_the_git_kind() {
     }
 }
 
-/// The git kind's table is exactly its two pairs, which with the settings every agent process
-/// gets make all five git settings, and no caller may set either name.
+/// The git kind's table is exactly its three pairs, which with the settings every agent process
+/// gets make all six git settings, and no caller may set either name.
 #[test]
 fn the_git_kind_table_is_exact() {
     assert_eq!(
         GIT_KIND_ENV,
-        [("GIT_ATTR_NOSYSTEM", "1"), ("GIT_GRAFT_FILE", "/dev/null")]
+        [
+            ("GIT_ATTR_NOSYSTEM", "1"),
+            ("GIT_GRAFT_FILE", "/dev/null"),
+            ("GIT_ALLOW_PROTOCOL", "")
+        ]
     );
     let all: Vec<(&str, &str)> = GIT_KIND_ENV
         .into_iter()

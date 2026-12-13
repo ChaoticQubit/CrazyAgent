@@ -12,6 +12,9 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The `landing.diff` provider: a landing diff read through the host's `exec` provider and
+/// parsed into files by the landing crate.
+pub mod landing_diff;
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
 /// The owner capability files the host keeps for its owner clients, and the check that
