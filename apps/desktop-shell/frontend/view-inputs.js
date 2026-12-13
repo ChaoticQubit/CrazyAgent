@@ -192,6 +192,8 @@ export function tabs(key, component, kids) {
   invariant(kids.length === component.labels.length, "one child per tab");
   const strip = h("div", "strip", "tabs", {
     attrs: { role: "tablist" },
+    on: "arrows",
+    arg: { id: component.id, values: component.labels.map((_, index) => String(index)) },
     kids: component.labels.map((label, index) => h("button", `t${index}`, "tab", {
       attrs: { type: "button", role: "tab" },
       text: label,

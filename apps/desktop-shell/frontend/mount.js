@@ -17,6 +17,7 @@ const LINK_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "da
 const CONTROL_TAGS = new Set(["button", "input", "select", "textarea", "a"]);
 const CONTROL_ROLES = new Set(["switch", "tab", "radio", "button", "link", "checkbox"]);
 const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
+const ENDS = Object.freeze({ Home: 0, End: -1 });
 
 /** Throws when a mount belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
@@ -107,7 +108,9 @@ export function createMount(document, container, host) {
   function step(rec, event) {
     const { id, values } = rec.node.arg;
     const at = values.indexOf(held.get(id).value);
-    const next = (at + STEPS[event.key] + values.length) % values.length;
+    const next = Object.hasOwn(ENDS, event.key)
+      ? (ENDS[event.key] + values.length) % values.length
+      : (at + STEPS[event.key] + values.length) % values.length;
     event.preventDefault();
     setHeld(id, values[next]);
     rec.kids[next].element.focus();
@@ -125,7 +128,8 @@ export function createMount(document, container, host) {
       if (event.repeat) return;
     }
     if (type === "keydown" && on === "arrows") {
-      if (Object.hasOwn(STEPS, event.key)) step(rec, event);
+      const handled = Object.hasOwn(STEPS, event.key) || Object.hasOwn(ENDS, event.key);
+      if (handled && !event.metaKey && !event.ctrlKey && !event.altKey) step(rec, event);
       return;
     }
     switch (on) {

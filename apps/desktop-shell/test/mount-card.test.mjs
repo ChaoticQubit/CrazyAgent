@@ -6,6 +6,8 @@ const { createMount } = await import(new URL("mount.js", FRONTEND).href);
 const { view } = await import(new URL("view.js", FRONTEND).href);
 const { checkReply } = await import(new URL("sdk/ui.js", FRONTEND).href);
 
+let focused = null;
+
 class Node {
   constructor(tag) {
     Object.assign(this, { tag, childNodes: [], parentNode: null, className: "", own: "", held: "" });
@@ -31,7 +33,7 @@ class Node {
   set value(next) { this.held = next; }
   setAttribute(name, value) { this.attrs.set(name, value); }
   removeAttribute(name) { this.attrs.delete(name); }
-  focus() {}
+  focus() { focused = this; }
   addEventListener(type, run) { this.listeners.set(type, run); }
   append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
 
@@ -146,4 +148,47 @@ test("a table row act ignores repeat and modifier keydowns and takes one plain E
   press("Enter");
   press(" ");
   assert.deepEqual(sent.map(([id]) => id), ["row", "row"]);
+});
+
+test("tab arrows, Home and End select and focus a tab, wrap, and ignore modifiers and untrusted keys", () => {
+  const { sent, container } = mounted([
+    { component: { kind: "stack", direction: "column", gap: 1 }, children: [1, 5] },
+    { component: { kind: "tabs", id: "tb", labels: ["One", "Two", "Three"], selected: 0 }, children: [2, 3, 4] },
+    { component: text },
+    { component: text },
+    { component: text },
+    { component: { kind: "button", label: "Go", action: act("act:go", ["tb"]) } },
+  ]);
+  const strip = byRole(container, "tablist")[0];
+  const tabs = byRole(container, "tab");
+  const selected = () => tabs.map((tab) => tab.attrs.get("aria-selected"));
+  const press = (key, extra = {}) => {
+    const event = trusted({ key, ...extra });
+    strip.listeners.get("keydown")(event);
+    return event;
+  };
+  assert.equal(press("ArrowRight").prevented, 1);
+  assert.deepEqual(selected(), ["false", "true", "false"]);
+  assert.equal(focused, tabs[1]);
+  press("ArrowRight");
+  press("ArrowRight");
+  assert.deepEqual(selected(), ["true", "false", "false"]);
+  assert.equal(focused, tabs[0]);
+  press("ArrowLeft");
+  assert.deepEqual(selected(), ["false", "false", "true"]);
+  assert.equal(focused, tabs[2]);
+  press("Home");
+  assert.equal(focused, tabs[0]);
+  press("End");
+  assert.deepEqual(selected(), ["false", "false", "true"]);
+  assert.equal(focused, tabs[2]);
+  for (const extra of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+    assert.equal(press("ArrowLeft", extra).prevented, 0);
+    assert.equal(press("Home", extra).prevented, 0);
+  }
+  assert.equal(press("ArrowLeft", { isTrusted: false }).prevented, 0);
+  assert.equal(press("Tab").prevented, 0);
+  assert.deepEqual(selected(), ["false", "false", "true"]);
+  bubble(byTag(container, "button").find((node) => node.own === "Go"), "click");
+  assert.deepEqual(sent, [["act:go", { tb: "2" }]]);
 });
