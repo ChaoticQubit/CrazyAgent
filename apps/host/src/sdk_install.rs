@@ -244,5 +244,8 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
     }
 }
 
+#[cfg(unix)]
+mod native;
+
 #[cfg(test)]
 mod tests;
