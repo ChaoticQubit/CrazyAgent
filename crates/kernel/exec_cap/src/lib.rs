@@ -25,10 +25,14 @@ pub const WRAP_REFUSED: &str = "exec_wrap_refused";
 pub const ENV_ALLOWED: [&str; 3] = ["TERM", "COLORTERM", "NO_COLOR"];
 
 /// The git settings a git launch adds on top of the ones every agent process gets: no system
-/// attributes file and an empty graft file, so neither the owner's machine nor a graft file
-/// left in the repository changes what git reads. Set after the caller's variables.
-pub const GIT_KIND_ENV: [(&str, &str); 2] =
-    [("GIT_ATTR_NOSYSTEM", "1"), ("GIT_GRAFT_FILE", "/dev/null")];
+/// attributes file, an empty graft file, and an empty allowed-protocol list, so neither the
+/// owner's machine nor a graft file or a `protocol.<name>.allow` left in the repository
+/// changes what git reads or which transport it opens. Set after the caller's variables.
+pub const GIT_KIND_ENV: [(&str, &str); 3] = [
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_GRAFT_FILE", "/dev/null"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+];
 
 /// A harness launch's git identity name or email is blank, over [`IDENTITY_BYTES_MAX`] bytes,
 /// or holds a control byte, `<` or `>`.

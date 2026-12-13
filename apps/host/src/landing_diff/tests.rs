@@ -589,11 +589,15 @@ fn a_repo_local_fsmonitor_command_does_not_run() {
     assert!(!marker.exists(), "the fsmonitor command ran");
 }
 
-/// A lazy fetch for a missing blob does not reach a transport, so a repo-local
-/// `core.sshCommand` does not run.
-#[test]
-fn a_lazy_fetch_does_not_run_the_ssh_command() {
-    let source = Repo::new();
+/// A partial clone whose two trees name blobs it does not hold: `source` holds them. The repo's
+/// config gets `config`, and its `origin` promisor remote is `url`. Input: the source, the
+/// remote URL and the config pairs. Output: the repo, the two tree ids and the blob the diff
+/// needs.
+fn partial_clone(
+    source: &Repo,
+    url: &str,
+    config: &[(&str, String)],
+) -> (Repo, String, String, String) {
     source.write("f.txt", "one\n");
     let first = source.commit("one");
     source.write("f.txt", "two\n");
@@ -601,15 +605,15 @@ fn a_lazy_fetch_does_not_run_the_ssh_command() {
     let blob = |rev: &str| git(source.path(), &["rev-parse", &format!("{rev}:f.txt")]);
     let (old, new) = (blob(&first), blob(&second));
     let repo = Repo::new();
-    let marks = tempfile::tempdir().expect("a folder");
-    let marker = marks.path().join("ssh");
     for (key, value) in [
         ("extensions.partialClone", "origin".to_owned()),
         ("remote.origin.promisor", "true".to_owned()),
-        ("remote.origin.url", "ssh://example.invalid/x".to_owned()),
-        ("core.sshCommand", touching(&marker)),
-    ] {
-        git(repo.path(), &["config", key, &value]);
+        ("remote.origin.url", url.to_owned()),
+    ]
+    .iter()
+    .chain(config)
+    {
+        git(repo.path(), &["config", key, value]);
     }
     let tree = |blob: &str| {
         git_fed(
@@ -621,9 +625,81 @@ fn a_lazy_fetch_does_not_run_the_ssh_command() {
         .to_owned()
     };
     let (from, to) = (tree(&old), tree(&new));
+    (repo, from, to, new.trim().to_owned())
+}
+
+/// Whether the repo holds the object, asked of git with the user's config out of the way and
+/// without a lazy fetch of its own.
+fn holds(repo: &Repo, id: &str) -> bool {
+    let mut command = Command::new("git");
+    command
+        .args(["cat-file", "-e", id])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    isolated(&mut command, repo.path());
+    command.status().expect("git runs").success()
+}
+
+/// A lazy fetch for a missing blob does not reach a transport, so a repo-local
+/// `core.sshCommand` does not run.
+#[test]
+fn a_lazy_fetch_does_not_run_the_ssh_command() {
+    let source = Repo::new();
+    let marks = tempfile::tempdir().expect("a folder");
+    let marker = marks.path().join("ssh");
+    let (repo, from, to, _) = partial_clone(
+        &source,
+        "ssh://example.invalid/x",
+        &[("core.sshCommand", touching(&marker))],
+    );
     let runs = RealRuns::new(false);
     let _ = diff_of(&runs, &repo.folder(), &from, &to, 0);
     assert!(!marker.exists(), "the ssh command ran");
+}
+
+/// A repo-local `protocol.ssh.allow=always` does not open the ssh transport for a lazy fetch,
+/// so a repo-local `core.sshCommand` does not run.
+#[test]
+fn a_repo_local_ssh_allow_does_not_open_the_ssh_transport() {
+    let source = Repo::new();
+    let marks = tempfile::tempdir().expect("a folder");
+    let marker = marks.path().join("ssh");
+    let (repo, from, to, blob) = partial_clone(
+        &source,
+        "ssh://example.invalid/x",
+        &[
+            ("protocol.ssh.allow", "always".to_owned()),
+            ("core.sshCommand", touching(&marker)),
+        ],
+    );
+    let runs = RealRuns::new(false);
+    let _ = diff_of(&runs, &repo.folder(), &from, &to, 0);
+    assert!(!marker.exists(), "the ssh command ran");
+    assert!(!holds(&repo, &blob), "the blob was fetched");
+}
+
+/// A repo-local `protocol.file.allow=always` does not open the file transport for a lazy fetch,
+/// so a missing blob is not fetched from a local remote.
+#[cfg(unix)]
+#[test]
+fn a_repo_local_file_allow_does_not_open_the_file_transport() {
+    let source = Repo::new();
+    for (key, value) in [
+        ("uploadpack.allowAnySHA1InWant", "true"),
+        ("uploadpack.allowFilter", "true"),
+    ] {
+        git(source.path(), &["config", key, value]);
+    }
+    let url = format!("file://{}", source.path().display());
+    let (repo, from, to, blob) = partial_clone(
+        &source,
+        &url,
+        &[("protocol.file.allow", "always".to_owned())],
+    );
+    let runs = RealRuns::new(false);
+    let _ = diff_of(&runs, &repo.folder(), &from, &to, 0);
+    assert!(!holds(&repo, &blob), "the blob was fetched");
 }
 
 /// A range is refused as a ref, and a file name as the second ref is an unknown revision, not

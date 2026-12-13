@@ -96,7 +96,8 @@ fn ref_valid(name: &str) -> bool {
 }
 
 /// Runs `diff-tree -r -p -M --no-ext-diff --no-textconv --no-color --end-of-options from to --`
-/// in `folder` with replace objects, fsmonitor and every transport off, as `caller` and reads its output until the run ends or the host holds more than
+/// in `folder` with replace objects, fsmonitor and every transport off, whatever the repository's
+/// config says, as `caller` and reads its output until the run ends or the host holds more than
 /// [`DIFF_BYTES_MAX`] bytes, in which case it stops the run and reports the read as cut.
 /// A read that lost bytes before the oldest one kept is refused, never parsed.
 /// Inputs: the exec provider, the caller, the folder, the two refs and how long to wait for
