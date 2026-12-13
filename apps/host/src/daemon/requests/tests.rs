@@ -1,9 +1,12 @@
-use super::{HELLO_REFUSED, HostOwner, Requests, bundled};
+use super::{HELLO_REFUSED, HostOwner, Requests, WIRE_REFUSED, bundled};
+use crate::daemon::dispatch::Dispatch;
 use crate::gateway::bundled_grants;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerKeys};
 use crate::sdk_storage::HostLog;
 use crate::session::{self, SessionStore, system_fill};
 use crate::store;
+use crate::switches::HostSwitches;
+use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_storage::StorageError;
 use kernel_storage::namespace::PLUGINS;
 use kernel_storage::state_log::Draft;
@@ -22,6 +25,15 @@ fn body(revision: u64) -> Result<String, StorageError> {
     Ok(format!(
         r#"{{"cursor":{revision},"request_id":"r","client_id":"c"}}"#
     ))
+}
+
+/// Every bundled plugin of an id, the test grant a row opens a session under. Input: the id.
+/// Output: the plugin, or none.
+fn any_bundled(id: &str) -> Option<&'static str> {
+    BUNDLED_GRANTS
+        .iter()
+        .map(|grant| grant.plugin)
+        .find(|plugin| *plugin == id)
 }
 
 /// A host's answerer over real owner keys and a real store, with the endpoint check a row can
@@ -46,7 +58,7 @@ fn rig() -> Rig {
     let sessions = SessionStore::new(
         store::reader(state.path()).unwrap(),
         bundled_grants(),
-        bundled,
+        any_bundled,
         system_fill,
     );
     let root = KeyRoot::open(&owners_path).unwrap();
@@ -63,6 +75,11 @@ fn rig() -> Rig {
         sessions,
         keys,
         Box::new(move || Ok(flag.load(Ordering::SeqCst))),
+        Dispatch::new(
+            state.path().to_path_buf(),
+            bundled_grants(),
+            HostSwitches::load(&writer),
+        ),
     );
     Rig {
         _state: state,
@@ -130,7 +147,14 @@ impl Rig {
 
     /// Runs hello and open with the real capability. Output: the session id's hex.
     fn session(&self) -> String {
-        let hello = self.ask(&json!({"op":"hello","packet":self.capability(),"plugin":PLUGIN}));
+        self.session_of(PLUGIN)
+    }
+
+    /// Runs hello and open with the real capability for one plugin. Input: the plugin.
+    /// Output: the session id's hex.
+    fn session_of(&self, plugin: &str) -> String {
+        let hello =
+            self.ask(&json!({"op":"hello","wire":1,"packet":self.capability(),"plugin":plugin}));
         let token = hello["token"].as_str().expect("a token").to_owned();
         let opened = self.ask(&json!({"op":"open","token":token}));
         opened["session"].as_str().expect("a session").to_owned()
@@ -223,7 +247,7 @@ fn hello_open_after_and_close_serve_one_session() {
 #[test]
 fn a_token_used_twice_over_the_wire_is_refused() {
     let rig = rig();
-    let hello = rig.ask(&json!({"op":"hello","packet":rig.capability(),"plugin":PLUGIN}));
+    let hello = rig.ask(&json!({"op":"hello","wire":1,"packet":rig.capability(),"plugin":PLUGIN}));
     let token = hello["token"].as_str().unwrap();
     let first = rig.ask(&json!({"op":"open","token":token}));
     assert!(first["session"].is_string());
@@ -250,7 +274,7 @@ fn a_hello_without_the_owner_capability_is_refused() {
         String::new(),
     ];
     for packet in packets {
-        let reply = rig.ask(&json!({"op":"hello","packet":packet,"plugin":PLUGIN}));
+        let reply = rig.ask(&json!({"op":"hello","wire":1,"packet":packet,"plugin":PLUGIN}));
         assert_eq!(reply["refused"], HELLO_REFUSED, "{packet}");
         assert!(reply.get("token").is_none());
     }
@@ -263,11 +287,11 @@ fn each_capability_admits_its_own_kind() {
     let rig = rig();
     let tui = fs::read(rig.owners_path.join(KEYS[0])).unwrap();
     let ok = rig.ask(&json!({
-        "op":"hello","packet":Rig::packet(b"CAO1", 0, &tui),"plugin":PLUGIN
+        "op":"hello","wire":1,"packet":Rig::packet(b"CAO1", 0, &tui),"plugin":PLUGIN
     }));
     assert!(ok["token"].is_string());
     let crossed = rig.ask(&json!({
-        "op":"hello","packet":Rig::packet(b"CAO1", 1, &tui),"plugin":PLUGIN
+        "op":"hello","wire":1,"packet":Rig::packet(b"CAO1", 1, &tui),"plugin":PLUGIN
     }));
     assert_eq!(crossed["refused"], HELLO_REFUSED);
 }
@@ -277,7 +301,7 @@ fn each_capability_admits_its_own_kind() {
 fn a_replaced_endpoint_refuses_the_hello() {
     let rig = rig();
     rig.unchanged.store(false, Ordering::SeqCst);
-    let reply = rig.ask(&json!({"op":"hello","packet":rig.capability(),"plugin":PLUGIN}));
+    let reply = rig.ask(&json!({"op":"hello","wire":1,"packet":rig.capability(),"plugin":PLUGIN}));
     assert_eq!(reply["refused"], HELLO_REFUSED);
 }
 
@@ -285,7 +309,8 @@ fn a_replaced_endpoint_refuses_the_hello() {
 #[test]
 fn a_hello_for_an_unknown_plugin_gets_no_token() {
     let rig = rig();
-    let reply = rig.ask(&json!({"op":"hello","packet":rig.capability(),"plugin":"stranger"}));
+    let reply =
+        rig.ask(&json!({"op":"hello","wire":1,"packet":rig.capability(),"plugin":"stranger"}));
     assert_eq!(reply["refused"], session::PLUGIN_UNKNOWN);
 }
 
@@ -297,7 +322,7 @@ fn a_refusal_carries_none_of_what_it_was_shown() {
     let token = "ab".repeat(32);
     let id = "cd".repeat(32);
     for request in [
-        json!({"op":"hello","packet":wrong,"plugin":PLUGIN}),
+        json!({"op":"hello","wire":1,"packet":wrong,"plugin":PLUGIN}),
         json!({"op":"open","token":token}),
         json!({"op":"after","session":id,"stem":"workflow","kinds":[ENDED],"after":0}),
         json!({"op":"close","session":id}),
@@ -330,4 +355,134 @@ fn a_poll_for_a_stem_the_plugin_may_not_read_is_refused() {
         "op":"after","session":id,"stem":"nothing","kinds":[ENDED],"after":0
     }));
     assert_eq!(reply["refused"], session::KINDS_REFUSED);
+}
+
+/// The host store's revision, which only a committed write moves. Input: the rig. Output: it.
+fn revision(rig: &Rig) -> i64 {
+    rig.writer
+        .query_row("SELECT revision FROM state WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+/// A hello whose wire is missing, another number or not a number is refused `wire_version`
+/// before its packet is looked at, and one of a newer wire with more fields still is.
+#[test]
+fn a_hello_of_another_wire_version_is_refused_before_its_packet_is_checked() {
+    let rig = rig();
+    let wrong = Rig::packet(b"CAO1", 1, &[9; 32]);
+    for request in [
+        json!({"op":"hello","packet":wrong,"plugin":PLUGIN}),
+        json!({"op":"hello","wire":2,"packet":wrong,"plugin":PLUGIN}),
+        json!({"op":"hello","wire":"1","packet":wrong,"plugin":PLUGIN}),
+        json!({"op":"hello","wire":2,"packet":rig.capability(),"plugin":PLUGIN,"newer":true}),
+    ] {
+        assert_eq!(rig.ask(&request)["refused"], WIRE_REFUSED, "{request}");
+    }
+    let admitted =
+        rig.ask(&json!({"op":"hello","wire":1,"packet":rig.capability(),"plugin":PLUGIN}));
+    assert!(admitted["token"].is_string());
+}
+
+/// Only a tier-3 bundled plugin may open a client session.
+#[test]
+fn only_a_tier_three_bundled_plugin_opens_a_client_session() {
+    assert_eq!(bundled("keys-help"), Some("keys-help"));
+    for grant in &BUNDLED_GRANTS {
+        if grant.plugin != "keys-help" {
+            assert_eq!(bundled(grant.plugin), None, "{}", grant.plugin);
+        }
+    }
+}
+
+/// A read call as a plugin with the grant returns its output raw, and commits nothing.
+#[test]
+fn a_read_call_returns_its_output_and_commits_nothing() {
+    let rig = rig();
+    let id = rig.session();
+    let before = revision(&rig);
+    for phase in ["render", "act"] {
+        let reply = rig.ask(&json!({
+            "op":"call","session":id,"capability":"storage.keys","phase":phase,
+            "input":r#"{"after":null}"#
+        }));
+        assert_eq!(reply, json!({"output":{"keys":[],"more":false}}), "{phase}");
+    }
+    assert_eq!(revision(&rig), before);
+}
+
+/// A call as a plugin without the grant is the gateway's refusal in the `refusal` shape.
+#[test]
+fn a_call_without_the_grant_is_the_gateways_refusal() {
+    let rig = rig();
+    let id = rig.session_of("keys-help");
+    let reply = rig.ask(&json!({
+        "op":"call","session":id,"capability":"workflow.runs","phase":"render",
+        "input":r#"{"after":null,"limit":10}"#
+    }));
+    assert!(reply["refusal"].is_object(), "{reply}");
+    assert!(reply["refused"].is_null());
+}
+
+/// A write capability is refused in the render phase before the gateway and in the act phase
+/// until a write path is served, whoever calls it.
+#[test]
+fn a_write_call_is_refused_in_render_and_unserved_in_act() {
+    let rig = rig();
+    let id = rig.session();
+    let input = r#"{"project":"p","workflow":"w","input":""}"#;
+    let render = rig.ask(&json!({
+        "op":"call","session":id,"capability":"workflow.start","phase":"render","input":input
+    }));
+    assert_eq!(render["refused"], "plugin_call_in_render");
+    let act = rig.ask(&json!({
+        "op":"call","session":id,"capability":"workflow.start","phase":"act","input":input
+    }));
+    assert_eq!(act["refused"], "call_write_unserved");
+    let put = rig.ask(&json!({
+        "op":"call","session":id,"capability":"storage.put","phase":"act",
+        "input":r#"{"key":"k","value":""}"#
+    }));
+    assert_eq!(put["refused"], "call_write_unserved");
+}
+
+/// A call names no plugin and trusts no id: an unknown, malformed or closed session is
+/// refused `session_unknown`, and a phase or a field outside the request set gets no bytes.
+#[test]
+fn a_call_needs_an_open_session_and_a_known_shape() {
+    let rig = rig();
+    let id = rig.session();
+    let call = |session: &str| {
+        rig.ask(&json!({
+            "op":"call","session":session,"capability":"storage.keys","phase":"render",
+            "input":r#"{"after":null}"#
+        }))
+    };
+    assert_eq!(call("nope")["refused"], session::SESSION_UNKNOWN);
+    assert_eq!(call(&"ef".repeat(32))["refused"], session::SESSION_UNKNOWN);
+    assert_eq!(call(&id)["output"]["more"], false);
+    rig.ask(&json!({"op":"close","session":id}));
+    assert_eq!(call(&id)["refused"], session::SESSION_UNKNOWN);
+    for bad in [
+        json!({"op":"call","session":id,"capability":"storage.keys","phase":"run","input":"{}"}),
+        json!({"op":"call","session":id,"capability":"storage.keys","input":"{}"}),
+        json!({"op":"call","session":id,"capability":"storage.keys","phase":"render","input":"{}","plugin":"workflow"}),
+        json!({"op":"call","session":id,"capability":"storage.keys","phase":"render","input":"{}","confirm":"ab"}),
+    ] {
+        assert_eq!(rig.ask(&bad), Value::Null, "{bad}");
+    }
+}
+
+/// An unknown capability or an input the capability does not take is the SDK's refusal.
+#[test]
+fn an_unknown_capability_or_bad_input_is_a_refusal() {
+    let rig = rig();
+    let id = rig.session();
+    for (capability, input) in [("nothing.here", "{}"), ("storage.keys", "not json")] {
+        let reply = rig.ask(&json!({
+            "op":"call","session":id,"capability":capability,"phase":"render","input":input
+        }));
+        assert!(reply["refusal"].is_object(), "{reply}");
+    }
 }

@@ -421,3 +421,23 @@ fn a_session_idle_past_the_window_answers_no_poll() {
     );
     assert!(!rig.sessions.close(&id));
 }
+
+/// A touch names the session's plugin and moves its idle clock, so a session touched inside
+/// each window outlives one that is not, while a closed, expired or unknown id names none.
+#[test]
+fn a_touch_moves_the_idle_clock_and_an_expired_or_unknown_id_names_no_plugin() {
+    let rig = rig(system_fill);
+    let touched = rig.session(FLOW);
+    let silent = rig.session(WATCHER);
+    let mut at = AT;
+    for _ in 0..3 {
+        at += SESSION_IDLE_MS - 1;
+        assert_eq!(rig.sessions.touch(&touched, at), Some(FLOW));
+    }
+    assert_eq!(rig.sessions.touch(&silent, at), None);
+    assert!(!rig.sessions.close(&silent));
+    let never = super::secret_from_hex(&[b'0'; 64]).unwrap();
+    assert_eq!(rig.sessions.touch(&never, at), None);
+    assert!(rig.sessions.close(&touched));
+    assert_eq!(rig.sessions.touch(&touched, at), None);
+}

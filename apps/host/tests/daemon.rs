@@ -9,14 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
-#[cfg(unix)]
-use host::sdk_storage::HostLog;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::{host_root, spawn_gate};
-#[cfg(unix)]
-use kernel_storage::namespace::PLUGINS;
-#[cfg(unix)]
-use kernel_storage::state_log::Draft;
 #[cfg(unix)]
 use serde_json::{Value, json};
 
@@ -316,41 +310,6 @@ fn the_windows_state_root_is_private() {
 }
 
 #[cfg(unix)]
-/// The `events` body of a revision, as the host's own appends build it.
-/// Input: the revision. Output: the text.
-fn event_body(revision: u64) -> Result<String, kernel_storage::StorageError> {
-    Ok(format!(
-        r#"{{"cursor":{revision},"request_id":"r","client_id":"c"}}"#
-    ))
-}
-
-#[cfg(unix)]
-/// Appends one `workflow` event to a started host's store, in its own committed request, from a
-/// second connection. Inputs: the state root and the body. Output: the seq.
-fn logged(root: &Path, body: &[u8]) -> u64 {
-    let mut db = host::store::open(root).unwrap();
-    let tx = db.transaction().unwrap();
-    let seq = {
-        let log = HostLog::writing(&tx, Box::new(|_| Ok(())), event_body);
-        log.with(|appender| {
-            appender.append_plugin(
-                "workflow",
-                &Draft {
-                    aggregate: PLUGINS,
-                    kind: "WorkflowRunEnded",
-                    schema: 1,
-                    at_ms: 1_000,
-                    body,
-                },
-            )
-        })
-        .unwrap()
-    };
-    tx.commit().unwrap();
-    seq
-}
-
-#[cfg(unix)]
 /// The hex of the owner packet for the desktop capability file the host made.
 /// Input: the state root. Output: the text.
 fn desktop_packet(root: &Path) -> String {
@@ -389,18 +348,29 @@ fn a_fresh_host_makes_its_store_at_revision_zero() {
 }
 
 #[cfg(unix)]
+/// Opens a client session as one plugin over the real socket. Inputs: the endpoint, the state
+/// root and the plugin. Output: the session id's hex.
+fn session(endpoint: &Path, root: &Path, plugin: &str) -> String {
+    let hello = call(
+        endpoint,
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(root),"plugin":plugin}),
+    );
+    let token = hello["token"].as_str().expect("a token").to_owned();
+    let opened = call(endpoint, &json!({"op":"open","token":token}));
+    opened["session"].as_str().expect("a session").to_owned()
+}
+
+#[cfg(unix)]
 #[test]
-fn an_owner_client_reads_events_after_a_cursor_with_a_single_use_token() {
+fn an_owner_client_opens_a_tier_three_session_with_a_single_use_token() {
     let (_folder, base) = fixture_base();
     let root = state_root(&base);
     let mut host = Host::start(&base);
     let (endpoint, _line) = host.serving();
-    let first = logged(&root, b"one");
-    let second = logged(&root, b"two");
 
     let hello = call(
         &endpoint,
-        &json!({"op":"hello","packet":desktop_packet(&root),"plugin":"workflow"}),
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(&root),"plugin":"keys-help"}),
     );
     let token = hello["token"].as_str().expect("a token").to_owned();
     let opened = call(&endpoint, &json!({"op":"open","token":token}));
@@ -409,32 +379,92 @@ fn an_owner_client_reads_events_after_a_cursor_with_a_single_use_token() {
         call(&endpoint, &json!({"op":"open","token":token}))["refused"],
         "session_token_refused"
     );
-
     let poll = |after: u64| {
         call(
             &endpoint,
             &json!({"op":"after","session":id,"stem":"workflow","kinds":["WorkflowRunEnded"],"after":after}),
         )
     };
-    let all = poll(0);
-    assert_eq!(all["events"].as_array().unwrap().len(), 2);
-    let later = poll(first);
-    let events = later["events"].as_array().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["seq"], second);
-    assert_eq!(events[0]["body_hex"], "74776f");
-    assert_eq!(poll(second)["events"].as_array().unwrap().len(), 0);
-
-    let refused = call(
+    assert_eq!(poll(0)["refused"], "session_kinds_refused");
+    let wrong = call(
         &endpoint,
-        &json!({"op":"hello","packet":format!("{}{}", "43414f31", "01".to_owned() + &"00".repeat(32)),"plugin":"workflow"}),
+        &json!({"op":"hello","wire":1,"packet":format!("{}{}", "43414f31", "01".to_owned() + &"00".repeat(32)),"plugin":"keys-help"}),
     );
-    assert_eq!(refused["refused"], "hello_refused");
+    assert_eq!(wrong["refused"], "hello_refused");
     assert_eq!(
         call(&endpoint, &json!({"op":"close","session":id}))["closed"],
         true
     );
     assert_eq!(poll(0)["refused"], "session_unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hello_for_a_plugin_that_is_not_a_tier_three_ui_plugin_or_of_another_wire_is_refused() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let packet = desktop_packet(&root);
+    for plugin in ["workflow", "agent-quit", "comms"] {
+        let refused = call(
+            &endpoint,
+            &json!({"op":"hello","wire":1,"packet":packet,"plugin":plugin}),
+        );
+        assert_eq!(refused["refused"], "session_plugin_unknown", "{plugin}");
+    }
+    for request in [
+        json!({"op":"hello","packet":packet,"plugin":"keys-help"}),
+        json!({"op":"hello","wire":2,"packet":packet,"plugin":"keys-help","newer":1}),
+    ] {
+        assert_eq!(call(&endpoint, &request)["refused"], "wire_version");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_call_through_the_real_host_is_the_gateways_answer_as_the_sessions_plugin() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let id = session(&endpoint, &root, "keys-help");
+
+    let read = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.runs","phase":"render",
+            "input":r#"{"after":null,"limit":10}"#}),
+    );
+    assert!(read["refusal"].is_object(), "{read}");
+    assert!(read["refused"].is_null(), "{read}");
+
+    let storage = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"storage.keys","phase":"render",
+            "input":r#"{"after":null}"#}),
+    );
+    assert!(storage["refusal"].is_object(), "{storage}");
+
+    let render = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.start","phase":"render",
+            "input":r#"{"project":"p","workflow":"w","input":""}"#}),
+    );
+    assert_eq!(render["refused"], "plugin_call_in_render");
+    let act = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.start","phase":"act",
+            "input":r#"{"project":"p","workflow":"w","input":""}"#}),
+    );
+    assert_eq!(act["refused"], "call_write_unserved");
+
+    call(&endpoint, &json!({"op":"close","session":id}));
+    let closed = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.runs","phase":"render",
+            "input":r#"{"after":null,"limit":10}"#}),
+    );
+    assert_eq!(closed["refused"], "session_unknown");
 }
 
 #[cfg(unix)]
@@ -453,12 +483,12 @@ fn a_killed_host_leaves_old_capabilities_that_its_successor_replaces() {
     assert_ne!(old, new);
     let refused = call(
         &endpoint,
-        &json!({"op":"hello","packet":old,"plugin":"workflow"}),
+        &json!({"op":"hello","wire":1,"packet":old,"plugin":"keys-help"}),
     );
     assert_eq!(refused["refused"], "hello_refused");
     let admitted = call(
         &endpoint,
-        &json!({"op":"hello","packet":new,"plugin":"workflow"}),
+        &json!({"op":"hello","wire":1,"packet":new,"plugin":"keys-help"}),
     );
     assert!(admitted["token"].is_string());
 }
@@ -476,7 +506,7 @@ fn a_home_behind_a_link_still_serves_an_owner_hello() {
     let root = state_root(&real);
     let hello = call(
         &endpoint,
-        &json!({"op":"hello","packet":desktop_packet(&root),"plugin":"workflow"}),
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(&root),"plugin":"keys-help"}),
     );
     assert!(hello["token"].is_string(), "{hello}");
 }

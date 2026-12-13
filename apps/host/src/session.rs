@@ -366,6 +366,13 @@ impl SessionStore {
         self.table().open(token, now_ms)
     }
 
+    /// Renews an open session's idle time and names its plugin, as a poll does. Inputs: the id
+    /// and the time. Output: the plugin the session was opened for, or none for an id that is
+    /// closed, expired or never opened.
+    pub fn touch(&self, id: &Secret, now_ms: u64) -> Option<&'static str> {
+        self.table().touch(id, now_ms)
+    }
+
     /// Closes a session. Input: the id. Output: whether one was open.
     pub fn close(&self, id: &Secret) -> bool {
         self.table().close(id)
