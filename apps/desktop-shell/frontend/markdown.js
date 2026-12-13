@@ -1,5 +1,4 @@
 import { parseInline } from "./inline.js";
-import { invariant } from "./view-inputs.js";
 
 export { linkTargetHost, parseInline, pluginHref, safeHref, SHOWN_HOSTS_MAX } from "./inline.js";
 
@@ -128,7 +127,7 @@ export function parseMarkdown(source        )          {
         cellsLeft -= header.length;
         index += 1;
       }
-      invariant(cellsLeft >= 0 && cellsLeft <= TABLE_CELLS_MAX, "a document's tables stay within the cell budget");
+      if (cellsLeft < 0 || cellsLeft > TABLE_CELLS_MAX) throw new Error("view invariant: a document's tables stay within the cell budget");
       blocks.push({ kind: "table", header: header.map((cell) => parseInline(cell)), rows });
       continue;
     }
