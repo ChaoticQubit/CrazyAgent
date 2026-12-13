@@ -1,4 +1,4 @@
-import { checkReply } from "./check.js";
+import { checkInput, checkReply } from "./sdk/ui.js";
 
 const WORKER_FILE = "keys-help.worker.js";
 const PLUGIN_WALL_MS_MAX = 2000;
@@ -7,6 +7,8 @@ const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
 function renderInWorker(input) {
   return new Promise((resolve, reject) => {
+    const refused = checkInput(input);
+    if (refused !== null) return reject(new Error(refused));
     const worker = new Worker(WORKER_FILE, { type: "module" });
     const end = (settle, value) => {
       clearTimeout(timer);
@@ -27,28 +29,31 @@ function renderInWorker(input) {
       }
       const verdict = checkReply(message.reply);
       if (!verdict.ok) return end(reject, new Error(verdict.code));
-      end(resolve, verdict.tree);
+      end(resolve, verdict.reply.page);
     };
     worker.postMessage({ type: "render", call: CALL, input });
   });
 }
 
-function draw(node, into) {
+function draw(page, index, into) {
+  const node = page.nodes[index];
   const component = node.component;
   const element = document.createElement("div");
   if (component.kind === "dialog") {
     const title = document.createElement("h1");
     title.textContent = component.title;
     element.append(title);
-  } else {
+  } else if (component.kind === "key_list") {
     for (const row of component.rows) {
       const line = document.createElement("div");
       line.textContent = `${row.keys}  ${row.meaning}`;
       element.append(line);
     }
+  } else {
+    throw new Error("ui_unsupported_component");
   }
   into.append(element);
-  for (const child of node.children) draw(child, element);
+  for (const child of node.children ?? []) draw(page, child, element);
 }
 
 async function main() {
@@ -65,13 +70,13 @@ async function main() {
     failure.textContent = status.failure;
     root.append(failure);
   }
-  const tree = await renderInWorker({
+  const page = await renderInWorker({
     client: "desktop",
     keys: [],
     arrows: { left: "←", right: "→", up: "↑", down: "↓" },
     modifier,
   });
-  draw(tree, root);
+  draw(page, page.root, root);
 }
 
 main().catch((error) => {
