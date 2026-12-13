@@ -2,11 +2,11 @@
 
 use crazyagent::projects_home::*;
 use crazyagent::protocol::ProjectId;
-use std::fs;
+use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
+use std::{fs, process::Command};
 
 struct Case {
     _temp: tempfile::TempDir,
@@ -73,7 +73,7 @@ fn sample(folder: &Path) {
 }
 
 fn git(folder: &Path, args: &[&str]) -> String {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("git")
             .arg("-C")
             .arg(folder)
@@ -99,7 +99,7 @@ fn wait_for(watch: &HomeWatch, want: impl Fn(&[String]) -> bool) -> Duration {
     let (mut generation, mut folders) = watch.folders();
     while !want(&folders) {
         assert!(start.elapsed() < Duration::from_secs(10), "{folders:?}");
-        generation = watch.wait_changed(generation, Duration::from_millis(500));
+        generation = watch.wait_changed(generation, 500).unwrap();
         folders = watch.folders().1;
     }
     start.elapsed()
@@ -168,10 +168,7 @@ fn the_watch_sees_a_new_folder_and_a_removed_one_within_seconds() {
     assert_eq!(watch.folders().1, ["finder", "first", "last"]);
 
     let (generation, _) = watch.folders();
-    assert_eq!(
-        watch.wait_changed(generation, Duration::from_millis(200)),
-        generation
-    );
+    assert_eq!(watch.wait_changed(generation, 200).unwrap(), generation);
 }
 
 #[test]
@@ -370,7 +367,7 @@ fn special_files_are_refused_and_nothing_is_left_behind() {
     let case = case();
     let source = case.sources.join("socketed");
     sample(&source);
-    let _listener = crazyagent::spawn_gate::bind_unix_std(source.join("agent.sock")).unwrap();
+    let _listener = kernel_processes::spawn_gate::bind_unix_std(source.join("agent.sock")).unwrap();
     let before = names(&source);
 
     let refused = plan_add(
@@ -876,6 +873,8 @@ fn a_home_move_covers_every_folder_or_refuses_before_anything_moves() {
     assert!(names(&case.home).is_empty());
 }
 
+#[path = "projects_home/git_entry.rs"]
+mod git_entry;
 #[cfg(target_os = "macos")]
 mod image_support;
 
@@ -926,7 +925,7 @@ impl Volume {
             ],
         ] {
             let status =
-                crazyagent::spawn_gate::status(Command::new("/usr/bin/hdiutil").args(&args))
+                kernel_processes::spawn_gate::status(Command::new("/usr/bin/hdiutil").args(&args))
                     .unwrap();
             assert!(status.success(), "{args:?}");
         }
@@ -946,7 +945,7 @@ impl Volume {
 #[cfg(target_os = "macos")]
 impl Drop for Volume {
     fn drop(&mut self) {
-        let _ = crazyagent::spawn_gate::status(Command::new("/usr/bin/hdiutil").args([
+        let _ = kernel_processes::spawn_gate::status(Command::new("/usr/bin/hdiutil").args([
             "detach",
             "-quiet",
             "-force",
@@ -958,7 +957,7 @@ impl Drop for Volume {
 #[cfg(target_os = "macos")]
 fn tool(program: &str, args: &[&str], path: &Path) {
     let status =
-        crazyagent::spawn_gate::status(Command::new(program).args(args).arg(path)).unwrap();
+        kernel_processes::spawn_gate::status(Command::new(program).args(args).arg(path)).unwrap();
     assert!(status.success(), "{program} {args:?}");
 }
 
@@ -1437,25 +1436,6 @@ fn a_linked_worktree_or_a_link_to_a_git_folder_is_not_copied() {
     assert_eq!(worktree_paths(&repo).len(), 2);
 }
 
-/// A folder on this Mac whose `.git` entry cannot be looked up counts as a linked checkout in
-/// the early check as in the full plan: only a source that is itself an iCloud placeholder
-/// leaves that lookup to the plan after its download.
-#[test]
-fn a_copy_of_a_folder_whose_git_entry_cannot_be_read_is_a_linked_checkout_in_either_check() {
-    let case = case();
-    let shut = case.sources.join("shut");
-    fs::create_dir(&shut).unwrap();
-    fs::write(shut.join("README.md"), "shut\n").unwrap();
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
-    let copy = AddMode::Copy;
-    let checked = check_add(&case.home, &case.engine, text(&shut), copy, &[], &[]);
-    let planned = plan_add(&case.home, &case.engine, text(&shut), copy, &[], &[]);
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(checked.unwrap_err().0, "home_copy_linked_checkout", "early");
-    assert_eq!(planned.unwrap_err().0, "home_copy_linked_checkout", "full");
-    assert_eq!(names(&case.home), Vec::<String>::new());
-}
-
 const PAST_THE_USUAL_LEVELS: usize = 260;
 
 fn deep(folder: &Path, levels: usize) -> PathBuf {
@@ -1469,7 +1449,7 @@ fn deep(folder: &Path, levels: usize) -> PathBuf {
 }
 
 fn git_fails(folder: &Path, args: &[&str]) -> bool {
-    !crazyagent::spawn_gate::status(
+    !kernel_processes::spawn_gate::status(
         Command::new("git")
             .arg("-C")
             .arg(folder)
@@ -1678,7 +1658,8 @@ fn hard_stops_stay_whatever_the_owner_overrides() {
     }
     let socketed = case.sources.join("socketed");
     sample(&socketed);
-    let _listener = crazyagent::spawn_gate::bind_unix_std(socketed.join("agent.sock")).unwrap();
+    let _listener =
+        kernel_processes::spawn_gate::bind_unix_std(socketed.join("agent.sock")).unwrap();
     let refused = plan_add(
         &case.home,
         &case.engine,

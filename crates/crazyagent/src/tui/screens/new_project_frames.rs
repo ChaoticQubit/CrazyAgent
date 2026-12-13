@@ -3,11 +3,11 @@ use super::new_project_input::cells;
 use super::new_project_tests::{key, load_catalog, type_text, wizard};
 use super::new_project_view::{Look, Row, Screen, research_glyph, spread, wizard_screen};
 use crate::project_setup::ResearchKind;
-use crate::sandbox::policy::AgentAccess;
 use crate::tui::frame::{footer, header, hint};
 use crate::tui::glyphs::{ASCII, UNICODE};
 use crate::tui::theme::{Appearance, Colors, Depth, Theme};
 use crossterm::event::KeyCode;
+use kernel_sandbox::policy::AgentAccess;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Style;
@@ -491,7 +491,7 @@ fn an_empty_sub_agent_list_with_a_team_maximum_of_one_says_no_sub_agent_runs() {
 
 #[test]
 fn review_names_nested_git_once_and_only_as_the_engine_sends_it() {
-    use crate::sandbox::LINUX_NESTED_GIT_LINE;
+    use kernel_sandbox::lines::LINUX_NESTED_GIT_LINE;
     let look = Look::plain();
     let shown = |wizard: &Wizard| {
         compose(&wizard_screen(wizard, 80, 120, &look), 80, 120, "", &look)
@@ -524,7 +524,7 @@ fn review_names_nested_git_once_and_only_as_the_engine_sends_it() {
 
 #[test]
 fn review_says_what_this_linux_cannot_hold_for_the_chosen_level() {
-    use crate::sandbox::{LINUX_PROCESS_LIST_LINE, LINUX_SIGNALS_LINE};
+    use kernel_sandbox::lines::{LINUX_PROCESS_LIST_LINE, LINUX_SIGNALS_LINE};
     let look = Look::plain();
     let shown = |wizard: &Wizard| {
         compose(&wizard_screen(wizard, 80, 120, &look), 80, 120, "", &look)

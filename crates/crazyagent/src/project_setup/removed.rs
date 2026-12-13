@@ -1,9 +1,13 @@
 use super::{error, failure, now_ms};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::state_log::fence::Fence;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
 
+/// The `ProjectRemoved` event a removal appends to the state log, and its projection
+/// (v2.5 L14a).
+pub(crate) mod event;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -381,26 +385,60 @@ fn suffixed(base: &ProjectId, n: u32) -> Result<ProjectId, EngineError> {
     ProjectId::new(id).map_err(|problem| failure(&problem.0))
 }
 
-/// Moves this id's token counts to Removed projects, then deletes every other row of it in
-/// every table keyed by project, its removal record included, so a demo made again inherits
-/// nothing of an earlier one and the earlier one's counts stay under Removed projects.
-/// Inputs: the transaction and the id. Output: Ok or the database's failure.
-pub(crate) fn clear(connection: &Connection, project: &ProjectId) -> Result<(), EngineError> {
-    crate::usage::forget_project(connection, project.as_str())?;
-    for table in keyed_tables(connection)? {
-        connection
-            .execute(
-                &format!("DELETE FROM \"{table}\" WHERE project=?1"),
-                [project.as_str()],
-            )
-            .map_err(error)?;
+/// Empties the WAL after an owner request committed old event bodies to tombstones: a
+/// removal that redacted events, or an applied Create demo, whose clear tombstones an earlier
+/// demo's. A WAL a reader still holds is left and `state_log_redact_checkpoint_busy` printed.
+/// Inputs: the connection, the removal's redaction count, whether the request changed the
+/// store and its operation. Output: none.
+pub(crate) fn checkpoint_after(
+    db: &Connection,
+    redacted: usize,
+    changed: bool,
+    operation: &crate::engine::owner::OwnerOperation,
+) {
+    use crate::engine::owner::{OwnerMutation, OwnerOperation};
+    let demo = matches!(
+        operation,
+        OwnerOperation::Apply {
+            mutation: OwnerMutation::CreateDemo { .. }
+        }
+    );
+    assert!(redacted == 0 || changed, "only an applied removal redacts");
+    if (redacted > 0 || (changed && demo)) && !kernel_storage::state_log::replay::checkpoint(db) {
+        eprintln!("state_log_redact_checkpoint_busy");
     }
-    connection
-        .execute(
-            "DELETE FROM projects_removed WHERE project=?1",
+}
+
+/// Moves this id's token counts to Removed projects, forgets its ide rows and tombstones its
+/// ide, admission, settings (L10), landing (L9) and sessions (L13) events (rv-sec2 L7 r2 N1,
+/// #345 N4), then deletes its other rows in every project-keyed table, removal record and
+/// kept texts included, so a demo made again inherits nothing. Inputs: the transaction, the
+/// id and the owner's fence. Output: Ok, or a store or fence refusal.
+pub(crate) fn clear(
+    tx: &Transaction<'_>,
+    project: &ProjectId,
+    fence: &Fence,
+) -> Result<(), EngineError> {
+    assert!(!tx.is_autocommit(), "the clear is part of the Create demo");
+    crate::usage::forget_project(tx, project.as_str())?;
+    crate::ide::log::forget_rows(tx, project)?;
+    crate::ide::log::forget_project(tx, project.as_str(), None, fence)?;
+    crate::worktrees::log::forget_project(tx, project.as_str(), None, fence)?;
+    crate::landing_log::forget_project(tx, project.as_str(), fence)?;
+    crate::settings_log::forget_project(tx, project.as_str(), None, fence)?;
+    crate::sessions_log::forget_project(tx, project.as_str(), fence)?;
+    for table in keyed_tables(tx)? {
+        tx.execute(
+            &format!("DELETE FROM \"{table}\" WHERE project=?1"),
             [project.as_str()],
         )
         .map_err(error)?;
-    assert!(!held(connection, project)?);
+    }
+    tx.execute(
+        "DELETE FROM projects_removed WHERE project=?1",
+        [project.as_str()],
+    )
+    .map_err(error)?;
+    assert!(!held(tx, project)?);
     Ok(())
 }

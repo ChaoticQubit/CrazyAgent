@@ -280,6 +280,60 @@ fn a_removed_account_key_is_swept_and_a_saved_account_keeps_its_key() {
     assert!(notes(&connection).is_empty());
 }
 
+/// The secret store namespace of an engine root, as the account keys open it. Input: the
+/// root. Output: the namespace.
+fn store_namespace(root: &Path) -> String {
+    crate::github::namespace(&std::fs::canonicalize(root).unwrap())
+}
+
+#[test]
+fn a_noted_key_stays_noted_while_the_secret_store_does_not_open() {
+    use super::super::account_keys::{AccountKeys, memory_store};
+    let (dir, connection) = database();
+    let root = dir.path();
+    let credential = CredentialRef::new("lab-key-stored").unwrap();
+    let key = kernel_security::secret::SecretString::new(b"dummy-account-key".to_vec()).unwrap();
+    AccountKeys::open(root).put(&credential, &key).unwrap();
+    put(&connection, ACCOUNT_KEY, "lab-key-stored").unwrap();
+    let namespace = store_namespace(root);
+
+    memory_store::set_opens(&namespace, false);
+    assert_eq!(sweep(&connection, root, None).unwrap(), 1);
+    assert_eq!(
+        notes(&connection),
+        vec![(ACCOUNT_KEY.to_string(), "lab-key-stored".to_string())]
+    );
+
+    memory_store::set_opens(&namespace, true);
+    assert!(AccountKeys::open(root).get(&credential).unwrap().is_some());
+    assert_eq!(sweep(&connection, root, None).unwrap(), 0);
+    assert!(AccountKeys::open(root).get(&credential).unwrap().is_none());
+    assert!(notes(&connection).is_empty());
+}
+
+#[test]
+fn a_sweep_opens_the_secret_store_once_for_all_its_noted_keys() {
+    use super::super::account_keys::memory_store;
+    let (dir, connection) = database();
+    let root = dir.path();
+    for name in ["lab-key-one", "lab-key-two", "lab-key-three"] {
+        put(&connection, ACCOUNT_KEY, name).unwrap();
+    }
+    let namespace = store_namespace(root);
+
+    memory_store::set_opens(&namespace, false);
+    let before = memory_store::opens(&namespace);
+    let left = sweep(&connection, root, None).unwrap();
+    assert_eq!(memory_store::opens(&namespace) - before, 1);
+    assert_eq!(left, 3);
+
+    memory_store::set_opens(&namespace, true);
+    let before = memory_store::opens(&namespace);
+    let left = sweep(&connection, root, None).unwrap();
+    assert_eq!(memory_store::opens(&namespace) - before, 1);
+    assert_eq!(left, 0);
+}
+
 #[test]
 fn a_key_in_an_unsafe_folder_stays_noted_for_the_next_start() {
     let (dir, connection) = database();

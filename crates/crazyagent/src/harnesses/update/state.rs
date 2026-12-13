@@ -1,16 +1,15 @@
-use super::run::{run_raw, version_raw};
+use super::run::{masked_ran, started, version_raw};
 use super::turn::{Turns, folders, wait_max};
 use super::{
     BREW_PREFIXES, BUNDLED, CHECK_TIME, CheckWhen, Fixed, HarnessNeeds, HarnessVersions,
     InstallFromApp, LOOKUP_FAILED, LastUpdate, Latest, Method, OnlineLookup, Pointer, Ran, Roots,
     START_FAILED, UNKNOWN_INSTALL, UPDATE_TIME, UpdateMode, UpdateSettings, VERSION_TIME,
     check_command, guide, install_command, installed_version, latest, latest_from_pointer, lookup,
-    method, pointer, run, shown, update_command,
+    method, pointer, shown, update_command,
 };
 use crate::engine::EngineError;
 use crate::harnesses::{self, HarnessEntry};
 use rusqlite::{Connection, OptionalExtension};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +29,9 @@ pub const INSTALL_ALREADY: &str = "harness_install_already";
 pub const INSTALL_NOT_FOUND: &str = "harness_install_not_found";
 pub const INSTALL_FAILED: &str = "harness_install_failed";
 pub const INSTALL_LIST_INVALID: &str = "harness_install_list_invalid";
+pub const IN_USE: &str = "harness_update_in_use";
+pub const LAUNCH_UPDATING: &str = "harness_launch_updating";
+const UNAVAILABLE: &str = "harness_update_unavailable";
 
 const NO_VERSION: &str = "0";
 const VERSION_ARGS: [&str; 1] = ["--version"];
@@ -57,14 +59,6 @@ fn unreadable() -> EngineError {
 /// Input: the engine database. Output: Ok, or `harness_update_settings_unreadable`.
 pub fn initialize(db: &Connection) -> Result<(), EngineError> {
     db.execute_batch(TABLE).map_err(|_| unreadable())
-}
-
-/// The stored name of one choice. Input: the choice. Output: its snake case name.
-fn text(choice: impl Serialize) -> Result<String, EngineError> {
-    match serde_json::to_value(choice) {
-        Ok(serde_json::Value::String(name)) => Ok(name),
-        _ => Err(unreadable()),
-    }
 }
 
 /// The choice a stored name stands for. Input: the name. Output: the choice, or
@@ -96,23 +90,14 @@ pub fn settings(db: &Connection) -> Result<UpdateSettings, EngineError> {
     })
 }
 
-/// Saves the owner's harness update settings over the stored ones.
-/// Inputs: the engine database with the table in place and the settings.
-/// Output: Ok once the one row is stored, or `harness_update_settings_unreadable`.
+/// Stores the owner's harness update settings for a test, through the settings log's
+/// projection; the engine saves them only through `settings_log::harness_update`, which
+/// logs the save (v2.5 L10). Inputs: the engine database with the table in place and the
+/// settings. Output: Ok once the one row is stored, or the store's refusal.
+#[cfg(test)]
 pub fn set_settings(db: &Connection, settings: UpdateSettings) -> Result<(), EngineError> {
-    let stored = db
-        .execute(
-            "INSERT INTO harness_update_settings(id,mode,check_when,online,install) VALUES(1,?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET mode=excluded.mode, check_when=excluded.check_when, online=excluded.online, install=excluded.install",
-            rusqlite::params![
-                text(settings.mode)?,
-                text(settings.when)?,
-                text(settings.online)?,
-                text(settings.install)?
-            ],
-        )
-        .map_err(|_| unreadable())?;
-    assert_eq!(stored, 1);
-    Ok(())
+    let event = crate::settings_log::Event::HarnessUpdate(crate::settings_log::Saved { settings });
+    crate::settings_log::apply(db, &event)
 }
 
 impl Roots {
@@ -120,14 +105,14 @@ impl Roots {
     /// Homebrew prefixes, casks only on macOS and the resolver's places with no engine root.
     /// Output: the roots; an unknown home is an empty home.
     pub fn system() -> Self {
-        Self::on(crate::tools::Places::from_environment(None))
+        Self::on(crate::tools::tools_places(None))
     }
 
     /// The roots of this machine with the given resolver places: the engine's own home
-    /// ([`home_folder`]), the usual Homebrew prefixes, casks only on macOS and no npm yet.
-    /// Input: the places. Output: the roots; an unknown home is an empty home that matches
-    /// nothing.
-    fn on(places: crate::tools::Places) -> Self {
+    /// ([`home_folder`]), the usual Homebrew prefixes, casks only on macOS, no npm yet and, on
+    /// Windows, the token's elevation, read as elevated when it cannot be read. Input: the
+    /// places. Output: the roots; an unknown home is an empty home that matches nothing.
+    fn on(places: kernel_processes::finding::Places) -> Self {
         let home = home_folder().unwrap_or_default();
         Self {
             home,
@@ -135,6 +120,8 @@ impl Roots {
             casks: cfg!(target_os = "macos"),
             npm: None,
             places,
+            #[cfg(windows)]
+            elevated: crazyagent_win_sandbox::elevated().unwrap_or(true),
         }
     }
 
@@ -143,7 +130,7 @@ impl Roots {
     /// places, and the engine's own prefix `<engine root>/setup/harnesses`. Nothing is run.
     /// Input: the engine root. Output: the roots; no npm when no usable Node is found.
     pub fn engine(engine_root: &Path) -> Self {
-        let mut roots = Self::on(crate::tools::Places::from_environment(Some(engine_root)));
+        let mut roots = Self::on(crate::tools::tools_places(Some(engine_root)));
         roots.npm = engine_npm(engine_root, &roots.places);
         roots
     }
@@ -152,37 +139,34 @@ impl Roots {
 /// Finds the npm an npm harness installs with for one engine on the engine's own resolver
 /// places. Inputs: the engine root and those places. Output: the npm, or none with no
 /// usable Node.
-#[cfg(unix)]
-fn engine_npm(engine_root: &Path, places: &crate::tools::Places) -> Option<super::NpmInstall> {
+fn engine_npm(
+    engine_root: &Path,
+    places: &kernel_processes::finding::Places,
+) -> Option<super::NpmInstall> {
     engine_npm_at(engine_root, places)
 }
 
 /// Finds the npm an npm harness installs with: the Node setup's one test finds on the places
-/// and the engine prefix, named by its real path when it exists so an install found inside
-/// it matches. Inputs: the engine root and the places. Output: the npm, or none with no
-/// usable Node.
-#[cfg(unix)]
+/// and the engine prefix, named by its real path when it exists (its plain drive spelling on
+/// Windows) so an install found inside it matches, searched where it keeps its entries.
+/// Inputs: the engine root and the places. Output: the npm, or none with no usable Node.
 pub(crate) fn engine_npm_at(
     engine_root: &Path,
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
 ) -> Option<super::NpmInstall> {
-    let found = crate::setup::node::usable(places)?;
+    let found = crate::setup::node_usable::usable(places)?;
     let named = crate::setup::harness_prefix(engine_root);
+    #[cfg(unix)]
     let prefix = named.canonicalize().unwrap_or(named);
+    #[cfg(not(unix))]
+    let prefix = kernel_sandbox::paths::canonical(&named).unwrap_or(named);
     let node_bin = found.node.parent()?.to_path_buf();
     Some(super::NpmInstall {
         node: found.node,
         program: found.npm,
-        search: vec![node_bin, prefix.join("bin")],
+        search: vec![node_bin, kernel_processes::finding::npm_shims(&prefix)],
         prefix,
     })
-}
-
-/// Finds no npm where setup has no Node. Inputs: the engine root and the places, unused.
-/// Output: none.
-#[cfg(not(unix))]
-fn engine_npm(_engine_root: &Path, _places: &crate::tools::Places) -> Option<super::NpmInstall> {
-    None
 }
 
 /// Makes the engine prefix private before an npm install into it, so npm never makes it
@@ -198,8 +182,25 @@ fn ready_prefix(fixed: &Fixed, roots: &Roots) -> Result<(), &'static str> {
     }
 }
 
+/// Makes the engine prefix and its `node_modules` private folders of this user, with any
+/// missing parent, before an npm install into it, refusing one that exists and is not, with
+/// no `node.exe` put in it: a shim there runs the engine's Node from the places. Inputs: the
+/// install command and the roots. Output: Ok, or `harness_install_failed`.
+#[cfg(windows)]
+fn ready_prefix(fixed: &Fixed, roots: &Roots) -> Result<(), &'static str> {
+    match (&fixed.prefix, &roots.npm) {
+        (Some(prefix), Some(engine)) if *prefix == engine.prefix => {
+            for folder in [prefix.clone(), prefix.join("node_modules")] {
+                crate::paths::private_folder(&folder).map_err(|_| INSTALL_FAILED)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Makes nothing where npm installs never run. Inputs: unused. Output: Ok.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ready_prefix(_fixed: &Fixed, _roots: &Roots) -> Result<(), &'static str> {
     Ok(())
 }
@@ -233,22 +234,30 @@ fn version_command(executable: &Path) -> Option<Fixed> {
 /// Runs a version command, bounded like every other run. Inputs: the command, the home
 /// folder and the resolver's places, unused here. Output: the version it printed, or none.
 #[cfg(unix)]
-fn version_ran(fixed: &Fixed, home: &Path, _places: &crate::tools::Places) -> Option<String> {
+fn version_ran(
+    fixed: &Fixed,
+    home: &Path,
+    _places: &kernel_processes::finding::Places,
+) -> Option<String> {
     let raw = version_raw(fixed, home, VERSION_TIME).ok()?;
     installed_version(&String::from_utf8_lossy(&raw.stdout))
         .or_else(|| installed_version(&String::from_utf8_lossy(&raw.stderr)))
 }
 
 /// Runs a version command on Windows, which runs no script by its first line: the checked
-/// real file is resolved once more ([`crate::tools::resolve_entry`]), refused unless that
+/// real file is resolved once more ([`kernel_processes::finding::resolve_entry`]), refused unless that
 /// gives the same file and every file it runs passes [`owner_only`] (the script and each
-/// interpreter, [`crate::tools::Resolved::grants`]), and that same value's words start with
+/// interpreter, [`kernel_processes::finding::Resolved::grants`]), and that same value's words start with
 /// the version arguments, bounded like every other run. Inputs: the command, the home
 /// folder and the resolver's places. Output: the version it printed, or none.
 #[cfg(windows)]
-fn version_ran(fixed: &Fixed, home: &Path, places: &crate::tools::Places) -> Option<String> {
+fn version_ran(
+    fixed: &Fixed,
+    home: &Path,
+    places: &kernel_processes::finding::Places,
+) -> Option<String> {
     assert!(fixed.prefix.is_none());
-    let tool = crate::tools::resolve_entry(&fixed.program, places).ok()?;
+    let tool = kernel_processes::finding::resolve_entry(&fixed.program, places).ok()?;
     if tool.program != fixed.program {
         return None;
     }
@@ -272,7 +281,7 @@ fn tool_check(id: &str, method: &Method, real: &Path, roots: &Roots, installed: 
         Ok(None) => return Latest::NotChecked,
         Err(code) => return failed(code),
     };
-    match run_raw(&fixed, &roots.home, CHECK_TIME) {
+    match started(&fixed, &roots.places, &roots.home, CHECK_TIME) {
         Ok(raw) => {
             let found = latest(method, &String::from_utf8_lossy(&raw.stdout), installed);
             if !raw.success && matches!(found, Latest::Failed { .. }) {
@@ -287,13 +296,16 @@ fn tool_check(id: &str, method: &Method, real: &Path, roots: &Roots, installed: 
 
 /// What an installed harness lacks before it can run, read as a launch reads it: the program
 /// its first line asks for when the tool resolver finds none, or the resolver's refusal of the
-/// file, its interpreter or its own npm prefix's `node` ([`crate::tools::own_node_refused`]),
+/// file, its interpreter or its own npm prefix's `node` ([`kernel_processes::finding::own_node_refused`]),
 /// with the resolver's owner line. Any other read leaves the file to run as it is. Nothing is
 /// run. Inputs: the catalog's file and the resolver's places. Output: the need, or none.
-pub(crate) fn needs(executable: &Path, places: &crate::tools::Places) -> Option<HarnessNeeds> {
-    use crate::tools::Reason;
-    let missing = match crate::tools::resolve_entry(executable, places) {
-        Ok(tool) => crate::tools::own_node_refused(&tool, places)?,
+pub(crate) fn needs(
+    executable: &Path,
+    places: &kernel_processes::finding::Places,
+) -> Option<HarnessNeeds> {
+    use kernel_processes::finding::Reason;
+    let missing = match kernel_processes::finding::resolve_entry(executable, places) {
+        Ok(tool) => kernel_processes::finding::own_node_refused(&tool, places)?,
         Err(missing) => missing,
     };
     matches!(missing.reason, Reason::NeedsInterpreter | Reason::Refused).then(|| HarnessNeeds {
@@ -328,8 +340,113 @@ fn missing(id: &str, roots: &Roots, settings: UpdateSettings) -> HarnessVersions
         last: None,
         needs: None,
         sign_in_min: None,
+        run_min: None,
         waiting: None,
     }
+}
+
+/// The live sessions a harness may run in: team agents that are starting, idle or working,
+/// and agent runs still running, each read from its table by the harness name it stores.
+const LIVE: [(&str, &str); 2] = [
+    (
+        "team_agents",
+        "SELECT DISTINCT harness FROM team_agents WHERE status IN ('starting','idle','working') LIMIT ?1",
+    ),
+    (
+        "agent_runs",
+        "SELECT DISTINCT harness FROM agent_runs WHERE state='running' LIMIT ?1",
+    ),
+];
+/// The most distinct harness names one table may hold for live sessions; a read past it
+/// refuses, since the name asked about could be the one left out.
+const LIVE_NAMES_MAX: u16 = 256;
+
+/// Tells whether a live session runs a harness ([`LIVE`]), stored under the catalog id or
+/// one of its aliases. A table this database never made holds no session: the Windows engine
+/// keeps no agent runs. Inputs: the engine database and the catalog id. Output: whether one
+/// runs, or `harness_update_unavailable` when a read fails.
+pub(crate) fn in_use(db: &Connection, id: &str) -> Result<bool, &'static str> {
+    assert_eq!(harnesses::canonical(id), id);
+    for (table, query) in LIVE {
+        let made: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|_| UNAVAILABLE)?;
+        if !made {
+            continue;
+        }
+        let mut statement = db.prepare(query).map_err(|_| UNAVAILABLE)?;
+        let names = statement
+            .query_map([LIVE_NAMES_MAX + 1], |row| row.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|_| UNAVAILABLE)?;
+        if names.len() > usize::from(LIVE_NAMES_MAX) {
+            return Err(UNAVAILABLE);
+        }
+        if names.iter().any(|name| harnesses::canonical(name) == id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Answers `harness_update_in_use` while a live session runs a harness ([`in_use`]).
+/// Inputs: the engine database and the catalog id. Output: Ok while none runs, else the code.
+fn unused(db: &Connection, id: &str) -> Result<(), &'static str> {
+    if in_use(db, id)? { Err(IN_USE) } else { Ok(()) }
+}
+
+/// Reads whether a program runs from one of the folders or is one of the files: the Windows
+/// process snapshot in the engine, a stand-in in tests. Input: the folders. Output: whether
+/// one runs, or the Windows error code of a snapshot that could not be read.
+type Images = fn(&[PathBuf]) -> Result<bool, u32>;
+
+#[cfg(windows)]
+const IMAGES: Images = crazyagent_win_sandbox::runs_under;
+#[cfg(not(windows))]
+const IMAGES: Images = |_| Ok(false);
+
+/// Answers `harness_update_in_use` while a program runs from the folders an update changes or
+/// names a script there, as `node.exe` runs an npm harness, one CrazyAgent never started
+/// included, such as a harness run in a terminal pane. Inputs:
+/// the folders and the process reader. Output: Ok while none runs, else the code, or
+/// `harness_update_unavailable` when the processes cannot be read.
+fn not_running(watched: &[PathBuf], images: Images) -> Result<(), &'static str> {
+    match images(watched).map_err(|_| UNAVAILABLE)? {
+        true => Err(IN_USE),
+        false => Ok(()),
+    }
+}
+
+/// The folders whose running programs block an update: the ones its command changes, or,
+/// for a self-updater, which names none, the folder of the harness's real file. Inputs: the
+/// folders the command holds and the real file. Output: the folders, never empty.
+fn watched(held: &[PathBuf], real: &Path) -> Vec<PathBuf> {
+    let folders = match (held.is_empty(), real.parent()) {
+        (false, _) => held.to_vec(),
+        (true, Some(folder)) => vec![folder.to_path_buf()],
+        (true, None) => vec![real.to_path_buf()],
+    };
+    assert!(!folders.is_empty());
+    folders
+}
+
+/// Opens the engine database file again, read-only, for a job whose turn came after a wait,
+/// so it reads the sessions that started meanwhile. Input: the path the first read used,
+/// empty for a database held in memory. Output: the connection, or
+/// `harness_update_unavailable` for a path that names no database file.
+fn reopened(path: &str) -> Result<Connection, &'static str> {
+    if path.is_empty() {
+        return Err(UNAVAILABLE);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| UNAVAILABLE)?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|_| UNAVAILABLE)?;
+    Ok(db)
 }
 
 /// Turns the end of an update or install run into its record.
@@ -365,17 +482,17 @@ fn updated(
     fixed: &Fixed,
     executable: &Path,
     home: &Path,
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
 ) -> LastUpdate {
     let from = version_if_runs(executable, home, places);
-    let ran = run(fixed, home, UPDATE_TIME);
+    let ran = started(fixed, places, home, UPDATE_TIME).map(|raw| masked_ran(raw, home));
     let to = version_if_runs(executable, home, places);
     outcome(ran, UPDATE_FAILED, from, to)
 }
 
 /// The engine's own home folder: HOME as given on Unix; on Windows the profile folder
 /// ([`crate::projects_home::owner_home`]) in its plain drive spelling, the one install
-/// paths are matched in ([`crate::sandbox::canonical`]). Output: the absolute folder, none
+/// paths are matched in ([`kernel_sandbox::paths::canonical`]). Output: the absolute folder, none
 /// when it is unset, relative or does not resolve.
 pub(super) fn home_folder() -> Option<PathBuf> {
     #[cfg(unix)]
@@ -383,7 +500,7 @@ pub(super) fn home_folder() -> Option<PathBuf> {
     #[cfg(windows)]
     let home = crate::projects_home::owner_home()
         .ok()
-        .and_then(|home| crate::sandbox::canonical(&home).ok());
+        .and_then(|home| kernel_sandbox::paths::canonical(&home).ok());
     home.filter(|home| home.is_absolute())
 }
 
@@ -391,18 +508,18 @@ pub(super) fn home_folder() -> Option<PathBuf> {
 /// trust to start, as an update's program must be ([`super::trusted`]). Inputs: the harness
 /// file and the resolver's places, unused. Output: Some when it may start.
 #[cfg(unix)]
-fn version_gate(executable: &Path, _places: &crate::tools::Places) -> Option<()> {
+fn version_gate(executable: &Path, _places: &kernel_processes::finding::Places) -> Option<()> {
     super::trusted(executable).ok()
 }
 
 /// Lets a harness file be started for its version only when a session would start it, the
 /// gate Windows launch passes ([`crate::harnesses::interactive::launch_tool`]), and only the
 /// system and this user can change the entry as written and the program launch would start
-/// ([`owner_only`]), since [`super::trusted`] refuses every program here and keeps every
-/// update refused. Inputs: the harness file and the resolver's places. Output: Some when it
-/// may start.
+/// ([`owner_only`]). A version read starts the program a launch starts, a script's node
+/// included, so it is gated as launch is. Inputs: the harness file and the resolver's
+/// places. Output: Some when it may start.
 #[cfg(windows)]
-fn version_gate(executable: &Path, places: &crate::tools::Places) -> Option<()> {
+fn version_gate(executable: &Path, places: &kernel_processes::finding::Places) -> Option<()> {
     let launched = crate::harnesses::interactive::launch_tool(executable, places).ok()?;
     owner_only(executable)?;
     owner_only(&launched.program)
@@ -446,7 +563,7 @@ fn owner_only(program: &Path) -> Option<()> {
 pub(super) fn version_if_runs(
     executable: &Path,
     home: &Path,
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
 ) -> Option<String> {
     version_gate(executable, places)?;
     let entry = version_command(executable)?;
@@ -493,11 +610,11 @@ fn between_vetted_and_run(entry: &Path) -> Option<Step> {
 fn installed_now(
     fixed: &Fixed,
     home: &Path,
-    places: &crate::tools::Places,
+    places: &kernel_processes::finding::Places,
     after: impl FnOnce() -> Option<PathBuf>,
 ) -> LastUpdate {
     assert!(fixed.args.first() == Some(&"install"));
-    let ran = match run(fixed, home, UPDATE_TIME) {
+    let ran = match started(fixed, places, home, UPDATE_TIME).map(|raw| masked_ran(raw, home)) {
         Ok(ran) if ran.success => ran,
         other => return outcome(other, INSTALL_FAILED, None, None),
     };
@@ -539,6 +656,61 @@ pub struct Updates {
     reader: Reader,
 }
 
+/// The harnesses whose update or install job runs in this process, once per running job, and
+/// the launches between their update check and their process's start, once per launch, kept
+/// under one lock so a job and a launch of one harness never overlap.
+struct Gate {
+    updating: Vec<&'static str>,
+    launching: Vec<String>,
+}
+
+/// The process's one [`Gate`], where a launch, which holds no engine handle, meets the jobs.
+static GATE: Mutex<Gate> = Mutex::new(Gate {
+    updating: Vec::new(),
+    launching: Vec::new(),
+});
+
+/// A launch's hold on its harness from its update check until its process started, so an
+/// update or install job of the harness is refused meanwhile; dropping it frees the hold on
+/// every path. It holds nothing outside Windows.
+#[must_use]
+pub struct Launching(Option<String>);
+
+impl Drop for Launching {
+    fn drop(&mut self) {
+        let Some(id) = self.0.take() else { return };
+        let mut gate = gate();
+        let at = gate.launching.iter().position(|held| *held == id);
+        assert!(at.is_some(), "a held launch is in the process's list");
+        gate.launching.swap_remove(at.unwrap_or_default());
+    }
+}
+
+/// Refuses, on Windows, a launch of a harness whose update or install job runs in this
+/// process, since the job replaces the files the launch would run, and else holds the
+/// harness against a new job until the hold drops; elsewhere every launch goes on, holding
+/// nothing. Inputs: the harness name, an alias allowed, and whether this is Windows.
+/// Output: the hold, or `harness_launch_updating`.
+pub(crate) fn launchable(harness: &str, windows: bool) -> Result<Launching, &'static str> {
+    if !windows {
+        return Ok(Launching(None));
+    }
+    let id = harnesses::canonical(harness);
+    let mut gate = gate();
+    if gate.updating.contains(&id) {
+        return Err(LAUNCH_UPDATING);
+    }
+    gate.launching.push(id.to_owned());
+    assert!(gate.launching.iter().any(|held| held == id));
+    Ok(Launching(Some(id.to_owned())))
+}
+
+/// The process's [`GATE`], also after a job or a launch panicked while it held it. Output:
+/// the locked gate.
+fn gate() -> MutexGuard<'static, Gate> {
+    GATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A running job's hold on its harness; dropping it frees the harness on every path.
 struct Running {
     updates: Arc<Updates>,
@@ -562,6 +734,10 @@ impl Drop for Running {
         let mut state = self.updates.state();
         state.running.retain(|running| *running != self.id);
         assert!(!state.running.contains(&self.id));
+        let mut gate = gate();
+        let at = gate.updating.iter().position(|job| *job == self.id);
+        assert!(at.is_some(), "a running job is in the process's list");
+        gate.updating.swap_remove(at.unwrap_or_default());
     }
 }
 
@@ -602,16 +778,22 @@ impl Updates {
         self.state().running.is_empty()
     }
 
-    /// Takes a harness for its one job; jobs of other harnesses may run beside it.
-    /// Input: its catalog id. Output: the hold, or `harness_update_busy` while an update or
-    /// install of the same harness runs.
+    /// Takes a harness for its one job; jobs of other harnesses may run beside it. A launch
+    /// hold is read and the job listed in one lock hold, so no launch starts in between.
+    /// Input: its catalog id. Output: the hold, `harness_update_busy` while an update or
+    /// install of the same harness runs, or `harness_update_in_use` while a launch holds it.
     fn begin(self: &Arc<Self>, id: &'static str) -> Result<Running, &'static str> {
         let mut state = self.state();
         if state.running.contains(&id) {
             return Err(BUSY);
         }
+        let mut gate = gate();
+        if gate.launching.iter().any(|held| held == id) {
+            return Err(IN_USE);
+        }
         state.running.push(id);
         assert!(state.running.len() <= harnesses::specs().len());
+        gate.updating.push(id);
         Ok(Running {
             updates: self.clone(),
             id,
@@ -668,9 +850,9 @@ impl Updates {
 
     /// Checks one installed harness for a newer version, by its install method: the
     /// installing tool for Homebrew and npm, the vendor pointer for a self-updating install
-    /// with online lookups on. Where the engine runs no tool ([`run_raw`] refuses, Windows)
-    /// a tool check is not run and reads as not checked, never as a failure. Inputs: the id,
-    /// method, real path, roots, settings and the installed version. Output: the check result.
+    /// with online lookups on, no check with them off. An install whose method is not known
+    /// reads as not checked, never as a failure. Inputs: the id, method, real path, roots,
+    /// settings and the installed version. Output: the check result.
     fn looked(
         &self,
         id: &str,
@@ -680,25 +862,13 @@ impl Updates {
         settings: UpdateSettings,
         installed: &str,
     ) -> Latest {
-        let tools_run = cfg!(unix);
         match method {
-            Method::Homebrew { .. } | Method::HomebrewFormula { .. } | Method::Npm { .. }
-                if tools_run =>
-            {
+            Method::Homebrew { .. } | Method::HomebrewFormula { .. } | Method::Npm { .. } => {
                 tool_check(id, method, real, roots, installed)
             }
-            Method::SelfUpdate if settings.online == OnlineLookup::Off && tools_run => {
-                Latest::NoCheck
-            }
-            Method::SelfUpdate if settings.online != OnlineLookup::Off => {
-                self.pointed(id, method, installed)
-            }
-            Method::Homebrew { .. }
-            | Method::HomebrewFormula { .. }
-            | Method::Npm { .. }
-            | Method::SelfUpdate
-            | Method::WithApp
-            | Method::Unknown => Latest::NotChecked,
+            Method::SelfUpdate if settings.online == OnlineLookup::Off => Latest::NoCheck,
+            Method::SelfUpdate => self.pointed(id, method, installed),
+            Method::WithApp | Method::Unknown => Latest::NotChecked,
         }
     }
 
@@ -717,8 +887,7 @@ impl Updates {
         runs: bool,
     ) -> HarnessVersions {
         let id = spec.id;
-        let real =
-            crate::sandbox::canonical(executable).unwrap_or_else(|_| executable.to_path_buf());
+        let real = super::install_real(executable, roots);
         let method = method(id, &real, roots);
         let command = update_command(id, executable, &real, roots);
         let off = settings.mode == UpdateMode::Off;
@@ -762,6 +931,7 @@ impl Updates {
             last: None,
             needs: None,
             sign_in_min: None,
+            run_min: None,
             waiting: None,
         }
     }
@@ -806,6 +976,7 @@ impl Updates {
             .behind(spec.id)
             .map(|id| crate::setup::job_name(id).unwrap_or(id).to_owned());
         versions.sign_in_min = harnesses::sign_in_min(spec.id).map(str::to_owned);
+        versions.run_min = harnesses::run_min(spec.id).map(str::to_owned);
         versions
     }
 
@@ -829,25 +1000,42 @@ impl Updates {
             UpdateMode::CheckAndUpdate => {}
         }
         let executable = entry.executable.clone().ok_or(NOT_INSTALLED)?;
-        if let Err(missing) = crate::tools::resolve_entry(&executable, &roots.places)
-            && missing.reason == crate::tools::Reason::Refused
+        if let Err(missing) = kernel_processes::finding::resolve_entry(&executable, &roots.places)
+            && missing.reason == kernel_processes::finding::Reason::Refused
         {
             return Err(super::TOOL_UNSAFE);
         }
+        if cfg!(windows) {
+            unused(db, id)?;
+        }
+        let path = db.path().unwrap_or_default().to_owned();
         let running = self.begin(id)?;
-        let real = crate::sandbox::canonical(&executable).unwrap_or_else(|_| executable.clone());
+        let real = super::install_real(&executable, roots);
         let fixed = update_command(id, &executable, &real, roots)?;
         let held = folders(&fixed, roots);
+        let watching = watched(&held, &real);
+        if cfg!(windows) {
+            not_running(&watching, IMAGES)?;
+        }
         let roots = roots.clone();
         Self::spawn(
             running,
             held,
-            move || match update_command(id, &executable, &real, &roots) {
-                Ok(again) if again == fixed => {
-                    updated(&fixed, &executable, &roots.home, &roots.places)
+            move || {
+                if cfg!(windows)
+                    && let Err(code) = reopened(&path)
+                        .and_then(|db| unused(&db, id))
+                        .and_then(|()| not_running(&watching, IMAGES))
+                {
+                    return outcome(Err(code), UPDATE_FAILED, None, None);
                 }
-                Ok(_) => outcome(Err(UNKNOWN_INSTALL), UPDATE_FAILED, None, None),
-                Err(code) => outcome(Err(code), UPDATE_FAILED, None, None),
+                match update_command(id, &executable, &real, &roots) {
+                    Ok(again) if again == fixed => {
+                        updated(&fixed, &executable, &roots.home, &roots.places)
+                    }
+                    Ok(_) => outcome(Err(UNKNOWN_INSTALL), UPDATE_FAILED, None, None),
+                    Err(code) => outcome(Err(code), UPDATE_FAILED, None, None),
+                }
             },
             after,
         )
@@ -1007,19 +1195,20 @@ impl Updates {
 mod windows_tests {
     use super::*;
 
-    /// W1 (leader 01:25, DEC-194): on Windows, where the engine runs no Homebrew or npm and
-    /// no updater, a check of an install those tools made is not run and is no failure, and a
-    /// self-updating install with online lookups off reads as not checked, never as one that
-    /// Update asks to look.
+    /// On Windows a check of an install a tool made runs that tool, as on macOS and Linux, so
+    /// with no npm to run it fails as missing its tool instead of reading as not checked, and
+    /// a self-updating install with online lookups off has no check, never one Update asks
+    /// to look.
     #[test]
-    fn a_windows_install_is_not_checked_by_a_tool_and_never_offers_update_to_look() {
+    fn a_windows_install_is_checked_by_its_tool_as_on_macos_and_linux() {
         let updates = Updates::new();
         let roots = Roots {
             home: PathBuf::from(r"C:\Users\unit"),
             brew_prefixes: Vec::new(),
             casks: false,
             npm: None,
-            places: crate::tools::Places::new(Vec::new(), None),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
         };
         let real =
             Path::new(r"C:\Users\unit\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js");
@@ -1037,15 +1226,96 @@ mod windows_tests {
             Method::HomebrewFormula {
                 formula: "opencode".into(),
             },
-            Method::SelfUpdate,
         ] {
             assert_eq!(
                 updates.looked("codex", &method, real, &roots, settings, "0.164.0"),
-                Latest::NotChecked,
+                failed(super::super::TOOL_MISSING),
                 "{method:?}"
             );
         }
+        assert_eq!(
+            updates.looked(
+                "codex",
+                &Method::SelfUpdate,
+                real,
+                &roots,
+                settings,
+                "0.164.0"
+            ),
+            Latest::NoCheck
+        );
     }
+
+    /// On Windows the engine's npm is the `npm.cmd` beside the first `node.exe` the places
+    /// find, with npm's own `npm-cli.js` beside it, and npm installs into the engine prefix,
+    /// named in its plain drive spelling and searched second, where npm puts its shims.
+    #[test]
+    fn a_windows_engine_npm_is_the_npm_beside_the_node_the_places_find() {
+        let node_folder = tempfile::tempdir().unwrap();
+        let node_home = kernel_sandbox::paths::canonical(node_folder.path()).unwrap();
+        let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("curl.exe");
+        std::fs::copy(&curl, node_home.join("node.exe")).unwrap();
+        let cli = node_home.join("node_modules").join("npm").join("bin");
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(cli.join("npm-cli.js"), "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(node_home.join("npm.cmd"), "@ECHO off\r\n").unwrap();
+        let root_folder = tempfile::tempdir().unwrap();
+        let engine_root = kernel_sandbox::paths::canonical(root_folder.path()).unwrap();
+        let places = crate::tools::tools_new(vec![node_home.clone()], None);
+        let npm = engine_npm(&engine_root, &places).unwrap();
+        let prefix = crate::setup::harness_prefix(&engine_root);
+        assert_eq!(npm.node, node_home.join("node.exe"));
+        assert_eq!(npm.program, node_home.join("npm.cmd"));
+        assert_eq!(npm.search, vec![node_home.clone(), prefix.clone()]);
+        assert_eq!(npm.prefix, prefix);
+        assert!(!npm.prefix.to_str().unwrap().starts_with(r"\\?\"));
+        let empty = crate::tools::tools_new(Vec::new(), None);
+        assert_eq!(engine_npm(&engine_root, &empty), None);
+    }
+
+    /// On Windows an install into the engine prefix first makes the prefix, its missing
+    /// parents and its `node_modules` private folders of this user, and does so again over the
+    /// ones it made; a command for any other prefix makes nothing.
+    #[test]
+    fn a_windows_install_into_the_engine_prefix_makes_it_private_first() {
+        let root_folder = tempfile::tempdir().unwrap();
+        let engine_root = kernel_sandbox::paths::canonical(root_folder.path()).unwrap();
+        let prefix = crate::setup::harness_prefix(&engine_root);
+        let node = PathBuf::from(r"C:\Program Files\nodejs");
+        let roots = Roots {
+            home: PathBuf::from(r"C:\Users\unit"),
+            brew_prefixes: Vec::new(),
+            casks: false,
+            npm: Some(super::super::NpmInstall {
+                node: node.join("node.exe"),
+                program: node.join("npm.cmd"),
+                search: vec![node.clone(), prefix.clone()],
+                prefix: prefix.clone(),
+            }),
+            places: crate::tools::tools_new(Vec::new(), None),
+            elevated: false,
+        };
+        let other = engine_root.join("other");
+        let fixed = |prefix: &Path| Fixed {
+            program: node.join("npm.cmd"),
+            args: vec!["install"],
+            search: vec![node.clone()],
+            prefix: Some(prefix.to_path_buf()),
+        };
+        assert_eq!(ready_prefix(&fixed(&other), &roots), Ok(()));
+        assert!(!other.exists());
+        assert!(!prefix.exists());
+        for _ in 0..2 {
+            assert_eq!(ready_prefix(&fixed(&prefix), &roots), Ok(()));
+            assert!(crate::paths::is_private_folder(&prefix));
+            assert!(crate::paths::is_private_folder(
+                &prefix.join("node_modules")
+            ));
+        }
+    }
+
     /// V243-W1-VERSION-READ: on Windows the engine's home is the profile folder in its plain
     /// drive spelling, and a program a session would start tells its version through a job
     /// of its own, here the curl Windows ships.
@@ -1055,14 +1325,14 @@ mod windows_tests {
         let home = home_folder().unwrap();
         assert_eq!(
             home,
-            crate::sandbox::canonical(Path::new(&profile)).unwrap()
+            kernel_sandbox::paths::canonical(Path::new(&profile)).unwrap()
         );
         assert!(!home.to_str().unwrap().starts_with(r"\\?\"), "{home:?}");
         assert_eq!(Roots::system().home, home);
         let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32")
             .join("curl.exe");
-        let places = crate::tools::Places::from_environment(None);
+        let places = crate::tools::tools_places(None);
         let version = version_if_runs(&curl, &home, &places).unwrap();
         assert!(super::super::plain_version(&version), "{version}");
     }
@@ -1074,17 +1344,17 @@ mod windows_tests {
     #[test]
     fn a_windows_program_another_account_can_change_tells_no_version() {
         let home = home_folder().unwrap();
-        let places = crate::tools::Places::from_environment(None);
+        let places = crate::tools::tools_places(None);
         let shipped = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32")
             .join("curl.exe");
         let folder = tempfile::tempdir_in(&home).unwrap();
-        let kept = crate::sandbox::canonical(folder.path()).unwrap();
+        let kept = kernel_sandbox::paths::canonical(folder.path()).unwrap();
         let curl = kept.join("curl.exe");
         std::fs::copy(&shipped, &curl).unwrap();
         assert!(version_if_runs(&curl, &home, &places).is_some());
 
-        let granted = crate::spawn_gate::collected(
+        let granted = kernel_processes::spawn_gate::collected(
             std::process::Command::new("icacls")
                 .arg(&kept)
                 .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"]),
@@ -1106,7 +1376,7 @@ mod windows_tests {
             .join("System32")
             .join("curl.exe");
         let folder = tempfile::tempdir_in(&home).unwrap();
-        let kept = crate::sandbox::canonical(folder.path()).unwrap();
+        let kept = kernel_sandbox::paths::canonical(folder.path()).unwrap();
         let node = kept.join("node");
         let package = kept.join("package").join("bin");
         std::fs::create_dir_all(&node).unwrap();
@@ -1114,11 +1384,11 @@ mod windows_tests {
         std::fs::copy(&shipped, node.join("node.exe")).unwrap();
         let script = package.join("codex.js");
         std::fs::write(&script, "#!/usr/bin/env node\n").unwrap();
-        let places = crate::tools::Places::new(vec![node.clone()], None);
+        let places = crate::tools::tools_new(vec![node.clone()], None);
         assert!(version_if_runs(&script, &home, &places).is_some());
 
         let step: Step = Box::new(move || {
-            let granted = crate::spawn_gate::collected(
+            let granted = kernel_processes::spawn_gate::collected(
                 std::process::Command::new("icacls")
                     .arg(&node)
                     .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"]),
@@ -1139,3 +1409,6 @@ mod windows_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod in_use_tests;

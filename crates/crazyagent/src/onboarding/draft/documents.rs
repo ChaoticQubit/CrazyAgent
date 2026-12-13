@@ -5,7 +5,7 @@ use super::{
 };
 use crate::onboarding::FoundResearch;
 use crate::project_setup::{DOCUMENT_PATH_BYTES_MAX, ResearchKind};
-use crate::projects_home::CRAZYAGENT_DIRECTORY;
+use kernel_common::names::CRAZYAGENT_DIRECTORY;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -250,7 +250,7 @@ pub(super) fn screen(repo: &Path, evidence: &mut Evidence, hidden: &[String]) {
     });
     let root = repo
         .canonicalize()
-        .map(crate::projects_home::one_spelling)
+        .map(kernel_sandbox::paths::one_spelling)
         .unwrap_or_else(|_| repo.to_path_buf());
     let twin = crate::projects_home::data_twin(&root);
     let hidden_absolute = |path: &str| {
@@ -760,7 +760,7 @@ fn listed(repo: &Path, excludes: Option<&str>, args: &[&str]) -> Option<Vec<Stri
 /// `None` when it cannot start, runs past the time, is stopped by a signal, does not take
 /// all its input or prints more.
 fn answer(command: &mut Command, input: Vec<u8>) -> Option<(i32, Vec<u8>)> {
-    let mut child = crate::spawn_gate::spawn(command).ok()?;
+    let mut child = kernel_processes::spawn_gate::spawn(command).ok()?;
     let writer = child
         .stdin
         .take()

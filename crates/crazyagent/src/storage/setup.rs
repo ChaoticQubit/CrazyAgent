@@ -3,7 +3,7 @@ use crate::plugins::{Scope, ServerSpec};
 use crate::setup::pack::{GRAPH_ENTRY, PackKind, PackManifest, PackManifestEntry};
 use crate::setup::{RefusedTool, SetupAction, SetupStatus, progress};
 use crate::storage::versioned;
-use crate::tools::permission_fix;
+use kernel_processes::finding::permission_fix;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -735,7 +735,149 @@ pub(crate) fn apply_owner(
             }
             Ok(Outcome::Applied)
         }
+        SetupAction::RestorePinned => restore_check(tx, root),
     }
+}
+
+/// Admits the owner's restore of the pinned 2.4 backup inside the owner transaction: a
+/// pinned backup still under 30 days old and no agent running. The engine stops for it once
+/// this commits. Inputs: the transaction and the engine root. Output: applied or a refusal.
+#[cfg(unix)]
+fn restore_check(tx: &Transaction<'_>, root: &Path) -> Result<Outcome, EngineError> {
+    if kernel_storage::restore::restorable_until(root, std::time::SystemTime::now()).is_none() {
+        return Ok(rejected(kernel_storage::restore::RESTORE_UNAVAILABLE));
+    }
+    if migrations::agents_running(tx)? {
+        return Ok(rejected(kernel_storage::restore::RESTORE_AGENTS_RUNNING));
+    }
+    Ok(Outcome::Applied)
+}
+
+/// Refuses a restore where engine storage has no backups. Inputs: unused. Output: the
+/// `storage_restore_unavailable` refusal.
+#[cfg(not(unix))]
+fn restore_check(_tx: &Transaction<'_>, _root: &Path) -> Result<Outcome, EngineError> {
+    Ok(rejected("storage_restore_unavailable"))
+}
+
+#[cfg(unix)]
+pub(crate) use kernel_storage::restore::{
+    RECORD_FAILED, RECORD_PENDING, RECORD_RESTORED, RECORD_RESTORING, RECORD_UNVERIFIED_PIN,
+};
+
+/// Records a restore the owner asked for as pending before the engine stops for it, so no
+/// client starts the engine again while it copies. Input: the engine root. Output: Ok once
+/// the record is on disk.
+#[cfg(unix)]
+pub(crate) fn restore_pending(root: &Path) -> Result<(), EngineError> {
+    Ok(kernel_storage::restore::write_restore_record(
+        root,
+        kernel_storage::restore::RECORD_PENDING,
+    )?)
+}
+
+/// Brings back the pinned 2.4 backup once the engine has stopped and every connection it
+/// held is closed. It records `restoring` first and does not start unless that is on disk,
+/// so a crash or a failed outcome write leaves a record the next start refuses, then records
+/// how it ended as [`restore_line`] says. Inputs: the engine root and the settings files.
+/// Output: the folder of the copy kept of the 2.5 data, or the failure.
+#[cfg(unix)]
+pub(crate) fn restore_after_stop(
+    root: &Path,
+    global: &Path,
+    project: &Path,
+) -> Result<PathBuf, EngineError> {
+    kernel_storage::restore::write_restore_record(root, kernel_storage::restore::RECORD_RESTORING)?;
+    let restored = super::settings::SettingsSources::open(global, project).and_then(|sources| {
+        migrations::restore_pinned(
+            &root.join(kernel_storage::migrations::DATABASE),
+            Some(&sources),
+        )
+    });
+    let named = kernel_storage::restore::read_restore_record(root).and_then(|line| {
+        line.strip_prefix(kernel_storage::restore::RECORD_RESTORING)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .map(str::to_owned)
+    });
+    let line = restore_line(&restored, named.as_deref());
+    if let Err(problem) = kernel_storage::restore::write_restore_record(root, &line) {
+        eprintln!("{}", problem.0);
+    }
+    restored.map(|done| done.kept)
+}
+
+/// The record line a finished restore leaves: `restored <copy>`, followed by
+/// `unverified_pin` when the pinned copy had no digest, or `failed <code>` with the code alone
+/// so no path reaches the record. A failed rollback is recorded as its own code followed by
+/// the kept copy's name, which the put-back uses, and the next start refuses it. Inputs: how
+/// it ended and the copy the restoring record names. Output: the line.
+#[cfg(unix)]
+fn restore_line(
+    restored: &Result<kernel_storage::restore::Restored, EngineError>,
+    named: Option<&str>,
+) -> String {
+    use kernel_storage::restore::{PinCheck, RECORD_RESTORED, RECORD_UNVERIFIED_PIN};
+    let cause = match restored {
+        Ok(done) => {
+            let name = done
+                .kept
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            assert!(!name.is_empty());
+            return match done.pin {
+                PinCheck::Digest => format!("{RECORD_RESTORED} {name}"),
+                PinCheck::Unverified => {
+                    format!("{RECORD_RESTORED} {name} {RECORD_UNVERIFIED_PIN}")
+                }
+            };
+        }
+        Err(cause) => cause,
+    };
+    let code = [
+        kernel_storage::restore::RESTORE_ROLLBACK_FAILED,
+        kernel_storage::restore::RESTORE_UNAVAILABLE,
+        kernel_storage::restore::RESTORE_AGENTS_RUNNING,
+        kernel_storage::restore::RESTORE_BUSY,
+    ]
+    .into_iter()
+    .find(|code| cause.0.starts_with(code))
+    .unwrap_or(kernel_storage::restore::RESTORE_FAILED);
+    let copy = named.filter(|_| code == kernel_storage::restore::RESTORE_ROLLBACK_FAILED);
+    match copy {
+        Some(copy) => format!("{} {code} {copy}", kernel_storage::restore::RECORD_FAILED),
+        None => format!("{} {code}", kernel_storage::restore::RECORD_FAILED),
+    }
+}
+
+/// Finishes a restore that wrote the 2.4 data and stopped before it recorded so, with this
+/// engine's key sweep and the settings files. Inputs: the engine root and the settings files.
+/// Output: the kept copy's name, or the refusal.
+#[cfg(unix)]
+pub(crate) fn finish_restore(
+    root: &Path,
+    global: &Path,
+    project: &Path,
+) -> Result<String, EngineError> {
+    let sources = super::settings::SettingsSources::open(global, project)?;
+    migrations::finish_restore(
+        &root.join(kernel_storage::migrations::DATABASE),
+        Some(&sources),
+    )
+}
+
+/// The restore record of the engine at `root`, read without an engine. Input: the root.
+/// Output: its line, or none.
+#[cfg(unix)]
+pub(crate) fn restore_record(root: &Path) -> Option<String> {
+    kernel_storage::restore::read_restore_record(root)
+}
+
+/// Until when the owner can restore the pinned 2.4 backup of the engine at `root`, read
+/// without an engine. Input: the root. Output: the pin's end, or none.
+#[cfg(unix)]
+pub(crate) fn restorable_until(root: &Path) -> Option<std::time::SystemTime> {
+    kernel_storage::restore::restorable_until(root, std::time::SystemTime::now())
 }
 
 /// Reads the setup screen inside an owner read: every pack entry with its state from the
@@ -1060,6 +1202,9 @@ pub(crate) fn execute(
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "setup_restore_tests.rs"]
+mod restore_tests;
 #[cfg(test)]
 #[path = "setup_switch_tests.rs"]
 mod switch_tests;

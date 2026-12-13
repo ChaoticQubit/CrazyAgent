@@ -59,14 +59,14 @@ pub(crate) fn list(
     query: &str,
     limit: u16,
     stop: Instant,
-    contained: Option<&crate::sandbox::OwnerGit>,
+    contained: Option<&kernel_sandbox::windows::owner_git::OwnerGit>,
 ) -> Result<Vec<String>, EngineError> {
     use std::process::Stdio;
     validate(query, limit)?;
     if !folder.is_absolute() {
         return Err(failure("project_files_folder_missing"));
     }
-    let root = crate::sandbox::canonical(folder)
+    let root = kernel_sandbox::paths::canonical(folder)
         .ok()
         .filter(|root| root.is_dir())
         .ok_or_else(|| failure("project_files_folder_missing"))?;
@@ -98,7 +98,7 @@ pub(crate) fn list(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = crate::spawn_gate::spawn(command).map_err(git_failed)?;
+    let mut child = kernel_processes::spawn_gate::spawn(command).map_err(git_failed)?;
     let output = child
         .stdout
         .take()
@@ -183,13 +183,16 @@ pub(crate) fn owner_git(
     command
         .env_clear()
         .env("LC_ALL", "C")
-        .env("GIT_CONFIG_GLOBAL", crate::github::NULL_DEVICE)
+        .env("GIT_CONFIG_GLOBAL", kernel_common::names::NULL_DEVICE)
         .env("GIT_COMMON_DIR", git_root.join(".git"))
         .envs(crate::research::runner::GIT_SAFE_ENV)
         .arg("--no-optional-locks")
         .args(crate::research::runner::git_safe())
         .args(["-c", "core.untrackedCache=false", "-c"])
-        .arg(format!("core.excludesFile={}", crate::github::NULL_DEVICE))
+        .arg(format!(
+            "core.excludesFile={}",
+            kernel_common::names::NULL_DEVICE
+        ))
         .arg("--git-dir")
         .arg(git_root.join(".git"))
         .arg("--work-tree")
@@ -271,7 +274,7 @@ fn inside(root: &Path, path: &str) -> bool {
     std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_file())
         && full
             .parent()
-            .and_then(|parent| crate::sandbox::canonical(parent).ok())
+            .and_then(|parent| kernel_sandbox::paths::canonical(parent).ok())
             .is_some_and(|parent| {
                 parent.strip_prefix(root).is_ok_and(|below| {
                     below.components().all(|part| {
@@ -434,7 +437,7 @@ mod tests {
     /// Runs git as a test owner would, with an empty home and no system config.
     /// Inputs: the home, the folder and the arguments.
     fn git(home: &Path, dir: &Path, args: &[&str]) {
-        let status = crate::spawn_gate::output(
+        let status = kernel_processes::spawn_gate::output(
             std::process::Command::new("/usr/bin/git")
                 .args(args)
                 .current_dir(dir)
@@ -616,7 +619,7 @@ mod windows_tests {
     /// Runs git from the runner's PATH as a test owner would, with an empty home and no
     /// system config. Inputs: the home, the folder and the arguments.
     fn git(home: &Path, dir: &Path, args: &[&str]) {
-        let made = crate::spawn_gate::output(
+        let made = kernel_processes::spawn_gate::output(
             Command::new("git")
                 .args(args)
                 .current_dir(dir)
@@ -635,7 +638,7 @@ mod windows_tests {
     /// Makes a junction, which needs no privilege, from a folder in the project to one
     /// outside it. Inputs: the junction and its target.
     fn junction(link: &Path, target: &Path) {
-        let made = crate::spawn_gate::output(
+        let made = kernel_processes::spawn_gate::output(
             Command::new("cmd")
                 .args(["/C", "mklink", "/J"])
                 .arg(link)
@@ -653,8 +656,13 @@ mod windows_tests {
     /// Makes a repository with one commit of `README.md` and `.gitignore`, an untracked
     /// `notes.txt` and an ignored `debug.log`, owned by the runner user, and installs owner
     /// git for it. Input: the temp folder. Output: the repository folder and its owner git.
-    fn contained_repository(place: &Path) -> (std::path::PathBuf, crate::sandbox::OwnerGit) {
-        use crate::sandbox::windows::owner_git::farm;
+    fn contained_repository(
+        place: &Path,
+    ) -> (
+        std::path::PathBuf,
+        kernel_sandbox::windows::owner_git::OwnerGit,
+    ) {
+        use crate::sandbox::windows_farm as farm;
         let (repo, home) = (place.join("repo"), place.join("home"));
         for folder in [&repo, &home] {
             fs::create_dir(folder).unwrap();
@@ -693,7 +701,7 @@ mod windows_tests {
     #[test]
     #[ignore = "needs unc-share-setup.ps1's shares and device entries on an elevated runner (test farm)"]
     fn a_contained_windows_list_opens_no_share_a_git_folder_names_after_the_check() {
-        use crate::sandbox::windows::owner_git::farm;
+        use crate::sandbox::windows_farm as farm;
         let sessions = farm::hold();
         let mut reached = Vec::new();
         for (shape, _) in farm::SHAPES {

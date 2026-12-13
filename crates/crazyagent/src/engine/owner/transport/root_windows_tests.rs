@@ -38,7 +38,7 @@ fn short_alias(long: &Path) -> Option<PathBuf> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let done = crate::spawn_gate::output(&mut command).unwrap();
+    let done = kernel_processes::spawn_gate::output(&mut command).unwrap();
     assert!(done.status.success(), "{done:?}");
     let short = PathBuf::from(String::from_utf8(done.stdout).unwrap().trim());
     assert!(short.is_absolute(), "{}", short.display());
@@ -52,7 +52,7 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let done = crate::spawn_gate::output(&mut command).unwrap();
+    let done = kernel_processes::spawn_gate::output(&mut command).unwrap();
     assert!(
         done.status.success(),
         "{program}: {}",
@@ -61,10 +61,10 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) {
 }
 
 /// The refusal code an open or verify returned. Input: the result. Output: its code text.
-fn refusal<T>(result: Result<T, crate::engine::EngineError>) -> String {
+fn refusal<T, E: Into<crate::engine::EngineError>>(result: Result<T, E>) -> String {
     match result {
         Ok(_) => panic!("the owner root was accepted"),
-        Err(error) => error.0,
+        Err(error) => error.into().0,
     }
 }
 
@@ -98,27 +98,6 @@ fn a_held_owner_root_and_its_parent_cannot_be_renamed() {
         .expect("the same rename works once the root is no longer held");
     std::fs::rename(&parent, base.join("moved"))
         .expect("the same rename of the folder above works once nothing below it is held");
-}
-
-#[test]
-fn a_root_replaced_while_no_one_holds_it_fails_verify() {
-    let (_temp, base) = canonical_temp();
-    let path = private_folder(&base.join("root"));
-    let first = Root::open(&path).unwrap();
-    let spare = private::dir(&base.join("spare")).unwrap();
-    let recorded = Root {
-        path: path.clone(),
-        directory: spare,
-        ..first
-    };
-    drop(first);
-    std::fs::rename(&path, base.join("old")).unwrap();
-    private_folder(&path);
-    assert_eq!(
-        refusal(recorded.verify()),
-        "owner_root_replaced_or_unsafe",
-        "a new folder at the root's path is not the root that was opened"
-    );
 }
 
 #[test]

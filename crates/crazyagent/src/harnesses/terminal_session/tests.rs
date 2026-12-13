@@ -1,5 +1,29 @@
 use super::*;
 
+/// DEC-180 Task 16 r2 (T16-3, T16-4): a first screen that never showed ends a launch for
+/// good, as Codex's folder access failures do, and the owner reads a plain sentence that
+/// names the harness, the screen's text and the wait.
+#[test]
+fn a_first_screen_never_shown_ends_the_launch_with_a_plain_sentence() {
+    let ended = [
+        "launch_first_screen_missing",
+        "launch_folder_screen_missing",
+        "launch_folder_box_missing",
+    ];
+    for code in ended {
+        assert!(ended_the_launch(&failure(code)), "{code}");
+    }
+    for code in ["launch_closed", "launch_cancelled", "terminal_closed"] {
+        assert!(!ended_the_launch(&failure(code)), "{code}");
+    }
+    let sentence = first_screen_missing("Stand-in", "Trust this folder?");
+    let plain = concat!(
+        "Stand-in did not show its first screen (\"Trust this folder?\") ",
+        "within 30 seconds."
+    );
+    assert_eq!(sentence, plain);
+}
+
 fn unframed(parts: &[String]) -> String {
     let joined = parts.concat();
     assert!(joined.starts_with(PASTE_START), "{joined:?}");
@@ -62,8 +86,10 @@ mod own_turns {
         AccountBinding, LaunchBoundary, LaunchEvent, LaunchLimits, LaunchRequest, Secret,
         group_alive,
     };
-    use crate::terminal::tmux::{SOCKET, Tmux, installed};
-    use crate::terminal::{AgentId, FOLDER, Host};
+    use crate::terminal::FOLDER;
+    use crate::terminal::tmux::installed;
+    use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+    use kernel_processes::terminal::{AgentId, Host};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -82,7 +108,7 @@ mod own_turns {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            let _ = crate::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new(&self.tmux)
                     .arg("-S")
                     .arg(&self.socket)
@@ -143,7 +169,12 @@ mod own_turns {
             tmux: tmux.clone(),
             socket: folder.join(SOCKET),
         };
-        let host: Arc<dyn Host> = Arc::new(Tmux::open(Some(tmux), &folder));
+        let host: Arc<dyn Host> = Arc::new(Tmux::open(
+            Some(tmux),
+            &folder,
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ));
         let (home, work, bin) = (base.join("home"), base.join("work"), base.join("bin"));
         for path in [&home, &work, &bin] {
             private(path);
@@ -156,18 +187,19 @@ mod own_turns {
         let boundary = if unconfined {
             let tmp = base.join("full-access-tmp");
             private(&tmp);
-            let sandbox = crate::sandbox::ProjectSandbox::new(
+            let sandbox = kernel_sandbox::profile::ProjectSandbox::new(
+                &crate::sandbox::PROFILE_HOOKS,
                 &work,
                 &home,
                 &tmp,
-                crate::sandbox::SandboxNetwork::Open,
+                kernel_sandbox::net::SandboxNetwork::Open,
             )
             .unwrap();
-            let installed = crate::sandbox::InstalledSandbox::install(
+            let installed = kernel_sandbox::profile::installed::InstalledSandbox::install(
                 sandbox,
                 &base.join("full-access.sb"),
-                crate::sandbox::LinuxSupervisor::On,
-                crate::sandbox::LinuxStrict::Off,
+                kernel_sandbox::settings::LinuxSupervisor::On,
+                kernel_sandbox::settings::LinuxStrict::Off,
             )
             .unwrap();
             LaunchBoundary::Installed(Arc::new(installed.unconfined()))
@@ -279,7 +311,10 @@ mod own_turns {
             server,
             &["list-panes", "-a", "-f", &own, "-F", "#{pane_id}"],
         );
-        assert!(crate::terminal::pane_id_valid(&app), "one app pane: {app}");
+        assert!(
+            kernel_processes::terminal::pane_id_valid(&app),
+            "one app pane: {app}"
+        );
         let theirs = pane.home.join("teammate");
         let mate = split_teammate(server, &app, &theirs);
         let moved = format!("select-pane -t {mate}");
@@ -307,7 +342,7 @@ mod own_turns {
     /// Runs one tmux command on the row's own server. Inputs: the server and the command's
     /// words. Output: what tmux printed, trimmed; a command that fails fails the row.
     fn tmux_on(server: &Server, args: &[&str]) -> String {
-        let output = crate::spawn_gate::collected(
+        let output = kernel_processes::spawn_gate::collected(
             Command::new(&server.tmux)
                 .arg("-S")
                 .arg(&server.socket)
@@ -341,7 +376,7 @@ mod own_turns {
         ];
         let mate = tmux_on(server, &[&split[..], &["/bin/sh", "-c", &script]].concat());
         assert!(
-            crate::terminal::pane_id_valid(&mate),
+            kernel_processes::terminal::pane_id_valid(&mate),
             "the split names its pane: {mate}"
         );
         let until = Instant::now() + Duration::from_secs(10);
@@ -1065,7 +1100,7 @@ mod own_turns {
     /// engine can still take it over after a crash (DEC-141).
     #[test]
     fn a_pane_on_the_local_placeholder_key_gets_no_lifeline() {
-        let local = crate::model_gateway::relay::LOCAL_PLACEHOLDER;
+        let local = kernel_common::relay_names::LOCAL_PLACEHOLDER;
         let pane = start_keyed("local-key", false, STAND_IN, Some(local));
         assert!(pane.session.lifeline.is_none());
     }
@@ -1074,7 +1109,7 @@ mod own_turns {
 /// Makes a real FIFO at `path` with the system `mkfifo`. Input: the path. Output: none.
 #[cfg(unix)]
 fn fifo(path: &std::path::Path) {
-    let made = crate::spawn_gate::status(
+    let made = kernel_processes::spawn_gate::status(
         std::process::Command::new("/usr/bin/mkfifo")
             .arg(path)
             .env_clear()
@@ -1121,7 +1156,7 @@ fn key_folder() -> tempfile::TempDir {
 fn longest_key() -> String {
     format!(
         "{}{}",
-        crate::model_gateway::relay::TOKEN_PREFIX,
+        kernel_common::relay_names::TOKEN_PREFIX,
         "a".repeat(64)
     )
 }
@@ -1215,6 +1250,116 @@ fn dropping_a_key_file_whose_path_now_holds_more_than_a_key_keeps_it() {
     let took = started.elapsed();
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 16 << 20);
     assert!(took < Duration::from_secs(1), "the drop took {took:?}");
+}
+
+/// Makes a keyed listed launch's private home, `<agent home>/standin-acp/account-1` as
+/// `home::prepare` lays it out, and a request on it holding the local placeholder as its
+/// key. Input: the agent home, a 0700 folder. Output: the private home and the request.
+#[cfg(unix)]
+fn keyed_listed(base: &Path) -> (PathBuf, LaunchRequest) {
+    use crate::harnesses::launch::{AccountBinding, Secret};
+    let account = crate::protocol::CredentialRef::new("account-1").unwrap();
+    let home = crate::harnesses::home::prepare(base, "standin-acp", &account).unwrap();
+    let placeholder = kernel_common::relay_names::LOCAL_PLACEHOLDER;
+    let request = LaunchRequest {
+        harness: "standin-acp".into(),
+        executable: base.join("standin-acp"),
+        working_dir: base.to_path_buf(),
+        account: AccountBinding::Url {
+            home: home.clone(),
+            base_url: "http://127.0.0.1:9/v1".into(),
+            key: Some(Secret::new(placeholder.to_owned()).unwrap()),
+        },
+        model: None,
+        tools: true,
+        boundary: crate::harnesses::launch::LaunchBoundary::Profile(std::path::PathBuf::from(
+            "/unused.sb",
+        )),
+        git_identity: None,
+        limits: LaunchLimits::default(),
+    };
+    (home, request)
+}
+
+/// T18 LEAD-1 re-check at 4f66cf20e (fix8): a keyed listed launch writes its key file
+/// through the no-follow walk from the agent home, so a link its harness plants at the
+/// harness folder after the install's walk leads the write nowhere: the launch is refused,
+/// and the folder the link names keeps its own key file.
+#[cfg(unix)]
+#[test]
+fn a_listed_launch_s_key_file_is_never_written_through_a_link_at_its_harness_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (agents, victim) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let base = agents.path().canonicalize().unwrap();
+    let target = victim.path().canonicalize().unwrap();
+    let kept = target.join("account-1");
+    std::fs::create_dir(&kept).unwrap();
+    for folder in [&base, &target, &kept] {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(kept.join(interactive::KEY_FILE), "kept").unwrap();
+    let (_home, request) = keyed_listed(&base);
+    std::fs::rename(base.join("standin-acp"), base.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&target, base.join("standin-acp")).unwrap();
+
+    let written = write_key_file(&request);
+
+    let code = written.err().map(|problem| problem.0);
+    assert_eq!(code.as_deref(), Some("launch_account_home_unsafe"));
+    let left = std::fs::read_to_string(kept.join(interactive::KEY_FILE)).unwrap();
+    assert_eq!(left, "kept");
+}
+
+/// T18 LEAD-1 re-check, guard: with no link planted, a keyed listed launch's key file is
+/// the 0600 file at `<private home>/.crazyagent-key` holding its key, the path the pane's
+/// bridge reads the key from.
+#[cfg(unix)]
+#[test]
+fn a_listed_launch_s_key_file_sits_in_its_private_home_and_holds_its_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let agents = tempfile::tempdir().unwrap();
+    let base = agents.path().canonicalize().unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (home, request) = keyed_listed(&base);
+
+    let written = write_key_file(&request);
+
+    assert!(written.as_ref().is_ok_and(Option::is_some));
+    let path = home.join(interactive::KEY_FILE);
+    let metadata = std::fs::symlink_metadata(&path).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let placeholder = kernel_common::relay_names::LOCAL_PLACEHOLDER;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), placeholder);
+    drop(written);
+}
+
+/// rv-sa241 key-file addendum N2: a keyed listed launch's key guard removes its key file
+/// through the no-follow walk from the agent home, so a link planted at the harness folder
+/// before the guard ends leads the removal nowhere, even to a file holding the same key.
+#[cfg(unix)]
+#[test]
+fn a_listed_launch_s_key_guard_never_removes_through_a_link_at_its_harness_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (agents, victim) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let base = agents.path().canonicalize().unwrap();
+    let target = victim.path().canonicalize().unwrap();
+    let kept = target.join("account-1");
+    std::fs::create_dir(&kept).unwrap();
+    for folder in [&base, &target, &kept] {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let placeholder = kernel_common::relay_names::LOCAL_PLACEHOLDER;
+    std::fs::write(kept.join(interactive::KEY_FILE), placeholder).unwrap();
+    let (_home, request) = keyed_listed(&base);
+    let guard = write_key_file(&request).unwrap();
+    std::fs::rename(base.join("standin-acp"), base.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&target, base.join("standin-acp")).unwrap();
+
+    drop(guard);
+
+    let left = std::fs::read_to_string(kept.join(interactive::KEY_FILE)).ok();
+    assert_eq!(left.as_deref(), Some(placeholder));
 }
 
 /// WRITE-KEY-UNLINK-BY-PATH: a guard whose account home was swapped for a link to another

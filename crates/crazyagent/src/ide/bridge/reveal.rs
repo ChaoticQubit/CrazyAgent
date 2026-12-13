@@ -137,10 +137,10 @@ impl Grants {
     }
 }
 
-/// Shows a file or folder in the project's running desktop IDE: checks that the target
-/// sits inside a folder the project's IDE workspace lists, sends one `reveal` event, marks
-/// the project's IDE tab for the desktop, and waits up to `REVEAL_WAIT` for the extension
-/// to acknowledge it. Inputs: the owner runtime, the project and the target. Output: the
+/// Shows a file or folder in the project's running desktop IDE: checks the target sits in a
+/// folder the project's IDE workspace lists, sends one `reveal` event, marks the IDE tab for
+/// the desktop, wakes its watch with `ide` (v2.5 S3c) and waits up to `REVEAL_WAIT` for the
+/// extension's ack. Inputs: the owner runtime, the project and the target. Output: the
 /// reveal's id, or `ide_not_running`, `ide_reveal_unanswered` or a target refusal.
 pub(crate) async fn reveal(
     runtime: &OwnerRuntimeHandle,
@@ -168,6 +168,7 @@ pub(crate) async fn reveal(
         },
     );
     grants.reveals.mark(project, &request, now_ms());
+    runtime.wake_watches(crate::protocol::Topic::Ide);
     let answered = tokio::time::timeout(REVEAL_WAIT, acked).await;
     grants.reveals.forget(&request);
     match answered {
@@ -198,7 +199,9 @@ pub(crate) fn focus(runtime: &OwnerRuntimeHandle) -> Option<RevealFocus> {
 /// Finds the path the extension opens for a target: the folder the target names must be
 /// one the project's workspace lists, and a path inside it must be relative, exist and
 /// stay inside that folder after links resolve. Inputs: the engine root, project and
-/// target. Output: the folder as the workspace names it joined with the path.
+/// target. Output: the folder as the workspace names it, which the extension matches its
+/// workspace folders against, joined with the path below it after links resolve, so the IDE
+/// opens the file that was checked and not a link an agent can repoint after the check.
 fn resolve(root: &Path, project: &ProjectId, target: &RevealTarget) -> Result<String, EngineError> {
     let db = crate::landing::open(root).map_err(|_| failure("ide_reveal_unavailable"))?;
     let sections = crate::ide::workspace::listed(&db, project)?;
@@ -226,10 +229,10 @@ fn resolve(root: &Path, project: &ProjectId, target: &RevealTarget) -> Result<St
                 return Err(failure("ide_reveal_invalid"));
             }
             let found = std::fs::canonicalize(section.path.join(path)).map_err(missing)?;
-            if !found.starts_with(&base) {
-                return Err(failure("ide_reveal_outside"));
-            }
-            section.path.join(path)
+            let below = found
+                .strip_prefix(&base)
+                .map_err(|_| failure("ide_reveal_outside"))?;
+            section.path.join(below)
         }
     };
     shown

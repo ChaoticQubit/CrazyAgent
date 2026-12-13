@@ -1,0 +1,6 @@
+enum UpdateChannel { stable, dev }
+capability update.set_channel(channel: UpdateChannel) -> unit
+  tier: kernel
+  needs: update.write
+  access: write
+  words: "Change which update channel the app follows"

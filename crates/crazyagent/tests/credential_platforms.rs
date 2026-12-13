@@ -1,8 +1,10 @@
 #![cfg(any(target_os = "linux", target_os = "windows"))]
 
-use crazyagent::credentials::{
-    GIT_HELPER_COMMAND, OsKeyring, SecretString, Store, parts, platform_store, reference,
-};
+use kernel_security::store::{Store, parts, reference};
+
+use crazyagent::credentials::platform_store;
+use kernel_security::secret::SecretString;
+use kernel_security::store::os_keyring::{GIT_HELPER_COMMAND, OsKeyring};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -63,7 +65,7 @@ fn token() -> String {
 fn git_credential(helper: &str, operation: &str, request: &str, home: &Path) -> Output {
     let config = home.join("gitconfig");
     std::fs::write(&config, "").unwrap();
-    let mut child = crazyagent::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         Command::new("git")
             .arg("-c")
             .arg("credential.helper=")
@@ -91,7 +93,7 @@ fn git_credential(helper: &str, operation: &str, request: &str, home: &Path) -> 
 }
 
 fn engine_helper(namespace: &str, item: &str, operation: &str) -> Output {
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         Command::new(ENGINE)
             .args([
                 GIT_HELPER_COMMAND,

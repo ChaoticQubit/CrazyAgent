@@ -1285,7 +1285,7 @@ fn unavailable_transcript_reads_nothing() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_rollout_a_sandboxed_agent_forged_before_the_launch_never_becomes_its_transcript() {
-    let agent = crate::sandbox::test_agent::TestAgent::new();
+    let agent = kernel_sandbox::test_agent::TestAgent::new(&crate::sandbox::PROFILE_HOOKS);
     let sessions = agent.home.join("sessions");
     let forged = format!(
         "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"f\",\"cwd\":\"{cwd}\"}}}}\n\
@@ -1488,7 +1488,7 @@ fn a_conversation_record_gives_its_typed_messages_and_replies() {
 fn a_fifo_in_place_of_a_transcript_never_blocks_a_reader() {
     let case = Case::new();
     let (file, reader) = case.claude();
-    let made = crate::spawn_gate::status(
+    let made = kernel_processes::spawn_gate::status(
         std::process::Command::new("/usr/bin/mkfifo")
             .arg(&file)
             .env_clear()
@@ -1853,6 +1853,7 @@ fn every_harness_kind_maps_background_commands_at_task_end() {
                 assert!(reader.reports_background());
             }
             HarnessKind::Rcli => assert_eq!(crate::team::launch_harness("rcli"), None),
+            HarnessKind::Listed(id) => unreachable!("{id} is not a native kind"),
         }
     }
 }
@@ -1934,4 +1935,18 @@ fn injected_instructions_and_summaries_are_never_typed_and_keep_their_own_roles(
         conversation_messages("claude-code", &claude),
         vec![(Speaker::Input, "Fix the login page".to_owned())]
     );
+}
+
+#[test]
+fn a_record_stored_under_the_claude_alias_reads_no_messages_as_before() {
+    let typed = serde_json::json!({"type": "user",
+        "message": {"role": "user", "content": "Fix the login page"}})
+    .to_string();
+
+    assert_eq!(
+        record_message("claude-code", typed.as_bytes()),
+        Some(("typed", "Fix the login page".to_owned()))
+    );
+    assert_eq!(record_message("claude", typed.as_bytes()), None);
+    assert_eq!(record_message("Claude-Code", typed.as_bytes()), None);
 }

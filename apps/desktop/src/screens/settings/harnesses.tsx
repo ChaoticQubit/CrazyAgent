@@ -2,17 +2,18 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { harnessCatalog, type HarnessAccountKind, type HarnessEntry, type Result } from "../../api";
 import { openLink } from "../../api-projects";
 import {
-  harnessVersions, installedWith, installHarness, loadHarnessUpdateSettings, pollWhileRunning, readForConfirm, runningLine, setHarnessUpdateSettings, updateCopy, updateHarness, versionLine,
+  harnessVersions, installedWith, installHarness, loadHarnessUpdateSettings, needsNewerLine, pollWhileRunning, readForConfirm, runningLine, setHarnessUpdateSettings, updateCopy, updateHarness, versionLine,
   UPDATE_POLL_MS, UPDATE_POLLS_MAX, UPDATE_SETTINGS_DEFAULT, type CheckWhen, type HarnessJob, type HarnessVersions, type InstallFromApp, type OnlineLookup, type UpdateMode, type UpdateSettings,
 } from "../../api-harness-updates";
 import { installDependency, loadSetupStatus } from "../../api-intake";
-import type { DependencyState, SetupStatus } from "../../engine-client";
+import { NATIVE_HARNESSES, type DependencyState, type SetupStatus } from "../../engine-client";
 import { displayText } from "../conversation";
 import { HARNESS_WORDS, nodeNeeded, nodeOffer, nodeReadsAgain, nodeRow, rowBadge, type NodeOffer } from "../first-run/harnesses";
 import { choosable, chooseHarnessPath, findHarness, harnessFileName, isPathCode, pathCopy, pickHarnessFile, LOOKED_MAX, type ChoosableHarness, type Found } from "../../api-harness-path";
 import { useLoad, type Loaded } from "../../state";
-import { Button, Dialog, LoadError, NotReady, ProviderMark, Segmented, SettingLine, SettingSection, Skeleton, StatusBadge } from "../../ui";
+import { Button, Dialog, LoadError, NotReady, ProviderMark, Segmented, SettingLine, SettingSection, Skeleton, StatusBadge, thisComputer } from "../../ui";
 import { SettingRow } from "../../ui/setting";
+import { isWindows } from "../../ui/keys";
 import { ProviderRetrySettings } from "./provider-retry";
 import "../project/projects.css";
 
@@ -47,9 +48,13 @@ const INSTALLS: { value: InstallFromApp; label: string }[] = [
   { value: "on", label: "Offer Install for harnesses that are not installed" },
   { value: "off", label: "Don't offer Install" },
 ];
-const INSTALL_HELP = "Install runs Homebrew when it is on this Mac, else npm. It never uses sudo or a script from a website.";
+const INSTALL_HELP = isWindows()
+  ? "Install runs npm with the Node CrazyAgent sets up. It never runs as an administrator or a script from a website."
+  : `Install runs Homebrew when it is on ${thisComputer()}, else npm. It never uses sudo or a script from a website.`;
 const LOOKUP_HELP = "Claude Code's own installer and Codex's standalone installer have no check command, so CrazyAgent reads one small public file from downloads.claude.ai or releases.openai.com. It sends no account, project or file details. It never downloads or runs anything from there.";
-const PURPOSE = "CrazyAgent finds harnesses installed on this Mac. It can install one with Homebrew or npm and update one with that harness's own updater, each only when you choose it.";
+const PURPOSE = isWindows()
+  ? `Agents run inside these tools. CrazyAgent finds them on ${thisComputer()}. It can install one with npm and update one with that harness's own updater, each only when you choose it.`
+  : `CrazyAgent finds harnesses installed on ${thisComputer()}. It can install one with Homebrew or npm and update one with that harness's own updater, each only when you choose it.`;
 
 type Save = (settings: UpdateSettings) => Promise<Result<void>>;
 type Reads = Readonly<Record<string, HarnessVersions | null>>;
@@ -117,6 +122,17 @@ export function catalogReadAgain(entry: HarnessEntry, versions: HarnessVersions)
   return (entry.status.kind === "cant_run") !== Boolean(versions.needs);
 }
 
+/** What Settings says beside a listed harness that names research (T19b 19b-4, leader 01:01):
+ * it runs research jobs, and which harness kinds run the read-only kinds it cannot. */
+export const LISTED_RESEARCH_WORDS = "Research jobs only. Edit with AI, project mapping, roadmap status checks and the Overview run on Codex or Claude Code.";
+
+/** The research line Settings shows beside one catalog harness: the listed-research words for
+ * a listed harness whose manifest names research. Input: the entry. Output: the words, or null
+ * for any other harness. */
+export function researchLine(entry: HarnessEntry): string | null {
+  return entry.research && !NATIVE_HARNESSES.has(entry.id) ? LISTED_RESEARCH_WORDS : null;
+}
+
 function statusWord(entry: HarnessEntry): string {
   switch (entry.status.kind) {
     case "ready": return "Ready";
@@ -167,6 +183,7 @@ export function HarnessRowView({ entry, versions, mode, problem, checking = fals
   const absent = missing ? versions : null;
   const checkable = shown !== null && shown.method.kind !== "with_app" && shown.method.kind !== "unknown";
   const updatable = shown !== null && mode === "check_and_update" && shown.command !== null;
+  const old = shown !== null ? needsNewerLine(entry.name, shown) : null;
   const installable = absent !== null && absent.install !== null;
   const read = shown ?? absent;
   const running = read?.running === true;
@@ -174,13 +191,16 @@ export function HarnessRowView({ entry, versions, mode, problem, checking = fals
   const last = read === null || running ? null : lastLine(read, entry.name);
   const guide = shown?.guide ?? (absent !== null && absent.install === null ? absent.guide : null);
   const said = missing || read?.last?.code?.startsWith("harness_install_") ? "What the installer said" : "What the updater said";
+  const research = researchLine(entry);
   return <>
     <SettingRow label={entry.name}>
       <button type="button" className="set-label" aria-expanded={open} onClick={() => setOpen(!open)}><ProviderMark provider={entry.id} name={entry.name} />{entry.name}</button>
       <span className="set-help">
         <span>Tools: {entry.tools.kind === "switchable" ? "Can turn on or off" : entry.tools.reason}</span>
         <span>Accounts it can use: {entry.account_kinds.map((kind) => KIND_LABEL[kind]).join(", ") || "None"}</span>
+        {research !== null && <span>Research: {research}</span>}
         {blocked !== null && <span className="pj-error">{blocked}</span>}
+        {old !== null && <span className="pj-error">{old}</span>}
         {shown !== null && shown.method.kind !== "with_app" && <span>{versionLine(shown)}</span>}
         {versions?.sign_in_min && <span>{`Sign-in needs ${versions.sign_in_min} or newer.`}</span>}
         {refusal !== null && <span>{refusal}</span>}
@@ -202,7 +222,7 @@ export function HarnessRowView({ entry, versions, mode, problem, checking = fals
       <pre className="mono">{read.last.output}</pre>
     </details>}
     {open && <dl className="details-grid">
-      <dt>Found at</dt><dd className="mono">{entry.executable ? homePath(entry.executable) : "Not found on this Mac"}</dd>
+      <dt>Found at</dt><dd className="mono">{entry.executable ? homePath(entry.executable) : `Not found on ${thisComputer()}`}</dd>
       <dt>Runs in the background with</dt><dd className="mono">{entry.headless}</dd>
       <dt>Model</dt><dd>{entry.model_selection ? "You can choose the model" : "Chosen inside the harness"}</dd>
     </dl>}

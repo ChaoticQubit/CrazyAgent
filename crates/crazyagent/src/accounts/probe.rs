@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const RESPONSE_MAX: usize = 1 << 20;
 const MODELS_MAX: usize = 500;
 
-pub(crate) struct Response {
+pub struct Response {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
 }
@@ -25,14 +25,14 @@ fn authority(url: &url::Url) -> Option<String> {
 }
 
 /// The resolved addresses a probe dials, in order: every one but a cloud's metadata or
-/// credential service ([`crate::sandbox::metadata_address`]), so an account's host name
+/// credential service ([`kernel_common::net::metadata_address`]), so an account's host name
 /// cannot steer the engine there. This machine and private networks stay, for local models
 /// and servers on the owner's network (ACCOUNTS-PROBE-MAY-DIAL). Input: the resolved
 /// addresses. Output: the addresses to dial.
 fn dialed(resolved: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
     resolved
         .into_iter()
-        .filter(|address| !crate::sandbox::metadata_address(address.ip()))
+        .filter(|address| !kernel_common::net::metadata_address(address.ip()))
         .collect()
 }
 
@@ -47,7 +47,7 @@ async fn connect(address: &str) -> std::io::Result<tokio::net::TcpStream> {
     if allowed.is_empty() && !resolved.is_empty() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    crate::spawn_gate::connect_tcp(&allowed[..]).await
+    kernel_processes::spawn_gate::connect_tcp(&allowed[..]).await
 }
 
 /// Opens and closes one TCP connection to the URL's host and port within the timeout.
@@ -67,9 +67,10 @@ fn joined(url: &url::Url, suffix: &str) -> String {
 }
 
 /// Sends one bounded plain-HTTP GET and reads the whole reply. An optional bearer key is
-/// written only into the Authorization header of this request and wiped afterwards.
+/// written only into the Authorization header of this request, wiped once it is sent or
+/// when the timeout ends the send.
 /// Inputs: http URL, request path, key and timeout. Output: status and body, or an error.
-pub(crate) async fn get(
+pub async fn get(
     url: &url::Url,
     path: &str,
     bearer: Option<&[u8]>,
@@ -80,19 +81,19 @@ pub(crate) async fn get(
     }
     let address = authority(url).ok_or_else(|| failure("account_url_invalid"))?;
     tokio::time::timeout(timeout, async {
-        let mut stream = connect(&address).await.map_err(|_| failure("account_url_unreachable"))?;
-        let mut request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n").into_bytes();
-        if let Some(key) = bearer {
-            request.extend_from_slice(b"Authorization: Bearer ");
-            request.extend_from_slice(key);
-            request.extend_from_slice(b"\r\n");
-        }
-        request.extend_from_slice(b"\r\n");
+        let mut stream = connect(&address)
+            .await
+            .map_err(|_| failure("account_url_unreachable"))?;
+        let request = request(path, &address, bearer);
         let sent = stream.write_all(&request).await;
-        crate::credentials::wipe(&mut request);
+        drop(request);
         sent.map_err(|_| failure("account_url_unreachable"))?;
         let mut reply = Vec::new();
-        (&mut stream).take(RESPONSE_MAX as u64 + 1).read_to_end(&mut reply).await.map_err(|_| failure("account_url_unreachable"))?;
+        (&mut stream)
+            .take(RESPONSE_MAX as u64 + 1)
+            .read_to_end(&mut reply)
+            .await
+            .map_err(|_| failure("account_url_unreachable"))?;
         if reply.len() > RESPONSE_MAX {
             return Err(failure("account_reply_too_large"));
         }
@@ -100,6 +101,34 @@ pub(crate) async fn get(
     })
     .await
     .map_err(|_| failure("account_url_unreachable"))?
+}
+
+/// Writes one plain-HTTP GET request, with the bearer key in its Authorization header when
+/// one is given, into one buffer of exactly its size, so no growth frees a copy of the key.
+/// Inputs: the request path, the host and port, and the key. Output: the request bytes,
+/// wiped when they are dropped.
+pub fn request(
+    path: &str,
+    address: &str,
+    bearer: Option<&[u8]>,
+) -> kernel_security::secret::Zeroizing<Vec<u8>> {
+    const BEARER: &[u8] = b"Authorization: Bearer ";
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n"
+    );
+    let size = head.len() + bearer.map_or(0, |key| BEARER.len() + key.len() + 2) + 2;
+    let mut request = Vec::with_capacity(size);
+    let capacity = request.capacity();
+    request.extend_from_slice(head.as_bytes());
+    if let Some(key) = bearer {
+        request.extend_from_slice(BEARER);
+        request.extend_from_slice(key);
+        request.extend_from_slice(b"\r\n");
+    }
+    request.extend_from_slice(b"\r\n");
+    assert_eq!(request.len(), size);
+    assert_eq!(request.capacity(), capacity);
+    kernel_security::secret::Zeroizing::new(request)
 }
 
 fn parse(reply: &[u8]) -> Result<Response, EngineError> {

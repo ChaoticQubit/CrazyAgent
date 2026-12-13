@@ -112,14 +112,14 @@ fn the_context_mode_check_names_why_no_shared_install_can_run_and_never_starts_n
     std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("/usr/bin/false", bin.join("npm")).unwrap();
     let check = |version: &str| {
-        boundary_check(
-            &root,
+        check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             "mcp-0123456789abcdef01234567",
             npx.to_str().unwrap(),
             &["-y".to_owned(), format!("context-mode@{version}")],
             &[],
             &[],
-            crate::sandbox::SandboxNetwork::Only(Vec::new()),
+            kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         )
         .unwrap_err()
     };
@@ -179,14 +179,14 @@ fn the_context_mode_check_on_a_node_older_than_22_5_says_so_and_never_starts_npx
     std::fs::write(bin.join("node"), "#!/bin/sh\necho v22.4.1\n").unwrap();
     std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("/usr/bin/false", bin.join("npm")).unwrap();
-    let refused = boundary_check(
-        &root,
+    let refused = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         npx.to_str().unwrap(),
         &["-y".to_owned(), "context-mode@1.0.169".to_owned()],
         &[],
         &[],
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap_err();
     assert_eq!(refused, "server_node_too_old");
@@ -235,14 +235,14 @@ fn the_context_mode_check_of_an_npx_the_resolver_does_not_find_says_so_and_never
         .unwrap();
         std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let refused = boundary_check(
-        &root,
+    let refused = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         tools.join("npx").to_str().unwrap(),
         &["-y".to_owned(), "context-mode@1.0.169".to_owned()],
         &[],
         &[],
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap_err();
     assert_eq!(refused, "server_npx_not_found");
@@ -294,7 +294,7 @@ fn the_context_mode_check_runs_the_shared_install_agents_launch_and_never_npx() 
     let npx = bin.join("npx");
     std::fs::write(&npx, "#!/bin/sh\nexit 3\n").unwrap();
     std::fs::set_permissions(&npx, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let copied = crate::spawn_gate::status(
+    let copied = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/cp")
             .arg("-cR")
             .arg(&source)
@@ -308,22 +308,25 @@ fn the_context_mode_check_runs_the_shared_install_agents_launch_and_never_npx() 
         args: args.clone(),
     };
     assert!(
-        crate::context_mode::for_launch(&root, approved)
-            .ok()
-            .as_ref()
-            .and_then(crate::context_mode::shared_install)
-            .is_some(),
+        crate::context_mode::for_launch(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
+            approved
+        )
+        .ok()
+        .as_ref()
+        .and_then(crate::context_mode::shared_install)
+        .is_some(),
         "the fixture's shared install is complete, so an agent launch runs it"
     );
 
-    let checked = boundary_check(
-        &root,
+    let checked = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         "mcp-0123456789abcdef01234567",
         npx.to_str().unwrap(),
         &args,
         &[],
         &[],
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     );
     let tools = checked.unwrap_or_else(|problem| {
         panic!("the check runs the shared install agents launch, not npx: {problem}")
@@ -339,19 +342,19 @@ fn the_context_mode_check_runs_the_shared_install_agents_launch_and_never_npx() 
 fn a_windows_command_server_check_runs_in_its_boundary_or_says_why_not() {
     const ID: &str = "mcp-0123456789abcdef01234567";
     let directory = tempfile::tempdir().unwrap();
-    let root = crate::sandbox::canonical(directory.path())
+    let root = kernel_sandbox::paths::canonical(directory.path())
         .unwrap()
         .join("engine");
     std::fs::create_dir_all(&root).unwrap();
     let check = |command: &Path| {
-        boundary_check(
-            &root,
+        check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             ID,
             command.to_str().unwrap(),
             &["--list".to_owned()],
             &[],
             &[],
-            crate::sandbox::SandboxNetwork::Only(Vec::new()),
+            kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         )
         .unwrap_err()
     };
@@ -366,14 +369,14 @@ fn a_windows_command_server_check_runs_in_its_boundary_or_says_why_not() {
     std::fs::copy(&shipped, root.join("tool")).unwrap();
     assert_eq!(check(&root.join("tool")), "server_batch_file");
     let server = std::env::current_exe().unwrap();
-    let helper = server.with_file_name(crate::sandbox::windows::HELPER_NAME);
+    let helper = server.with_file_name(kernel_sandbox::windows::HELPER_NAME);
     let checked = check(&server);
     if helper.is_file() {
         assert_eq!(checked, "server_exited");
     } else {
         assert_eq!(
             checked,
-            crate::plugins::check_refused(crate::sandbox::windows::APPCONTAINER_MISSING)
+            crate::plugins::check_refused(kernel_sandbox::windows::APPCONTAINER_MISSING)
         );
     }
     for name in ["project", "home", "tmp"] {
@@ -389,7 +392,7 @@ fn a_windows_command_server_check_runs_in_its_boundary_or_says_why_not() {
 #[cfg(target_os = "windows")]
 fn access_list(folder: &Path) -> String {
     let mut icacls = std::process::Command::new("icacls");
-    let listed = crate::spawn_gate::collected(icacls.arg(folder)).unwrap();
+    let listed = kernel_processes::spawn_gate::collected(icacls.arg(folder)).unwrap();
     assert!(listed.status.success(), "{listed:?}");
     let text = String::from_utf8_lossy(&listed.stdout).replace("(I)", "");
     assert!(text.contains(folder.to_str().unwrap()), "{listed:?}");
@@ -406,7 +409,7 @@ fn access_list(folder: &Path) -> String {
 async fn a_removed_servers_check_grants_and_container_are_taken_back() {
     const ID: &str = "mcp-0123456789abcdef01234568";
     let directory = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(directory.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(directory.path()).unwrap();
     let root = base.join("engine");
     let folder = base.join("server");
     std::fs::create_dir_all(&root).unwrap();
@@ -415,23 +418,23 @@ async fn a_removed_servers_check_grants_and_container_are_taken_back() {
     std::fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
     let entries = || access_list(&folder);
     let before = entries();
-    let checked = boundary_check(
-        &root,
+    let checked = check_folders::boundary_check(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
         ID,
         server.to_str().unwrap(),
         &["--list".to_owned()],
         &[],
         &[],
-        crate::sandbox::SandboxNetwork::Only(Vec::new()),
+        kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
     )
     .unwrap_err();
     let helper = std::env::current_exe()
         .unwrap()
-        .with_file_name(crate::sandbox::windows::HELPER_NAME);
+        .with_file_name(kernel_sandbox::windows::HELPER_NAME);
     if !helper.is_file() {
         assert_eq!(
             checked,
-            crate::plugins::check_refused(crate::sandbox::windows::APPCONTAINER_MISSING)
+            crate::plugins::check_refused(kernel_sandbox::windows::APPCONTAINER_MISSING)
         );
         return;
     }
@@ -471,13 +474,13 @@ fn a_check_container_with_no_stored_server_is_released_at_engine_start() {
     const DEAD: &str = "mcp-0123456789abcdef0123456b";
     const LIVE: &str = "mcp-0123456789abcdef0123456c";
     let directory = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(directory.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(directory.path()).unwrap();
     let root = base.join("engine");
     std::fs::create_dir_all(&root).unwrap();
     let entries = access_list;
     let helper = std::env::current_exe()
         .unwrap()
-        .with_file_name(crate::sandbox::windows::HELPER_NAME);
+        .with_file_name(kernel_sandbox::windows::HELPER_NAME);
     let mut programs = Vec::with_capacity(2);
     for id in [DEAD, LIVE] {
         let folder = base.join(format!("server-{id}"));
@@ -485,20 +488,20 @@ fn a_check_container_with_no_stored_server_is_released_at_engine_start() {
         let server = folder.join("server.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
         let before = entries(&folder);
-        let checked = boundary_check(
-            &root,
+        let checked = check_folders::boundary_check(
+            &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
             id,
             server.to_str().unwrap(),
             &["--list".to_owned()],
             &[],
             &[],
-            crate::sandbox::SandboxNetwork::Only(Vec::new()),
+            kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         )
         .unwrap_err();
         if !helper.is_file() {
             assert_eq!(
                 checked,
-                crate::plugins::check_refused(crate::sandbox::windows::APPCONTAINER_MISSING)
+                crate::plugins::check_refused(kernel_sandbox::windows::APPCONTAINER_MISSING)
             );
             return;
         }
@@ -611,7 +614,7 @@ fn a_check_profile_naming_another_container_is_kept_and_nothing_of_it_is_release
     const BOUND: &str = "mcp-0123456789abcdef0123456f";
     const FORGED: &str = "mcp-0123456789abcdef01234570";
     let directory = tempfile::tempdir().unwrap();
-    let base = crate::sandbox::canonical(directory.path()).unwrap();
+    let base = kernel_sandbox::paths::canonical(directory.path()).unwrap();
     let checks = base.join("engine").join(CHECK_FOLDER);
     let grants = base.join("grants");
     std::fs::create_dir_all(checks.join(CHECK_PROFILES)).unwrap();
@@ -623,14 +626,16 @@ fn a_check_profile_naming_another_container_is_kept_and_nothing_of_it_is_release
         for folder in &folders {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let sandbox = crate::sandbox::ProjectSandbox::new(
+        let sandbox = kernel_sandbox::profile::ProjectSandbox::new(
+            &crate::sandbox::PROFILE_HOOKS,
             &folders[0],
             &folders[1],
             &folders[2],
-            crate::sandbox::SandboxNetwork::Only(Vec::new()),
+            kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         )
         .unwrap();
-        let mut profile = crate::sandbox::windows::boundary_profile(&sandbox, &grants).unwrap();
+        let mut profile =
+            kernel_sandbox::windows::profile::boundary_profile(&sandbox, &grants).unwrap();
         if id == FORGED {
             profile.container = foreign.clone();
         } else {
@@ -673,7 +678,7 @@ async fn a_removed_servers_check_folder_is_cleared_when_its_running_check_ends()
         std::fs::create_dir_all(checks.join(id).join("home")).unwrap();
     }
     let slot = CheckSlot::take().unwrap();
-    let counted = CheckOf::take(ID, checks.clone(), &slot);
+    let counted = CheckOf::take(ID, checks.clone(), &slot).unwrap();
     removed_server_checks(&checks, IDLE);
     assert!(!checks.join(IDLE).exists());
     removed_server_checks(&checks, ID);
@@ -684,4 +689,159 @@ async fn a_removed_servers_check_folder_is_cleared_when_its_running_check_ends()
     assert!(!check_folders::checking().removed.contains(&ID.to_owned()));
     assert!(!check_folders::checking().running.contains(&ID.to_owned()));
     drop(slot);
+}
+
+/// A second check of a server whose check runs is refused as busy and leaves the running
+/// check's folder as it is, so a check never clears the fresh folder another one runs in.
+#[tokio::test]
+async fn a_second_check_of_a_running_server_is_busy_and_leaves_its_folder() {
+    const ID: &str = "mcp-0123456789abcdef0123456b";
+    let directory = tempfile::tempdir().unwrap();
+    let checks = directory.path().join(CHECK_FOLDER);
+    let project = checks.join(ID).join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("running"), "kept\n").unwrap();
+    let slot = CheckSlot::take().unwrap();
+    let first = CheckOf::take(ID, checks.clone(), &slot).unwrap();
+    let second = CheckOf::take(ID, checks.clone(), &slot);
+    assert_eq!(
+        second.err().map(|error| error.0).as_deref(),
+        Some("server_check_busy")
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("running")).unwrap(),
+        "kept\n"
+    );
+    drop(first);
+    drop(slot);
+}
+
+/// A check that ends in an error frees its server at once, so the next check of it runs
+/// instead of reading busy.
+#[tokio::test]
+async fn a_failed_check_frees_its_server_for_the_next_check() {
+    const ID: &str = "mcp-0123456789abcdef0123456c";
+    let directory = tempfile::tempdir().unwrap();
+    let checks = directory.path().join(CHECK_FOLDER);
+    let slot = CheckSlot::take().unwrap();
+    let failed: Result<(), EngineError> = CheckOf::take(ID, checks.clone(), &slot)
+        .and_then(|_counted| Err(EngineError("server_cant_start".into())));
+    assert!(failed.is_err());
+    assert!(!check_folders::checking().running.contains(&ID.to_owned()));
+    let next = CheckOf::take(ID, checks.clone(), &slot);
+    assert!(next.is_ok());
+    drop(next);
+    drop(slot);
+}
+
+/// A link planted where a check's project folder goes is refused, never followed, so
+/// clearing the last check's folder never deletes what the link points at.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_at_a_check_project_folder_is_refused_and_not_followed() {
+    let directory = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("owner-file"), "owner\n").unwrap();
+    let project = directory.path().join("project");
+    std::os::unix::fs::symlink(elsewhere.path(), &project).unwrap();
+    assert!(check_folders::clear_check_project(&project).is_err());
+    assert!(elsewhere.path().join("owner-file").is_file());
+    assert!(
+        std::fs::symlink_metadata(&project)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// A link planted at a server's folder in the check folder is refused before the last check's
+/// project is cleared, so the clear never deletes a project folder the link reaches outside
+/// the engine folder.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_at_a_check_server_folder_is_refused_before_any_clear() {
+    const ID: &str = "mcp-0123456789abcdef0123456d";
+    let engine = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("project");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("owner-file"), "owner\n").unwrap();
+    let checks = engine.path().join(CHECK_FOLDER);
+    std::fs::create_dir(&checks).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), checks.join(ID)).unwrap();
+    let made = check_folders::fresh_check_folders(engine.path(), &checks, ID);
+    assert!(made.is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("owner-file")).unwrap(),
+        "owner\n"
+    );
+}
+
+/// The sandbox a server check runs in writes neither the check folder, its parent, the
+/// server's folder in it nor any folder above them, in either spelling of the data volume,
+/// nor, on Linux, through a Landlock write or git write grant, so only the engine's user
+/// outside every sandbox could swap the server's folder for a link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_server_check_sandbox_writes_no_check_folder_nor_any_above_it() {
+    use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+    const ID: &str = "mcp-0123456789abcdef0123456e";
+    let engine = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let reads = kernel_sandbox::paths::canonical(bin.path()).unwrap();
+    let root = kernel_sandbox::paths::canonical(engine.path()).unwrap();
+    let checks = root.join(CHECK_FOLDER);
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&checks).unwrap();
+    private.create(checks.join(CHECK_PROFILES)).unwrap();
+    let (project, folders) = check_folders::fresh_check_folders(&root, &checks, ID).unwrap();
+    let reach = check_folders::CheckReach {
+        network: kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
+        kept: &[],
+        reads: &reads,
+        install: None,
+    };
+    let profile = check_profile(&checks, ID);
+    let (calls, strict) = (LinuxSupervisor::On, LinuxStrict::Off);
+    let installed = check_folders::check_sandbox(
+        &kernel_sandbox::engine_root::fixture_root(&root).unwrap(),
+        &project,
+        &folders,
+        reach,
+        &profile,
+        calls,
+        strict,
+    )
+    .unwrap();
+    let data =
+        |folder: &Path| Path::new("/System/Volumes/Data").join(folder.strip_prefix("/").unwrap());
+    let kept: Vec<PathBuf> = checks
+        .join(ID)
+        .ancestors()
+        .flat_map(|folder| [folder.to_path_buf(), data(folder)])
+        .collect();
+    assert!(kept.contains(&checks) && kept.contains(&root));
+    let written: Vec<&PathBuf> = installed.sandbox().writable_roots().collect();
+    assert!(!written.is_empty());
+    for root in written {
+        let real = kernel_sandbox::paths::canonical(root).unwrap();
+        for folder in &kept {
+            assert_ne!(root, folder, "{} is written", folder.display());
+            assert_ne!(&real, folder, "{} is written", folder.display());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for granted in kernel_sandbox::linux::launch::written_roots(installed.sandbox())
+        .unwrap()
+        .iter()
+        .flatten()
+    {
+        let real = kernel_sandbox::paths::canonical(granted).unwrap();
+        assert!(
+            !kept.contains(granted) && !kept.contains(&real),
+            "{}",
+            granted.display()
+        );
+    }
 }

@@ -1,6 +1,7 @@
 use crate::coord::settings::HarnessKind;
 use crate::engine::EngineError;
 use crate::engine::owner::OwnerData;
+#[cfg(test)]
 use crate::protocol::Outcome;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -12,10 +13,10 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS provider_retry_settings (
 
 /// The Codex setting that turns off its feature retrying a refused connect without end, so
 /// its own retry counts bound the run (DEC-163 P1).
-pub const CODEX_UNBOUNDED_OFF: &str = "features.unbounded_connection_retries=false";
+pub const CODEX_UNBOUNDED_OFF: &str = crazyagent_plugin_model_access::retry::CODEX_UNBOUNDED_OFF;
 
 /// The Claude Code variable that caps how many times it retries a model request.
-pub const CLAUDE_MAX_RETRIES: &str = "CLAUDE_CODE_MAX_RETRIES";
+pub const CLAUDE_MAX_RETRIES: &str = crazyagent_plugin_model_access::retry::CLAUDE_MAX_RETRIES;
 
 /// What a harness does when its model provider fails ("When a model provider can't be
 /// reached", DEC-163): no retries, the harness's own retries with no endless wait, or the
@@ -42,6 +43,10 @@ pub enum CodexProvider<'a> {
     BuiltIn,
 }
 
+/// The line every option shows for a listed harness: the engine has no retry switch for
+/// it, so each option leaves its own retries.
+pub const LISTED_OWN_RETRIES: &str = crazyagent_plugin_model_access::retry::LISTED_OWN_RETRIES;
+
 /// One line the setting shows for one option and one harness, saying what the option does
 /// to that harness (DEC-141 decision 3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,51 +70,18 @@ impl ProviderRetry {
     /// The `-c` settings a Codex run takes for this option. Input: the provider table the
     /// run uses. Output: the settings, in order; none under Harness default.
     pub fn codex_settings(self, provider: CodexProvider<'_>) -> Vec<String> {
-        let mut settings = Vec::new();
-        if self == Self::HarnessDefault {
-            return settings;
-        }
-        settings.push(CODEX_UNBOUNDED_OFF.to_owned());
-        if let (Self::StopAtOnce, CodexProvider::Custom(id)) = (self, provider) {
-            assert!(
-                id != "openai"
-                    && !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-                "a custom Codex provider id is a plain name, never the built-in openai"
-            );
-            settings.push(format!("model_providers.{id}.request_max_retries=0"));
-            settings.push(format!("model_providers.{id}.stream_max_retries=0"));
-        }
-        assert!(settings.len() <= 3);
-        settings
+        crate::model_access_plugin::retry::codex_settings(self, provider)
     }
 
     /// The variable a Claude Code run takes for this option. Output: its name and value, or
     /// none, which leaves Claude Code's own retries.
     pub fn claude_env(self) -> Option<(&'static str, &'static str)> {
-        (self == Self::StopAtOnce).then_some((CLAUDE_MAX_RETRIES, "0"))
+        crate::model_access_plugin::retry::claude_env(self)
     }
 
     /// The line the setting shows for this option and `harness`. Output: the line.
     pub fn harness_line(self, harness: HarnessKind) -> &'static str {
-        match (self, harness) {
-            (Self::StopAtOnce, HarnessKind::ClaudeCode) => "Claude Code: no retries.",
-            (Self::StopAtOnce, HarnessKind::Codex) => {
-                "Codex: no retries on an API key or address account. With a ChatGPT sign-in Codex takes no retry count, so it only stops waiting for the network without end."
-            }
-            (_, HarnessKind::Rcli) => "RCLI: one try. The engine never repeats an RCLI request.",
-            (Self::RetryBriefly | Self::HarnessDefault, HarnessKind::ClaudeCode) => {
-                "Claude Code: its own retries, up to 10 with longer waits each time."
-            }
-            (Self::RetryBriefly, HarnessKind::Codex) => {
-                "Codex: its own retries, without waiting for the network without end."
-            }
-            (Self::HarnessDefault, HarnessKind::Codex) => {
-                "Codex: its own retries. A provider that refuses connections keeps it waiting for the network without end."
-            }
-        }
+        crate::model_access_plugin::retry::harness_line(self, harness)
     }
 }
 
@@ -127,19 +99,13 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), EngineError> {
     connection.execute_batch(TABLE).map_err(error)
 }
 
-/// Saves the owner's choice over the stored one. Inputs: the open transaction and the
-/// choice. Output: `Applied`, or the database error.
+/// Stores the owner's choice for a test, through the settings log's projection; the engine
+/// saves it only through `settings_log::owner`, which logs the save (v2.5 L10). Inputs: the
+/// connection and the choice. Output: `Applied`, or the store's refusal.
+#[cfg(test)]
 pub(crate) fn save(connection: &Connection, choice: ProviderRetry) -> Result<Outcome, EngineError> {
-    let serde_json::Value::String(name) = serde_json::to_value(choice).map_err(error)? else {
-        return Err(invalid());
-    };
-    let stored = connection
-        .execute(
-            "INSERT INTO provider_retry_settings(singleton,choice) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET choice=excluded.choice",
-            [name],
-        )
-        .map_err(error)?;
-    assert_eq!(stored, 1);
+    let event = crate::settings_log::Event::Retry(crate::settings_log::Saved { settings: choice });
+    crate::settings_log::apply(connection, &event)?;
     Ok(Outcome::Applied)
 }
 
@@ -209,6 +175,9 @@ pub fn view(choice: ProviderRetry) -> ProviderRetryView {
     );
     ProviderRetryView { choice, notes }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod retry_perf_tests;
 
 #[cfg(test)]
 mod tests;

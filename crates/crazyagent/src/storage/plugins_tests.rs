@@ -1,6 +1,9 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "plugins_tests/launch_rows.rs"]
+mod launch_rows;
+
 fn database() -> (tempfile::TempDir, Connection) {
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -138,22 +141,6 @@ fn launch_plugins_carry_secret_values_only_for_approved_servers() {
     assert_eq!(
         kept.err().map(|problem| problem.0),
         Some("server_secret_not_found".into())
-    );
-}
-
-#[test]
-fn launching_for_an_unknown_project_is_refused() {
-    let (dir, mut connection) = database();
-    let unknown = execute(
-        &mut connection,
-        dir.path(),
-        Command::Launch {
-            project: ProjectId::new("ghost").unwrap(),
-        },
-    );
-    assert_eq!(
-        unknown.err().map(|problem| problem.0),
-        Some("plugin_project_unknown".into())
     );
 }
 
@@ -1080,7 +1067,7 @@ fn checked_server(connection: &mut Connection, root: &Path, scope: Scope, name: 
     let path = root.join(format!("{name}-mcp.py"));
     std::fs::write(&path, include_str!("../../tests/fixtures/mcp_fixture.py")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let first = crate::spawn_gate::first_run(
+    let first = kernel_processes::spawn_gate::first_run(
         std::process::Command::new(&path)
             .arg("exit")
             .env_clear()
@@ -1402,10 +1389,10 @@ fn a_project_server_check_is_refused_when_the_project_network_cannot_be_read() {
     .unwrap() else {
         panic!("server view required");
     };
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &connection,
         "app",
-        &crate::sandbox::policy::AgentPolicy::default(),
+        &kernel_sandbox::policy::AgentPolicy::default(),
     )
     .unwrap();
     connection
@@ -1423,13 +1410,13 @@ fn a_project_server_check_is_refused_when_the_project_network_cannot_be_read() {
 
 #[test]
 fn a_global_server_check_uses_the_strictest_network_among_projects_that_enable_it() {
-    use crate::sandbox::policy::{AgentNetwork, AgentPolicy};
+    use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
     let (dir, mut connection) = database();
     let root = dir.path();
     connection
         .execute("INSERT INTO projects(id, body) VALUES('beta','{}')", [])
         .unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &connection,
         "app",
         &AgentPolicy {
@@ -1438,7 +1425,7 @@ fn a_global_server_check_uses_the_strictest_network_among_projects_that_enable_i
         },
     )
     .unwrap();
-    crate::sandbox::policy::save(
+    crate::sandbox::policy_store::save(
         &connection,
         "beta",
         &AgentPolicy {
@@ -1457,7 +1444,7 @@ fn a_global_server_check_uses_the_strictest_network_among_projects_that_enable_i
     else {
         panic!("check value required");
     };
-    assert_eq!(network, crate::sandbox::SandboxNetwork::Only(vec![]));
+    assert_eq!(network, kernel_sandbox::net::SandboxNetwork::Only(vec![]));
 }
 #[test]
 fn a_case_variant_project_id_is_refused_and_keeps_the_first_projects_skills() {

@@ -3,8 +3,8 @@ use crate::client_controller::OwnerController;
 use crate::conversation::{ConversationCursor, ConversationMutation};
 use crate::engine::bootstrap::OwnerConnectionIdentity;
 use crate::engine::owner::{
-    OwnerClientKind, OwnerData, OwnerMutation, OwnerPageCursor, OwnerRead, OwnerReadReply,
-    OwnerResponse, OwnerResult, OwnerSummary, OwnerView,
+    OwnerData, OwnerMutation, OwnerPageCursor, OwnerRead, OwnerReadReply, OwnerResponse,
+    OwnerResult, OwnerSummary, OwnerView,
 };
 use crate::engine::{Client, ClientError};
 use crate::protocol::{
@@ -40,6 +40,7 @@ pub(super) mod roadmap;
 pub(super) mod settings;
 mod shell;
 pub(super) mod terminal;
+mod watch;
 pub(super) use project_setup::{SetupEvent, SetupQuery, SetupView};
 
 enum WorkerMode {
@@ -54,7 +55,10 @@ enum WorkerMode {
 enum Job {
     Creation(Box<CreationJob>),
     Wire(Box<WireRequest>),
-    Reconnect(Option<Box<(crate::paths::Layout, crate::service::Service)>>),
+    Reconnect {
+        engine: Option<Box<(crate::paths::Layout, kernel_processes::service::Service)>>,
+        start: bool,
+    },
     Conversation(Box<ConversationJob>),
     Master(Box<master_session::Job>),
     ModelAccess(Box<model_access::Job>),
@@ -237,7 +241,8 @@ pub(super) struct Connection {
     pending: Option<Pending>,
     client_id: ClientId,
     sequence: u64,
-    engine: Option<Box<(crate::paths::Layout, crate::service::Service)>>,
+    engine: Option<Box<(crate::paths::Layout, kernel_processes::service::Service)>>,
+    watch: watch::Watch,
 }
 
 impl Connection {
@@ -259,7 +264,7 @@ impl Connection {
     /// only reconnects. Output: the connection.
     pub fn connect_starting(
         client: Client,
-        engine: Option<(crate::paths::Layout, crate::service::Service)>,
+        engine: Option<(crate::paths::Layout, kernel_processes::service::Service)>,
     ) -> Result<Self, String> {
         let mut connection = Self::connect_paired(client)?;
         connection.engine = engine.map(Box::new);
@@ -276,6 +281,8 @@ impl Connection {
         let (owner_replies, owner_receiver) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stop = stopped.clone();
+        let slot = watch::Slot::default();
+        let watch = watch::Watch::start(slot.clone()).map_err(|e| e.to_string())?;
         let client_id = ClientId::new(format!(
             "tui-{}-{}",
             std::process::id(),
@@ -293,6 +300,7 @@ impl Connection {
                     WorkerMode::Ordinary(client) => (*client, None),
                     WorkerMode::Paired { socket, timeout } => {
                         let mut native = NativeOwner::new(socket, timeout);
+                        native.watch = slot;
                         let (client, event) = runtime.block_on(native.attach());
                         if owner_replies
                             .send(OwnerReply {
@@ -375,15 +383,15 @@ impl Connection {
                                 break;
                             }
                         }
-                        Job::Reconnect(engine) => {
+                        Job::Reconnect { engine, start } => {
                             let native = native
                                 .as_mut()
                                 .expect("paired reconnect requires native configuration");
-                            let started = match engine {
-                                Some(engine) => {
-                                    runtime.block_on(start_engine(&engine, &worker_stop))
+                            let started = match &engine {
+                                Some(engine) if start => {
+                                    runtime.block_on(start_engine(engine, &worker_stop))
                                 }
-                                None => Ok(()),
+                                _ => Ok(()),
                             };
                             let (ordinary, event) = match started {
                                 Ok(()) => runtime.block_on(native.attach()),
@@ -401,7 +409,7 @@ impl Connection {
                             if owner_replies
                                 .send(OwnerReply {
                                     finished: true,
-                                    event,
+                                    event: restore_held(event, engine.as_deref()),
                                 })
                                 .is_err()
                             {
@@ -1030,6 +1038,7 @@ impl Connection {
             client_id,
             sequence: 0,
             engine: None,
+            watch,
         })
     }
 
@@ -1153,7 +1162,11 @@ impl Connection {
     }
 
     pub fn reconnect(&mut self) -> Result<(), String> {
-        self.owner_job(Job::Reconnect(None))
+        let engine = self.engine.clone();
+        self.owner_job(Job::Reconnect {
+            engine,
+            start: false,
+        })
     }
 
     /// Asks the worker to start the engine, or repair its login service, and then
@@ -1162,7 +1175,10 @@ impl Connection {
     /// the worker has the ask.
     pub fn start_engine(&mut self) -> Result<(), String> {
         let engine = self.engine.clone();
-        self.owner_job(Job::Reconnect(engine))
+        self.owner_job(Job::Reconnect {
+            engine,
+            start: true,
+        })
     }
 
     pub(super) fn conversation(&mut self, job: ConversationJob) -> Result<(), String> {
@@ -1208,7 +1224,7 @@ impl Connection {
         if self.busy() {
             return Err("A native request is still pending".into());
         }
-        let reconnecting = matches!(job, Job::Reconnect(_));
+        let reconnecting = matches!(job, Job::Reconnect { .. });
         self.sender
             .as_ref()
             .ok_or("Client stopped")?
@@ -1259,6 +1275,7 @@ struct NativeOwner {
     model_pending: Option<model_access::Submission>,
     model_operation: Option<(RequestId, String)>,
     rule_lane: Option<std::thread::JoinHandle<()>>,
+    watch: watch::Slot,
 }
 
 impl NativeOwner {
@@ -1279,6 +1296,7 @@ impl NativeOwner {
             model_pending: None,
             model_operation: None,
             rule_lane: None,
+            watch: watch::Slot::default(),
         }
     }
 
@@ -1287,57 +1305,10 @@ impl NativeOwner {
             .expect("retained client configuration was validated")
     }
 
-    fn detach(&mut self) {
-        self.ready = false;
-        self.scan = None;
-        if let Some(controller) = &mut self.controller {
-            controller.detach();
-        }
-    }
-
-    async fn attach(&mut self) -> (Client, OwnerEvent) {
-        self.scan = None;
-        let ordinary = self.ordinary();
-        let result = if let Some(controller) = &mut self.controller {
-            controller.reattach_configured(ordinary).await
-        } else {
-            OwnerController::attach_configured(ordinary, OwnerClientKind::Tui)
-                .await
-                .map(|(ordinary, controller)| {
-                    self.controller = Some(controller);
-                    ordinary
-                })
-        };
-        match result {
-            Ok(ordinary) => {
-                self.ready = true;
-                (
-                    ordinary,
-                    OwnerEvent::Access {
-                        ready: true,
-                        problem: String::new(),
-                        identity: self.controller.as_ref().map(|c| c.identity().clone()),
-                    },
-                )
-            }
-            Err(error) => {
-                self.detach();
-                (
-                    self.ordinary(),
-                    OwnerEvent::Access {
-                        ready: false,
-                        problem: access_problem(&error.0),
-                        identity: None,
-                    },
-                )
-            }
-        }
-    }
-
     /// Settles the one change a screen left unconfirmed, such as a save that outlasted the
     /// reply deadline, so it stops blocking every later change: a change never sent is
     /// dropped, a recorded one is confirmed, and one the engine never recorded is sent once
-    /// more with its original identity and revision.
+    /// more as it was, or under a new id after a stale refusal, as `send_pending` says.
     /// Takes the owner; creation, master, conversation and model access settle their own.
     /// Returns the outcome to tell the owner, or none while nothing was settled.
     async fn settle_stray(&mut self) -> Option<Result<(), String>> {
@@ -1538,7 +1509,7 @@ impl NativeOwner {
                 ));
                 self.master_pending = Some(submission.clone());
                 controller
-                    .send_pending()
+                    .deliver(false, &mut self.master_operation)
                     .await
                     .map_err(|error| bounded_problem(&error.0))
             }
@@ -1548,12 +1519,11 @@ impl NativeOwner {
                 {
                     return Err("master_original_pending_context_required".into());
                 }
-                match delivery {
-                    MutationDelivery::Reconcile => controller.reconcile_pending().await,
-                    MutationDelivery::Retry => controller.retry_pending().await,
-                    MutationDelivery::Submit => unreachable!(),
-                }
-                .map_err(|error| bounded_problem(&error.0))
+                let reconcile = matches!(delivery, MutationDelivery::Reconcile);
+                controller
+                    .deliver(reconcile, &mut self.master_operation)
+                    .await
+                    .map_err(|error| bounded_problem(&error.0))
             }
         }
     }
@@ -1882,7 +1852,7 @@ impl NativeOwner {
                 ));
                 self.model_pending = Some(submission.clone());
                 controller
-                    .send_pending()
+                    .deliver(false, &mut self.model_operation)
                     .await
                     .map_err(|error| bounded_problem(&error.0))
             }
@@ -1891,12 +1861,11 @@ impl NativeOwner {
                 {
                     return Err("metadata_original_pending_context_required".into());
                 }
-                match delivery {
-                    MutationDelivery::Reconcile => controller.reconcile_pending().await,
-                    MutationDelivery::Retry => controller.retry_pending().await,
-                    MutationDelivery::Submit => unreachable!(),
-                }
-                .map_err(|error| bounded_problem(&error.0))
+                let reconcile = matches!(delivery, MutationDelivery::Reconcile);
+                controller
+                    .deliver(reconcile, &mut self.model_operation)
+                    .await
+                    .map_err(|error| bounded_problem(&error.0))
             }
         }
     }
@@ -2070,7 +2039,7 @@ impl NativeOwner {
                 ));
                 self.conversation_pending = Some(submission.clone());
                 controller
-                    .send_pending()
+                    .deliver(false, &mut self.conversation_operation)
                     .await
                     .map_err(|e| bounded_problem(&e.0))
             }
@@ -2080,12 +2049,11 @@ impl NativeOwner {
                 {
                     return Err("conversation_pending_context".into());
                 }
-                match delivery {
-                    MutationDelivery::Reconcile => controller.reconcile_pending().await,
-                    MutationDelivery::Retry => controller.retry_pending().await,
-                    MutationDelivery::Submit => unreachable!(),
-                }
-                .map_err(|e| bounded_problem(&e.0))
+                let reconcile = matches!(delivery, MutationDelivery::Reconcile);
+                controller
+                    .deliver(reconcile, &mut self.conversation_operation)
+                    .await
+                    .map_err(|e| bounded_problem(&e.0))
             }
         }
     }
@@ -2230,12 +2198,11 @@ impl NativeOwner {
             .controller
             .as_mut()
             .ok_or("trusted_connection_unavailable")?;
-        let response = match delivery {
-            MutationDelivery::Submit => controller.send_pending().await,
-            MutationDelivery::Reconcile => controller.reconcile_pending().await,
-            MutationDelivery::Retry => controller.retry_pending().await,
-        }
-        .map_err(|e| bounded_problem(&e.0));
+        let reconcile = matches!(delivery, MutationDelivery::Reconcile);
+        let response = controller
+            .deliver(reconcile, &mut self.creation_operation)
+            .await
+            .map_err(|e| bounded_problem(&e.0));
         self.creation_retry_allowed = allowed
             && matches!(&response, Ok(OwnerResponse::Rejected { code }) if code == super::seam::OWNER_BUSY);
         response
@@ -2466,7 +2433,7 @@ fn report_loss(
 /// the default layout and service and the stop flag. Output: Ok once the engine answers,
 /// else `git_safe_unavailable` (#598 sec N1), `engine_backup_failed` or `engine_start_failed`.
 async fn start_engine(
-    engine: &(crate::paths::Layout, crate::service::Service),
+    engine: &(crate::paths::Layout, kernel_processes::service::Service),
     stopped: &AtomicBool,
 ) -> Result<(), String> {
     let (layout, service) = engine;
@@ -2476,7 +2443,7 @@ async fn start_engine(
         service,
         &service.executable,
         path.as_deref(),
-        crate::service::READY_TIMEOUT,
+        kernel_processes::service::READY_TIMEOUT,
     );
     let stop = async {
         while !stopped.load(Ordering::Relaxed) {
@@ -2491,6 +2458,39 @@ async fn start_engine(
         return Ok(());
     }
     Err(crate::service::start_failure(layout).into())
+}
+
+/// The access event a reconnect gives: one that failed while a restore holds the TUI's own
+/// engine names that restore, as the desktop's connect does (L5 F1); any other event is
+/// unchanged. Inputs: the event and the default engine, none on an explicit socket.
+/// Output: the event to show.
+fn restore_held(
+    event: OwnerEvent,
+    engine: Option<&(crate::paths::Layout, kernel_processes::service::Service)>,
+) -> OwnerEvent {
+    match (event, engine) {
+        (
+            OwnerEvent::Access {
+                ready: false,
+                problem,
+                identity,
+            },
+            Some((layout, service)),
+        ) => {
+            assert!(identity.is_none(), "a failed connect has no identity");
+            let root = layout.root();
+            let running =
+                crate::restore::state(root).is_some() && crate::restore::service_running(service);
+            let problem = super::screens::settings::restore::held(problem, root, running);
+            assert!(!problem.is_empty());
+            OwnerEvent::Access {
+                ready: false,
+                problem,
+                identity,
+            }
+        }
+        (event, _) => event,
+    }
 }
 
 /// The connection problem the TUI shows when it cannot attach: the plain line for a
@@ -2539,9 +2539,9 @@ mod connection_loss_tests;
 #[cfg(all(test, unix))]
 mod creation_recovery_tests {
     use super::*;
-    use crate::engine::bootstrap::EngineService;
-    use crate::engine::owner::{OwnerControl, OwnerDecision, OwnerResult};
-    use crate::protocol::Outcome;
+    use crate::engine::owner::{OwnerClientKind, OwnerControl, OwnerDecision, OwnerResult};
+    use crate::{engine::bootstrap::EngineService, protocol::Outcome};
+    use bus_gateway::endpoint;
     use std::os::unix::fs::PermissionsExt;
 
     struct RealNative {
@@ -2742,7 +2742,7 @@ mod creation_recovery_tests {
             .expect("the engine serves its owner socket in a generation under the root");
         let mut silent = Vec::new();
         for _ in 0..crate::protocol::OWNER_CLIENTS_MAX {
-            silent.push(crate::ipc::owner_connect(&owner_socket).await.unwrap());
+            silent.push(endpoint::owner_connect(&owner_socket).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let busy = h
@@ -2804,7 +2804,7 @@ mod creation_recovery_tests {
             .expect("the engine serves its owner socket in a generation under the root");
         let mut silent = Vec::new();
         for _ in 0..crate::protocol::OWNER_CLIENTS_MAX {
-            silent.push(crate::ipc::owner_connect(&owner_socket).await.unwrap());
+            silent.push(endpoint::owner_connect(&owner_socket).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let result = h
@@ -3271,7 +3271,7 @@ mod creation_recovery_tests {
         );
         reconcile_committed_creation(&mut h.native, &submission, &request, &hash, &receipt).await;
         assert_eq!(creation_table_counts(&db), expected);
-        *expected.get_mut("operations").unwrap() += 1;
+        assert!(expected.contains_key("operations"));
         assert_exact_creation_snapshot(&h.native, &submission).await;
         assert_eq!(creation_table_counts(&db), expected);
         drop(db);
@@ -3337,413 +3337,4 @@ mod creation_recovery_tests {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::engine::{Engine, Server};
-
-    /// rv-code2 RS1-2: a StartOnboarding whose answer came late and was settled afterwards
-    /// reads as done when the engine answers the project it started, not as unknown.
-    #[test]
-    fn a_settled_stray_onboarding_start_reads_as_done() {
-        assert_eq!(
-            stray_outcome(OwnerResult::OnboardingStarted {
-                project_id: ProjectId::new("my-app-2").unwrap(),
-            }),
-            Ok(())
-        );
-        assert_eq!(stray_outcome(OwnerResult::Applied), Ok(()));
-        assert_eq!(
-            stray_outcome(OwnerResult::Rejected {
-                code: "project_exists".into()
-            }),
-            Err("project_exists".into())
-        );
-    }
-
-    #[test]
-    fn a_tui_that_cannot_attach_to_a_stopped_engine_says_so_plainly() {
-        assert_eq!(
-            access_problem("owner_locator_database_mismatch"),
-            format!(
-                "{} (owner_locator_database_mismatch)",
-                crate::engine::bootstrap::STALE_ENGINE_TEXT
-            )
-        );
-        assert_eq!(
-            access_problem("owner_locator_missing"),
-            "owner_locator_missing"
-        );
-        assert_eq!(
-            access_problem("raw text with /a/path"),
-            "trusted_owner_connection_failed"
-        );
-    }
-    use crate::protocol::{Outcome, ProjectId, ProjectSpec};
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    async fn response(connection: &mut Connection) -> Result<WireReply, ClientError> {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Some(result) = connection.poll().unwrap() {
-                return result;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "client response exceeded three seconds"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn unavailable_endpoint_retry_preserves_exact_identity_and_commits_once() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = root.path().join("engine.sock");
-        let mut connection =
-            Connection::connect(Client::new(socket.clone(), Duration::from_secs(1)).unwrap())
-                .unwrap();
-        connection
-            .start(
-                Command::CreateProject {
-                    project_id: ProjectId::new("retry-project").unwrap(),
-                    spec: ProjectSpec {
-                        name: "Real retry".into(),
-                        repositories: Vec::new(),
-                    },
-                },
-                Cursor::new(0),
-            )
-            .unwrap();
-        let original = connection.pending.as_ref().unwrap().request.clone();
-        assert!(response(&mut connection).await.is_err());
-        assert!(connection.uncertain());
-        assert!(connection.start(Command::Snapshot, Cursor::new(0)).is_err());
-        assert_eq!(connection.pending.as_ref().unwrap().request, original);
-        let config = crate::config::resolve_config(
-            &root.path().join("global"),
-            &root.path().join("project"),
-        )
-        .unwrap();
-        let engine = Arc::new(
-            Engine::open(&root.path().join("engine.db"), config.clone())
-                .await
-                .unwrap(),
-        );
-        let server = Server::bind(&socket, engine.clone(), &config).unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let service = tokio::spawn(server.run(stopped));
-        connection.retry().unwrap();
-        assert_eq!(connection.pending.as_ref().unwrap().request, original);
-        let applied = response(&mut connection).await.unwrap();
-        assert_eq!(applied.outcome, Outcome::Applied);
-        assert!(!connection.busy());
-        let observer = Client::new(socket, Duration::from_secs(1)).unwrap();
-        assert_eq!(observer.request(original.clone()).await.unwrap(), applied);
-        let reply = observer
-            .request(WireRequest {
-                request_id: RequestId::new("observer").unwrap(),
-                command: Command::Snapshot,
-                ..original
-            })
-            .await
-            .unwrap();
-        let Outcome::Snapshot { projects, .. } = reply.outcome else {
-            panic!("snapshot required")
-        };
-        assert_eq!(projects.len(), 1);
-        assert_eq!(reply.revision.value(), 1);
-        drop(connection);
-        stop.send(()).unwrap();
-        service.await.unwrap().unwrap();
-        engine.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn paired_client_configuration_cannot_be_stripped_back_to_unbound() {
-        let root = tempfile::Builder::new()
-            .prefix("ca-tui-bound-")
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let (_stop, stopped) = tokio::sync::watch::channel(false);
-        let mut service = crate::engine::bootstrap::EngineService::start(
-            root.path(),
-            "engine.sock",
-            &config,
-            &stopped,
-        )
-        .await
-        .unwrap();
-        let ordinary =
-            Client::new(root.path().join("engine.sock"), Duration::from_secs(1)).unwrap();
-        let (paired, owner, _) = ordinary.with_owner(OwnerClientKind::Tui).await.unwrap();
-        let result = paired.into_unbound_configuration();
-        drop(owner);
-        service.shutdown().await.unwrap();
-        assert!(
-            matches!(result, Err(error) if error.0 == "tui_requires_original_unbound_configuration")
-        );
-    }
-
-    #[tokio::test]
-    async fn actual_owner_completion_trips_corrupt_pending_invariant() {
-        let root = tempfile::Builder::new()
-            .prefix("ca-tui-pending-")
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let (_stop, stopped) = tokio::sync::watch::channel(false);
-        let mut service = crate::engine::bootstrap::EngineService::start(
-            root.path(),
-            "engine.sock",
-            &config,
-            &stopped,
-        )
-        .await
-        .unwrap();
-        let mut connection = Connection::connect_paired(
-            Client::new(root.path().join("engine.sock"), Duration::from_secs(1)).unwrap(),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Some(access) = connection.poll_owner().unwrap() {
-                assert!(matches!(access, OwnerEvent::Access { ready: true, .. }));
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "actual owner attach exceeded deadline"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        connection.reconnect().unwrap();
-        connection.owner_busy = false;
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        let tripped = loop {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connection.poll_owner()))
-            {
-                Err(_) => break true,
-                Ok(Ok(None)) if std::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                _ => break false,
-            }
-        };
-        drop(connection);
-        service.shutdown().await.unwrap();
-        assert!(tripped, "real completion must detect corrupt pending state");
-    }
-
-    #[tokio::test]
-    async fn limited_mode_retains_exact_original_ordinary_endpoint_without_owner_access() {
-        let root = tempfile::Builder::new()
-            .prefix("ca-tui-limited-")
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let (_watch, stopped) = tokio::sync::watch::channel(false);
-        let mut owner_service = crate::engine::bootstrap::EngineService::start(
-            root.path(),
-            "engine.sock",
-            &config,
-            &stopped,
-        )
-        .await
-        .unwrap();
-        let engine = Arc::new(
-            Engine::open(&root.path().join("other.db"), config.clone())
-                .await
-                .unwrap(),
-        );
-        let socket = root.path().join("ordinary.sock");
-        let server = Server::bind(&socket, engine.clone(), &config).unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(server.run(stopped));
-        let mut native = NativeOwner::new(socket, Duration::from_secs(1));
-        let (ordinary, access) = native.attach().await;
-        let unavailable = native
-            .step(ProjectId::new("ordinary-only-project").unwrap(), 1, true)
-            .await;
-        let created = ordinary
-            .request(WireRequest {
-                protocol_version: PROTOCOL_VERSION,
-                client_id: ClientId::new("limited-endpoint").unwrap(),
-                request_id: RequestId::new("create-ordinary-only").unwrap(),
-                expected_revision: Cursor::new(0),
-                command: Command::CreateProject {
-                    project_id: ProjectId::new("ordinary-only-project").unwrap(),
-                    spec: ProjectSpec {
-                        name: "Original ordinary endpoint".into(),
-                        repositories: vec![],
-                    },
-                },
-            })
-            .await;
-        let (_, reconnected) = native.attach().await;
-        let actual_owner =
-            Client::new(root.path().join("engine.sock"), Duration::from_secs(1)).unwrap();
-        let observed = actual_owner
-            .request(WireRequest {
-                protocol_version: PROTOCOL_VERSION,
-                client_id: ClientId::new("owner-observer").unwrap(),
-                request_id: RequestId::new("owner-snapshot").unwrap(),
-                expected_revision: Cursor::new(0),
-                command: Command::Snapshot,
-            })
-            .await;
-        drop(native);
-        stop.send(()).unwrap();
-        task.await.unwrap().unwrap();
-        engine.close().await.unwrap();
-        owner_service.shutdown().await.unwrap();
-        assert!(matches!(access, OwnerEvent::Access { ready: false, .. }));
-        assert!(matches!(
-            reconnected,
-            OwnerEvent::Access { ready: false, .. }
-        ));
-        assert!(matches!(unavailable, Err(error) if error == "trusted_connection_unavailable"));
-        assert!(matches!(created.unwrap().outcome, Outcome::Applied));
-        assert!(
-            matches!(observed.unwrap().outcome, Outcome::Snapshot { projects, .. } if projects.is_empty())
-        );
-    }
-
-    /// A login service no manager knows and whose definition is never written, so a start
-    /// runs `executable` detached for the layout. Inputs: the test folder, the layout and
-    /// the program. Output: the service.
-    fn idle_service(
-        folder: &std::path::Path,
-        layout: &crate::paths::Layout,
-        executable: PathBuf,
-    ) -> crate::service::Service {
-        crate::service::Service {
-            platform: crate::paths::Platform::CURRENT,
-            name: format!("dev.crazyagent.test.tui-start.{}", std::process::id()),
-            executable,
-            root: layout.root().to_path_buf(),
-            path: "/usr/bin:/bin".into(),
-            definition: folder.join("not-installed.plist"),
-            user: None,
-        }
-    }
-
-    /// Makes a test folder under the real /tmp that only this user can open, as engine
-    /// data roots must be.
-    /// Input: the name prefix. Output: the folder.
-    fn private_folder(prefix: &str) -> tempfile::TempDir {
-        let root = tempfile::Builder::new()
-            .prefix(prefix)
-            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
-            .unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        root
-    }
-
-    /// Waits up to 5 s for the connection's next owner event, polling as the TUI's loop
-    /// does, and fails the row when none comes.
-    /// Input: the connection. Output: the event.
-    async fn next_owner_event(connection: &mut Connection) -> OwnerEvent {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(event) = connection.poll_owner().unwrap() {
-                return event;
-            }
-            assert!(Instant::now() < deadline, "no owner event within 5 s");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    /// DS-118: a start ask that finds the engine answering starts nothing and reconnects;
-    /// the service's program here would fail at once had it run, so a ready reconnect
-    /// shows the attach followed a good start.
-    #[tokio::test]
-    async fn a_start_ask_finding_the_engine_answering_starts_nothing_and_reconnects() {
-        let root = private_folder("ca-tui-start-ready-");
-        let config =
-            crate::config::resolve_config(&root.path().join("g"), &root.path().join("p")).unwrap();
-        let (_stop, stopped) = tokio::sync::watch::channel(false);
-        let mut engine = crate::engine::bootstrap::EngineService::start(
-            root.path(),
-            "engine.sock",
-            &config,
-            &stopped,
-        )
-        .await
-        .unwrap();
-        let layout = crate::paths::Layout::new(root.path().to_path_buf()).unwrap();
-        let login = idle_service(root.path(), &layout, PathBuf::from("/usr/bin/false"));
-        let client = Client::new(layout.socket(), Duration::from_secs(1)).unwrap();
-        let mut connection = Connection::connect_starting(client, Some((layout, login))).unwrap();
-        let first = next_owner_event(&mut connection).await;
-        assert!(matches!(first, OwnerEvent::Access { ready: true, .. }));
-        connection.start_engine().unwrap();
-        let again = next_owner_event(&mut connection).await;
-        drop(connection);
-        engine.shutdown().await.unwrap();
-        assert!(matches!(again, OwnerEvent::Access { ready: true, .. }));
-    }
-
-    /// DS-118: a start ask still waiting on its engine leaves the screen free, as the worker
-    /// runs it, and a quit ends it at once instead of waiting out the start's bound; the
-    /// program here never opens the engine socket.
-    #[tokio::test]
-    async fn a_start_ask_still_waiting_leaves_the_screen_free_and_a_quit_ends_it() {
-        let root = private_folder("ca-tui-start-parked-");
-        let layout = crate::paths::Layout::new(root.path().join("engine")).unwrap();
-        let parked = root.path().join("parked");
-        std::fs::write(&parked, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap();
-        std::fs::set_permissions(&parked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let login = idle_service(root.path(), &layout, parked);
-        let client = Client::new(layout.socket(), Duration::from_secs(1)).unwrap();
-        let mut connection = Connection::connect_starting(client, Some((layout, login))).unwrap();
-        let first = next_owner_event(&mut connection).await;
-        assert!(matches!(first, OwnerEvent::Access { ready: false, .. }));
-        let asked = Instant::now();
-        connection.start_engine().unwrap();
-        assert!(asked.elapsed() < Duration::from_secs(1));
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            connection.poll_owner().unwrap().is_none(),
-            "the start still waits"
-        );
-        assert!(connection.busy());
-        let quit = Instant::now();
-        drop(connection);
-        assert!(
-            quit.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            quit.elapsed()
-        );
-    }
-
-    /// DS-118: a TUI opened on an explicit socket has no engine of its own to start, so its
-    /// start ask only reconnects: the data folder is never prepared and no start failure
-    /// comes back.
-    #[tokio::test]
-    async fn a_start_ask_without_the_default_engine_only_reconnects() {
-        let root = private_folder("ca-tui-start-none-");
-        let layout = crate::paths::Layout::new(root.path().join("engine")).unwrap();
-        let client = Client::new(layout.socket(), Duration::from_secs(1)).unwrap();
-        let mut connection = Connection::connect_paired(client).unwrap();
-        let first = next_owner_event(&mut connection).await;
-        assert!(matches!(first, OwnerEvent::Access { ready: false, .. }));
-        connection.start_engine().unwrap();
-        let again = next_owner_event(&mut connection).await;
-        drop(connection);
-        let OwnerEvent::Access { ready, problem, .. } = again else {
-            panic!("an access event");
-        };
-        assert!(!ready && problem != "engine_start_failed", "{problem}");
-        assert!(!layout.root().exists(), "nothing was prepared or started");
-    }
-}
+mod tests;

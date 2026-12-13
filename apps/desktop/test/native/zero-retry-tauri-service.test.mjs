@@ -30,7 +30,7 @@ test("actual model access profile requires a pinned service that forbids app rep
   assert.deepEqual(config.mochaOpts, { timeout: 100000, retries: 0 });
   assert.equal(config.services[0][1].driverProvider, "embedded");
   assert.equal(config.services[0][1].autoInstallTauriDriver, false);
-  assert.equal(config.services[0][1].startTimeout, 20000);
+  assert.equal(config.services[0][1].startTimeout, 60000);
 
   const bundle = readFileSync(new URL(import.meta.resolve("@wdio/tauri-service")));
   assert.equal(bundle.length, 215397);

@@ -1,4 +1,5 @@
 import { call, knownError, type Result } from "./api";
+import { thisComputer } from "./ui/keys";
 
 export type UpdateMethod = { kind: "self_update" } | { kind: "homebrew"; cask: string } | { kind: "homebrew_formula"; formula: string } | { kind: "npm"; package: string } | { kind: "with_app" } | { kind: "unknown" };
 export type LatestVersion = { kind: "not_checked" } | { kind: "no_check" } | { kind: "up_to_date" } | { kind: "newer"; version: string } | { kind: "failed"; code: string };
@@ -6,7 +7,7 @@ export interface LastUpdate { ok: boolean; code: string | null; output: string; 
 /** What an installed harness lacks before it can run, as the engine's tool resolver reads it: the
  * program its first line asks for, such as node, and the resolver's one owner line. */
 export interface HarnessNeeds { program: string | null; line: string }
-export interface HarnessVersions { id: string; method: UpdateMethod; installed: string | null; latest: LatestVersion; command: string | null; install: string | null; refusal: string | null; guide: string | null; running: boolean; last: LastUpdate | null; needs?: HarnessNeeds | null; sign_in_min?: string | null; waiting?: string | null }
+export interface HarnessVersions { id: string; method: UpdateMethod; installed: string | null; latest: LatestVersion; command: string | null; install: string | null; refusal: string | null; guide: string | null; running: boolean; last: LastUpdate | null; needs?: HarnessNeeds | null; sign_in_min?: string | null; run_min?: string | null; waiting?: string | null }
 export type UpdateMode = "check_and_update" | "check_only" | "off";
 export type CheckWhen = "on_button" | "on_open";
 export type OnlineLookup = "on" | "off";
@@ -22,14 +23,16 @@ export const UPDATE_SETTINGS_DEFAULT: UpdateSettings = { mode: "check_and_update
 const COPY: Record<string, string> = {
   harness_update_unknown_install: "CrazyAgent can't tell how this was installed, so it won't update it.",
   harness_update_with_app: "Comes with CrazyAgent and updates with it.",
-  harness_update_tool_missing: "The tool that updates it is no longer on this Mac.",
+  harness_update_tool_missing: `The tool that updates it is no longer on ${thisComputer()}.`,
   harness_update_tool_unsafe: "The tool that updates it can be changed by another user, so CrazyAgent won't run it.",
   harness_update_needs_admin: "Updating it needs an administrator. Update it yourself.",
   harness_update_as_root: "CrazyAgent is running as the root user, so it won't run an update.",
   harness_update_off: "Harness updates are off in settings.",
   harness_update_check_only: "Harness updates are set to Check only.",
   harness_update_busy: "This harness is already updating or installing.",
-  harness_update_not_installed: "It isn't installed on this Mac.",
+  harness_update_in_use: "Close the sessions that use it, then update.",
+  harness_launch_updating: "This harness is updating. Try again when it's done.",
+  harness_update_not_installed: `It isn't installed on ${thisComputer()}.`,
   harness_update_timeout: "The update took too long and was stopped.",
   harness_update_failed: "The update didn't finish.",
   harness_update_unsupported_here: "CrazyAgent can't update it on this computer.",
@@ -43,10 +46,10 @@ const COPY: Record<string, string> = {
   harness_update_unavailable: "The engine couldn't open its update records. Try again.",
   harness_install_no_tool: "CrazyAgent installs with Homebrew or npm and found no way to install this one.",
   harness_install_off: "Install from the app is off in settings.",
-  harness_install_already: "It's already installed on this Mac.",
+  harness_install_already: `It's already installed on ${thisComputer()}.`,
   harness_install_not_found: "The install finished, but CrazyAgent can't find the harness. Choose Check again.",
   harness_install_failed: "The install didn't finish.",
-  harness_install_needs_node: "CrazyAgent installs this one with npm, and Node.js isn't on this Mac yet.",
+  harness_install_needs_node: `CrazyAgent installs this one with npm, and Node.js isn't on ${thisComputer()} yet.`,
   harness_install_list_invalid: "CrazyAgent couldn't install that list of harnesses. Pick them again.",
 };
 
@@ -129,6 +132,32 @@ export function versionLine(versions: HarnessVersions): string {
   if (latest.kind === "no_check") return `${installed} This install updates itself. Update asks it to look now.`;
   if (latest.kind === "failed") return `${installed} ${COPY.harness_update_lookup_failed}`;
   return installed;
+}
+
+export const PLAIN_VERSION = /^\d+(\.\d+){1,5}$/;
+
+/** Tells whether an installed version reads lower than a minimum, number by number with a
+ * missing number counting as zero; a version that is not two to six numbers is unknown, so never
+ * below. Inputs: the installed version and the minimum. Output: the answer. */
+export function versionBelow(installed: string, minimum: string): boolean {
+  if (!PLAIN_VERSION.test(installed) || !PLAIN_VERSION.test(minimum)) return false;
+  const one = installed.split(".").map(Number);
+  const other = minimum.split(".").map(Number);
+  for (let index = 0; index < Math.max(one.length, other.length); index += 1) {
+    const [mine, theirs] = [one[index] ?? 0, other[index] ?? 0];
+    if (mine !== theirs) return mine < theirs;
+  }
+  return false;
+}
+
+/** The line beside Update for a harness older than the oldest version CrazyAgent drives
+ * (DEC-166, Task 21), the engine's words that the TUI shows. Inputs: the harness name and its
+ * versions. Output: the line, or null without a plain floor or an installed version known to be
+ * below it. */
+export function needsNewerLine(harness: string, versions: HarnessVersions): string | null {
+  const [minimum, installed] = [versions.run_min, versions.installed];
+  if (!minimum || !installed || !versionBelow(installed, minimum)) return null;
+  return `${harness} ${installed} is too old for CrazyAgent; it needs ${minimum} or newer.`;
 }
 
 /** The line a job would run for a harness. Inputs: the versions and the job. Output: the line,

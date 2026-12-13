@@ -1,9 +1,10 @@
 use super::*;
 use crate::ide::workspace::{IdePolicy, ide_policy};
-use crate::sandbox::policy::{
+use kernel_sandbox::policy::{
     AgentAccess, AgentFilesRule, AgentNetwork, AgentPolicy, IdeAgentFiles,
 };
-use crate::sandbox::{ProjectSandbox, SandboxNetwork};
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::{net::SandboxNetwork, profile::command::SANDBOX_EXEC};
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -81,7 +82,7 @@ pub(crate) async fn gone(group: i32) {
 }
 
 async fn request(port: u16, head: &str) -> String {
-    let mut stream = crate::spawn_gate::connect_tcp(("127.0.0.1", port))
+    let mut stream = kernel_processes::spawn_gate::connect_tcp(("127.0.0.1", port))
         .await
         .unwrap();
     stream.write_all(head.as_bytes()).await.unwrap();
@@ -117,7 +118,7 @@ fn status(reply: &str) -> &str {
 
 /// Every TCP address a process group listens on, read with real `lsof` across the machine.
 fn group_listeners(group: i32) -> Vec<String> {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/sbin/lsof")
             .env_clear()
             .env("LC_ALL", "C")
@@ -150,7 +151,7 @@ fn group_listeners(group: i32) -> Vec<String> {
 /// passes.
 #[tokio::test]
 async fn a_listener_outside_the_servers_group_refuses_the_open() {
-    let held = crate::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
+    let held = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     let ours = rustix::process::getpgid(None).unwrap();
     let other = Pid::from_raw(1).unwrap();
@@ -196,7 +197,7 @@ fn only_a_listener_outside_the_group_on_127_0_0_1_refuses_the_open() {
 /// would refuse every later open of the project.
 #[test]
 fn a_port_a_wildcard_listener_of_this_user_holds_is_not_free() {
-    let held = crate::spawn_gate::bind_tcp_std(("0.0.0.0", 0)).unwrap();
+    let held = kernel_processes::spawn_gate::bind_tcp_std(("0.0.0.0", 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     assert!(!ports::free(port), "a wildcard listener holds {port}");
     drop(held);
@@ -414,20 +415,28 @@ async fn token_file_is_0600_new_per_launch_and_outside_every_agent_read_allowlis
         fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
     let sandbox = ProjectSandbox::new(
+        &crate::sandbox::PROFILE_HOOKS,
         &root.join("project"),
         &root.join("home"),
         &root.join("tmp"),
         SandboxNetwork::Open,
     )
     .unwrap()
-    .guard_engine(data.path())
+    .guard_engine(&kernel_sandbox::engine_root::fixture_root(data.path()).unwrap())
     .unwrap();
     let ide = data.path().join(crate::ide::FOLDER);
     assert!(sandbox.secret_paths().contains(&ide));
     assert!(sandbox.clone().allow_read(&ide).is_err());
     assert!(sandbox.clone().allow_read(&folder).is_err());
     assert!(sandbox.clone().allow_worktree(&folder).is_err());
-    assert!(crate::sandbox::extra_paths::checked(folder.to_str().unwrap(), data.path()).is_err());
+    assert!(
+        kernel_sandbox::extra_paths::checked(
+            &crate::sandbox::ACCESS_HOOKS,
+            folder.to_str().unwrap(),
+            data.path()
+        )
+        .is_err()
+    );
     let profile = root.join("profiles").join("agent.sb");
     sandbox.install(&profile).unwrap();
     let mut cat = sandbox.command(&profile, Path::new("/bin/cat"));
@@ -435,7 +444,7 @@ async fn token_file_is_0600_new_per_launch_and_outside_every_agent_read_allowlis
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let read = crate::spawn_gate::output(&mut cat).unwrap();
+    let read = kernel_processes::spawn_gate::output(&mut cat).unwrap();
     assert!(!read.status.success());
     assert!(!String::from_utf8_lossy(&read.stdout).contains(&new));
     servers.stop_all().await;
@@ -506,7 +515,7 @@ fn server_env_holds_only_allowlisted_names() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let output = crate::spawn_gate::output(&mut command).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut command).unwrap();
     assert!(output.status.success());
     let printed = String::from_utf8(output.stdout).unwrap();
     let mut seen: Vec<(&str, &str)> = printed
@@ -587,7 +596,8 @@ async fn port_is_stable_for_a_project_across_restarts() {
     assert!(servers.stop(&project).await);
     drop(servers);
 
-    let held = crate::spawn_gate::bind_tcp_std(("127.0.0.1", first.server_port)).unwrap();
+    let held =
+        kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", first.server_port)).unwrap();
     let restarted = servers_in(data.path(), IDLE_LIMIT);
     let moved = restarted
         .open(&project, checkout.path(), &build)
@@ -1194,7 +1204,7 @@ async fn websocket_upgrades_pass_the_proxy_only_with_the_token() {
     };
     let refused = request(info.port, &upgrade("")).await;
     assert!(status(&refused).contains(" 403 "), "{refused}");
-    let mut stream = crate::spawn_gate::connect_tcp(("127.0.0.1", info.port))
+    let mut stream = kernel_processes::spawn_gate::connect_tcp(("127.0.0.1", info.port))
         .await
         .unwrap();
     stream
@@ -1250,7 +1260,7 @@ fn server_command(
         capability_path: folder.join(CAPABILITY),
         workspace: folder.join(WORKSPACE),
     };
-    let (_reader, writer) = crate::spawn_gate::guarded(std::io::pipe).unwrap();
+    let (_reader, writer) = kernel_processes::spawn_gate::guarded(std::io::pipe).unwrap();
     command(
         Launch {
             project,
@@ -1391,7 +1401,11 @@ fn a_git_moved_into_the_old_server_temp_folder_is_outside_the_next_confined_star
     let root = fs::canonicalize(checkout.path()).unwrap();
     let id = project("moved-to-tmp");
     let folder = servers.prepare(&id).unwrap();
-    let tmp = crate::sandbox::toolchains::make_tmp(&folder.join(SERVER_DATA)).unwrap();
+    let tmp = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &folder.join(SERVER_DATA),
+    )
+    .unwrap();
     let planted = tmp.join("x").join(".git");
     fs::create_dir_all(planted.join("hooks")).unwrap();
     let started = server_command(&servers, &id, &root, &folder).map(|built| server_tmp(&built));
@@ -1456,9 +1470,11 @@ fn shut_and_pin(tmp: &Path) {
     let pinned = tmp.join("pinned");
     fs::write(&pinned, b"left by a session\n").unwrap();
     assert!(
-        crate::spawn_gate::status(Command::new("/usr/bin/chflags").arg("uchg").arg(&pinned))
-            .unwrap()
-            .success()
+        kernel_processes::spawn_gate::status(
+            Command::new("/usr/bin/chflags").arg("uchg").arg(&pinned)
+        )
+        .unwrap()
+        .success()
     );
 }
 
@@ -1468,7 +1484,7 @@ fn moved_aside(tmp: &Path) -> Vec<PathBuf> {
     let mut prefix = tmp.file_name().unwrap().to_os_string();
     prefix.push(TMP_GONE);
     let prefix = prefix.into_string().unwrap();
-    fs::read_dir(crate::sandbox::toolchains::TMP_PARENT)
+    fs::read_dir(kernel_sandbox::toolchains::TMP_PARENT)
         .unwrap()
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
@@ -1509,11 +1525,15 @@ fn the_next_confined_start_removes_an_earlier_temp_folder_its_session_shut_and_p
 #[test]
 fn the_engine_start_sweep_removes_a_left_temp_folder_that_was_shut_and_pinned() {
     let home = scratch();
-    let tmp = crate::sandbox::toolchains::make_tmp(&home.path().join("left")).unwrap();
+    let tmp = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &home.path().join("left"),
+    )
+    .unwrap();
     shut_and_pin(&tmp);
     let gone = retire(&tmp).expect("the temp folder moves aside");
     assert!(retired(&gone), "{}", gone.display());
-    let entries = fs::read_dir(crate::sandbox::toolchains::TMP_PARENT)
+    let entries = fs::read_dir(kernel_sandbox::toolchains::TMP_PARENT)
         .unwrap()
         .count();
     let removed = sweep_retired(entries + GONE_SCAN_MAX)
@@ -1610,7 +1630,11 @@ fn the_next_start_removes_the_temp_folder_a_crash_left_recorded() {
     let root = fs::canonicalize(checkout.path()).unwrap();
     let id = project("crash-left-tmp");
     let folder = servers.prepare(&id).unwrap();
-    let left = crate::sandbox::toolchains::make_tmp(&keys.path().join("crashed")).unwrap();
+    let left = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &keys.path().join("crashed"),
+    )
+    .unwrap();
     fs::create_dir_all(left.join("pip-req-build").join(".git")).unwrap();
     record_server_tmp(&folder, &left);
     let started = server_command(&servers, &id, &root, &folder).map(|built| server_tmp(&built));
@@ -1636,9 +1660,13 @@ fn a_recorded_path_that_is_not_an_own_short_temp_folder_is_left_alone() {
     let root = fs::canonicalize(checkout.path()).unwrap();
     let keep = outside.path().join("keep");
     fs::write(&keep, "owner data\n").unwrap();
-    let link = crate::sandbox::toolchains::tmp_path(&keys.path().join("link"));
+    let link = kernel_sandbox::toolchains::tmp_path(&keys.path().join("link"));
     std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-    let open = crate::sandbox::toolchains::make_tmp(&keys.path().join("open")).unwrap();
+    let open = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &keys.path().join("open"),
+    )
+    .unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
     let named = scratch();
     let plants: [(&str, Option<&Path>); 4] = [
@@ -1688,7 +1716,11 @@ fn removing_a_recorded_temp_folder_never_follows_a_link_in_it() {
     fs::write(&file, "owner data\n").unwrap();
     fs::create_dir_all(inner.parent().unwrap()).unwrap();
     fs::write(&inner, "owner data\n").unwrap();
-    let left = crate::sandbox::toolchains::make_tmp(&keys.path().join("links")).unwrap();
+    let left = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &keys.path().join("links"),
+    )
+    .unwrap();
     std::os::unix::fs::symlink(&file, left.join("file-link")).unwrap();
     std::os::unix::fs::symlink(inner.parent().unwrap(), left.join("folder-link")).unwrap();
     record_server_tmp(&folder, &left);
@@ -1795,7 +1827,7 @@ fn owner_repository(root: &Path) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     assert!(
-        crate::spawn_gate::output(&mut init)
+        kernel_processes::spawn_gate::output(&mut init)
             .unwrap()
             .status
             .success()
@@ -1886,7 +1918,7 @@ fn the_server_cannot_change_the_git_config_the_engine_wrote_for_it() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let write = crate::spawn_gate::output(&mut shell).unwrap();
+    let write = kernel_processes::spawn_gate::output(&mut shell).unwrap();
     let said = String::from_utf8_lossy(&write.stderr).into_owned();
     assert!(!write.status.success(), "{said}");
     assert!(said.contains("Operation not permitted"), "{said}");
@@ -1932,7 +1964,7 @@ fn command_ceiling(servers: &Servers, project: &ProjectId, root: &Path) -> OsStr
         capability_path: folder.join(CAPABILITY),
         workspace: folder.join(WORKSPACE),
     };
-    let (_reader, writer) = crate::spawn_gate::guarded(std::io::pipe).unwrap();
+    let (_reader, writer) = kernel_processes::spawn_gate::guarded(std::io::pipe).unwrap();
     let command = command(
         Launch {
             project,
@@ -2121,7 +2153,7 @@ fn the_server_command_line_is_verdict_3_under_the_ide_sandbox() {
         capability_path: folder.join(CAPABILITY),
         workspace: folder.join(WORKSPACE),
     };
-    let (_reader, writer) = crate::spawn_gate::guarded(std::io::pipe).unwrap();
+    let (_reader, writer) = kernel_processes::spawn_gate::guarded(std::io::pipe).unwrap();
     let socket = data.path().join("engine").join("owner.sock");
     let command = command(
         Launch {
@@ -2142,7 +2174,7 @@ fn the_server_command_line_is_verdict_3_under_the_ide_sandbox() {
         writer,
     )
     .unwrap();
-    assert_eq!(command.get_program(), crate::sandbox::SANDBOX_EXEC);
+    assert_eq!(command.get_program(), SANDBOX_EXEC);
     let profile = folder.join(sandbox::PROFILE);
     let expected: Vec<OsString> = [
         OsString::from("-f"),
@@ -2257,15 +2289,14 @@ fn the_server_command_line_is_verdict_3_under_the_ide_sandbox() {
 }
 
 /// The handshake the built-in extension sends with the token in its capability file.
-fn capability_packet(path: &Path) -> [u8; 37] {
+fn capability_packet(path: &Path) -> crate::engine::secret_frame::OwnerPacket {
     let text = fs::read_to_string(path).unwrap();
     assert_eq!(text.len(), 64);
-    let mut packet = [0; 37];
-    packet[..4].copy_from_slice(bridge::MAGIC);
-    for (index, byte) in packet[5..].iter_mut().enumerate() {
+    let mut token = crate::engine::secret_frame::owner_token();
+    for (index, byte) in token.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap();
     }
-    packet
+    crate::engine::secret_frame::owner_packet(bridge::MAGIC, 0, &token)
 }
 
 #[tokio::test]
@@ -2363,88 +2394,6 @@ async fn a_start_stops_waiting_once_stop_all_began() {
             .0,
         "ide_server_stopped"
     );
-}
-
-/// A project's IDE stays refused until the last Delete everything holding it ends, and the
-/// open then goes on to its next check.
-#[tokio::test]
-async fn a_projects_ide_stays_refused_until_its_last_delete_hold_ends() {
-    let folder = scratch();
-    let servers = servers_in(folder.path(), Duration::from_secs(60));
-    let held = project("held");
-    let open = || servers.open(&held, folder.path(), folder.path());
-    let first = servers.hold_for_delete(&held).await;
-    let second = servers.hold_for_delete(&held).await;
-    drop(first);
-    assert_eq!(open().await.unwrap_err().0, "ide_project_deleting");
-    drop(second);
-    assert_eq!(open().await.unwrap_err().0, "ide_build_invalid");
-}
-
-/// A Delete everything counts its hold before its stop waits for the start lock, so an open
-/// that arrives while the stop waits is refused.
-#[tokio::test]
-async fn a_delete_hold_counts_before_its_stop_waits_for_the_start_lock() {
-    let data = scratch();
-    let servers = servers_in(data.path(), IDLE_LIMIT);
-    let id = project("held-open");
-    let held = Arc::clone(&servers.slot(&id).unwrap().start)
-        .lock_owned()
-        .await;
-    let mut holding = std::pin::pin!(servers.hold_for_delete(&id));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut holding)
-            .await
-            .is_err(),
-        "the stop must wait for the start lock"
-    );
-    assert!(
-        servers.deleting(&id),
-        "an open arriving while the stop waits must be refused"
-    );
-    drop(held);
-    drop(holding.await);
-    assert!(!servers.deleting(&id));
-}
-
-/// A hold that lands while an open is still starting waits for that open and stops what it
-/// started, and the next open is refused.
-#[tokio::test]
-async fn a_delete_hold_landing_on_a_starting_open_stops_what_it_started() {
-    let checkout = scratch();
-    let data = scratch();
-    let servers = servers_in(data.path(), IDLE_LIMIT);
-    let starting = project("starting");
-    let recorded = data.path().join("ide").join("starting").join(GROUP);
-    let build = cached_build();
-    let opening = servers.open(&starting, checkout.path(), &build);
-    let holding = async {
-        let deadline = Instant::now() + START_LIMIT;
-        let group = loop {
-            if let Some((group, _)) = recorded_group(&recorded) {
-                break group.as_raw_nonzero().get();
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the launch never recorded its group"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        };
-        (group, servers.hold_for_delete(&starting).await)
-    };
-    let (opened, (group, hold)) = tokio::join!(opening, holding);
-    assert!(opened.is_ok(), "{opened:?}");
-    gone(group).await;
-    assert_eq!(
-        servers
-            .open(&starting, checkout.path(), &build)
-            .await
-            .unwrap_err()
-            .0,
-        "ide_project_deleting"
-    );
-    drop(hold);
-    servers.stop_all().await;
 }
 
 /// A timed-out open is dropped while its blocking work runs on, and that work writes the
@@ -2558,7 +2507,7 @@ fn set_level(data: &Path, project: &ProjectId, access: AgentAccess) {
         access,
         ..AgentPolicy::default()
     };
-    crate::sandbox::policy::save(&db, project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&db, project.as_str(), &policy).unwrap();
 }
 
 /// Saves a project's access level and IDE hooks switch in the engine database of a test
@@ -2571,7 +2520,7 @@ fn set_policy(data: &Path, project: &ProjectId, access: AgentAccess, hooks: bool
         ide_git_hooks: hooks,
         ..AgentPolicy::default()
     };
-    crate::sandbox::policy::save(&db, project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&db, project.as_str(), &policy).unwrap();
 }
 
 /// Saves a project's access level and agent folders choice in the engine database of a test
@@ -2584,25 +2533,25 @@ fn set_agent_files(data: &Path, project: &ProjectId, access: AgentAccess, choice
         ide_agent_files: choice,
         ..AgentPolicy::default()
     };
-    crate::sandbox::policy::save(&db, project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&db, project.as_str(), &policy).unwrap();
 }
 
 /// Changes only the agent folders choice of a project's saved policy in a test data root.
 /// Inputs: the data root, the project and the choice.
 fn change_agent_files(data: &Path, project: &ProjectId, choice: IdeAgentFiles) {
     let db = crate::landing::open(data).unwrap();
-    let mut policy = crate::sandbox::policy::load(&db, project.as_str()).unwrap();
+    let mut policy = crate::sandbox::policy_store::load(&db, project.as_str()).unwrap();
     policy.ide_agent_files = choice;
-    crate::sandbox::policy::save(&db, project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&db, project.as_str(), &policy).unwrap();
 }
 
 /// Changes only the network choice of a project's saved policy in a test data root. Inputs:
 /// the data root, the project and the choice.
 fn set_network(data: &Path, project: &ProjectId, network: AgentNetwork) {
     let db = crate::landing::open(data).unwrap();
-    let mut policy = crate::sandbox::policy::load(&db, project.as_str()).unwrap();
+    let mut policy = crate::sandbox::policy_store::load(&db, project.as_str()).unwrap();
     policy.network = network;
-    crate::sandbox::policy::save(&db, project.as_str(), &policy).unwrap();
+    crate::sandbox::policy_store::save(&db, project.as_str(), &policy).unwrap();
 }
 
 /// Opens a project's server in a new checkout and data root at a saved level and hooks
@@ -2648,14 +2597,7 @@ fn full_access_git(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::spawn_gate::output(&mut git).unwrap()
-}
-
-#[test]
-fn a_project_with_no_saved_policy_opens_sandboxed() {
-    let data = scratch();
-    let policy = ide_policy(data.path(), &project("none")).unwrap();
-    assert_eq!(policy.access, AgentAccess::Sandboxed);
+    kernel_processes::spawn_gate::output(&mut git).unwrap()
 }
 
 /// A saved policy that cannot be read stops the open and records no launch. The checkout
@@ -2848,45 +2790,6 @@ fn a_launch_profile_holds_the_saved_agent_folders_choice() {
     }
 }
 
-/// DEC-124 r1 M1: in a project with no `.crazyagent` folder, an agent folder the engine makes
-/// under `<folder>/worktrees` after the IDE opened keeps every file under No delete or rename,
-/// while the owner's own files stay removable.
-#[test]
-fn a_project_without_a_crazyagent_folder_holds_agents_started_after_its_ide_opened() {
-    let (checkout, data) = (scratch(), scratch());
-    let servers = servers_in(data.path(), IDLE_LIMIT);
-    let root = fs::canonicalize(checkout.path()).unwrap();
-    assert_eq!(crate::projects_home::state_folder(&root), root);
-    let id = project("legacy-later-agent");
-    set_agent_files(
-        data.path(),
-        &id,
-        AgentAccess::Sandboxed,
-        IdeAgentFiles::NoDeleteOrRename,
-    );
-    let (_, folder) = built_server(&servers, &id, &root);
-    let agent = root.join("worktrees").join("agent-1");
-    fs::create_dir_all(&agent).unwrap();
-    let file = agent.join("a.txt");
-    fs::write(&file, "agent\n").unwrap();
-    let own = root.join("own.txt");
-    fs::write(&own, "owner\n").unwrap();
-    let removes = |path: &Path| {
-        let mut rm = sandbox::command(&folder.join(sandbox::PROFILE), Path::new("/bin/rm"));
-        rm.arg("-f")
-            .arg(path)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        crate::spawn_gate::output(&mut rm).unwrap().status.success()
-    };
-    assert!(!removes(&file));
-    assert_eq!(fs::read_to_string(&file).unwrap(), "agent\n");
-    assert!(removes(&own));
-    assert!(!own.exists());
-}
-
 #[test]
 fn a_full_access_launch_runs_the_launcher_with_no_seatbelt() {
     let (checkout, data) = (scratch(), scratch());
@@ -2894,7 +2797,7 @@ fn a_full_access_launch_runs_the_launcher_with_no_seatbelt() {
     let root = fs::canonicalize(checkout.path()).unwrap();
     set_level(data.path(), &project("full"), AgentAccess::Full);
     let (built, _) = built_server(&servers, &project("full"), &root);
-    assert_ne!(built.get_program(), crate::sandbox::SANDBOX_EXEC);
+    assert_ne!(built.get_program(), SANDBOX_EXEC);
     assert!(built.get_program().to_string_lossy().ends_with(LAUNCHER));
 }
 
@@ -2903,7 +2806,7 @@ fn a_full_access_launch_runs_the_launcher_with_no_seatbelt() {
 #[test]
 fn a_launch_builds_its_profile_at_the_projects_level() {
     let (checkout, data) = (scratch(), scratch());
-    let listener = crate::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     let servers = servers_in(data.path(), IDLE_LIMIT);
     let root = fs::canonicalize(checkout.path()).unwrap();
@@ -2918,7 +2821,7 @@ fn a_launch_builds_its_profile_at_the_projects_level() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        crate::spawn_gate::output(&mut probe)
+        kernel_processes::spawn_gate::output(&mut probe)
             .unwrap()
             .status
             .success()
@@ -3267,7 +3170,11 @@ fn a_recorded_temp_folder_is_moved_aside_at_once_and_removed_off_the_stop_path()
     let (data, keys) = (scratch(), scratch());
     let servers = servers_in(data.path(), IDLE_LIMIT);
     let folder = servers.prepare(&project("tmp-aside")).unwrap();
-    let left = crate::sandbox::toolchains::make_tmp(&keys.path().join("aside")).unwrap();
+    let left = kernel_sandbox::toolchains::make_tmp(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &keys.path().join("aside"),
+    )
+    .unwrap();
     let shut = Path::new("deep").join("shut");
     fs::create_dir_all(left.join(&shut).join("inner")).unwrap();
     fs::set_permissions(left.join(&shut), fs::Permissions::from_mode(0o000)).unwrap();
@@ -3310,7 +3217,11 @@ fn the_start_sweep_removes_only_temp_folders_an_earlier_engine_moved_aside() {
         tmp.with_file_name(format!("{short}{TMP_GONE}{suffix}"))
     };
     let aside = |key: &str, suffix: &str| {
-        let tmp = crate::sandbox::toolchains::make_tmp(&keys.path().join(key)).unwrap();
+        let tmp = kernel_sandbox::toolchains::make_tmp(
+            &crate::sandbox::TOOLCHAIN_HOOKS,
+            &keys.path().join(key),
+        )
+        .unwrap();
         let gone = gone_name(&tmp, suffix);
         fs::rename(&tmp, &gone).unwrap();
         gone
@@ -3323,7 +3234,7 @@ fn the_start_sweep_removes_only_temp_folders_an_earlier_engine_moved_aside() {
     let keep = outside.path().join("keep");
     fs::write(&keep, "owner data\n").unwrap();
     let link = gone_name(
-        &crate::sandbox::toolchains::tmp_path(&keys.path().join("link")),
+        &kernel_sandbox::toolchains::tmp_path(&keys.path().join("link")),
         "2123456789abcdef",
     );
     std::os::unix::fs::symlink(outside.path(), &link).unwrap();
@@ -3352,7 +3263,7 @@ fn the_start_sweep_removes_only_temp_folders_an_earlier_engine_moved_aside() {
 #[test]
 #[ignore]
 fn an_ide_token_write_cut_short_in_its_own_process() {
-    let Some(folder) = std::env::var_os(crate::spawn_gate::ROW_FOLDER) else {
+    let Some(folder) = std::env::var_os(kernel_processes::spawn_gate::ROW_FOLDER) else {
         return;
     };
     assert!(token::issue(Path::new(&folder)).is_err());
@@ -3363,7 +3274,7 @@ fn an_ide_token_write_cut_short_in_its_own_process() {
 #[test]
 fn an_ide_token_write_cut_short_leaves_no_token_file() {
     let folder = tempfile::tempdir().unwrap();
-    let status = crate::spawn_gate::row_alone(
+    let status = kernel_processes::spawn_gate::row_alone(
         "ide::server::tests::an_ide_token_write_cut_short_in_its_own_process",
         "trap '' XFSZ; ulimit -f 0",
         folder.path(),
@@ -3371,3 +3282,7 @@ fn an_ide_token_write_cut_short_leaves_no_token_file() {
     assert!(status.success(), "the cut token write ended in {status}");
     assert!(std::fs::symlink_metadata(folder.path().join(token::FILE)).is_err());
 }
+
+mod agent_folders;
+mod delete_hold;
+mod saved_policy;

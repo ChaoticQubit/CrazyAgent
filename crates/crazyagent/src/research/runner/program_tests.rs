@@ -140,3 +140,42 @@ fn an_unusable_system_folder_is_the_named_refusal_never_a_panic() {
         Ok("C:/Windows/system32/crazyagent-none")
     );
 }
+
+/// A state folder outside the engine database's folder is refused when the runner is built,
+/// before any run makes an agent folder there, so read-only and launched runs share one
+/// engine root, the database's folder.
+#[cfg(unix)]
+#[test]
+fn a_state_folder_outside_the_database_folder_is_refused_at_build() {
+    use super::{ResearchLimits, ResearchRunner, RunError};
+    use std::os::unix::fs::PermissionsExt;
+    let root = super::tests::engine_root();
+    let state = root.base.join("elsewhere");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let built = ResearchRunner::without_codex(&root.database, &state, ResearchLimits::default());
+    assert!(matches!(built, Err(RunError::Invalid(_))));
+    assert!(
+        ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
+            .is_ok()
+    );
+}
+
+/// A research state named through /System/Volumes/Data is refused, since the folder gates
+/// compare it with one-spelled roots and its sandbox rules would never match, so a folder
+/// inside it would see other agents' homes and tmp. The short name of the same folder opens.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_research_state_named_through_the_data_volume_is_refused() {
+    use super::{ResearchLimits, ResearchRunner, RunError};
+    let root = super::tests::engine_root();
+    let long = PathBuf::from(format!("/System/Volumes/Data{}", root.state.display()));
+    assert!(matches!(
+        ResearchRunner::without_codex(&root.database, &long, ResearchLimits::default()),
+        Err(RunError::Invalid(reason)) if reason == "state directory must be canonical"
+    ));
+    assert!(
+        ResearchRunner::without_codex(&root.database, &root.state, ResearchLimits::default())
+            .is_ok()
+    );
+}

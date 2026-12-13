@@ -1,0 +1,19 @@
+handle Pick
+type Moved { name: text }
+type HomeMoved { folders: u32 }
+type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: bool }
+capability fs.watch_home(after: option<text>, limit: u16) -> HomeFolders
+  tier: kernel
+  needs: fs.watch
+  access: read
+  words: "See the folders in your projects folder"
+capability fs.move_project(project: text, name: text) -> Moved
+  tier: kernel
+  needs: fs.move
+  access: write
+  words: "Move a project into your projects folder"
+capability fs.move_home(target: Pick) -> HomeMoved
+  tier: kernel
+  needs: fs.move
+  access: write
+  words: "Move your projects folder to a place you pick"

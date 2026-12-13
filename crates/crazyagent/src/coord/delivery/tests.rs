@@ -1,7 +1,8 @@
 use super::*;
 use crate::coord::{NewMessage, QuestionFor, Severity, Waiting};
 use crate::harnesses::interactive::{InteractiveCommand, Transcript};
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
+use crate::terminal::tmux::installed;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -48,7 +49,12 @@ impl Fixture {
     pub(super) fn host(&mut self) -> Tmux {
         let tmux = installed(&self.base).expect("tmux must be installed on this machine");
         self.tmux = Some(tmux.clone());
-        Tmux::open(Some(tmux), &self.base.join(crate::terminal::FOLDER))
+        Tmux::open(
+            Some(tmux),
+            &self.base.join(crate::terminal::FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        )
     }
 
     pub(super) fn agent(
@@ -125,8 +131,8 @@ impl Fixture {
         let file = self.base.join(format!("script-{agent}.sh"));
         std::fs::write(&file, script).unwrap();
         host.spawn(
-            &crate::terminal::AgentId::team(agent).unwrap(),
-            &InteractiveCommand {
+            &kernel_processes::terminal::AgentId::team(agent).unwrap(),
+            &kernel_processes::terminal::PaneCommand::from(&InteractiveCommand {
                 argv: vec![
                     "/bin/sh".into(),
                     file.to_str().unwrap().into(),
@@ -135,7 +141,7 @@ impl Fixture {
                 cwd: self.base.clone(),
                 env: Vec::new(),
                 transcript: Transcript::Unavailable,
-            },
+            }),
         )
         .unwrap();
     }
@@ -144,7 +150,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         if let Some(tmux) = &self.tmux {
-            let _ = crate::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 Command::new(tmux)
                     .arg("-S")
                     .arg(self.base.join(crate::terminal::FOLDER).join(SOCKET))
@@ -907,25 +913,6 @@ fn a_refused_wake_is_new_once_per_code_and_forgotten_when_woken() {
     assert!(!deliveries.refused.contains_key(&7));
 }
 
-/// K2b: tmux tells how long an agent's window drew nothing: it grows while the pane is
-/// silent and starts again from zero when the pane prints.
-#[test]
-fn tmux_quiet_grows_while_a_pane_is_silent_and_resets_on_output() {
-    let mut fixture = Fixture::new();
-    let host = fixture.host();
-    let agent = fixture.agent("sub", "codex", "idle", None);
-    let out = fixture.base.join("out.txt");
-    fixture.pane(&host, agent, READ_ONE_LINE, &out);
-    let pane = crate::terminal::AgentId::team(agent).unwrap();
-    until("three quiet seconds", || {
-        host.quiet(&pane).unwrap().unwrap() >= Duration::from_secs(3)
-    });
-    host.input(&pane, b"hello\r").unwrap();
-    until("the echoed line", || std::fs::read_to_string(&out).is_ok());
-    let after = host.quiet(&pane).unwrap().unwrap();
-    assert!(after < Duration::from_secs(3), "{after:?}");
-}
-
 /// SECAUDIT codex-bridge-socket-check-then-connect-follows-swapped-link: the bridge is
 /// given the agent's own pane as the host shows it, and none for an agent with no pane or
 /// an engine with no host to ask.
@@ -937,7 +924,7 @@ fn the_bridge_is_given_the_agents_own_pane_from_the_host() {
     let paneless = fixture.agent("sub", "codex", "idle", None);
     fixture.pane(&host, agent, READ_ONE_LINE, &fixture.base.join("out.txt"));
     let shown = host
-        .pane_pid(&crate::terminal::AgentId::team(agent).unwrap())
+        .pane_pid(&kernel_processes::terminal::AgentId::team(agent).unwrap())
         .unwrap();
     assert!(shown.is_some());
     let asleep = BTreeSet::new();
@@ -958,7 +945,7 @@ fn typing_waits_while_a_dropped_turn_holds_input_on_an_unknown_screen() {
     let agent = fixture.agent("master", "codex", "idle", None);
     let out = fixture.base.join("typed.txt");
     fixture.pane(&host, agent, READ_ONE_LINE, &out);
-    let pane = crate::terminal::AgentId::team(agent).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(agent).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1020,7 +1007,7 @@ fn typing_waits_for_an_idle_quiet_pane_the_owner_left_alone() {
     );
     crate::coord::set_waiting(&fixture.db, agent, None, now).unwrap();
 
-    let asker_pane = crate::terminal::AgentId::team(asker).unwrap();
+    let asker_pane = kernel_processes::terminal::AgentId::team(asker).unwrap();
     until("the question on screen", || {
         crate::team::events::question(&host.screen(&asker_pane).unwrap()).is_some()
     });
@@ -1029,7 +1016,7 @@ fn typing_waits_for_an_idle_quiet_pane_the_owner_left_alone() {
         Typing::Held("coord_agent_waiting")
     );
 
-    let pane = crate::terminal::AgentId::team(agent).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(agent).unwrap();
     if host.quiet(&pane).unwrap().unwrap() < typing::APP_QUIET {
         assert_eq!(
             try_type(agent, Some(&owner), now),
@@ -1084,7 +1071,7 @@ fn auto_types_only_claude_code_messages_past_the_grace_into_an_idle_pane() {
         "New work",
         now - 1_000,
     );
-    let pane = crate::terminal::AgentId::team(agent).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(agent).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1151,7 +1138,7 @@ fn an_owner_notice_alone_is_not_typed_into_an_idle_lead_until_a_waking_message()
     let notice = waiting[0].id;
     assert!(waiting[0].body.contains(crate::team::events::OWNER_WOKE));
     assert!(!waking(&fixture.db, lead).unwrap());
-    let pane = crate::terminal::AgentId::team(lead).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(lead).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1223,7 +1210,7 @@ fn a_teammate_note_alone_is_still_typed_into_an_idle_awake_agent() {
         1,
     );
     assert!(!waking(&fixture.db, lead).unwrap());
-    let pane = crate::terminal::AgentId::team(lead).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(lead).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1293,7 +1280,7 @@ fn a_full_window_of_owner_notices_never_holds_a_later_prompt() {
             .len(),
         PENDING_MAX
     );
-    let pane = crate::terminal::AgentId::team(lead).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(lead).unwrap();
     let awake = BTreeSet::new();
     let reached = reach(
         Some(&host as &dyn Host),
@@ -1407,7 +1394,7 @@ fn a_cut_never_types_an_owner_notice_alone_ahead_of_a_long_prompt() {
     let waiting = crate::coord::pending(&fixture.db, lead, PENDING_MAX).unwrap();
     let (_, whole) = lines(&fixture.db, &waiting, PROMPT_BYTES_MAX).unwrap();
     assert_eq!(whole, [notice], "the prompt does not fit behind the notice");
-    let pane = crate::terminal::AgentId::team(lead).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(lead).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1560,6 +1547,120 @@ fn no_channel_names_only_a_tools_off_codex_sub_agent_in_a_kept_session_under_nat
     );
 }
 
+/// Leader 18:48 (T19 Q2), by the owner's 2026-11-05 rule for an agent with no channel: a
+/// listed harness has no channel of its own, so a listed sub-agent in a kept session under
+/// Native only, tools on or off, is never typed into and waits for a task of its own; the
+/// master, a teammate, a per-turn agent and the Auto or Typing only setting each still
+/// reach it.
+#[test]
+fn no_channel_names_a_listed_sub_agent_in_a_kept_session_under_native_only_tools_on_or_off() {
+    use crate::team::AgentRole;
+    let fixture = Fixture::new();
+    let listed = HarnessKind::from_harness("standin-screen").unwrap();
+    assert_eq!(listed, HarnessKind::Listed("standin-screen"));
+    let mut named = Vec::new();
+    for delivery in [Delivery::Auto, Delivery::TypingOnly, Delivery::NativeOnly] {
+        settings::set_delivery(&fixture.db, &project(), listed, delivery).unwrap();
+        for role in [AgentRole::Master, AgentRole::Sub, AgentRole::Teammate] {
+            for tools in [false, true] {
+                for kept in [false, true] {
+                    let note =
+                        no_channel(&fixture.db, &project(), role, "standin-screen", tools, kept)
+                            .unwrap();
+                    if let Some(note) = note {
+                        assert_eq!(note, LISTED_NO_CHANNEL);
+                        named.push((delivery, role, tools, kept));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        named,
+        [
+            (Delivery::NativeOnly, AgentRole::Sub, false, true),
+            (Delivery::NativeOnly, AgentRole::Sub, true, true),
+        ]
+    );
+    assert_eq!(
+        LISTED_NO_CHANNEL,
+        "Messages come as a task of their own once it is idle: Native only never types, and this harness has no channel of its own."
+    );
+    let agent = fixture.agent("sub", "standin-screen", "idle", None);
+    let now = 1_000_000;
+    let waits = fixture.send(Party::Owner, agent, MessageKind::Prompt, "Waits", now);
+    let asleep = BTreeSet::new();
+    let none = reach(None, None, &fixture.base, &asleep);
+    assert!(
+        deliver_to(
+            &fixture.db,
+            &project(),
+            agent,
+            now,
+            &none,
+            &mut BTreeMap::new()
+        )
+        .unwrap()
+    );
+    assert_eq!(fixture.receipt(waits), "sent");
+}
+
+/// Plan row 19 (T19): a message for a listed agent in a stand-in pane is typed in under Auto
+/// and under Typing only and marked Typed; under Native only it stays Sent with nothing in
+/// its pane and no retry, waiting for the task of its own the engine wakes it with.
+#[test]
+fn a_listed_agents_message_is_typed_into_its_stand_in_pane_under_auto_and_typing_only() {
+    let mut fixture = Fixture::new();
+    let host = fixture.host();
+    let owner = OwnerTyping::new(fixture.base.join("typing-never-written.db"));
+    let listed = HarnessKind::from_harness("standin-screen").unwrap();
+    let asleep = BTreeSet::new();
+    for (round, delivery) in [Delivery::Auto, Delivery::TypingOnly]
+        .into_iter()
+        .enumerate()
+    {
+        let agent = fixture.agent("sub", "standin-screen", "idle", None);
+        settings::set_delivery(&fixture.db, &project(), listed, Delivery::NativeOnly).unwrap();
+        let out = fixture.base.join(format!("typed-{round}.txt"));
+        fixture.pane(&host, agent, READ_ONE_LINE, &out);
+        let now = now_ms();
+        let message = fixture.send(
+            Party::Owner,
+            agent,
+            MessageKind::Prompt,
+            "Check the gate",
+            now,
+        );
+        let pane = kernel_processes::terminal::AgentId::team(agent).unwrap();
+        until("a quiet pane", || {
+            host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
+        });
+        let reach = reach(
+            Some(&host as &dyn Host),
+            Some(&owner),
+            &fixture.base,
+            &asleep,
+        );
+        let mut deliveries = Deliveries::default();
+        deliveries
+            .tick(&fixture.db, &project(), now, &reach)
+            .unwrap();
+        assert_eq!(fixture.receipt(message), "sent");
+        assert_eq!(deliveries.retry.get(&agent), None);
+        assert!(!out.exists(), "Native only typed into a listed agent");
+        settings::set_delivery(&fixture.db, &project(), listed, delivery).unwrap();
+        deliveries
+            .tick(&fixture.db, &project(), now + RETRY_MS, &reach)
+            .unwrap();
+        assert_eq!(fixture.receipt(message), "typed", "{delivery:?}");
+        until("the typed line", || {
+            std::fs::read_to_string(&out).is_ok_and(|line| {
+                line == format!("[crazyagent msg {message}] from the owner: work for you, answer with update_work: Check the gate\n")
+            })
+        });
+    }
+}
+
 /// Owner 2026-11-05: Native only never drops nor types a tools-off Codex agent's message:
 /// it stays Sent over ticks, retried, with nothing in its pane; once the setting is Auto
 /// the next tick types it in.
@@ -1590,7 +1691,7 @@ fn native_only_keeps_a_tools_off_codex_agents_messages_sent_until_auto_types_the
         "Check the gate",
         now,
     );
-    let pane = crate::terminal::AgentId::team(agent).unwrap();
+    let pane = kernel_processes::terminal::AgentId::team(agent).unwrap();
     until("a quiet pane", || {
         host.quiet(&pane).unwrap().unwrap() >= typing::APP_QUIET
     });
@@ -1714,3 +1815,5 @@ fn a_quoted_message_is_whole_at_its_room_and_cut_one_byte_past_it() {
         }
     }
 }
+
+mod tmux_quiet;

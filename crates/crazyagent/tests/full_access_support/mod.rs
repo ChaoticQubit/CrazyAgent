@@ -1,7 +1,8 @@
 use crazyagent::harnesses::launch::LaunchBoundary;
-use crazyagent::sandbox::{
-    InstalledSandbox, LinuxStrict, LinuxSupervisor, ProjectSandbox, SandboxNetwork,
-};
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +15,14 @@ pub fn full_access(project: &Path, scratch: &Path) -> LaunchBoundary {
     for folder in [&home, &tmp] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    let sandbox = ProjectSandbox::new(project, &home, &tmp, SandboxNetwork::Open).unwrap();
+    let sandbox = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        project,
+        &home,
+        &tmp,
+        SandboxNetwork::Open,
+    )
+    .unwrap();
     let installed = InstalledSandbox::install(
         sandbox,
         &scratch.join("full-access.sb"),

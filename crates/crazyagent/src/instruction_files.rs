@@ -1,6 +1,7 @@
 pub use crate::agent_home::Repeated;
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
+use kernel_sandbox::paths::folded;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,15 +25,6 @@ pub const SECTION_BYTES_MAX: usize =
     HEADING.len() + FILES_MAX * (FILE_HEADING.len() + NAME_BYTES_MAX + 1) + FILES_BYTES_MAX;
 const TABLE: &str = "agent_instruction_settings";
 const BADGES_TABLE: &str = "team_instruction_badges";
-const SECTION_REMOVED: &str = "This section was removed.";
-const PREAMBLE_REMOVED: &str = "The text before the first section was removed.";
-const SECTIONS_CUT: &str =
-    "More sections changed than one message carries; they apply in full when you next start.";
-const SECTION_SEPARATOR: &str = "\n\n";
-/// The words a running agent's next task starts with after the owner edited its
-/// instructions, before the changed sections.
-pub const CHANGED_HEADER: &str =
-    "Your instructions changed since you started. The changed sections now read:";
 
 /// The names an agent's instruction files record may hold: launches before DEC-106 read
 /// these files and recorded them; a launch now records none.
@@ -47,35 +39,6 @@ const NAMES: [&str; 6] = [
 
 const CODEX_OVERRIDE: &str = "AGENTS.override.md";
 const HARNESS_FOLDERS: [&str; 2] = [".claude", ".codex"];
-/// The code points a case-insensitive HFS+ volume ignores in names (git's
-/// `core.protectHFS` list), so `HE\u{200c}AD` opens `HEAD` there: the one list every name
-/// compare that must match such a volume leaves out (RV-DS241-148).
-pub(crate) const HFS_IGNORED: [char; 16] = [
-    '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
-    '\u{202E}', '\u{206A}', '\u{206B}', '\u{206C}', '\u{206D}', '\u{206E}', '\u{206F}', '\u{FEFF}',
-];
-
-/// The code points outside ASCII that a case-insensitive volume folds onto ASCII, with the
-/// ASCII they fold onto: on APFS the full case fold of their canonical decomposition, each
-/// checked on the volume (probe 2026-10-28), and U+0131 DOTLESS I, which the NTFS upcase
-/// table maps to `I`. The one list the landing checks, the name compares and the Seatbelt
-/// name spellings share (SA vid 202, DS-148 F1).
-pub(crate) const ASCII_FOLDS: [(char, &str); 14] = [
-    ('\u{DF}', "ss"),
-    ('\u{131}', "i"),
-    ('\u{17F}', "s"),
-    ('\u{37E}', ";"),
-    ('\u{1E9E}', "ss"),
-    ('\u{1FEF}', "`"),
-    ('\u{212A}', "k"),
-    ('\u{FB00}', "ff"),
-    ('\u{FB01}', "fi"),
-    ('\u{FB02}', "fl"),
-    ('\u{FB03}', "ffi"),
-    ('\u{FB04}', "ffl"),
-    ('\u{FB05}', "st"),
-    ('\u{FB06}', "st"),
-];
 
 /// The project's own instruction files an import copies into the project instructions and
 /// then moves aside, by their path inside the project folder.
@@ -326,146 +289,12 @@ pub fn known_name(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
-/// One part of an instruction text: a `## ` heading line with the lines up to the next
-/// one, or the text before the first heading (an empty heading). `place` counts the parts
-/// with the same heading before it, so a repeated heading is told apart by its place.
-struct Section<'a> {
-    heading: &'a str,
-    place: usize,
-    text: &'a str,
-}
-
-/// Splits an instruction text at its `## ` heading lines, leaving out blank parts. Input:
-/// the text. Output: the parts in order, each without the blank lines around it.
-fn sections(text: &str) -> Vec<Section<'_>> {
-    let mut bounds = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("## ") {
-            bounds.push(at);
-        }
-        at += line.len();
-    }
-    assert_eq!(at, text.len());
-    let mut found: Vec<Section<'_>> = Vec::new();
-    let preamble = text[..bounds.first().copied().unwrap_or(text.len())].trim();
-    if !preamble.is_empty() {
-        found.push(Section {
-            heading: "",
-            place: 0,
-            text: preamble,
-        });
-    }
-    for (index, start) in bounds.iter().enumerate() {
-        let end = bounds.get(index + 1).copied().unwrap_or(text.len());
-        let part = text[*start..end].trim();
-        let heading = part.lines().next().unwrap_or_default().trim_end();
-        assert!(heading.starts_with("## "));
-        let place = found.iter().filter(|seen| seen.heading == heading).count();
-        found.push(Section {
-            heading,
-            place,
-            text: part,
-        });
-    }
-    found
-}
-
-/// Tells whether two parts read the same once blank lines and trailing spaces are left out.
-fn same_text(left: &str, right: &str) -> bool {
-    left.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty())
-        .eq(right
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty()))
-}
-
 /// The parts of the owner's instruction text that changed between what an agent started with
-/// and the text now, split at `## ` headings: each added or edited part in full, in the
-/// order it now reads, then each removed part as its heading and "This section was removed.".
-/// Blank lines alone are no change. Inputs: both texts. Output: the parts, at most
-/// `SECTION_BYTES_MAX` bytes joined by blank lines; when they do not all fit, the parts that
-/// fit in order and a last line saying the rest apply at the agent's next start.
+/// and the text now, through the context plugin, cut to `SECTION_BYTES_MAX`. Inputs: both
+/// texts. Output: the changed parts, with a last line saying the rest apply at the agent's
+/// next start when they do not all fit.
 pub fn changed_sections(started: &str, now: &str) -> Vec<String> {
-    fit_sections(changed_parts(started, now), SECTION_BYTES_MAX)
-}
-
-/// Every part that changed between the two texts, as `changed_sections` describes, uncut.
-/// Inputs: both texts. Output: the parts.
-fn changed_parts(started: &str, now: &str) -> Vec<String> {
-    let before = sections(started);
-    let after = sections(now);
-    let mut changed: Vec<String> = after
-        .iter()
-        .filter(|part| {
-            !before.iter().any(|old| {
-                old.heading == part.heading
-                    && old.place == part.place
-                    && same_text(old.text, part.text)
-            })
-        })
-        .map(|part| part.text.to_owned())
-        .collect();
-    changed.extend(
-        before
-            .iter()
-            .filter(|old| {
-                !after
-                    .iter()
-                    .any(|part| part.heading == old.heading && part.place == old.place)
-            })
-            .map(|old| match old.heading {
-                "" => PREAMBLE_REMOVED.to_owned(),
-                heading => format!("{heading}{SECTION_SEPARATOR}{SECTION_REMOVED}"),
-            }),
-    );
-    changed
-}
-
-/// Keeps the changed parts that fit in `limit` bytes joined by blank lines: all of them, or
-/// the leading ones that fit with `SECTIONS_CUT` as the last line. Inputs: the parts and the
-/// limit, at least the cut line and one separator. Output: at most `limit` bytes of parts.
-fn fit_sections(changed: Vec<String>, limit: usize) -> Vec<String> {
-    assert!(limit >= SECTION_SEPARATOR.len() + SECTIONS_CUT.len());
-    if changed.join(SECTION_SEPARATOR).len() <= limit {
-        return changed;
-    }
-    let room = limit - SECTION_SEPARATOR.len() - SECTIONS_CUT.len();
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for part in changed {
-        let cost = part.len()
-            + if kept.is_empty() {
-                0
-            } else {
-                SECTION_SEPARATOR.len()
-            };
-        if used + cost > room {
-            break;
-        }
-        used += cost;
-        kept.push(part);
-    }
-    kept.push(SECTIONS_CUT.to_owned());
-    assert!(kept.join(SECTION_SEPARATOR).len() <= limit);
-    kept
-}
-
-/// The block a running agent's next task starts with after the owner edited its
-/// instructions: `CHANGED_HEADER`, then the changed parts. Input: at least one part from
-/// `changed_sections`. Output: the block, ending in a blank line.
-pub fn changed_message(sections: &[String]) -> String {
-    assert!(!sections.is_empty());
-    let message = format!(
-        "{CHANGED_HEADER}{SECTION_SEPARATOR}{}{SECTION_SEPARATOR}",
-        sections.join(SECTION_SEPARATOR)
-    );
-    assert!(
-        message.len() <= CHANGED_HEADER.len() + 2 * SECTION_SEPARATOR.len() + SECTION_BYTES_MAX
-    );
-    message
+    crazyagent_plugin_context::changed_sections(started, now, SECTION_BYTES_MAX)
 }
 
 /// An owner edit one running agent has not had yet: the project's choice of how it reaches
@@ -480,28 +309,11 @@ pub struct Edit {
 
 impl Edit {
     /// The change block cut to fit `bytes`, for a terminal input with a size limit such as
-    /// the live master's: the changed parts that fit, then `SECTIONS_CUT` when some do not,
-    /// with control characters other than line feed and tab dropped so the input stays plain.
+    /// the live master's, built by the context plugin with parts cut to `SECTION_BYTES_MAX`.
     /// Input: the bytes the block may take. Output: the block, or none when not even the
     /// header and the cut line fit.
     pub fn message_within(&self, bytes: usize) -> Option<String> {
-        let framing = CHANGED_HEADER.len() + 2 * SECTION_SEPARATOR.len();
-        let limit = bytes.checked_sub(framing)?.min(SECTION_BYTES_MAX);
-        if limit < SECTION_SEPARATOR.len() + SECTIONS_CUT.len() {
-            return None;
-        }
-        let plain = |text: &str| -> String {
-            text.chars()
-                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                .collect()
-        };
-        let parts = match changed_parts(&plain(&self.started), &plain(&self.now)) {
-            parts if parts.is_empty() => vec![SECTIONS_CUT.to_owned()],
-            parts => fit_sections(parts, limit),
-        };
-        let message = changed_message(&parts);
-        assert!(message.len() <= bytes);
-        Some(message)
+        crazyagent_plugin_context::changed_block(&self.started, &self.now, bytes, SECTION_BYTES_MAX)
     }
 
     /// A hash of the owner text this edit brings, the same for the same text within one
@@ -611,30 +423,6 @@ pub fn badges(connection: &Connection, project: &ProjectId) -> rusqlite::Result<
     statement
         .query_map([project.as_str()], |row| row.get(0))?
         .collect()
-}
-
-/// Tells whether a name opens one of `names` on a case-insensitive volume, compared as
-/// [`folded`] compares names, so `.GIT`, `\u{feff}.git` and `.g\u{131}t` all open `.git`
-/// (DS-148 F1). Inputs: the name and the plain names. Output: true for one.
-pub(crate) fn names_one_of(name: &str, names: &[&str]) -> bool {
-    let name = folded(name);
-    names.iter().any(|known| folded(known) == name)
-}
-
-/// Folds a file name the way case-insensitive volumes compare names, so a name such a
-/// volume opens as an instruction file matches it: the code points HFS+ ignores in names
-/// (git's `core.protectHFS` list) left out, each code point in [`ASCII_FOLDS`] spelled as
-/// its ASCII and ASCII letters put in lower case. Input: the name or path. Output: the
-/// folded text.
-fn folded(name: &str) -> String {
-    let mut text = String::with_capacity(name.len());
-    for point in name.chars().filter(|point| !HFS_IGNORED.contains(point)) {
-        match ASCII_FOLDS.iter().find(|(from, _)| *from == point) {
-            Some((_, ascii)) => text.push_str(ascii),
-            None => text.push(point.to_ascii_lowercase()),
-        }
-    }
-    text
 }
 
 /// Tells whether a path part opens a `.git` entry on a case-insensitive volume, compared as
@@ -911,43 +699,36 @@ pub fn load_app(connection: &Connection) -> Result<AppSettings, &'static str> {
     }
 }
 
-/// Stores the app-wide instruction settings whole, creating the table first when it is
-/// missing. Inputs: a writable connection to `engine.db` and the settings. Output: unit.
-pub fn save_app(connection: &Connection, settings: AppSettings) -> rusqlite::Result<()> {
-    initialize(connection)?;
-    let changed = connection.execute(
-        "INSERT INTO agent_instruction_app_settings(singleton, edit_with_ai) VALUES (1, ?1)
-         ON CONFLICT(singleton) DO UPDATE SET edit_with_ai=excluded.edit_with_ai",
-        params![i64::from(settings.edit_with_ai)],
+/// Stores the app-wide instruction settings whole for a test, making the table first when
+/// it is missing; the engine saves them only through `settings_log::instruction_app`, which
+/// logs the save (v2.5 L10). Inputs: a writable connection and the settings. Output: unit.
+#[cfg(test)]
+pub fn save_app(connection: &Connection, settings: AppSettings) -> Result<(), EngineError> {
+    initialize(connection).map_err(|error| EngineError(error.to_string()))?;
+    let saved = crate::settings_log::Saved { settings };
+    crate::settings_log::apply(
+        connection,
+        &crate::settings_log::Event::InstructionApp(saved),
     )?;
-    assert_eq!(changed, 1);
     assert!(load_app(connection) == Ok(settings));
     Ok(())
 }
 
-/// Stores one project's settings whole, creating the table first when it is missing.
-/// Inputs: a writable connection to `engine.db`, the project and the settings.
-/// Output: unit.
+/// Stores one project's settings whole for a test, making the table first when it is
+/// missing; the engine saves them only through `settings_log::instruction`, which logs the
+/// save (v2.5 L10). Inputs: a writable connection, the project and the settings. Output: unit.
+#[cfg(test)]
 pub fn save(
     connection: &Connection,
     project: &ProjectId,
     settings: Settings,
-) -> rusqlite::Result<()> {
-    initialize(connection)?;
-    let changed = connection.execute(
-        "INSERT INTO agent_instruction_settings(project, mode, transcripts, edits, repeated, edit_with_ai) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(project) DO UPDATE SET mode=excluded.mode, transcripts=excluded.transcripts, edits=excluded.edits, repeated=excluded.repeated, edit_with_ai=excluded.edit_with_ai",
-        params![
-            project.as_str(),
-            settings.mode.as_str(),
-            i64::from(settings.transcripts),
-            settings.edits.as_str(),
-            settings.repeated.as_str(),
-            i64::from(settings.edit_with_ai)
-        ],
-    )?;
-    assert_eq!(changed, 1);
-    Ok(())
+) -> Result<(), EngineError> {
+    initialize(connection).map_err(|error| EngineError(error.to_string()))?;
+    let saved = crate::settings_log::ProjectSaved {
+        project: project.clone(),
+        settings,
+    };
+    crate::settings_log::apply(connection, &crate::settings_log::Event::Instruction(saved))
 }
 
 /// Keeps what an import at a project's onboarding moved, so the onboarding view can name
@@ -1181,7 +962,7 @@ pub fn label_arrived(folder: &Path) -> Result<String, EngineError> {
         CARRIED_PATH,
         format!(
             "{}/{}",
-            crate::projects_home::CRAZYAGENT_DIRECTORY,
+            kernel_common::names::CRAZYAGENT_DIRECTORY,
             crate::agent_home::PROJECT_FILE
         )
     );
@@ -1303,7 +1084,7 @@ pub fn import_marked(data: &Path, folder: &Path) -> Result<Vec<ImportFile>, Engi
 pub fn uncommitted(folder: &Path) -> Result<Vec<String>, EngineError> {
     let root = fs::canonicalize(folder).map_err(|_| failure("process_project_folder_missing"))?;
     let imported = root
-        .join(crate::projects_home::CRAZYAGENT_DIRECTORY)
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join(IMPORTED_DIRECTORY);
     let moved: Vec<&str> = PROJECT_FILES
         .into_iter()
@@ -1521,7 +1302,7 @@ fn find(root: &Path) -> Vec<Found> {
                 .and_then(|target| {
                     let inside = target.starts_with(root)
                         && !target
-                            .starts_with(root.join(crate::projects_home::CRAZYAGENT_DIRECTORY));
+                            .starts_with(root.join(kernel_common::names::CRAZYAGENT_DIRECTORY));
                     match inside {
                         true => owned_text(&target).map(|text| (target, text)),
                         false => Err("process_import_outside"),
@@ -1549,12 +1330,18 @@ fn find(root: &Path) -> Vec<Found> {
         .collect()
 }
 
-/// Reads a file at a path with no link in it as owner text: a regular file the owner owns,
-/// at most `agent_home::TEXT_BYTES_MAX` bytes of UTF-8 with no NUL, opened without
+/// Reads a file at a path with no link in it as owner text ([`text_of`]), opened without
 /// following a link or waiting on a FIFO. Input: the canonical path. Output: the text, or
 /// a plain code.
 fn owned_text(target: &Path) -> Result<String, &'static str> {
     let file = crate::platform::open_plain(target).map_err(|_| "process_import_unreadable")?;
+    text_of(file)
+}
+
+/// Reads an open file as owner text: a regular file the owner owns, at most
+/// `agent_home::TEXT_BYTES_MAX` bytes of UTF-8 with no NUL. Input: the open file. Output:
+/// the text, or a plain code.
+fn text_of(file: fs::File) -> Result<String, &'static str> {
     let held = file.metadata().map_err(|_| "process_import_unreadable")?;
     if !held.is_file() || !owned(&file, &held) {
         return Err("process_import_unsafe");
@@ -1647,6 +1434,8 @@ fn real_folder(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub mod sources;
+
 #[cfg(all(test, unix))]
 #[path = "instruction_files/tests.rs"]
 mod tests;
@@ -1662,12 +1451,13 @@ mod windows_tests {
         let file = root.path().join("AGENTS.md");
         std::fs::write(&file, "# rules").unwrap();
         assert_eq!(super::owned_text(&file).unwrap(), "# rules");
-        let status = crate::spawn_gate::status(std::process::Command::new("icacls").args([
-            file.to_str().unwrap(),
-            "/setowner",
-            "*S-1-5-32-545",
-        ]))
-        .unwrap();
+        let status =
+            kernel_processes::spawn_gate::status(std::process::Command::new("icacls").args([
+                file.to_str().unwrap(),
+                "/setowner",
+                "*S-1-5-32-545",
+            ]))
+            .unwrap();
         assert!(status.success());
         assert_eq!(
             super::owned_text(&file).unwrap_err(),

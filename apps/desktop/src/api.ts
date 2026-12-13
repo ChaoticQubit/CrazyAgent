@@ -1,12 +1,19 @@
 import { type Channel, type InvokeArgs } from "@tauri-apps/api/core";
+import { AGENT_GIT_COPY } from "./agent-git-copy";
 import { bridgeCall, errorMessage, STORAGE_COPY, withCode } from "./engine-client";
-import type { ActionReceipt, BackgroundAtEnd, LeftoverMode, BranchMode, CatchUpMain, ChildLanding, CoordHarness, MasterIdleStop, MasterLands, CoordSettings, Delivery, LandingMode, PendingIntent, ReuseIdle, SubagentMode, SwitchApply, SwitchMode, TeamUse, ToolSwitch, ToolView } from "./engine-client";
+import { GRANT_COPY } from "./grant-copy";
+import { RESTORE_COPY } from "./restore-copy";
+import { thisComputer } from "./ui/keys";
+import type { ActionReceipt, BackgroundAtEnd, LeftoverMode, BranchMode, CatchUpMain, ChildLanding, CoordHarness, HarnessSubAgents, MasterIdleStop, MasterLands, CoordSettings, Delivery, LandingMode, PendingIntent, ReuseIdle, SubagentMode, SwitchApply, SwitchMode, TeamUse, ToolSwitch, ToolView } from "./engine-client";
 import type { AccountPool, AccountUse, AgentView, AccountProfileView, IntentReceipt, MemoryItem, McpServerSpec, McpServerView, ModelAccessDetail, ModelAccessEdit, ModelAccessPage, PluginScope, ProjectList, AgentMemoryScope, AgentMemoryWrites, SavedMemoryPage, SkillDetail, SkillView, HookView, TeamGraph, TerminalMessage, ImportList, ImportedSkill, QuestionsInbox } from "./engine-client";
+import type { AccountCheck, AccountDraft, AccountView, ProviderEntry } from "./api-account-types";
+import { CHANGE, MODEL_ACCESS_CHANGE } from "./api-change-copy";
 
 export type { AgentMemoryScope, AgentMemoryWrites, SavedMemory, SavedMemoryPage } from "./engine-client";
 export type { HookView, McpServerSpec, McpServerView, PluginScope, SkillDetail, SkillFile, SkillView, ImportCandidate, ImportFrom, ImportList, ImportState, ImportedSkill } from "./engine-client";
 export type { CoordHarness, CoordinationView, CoordSettings, Delivery, HarnessCoordination, Overlaps, QuestionsTo, SubagentMode, ToolSwitch, ToolView } from "./engine-client";
 export type { AccountUse, AgentRole, AgentState, AgentView, Holder } from "./engine-client";
+export type { AccountCheck, AccountDraft, AccountField, AccountProvider, AccountStatus, AccountView, ProviderEntry, SignInMethod, SignInMethodEntry } from "./api-account-types";
 
 export type Failure = { kind: "not_ready" } | { kind: "error"; code: string; message: string; cause?: string };
 export type Result<T> = { kind: "ok"; value: T } | Failure;
@@ -27,14 +34,16 @@ const PAGE_LIMIT = 200;
 const ACCOUNT_PAGES_MAX = 100;
 
 const COPY: Record<string, string> = {
-  engine_unreachable: "CrazyAgent's engine isn't running.",
+  engine_unreachable: "CrazyAgent's engine isn't running.", not_connected: "CrazyAgent's engine isn't running.",
   engine_version_mismatch: "CrazyAgent's engine is a different version from this app. Restart the engine.",
   ...STORAGE_COPY,
   engine_start_failed: "CrazyAgent's engine didn't start. Try again.",
   engine_stopped_unclean: "CrazyAgent's engine stopped without closing cleanly and has not started again yet. Restart the engine, then reconnect.",
   engine_backup_failed: "CrazyAgent's engine didn't start: it couldn't back up your data before updating it, so nothing was changed. Check that your disk has free space, then try again.",
+  ...RESTORE_COPY,
   git_safe_unavailable: "CrazyAgent's engine didn't start: Windows is installed in a folder whose name CrazyAgent can't use to keep git from running other programs, so it runs no git on this computer.",
   owner_not_ready: "The engine isn't ready for changes yet. Try again in a moment.",
+  owner_busy: "CrazyAgent is busy with other requests. Try again in a moment.",
   owner_read_failed: "Couldn't read this from the engine. Try again.",
   engine_sidecar_missing: "This app is missing its built-in engine. Reinstall CrazyAgent.",
   engine_service_failed: "CrazyAgent couldn't set up its background engine. Try again.",
@@ -88,14 +97,13 @@ const COPY: Record<string, string> = {
   account_key_required: "Enter an API key.",
   account_key_invalid: "This API key can't be saved. Check it and try again.",
   account_key_not_allowed: "This sign-in method doesn't use an API key.",
-  account_url_required: "Enter a full URL that starts with https://, or http://127.0.0.1 for this Mac.",
-  account_url_invalid: "Enter a full URL that starts with https://, or http://127.0.0.1 for this Mac.",
-  account_url_port_refused:
-    "Use the server's https port, such as 443. Ports 80, 988 and 32526 on another machine are refused, since cloud metadata services answer there.",
-  account_local_url_required: "Enter a URL on this Mac, such as http://127.0.0.1:11434.",
+  account_url_required: `Enter a full URL that starts with https://, or http://127.0.0.1 for ${thisComputer()}.`,
+  account_url_invalid: `Enter a full URL that starts with https://, or http://127.0.0.1 for ${thisComputer()}.`,
+  account_url_port_refused: "Use the server's https port, such as 443. Ports 80, 988 and 32526 on another machine are refused, since cloud metadata services answer there.",
+  account_local_url_required: `Enter a URL on ${thisComputer()}, such as http://127.0.0.1:11434.`,
   account_url_not_allowed: "This sign-in method doesn't use a URL.",
   account_url_unreachable: "Can't reach this URL. Check the address and that the server is running.",
-  account_probe_https_unsupported: "CrazyAgent can only check http URLs on this Mac. The account is saved.",
+  account_probe_https_unsupported: `CrazyAgent can only check http URLs on ${thisComputer()}. The account is saved.`,
   account_model_required: "Choose a model.",
   account_model_invalid: "Use a model name without spaces.",
   account_model_not_allowed: "This sign-in method doesn't use a model name.",
@@ -107,7 +115,7 @@ const COPY: Record<string, string> = {
   native_auth_cancel_pending: "The sign-in is still stopping. Try again in a moment.",
   account_not_found: "This account no longer exists.",
   native_profile_not_managed: "This account doesn't use a subscription sign-in.",
-  native_auth_host_unavailable: "Sign-in isn't available on this Mac right now. Check that the harness is installed.",
+  native_auth_host_unavailable: `Sign-in isn't available on ${thisComputer()} right now. Check that the harness is installed.`,
   native_auth_cannot_display_safely: "The sign-in page sent something CrazyAgent can't show safely. Try again.",
   native_auth_outcome_unknown_read_same_operation: "We couldn't confirm the sign-in. Check again.",
   native_auth_sign_in_running: "A sign-in is still running. Wait for it to finish or cancel it, then try again.",
@@ -177,27 +185,13 @@ const COPY: Record<string, string> = {
   agent_network_narrowed: "This project's agent network was narrowed, so the agent was stopped. Its next start uses the new network.",
   agent_toolchain_lowered: "A toolchain the agent started with is no longer allowed for this project, so the agent was stopped. Its next start goes without it.",
   agent_project_unreadable: "CrazyAgent couldn't read the project folder to check the agent's toolchains, so the agent was stopped. Try again.",
-  agent_git_needs_tools: "Agent git needs the Command Line Tools: run xcode-select --install.",
+  agent_folder_hidden: "A folder was hidden from this project's agents, so the agent was stopped. Its next start cannot see it.",
+  agent_folder_hidden_held: "A folder was hidden from agents after this agent started, so the agent was stopped; Restart them starts it again without access to it.",
   project_network_unreadable: "CrazyAgent couldn't read this project's network choice, so the check was refused. Try again.",
   temp_folder_shared: "Your temp folder is shared with other users on this computer, so it is never given to agents.",
   temp_folder_needs_macos: "Your temp folder can be given to agents only on macOS in this version.",
-  grant_socket_needs_macos: "A socket can be allowed only on macOS in this version.",
-  grant_socket_not_plain: "The socket path must be a full path of letters, digits, slashes, dots, dashes and underscores, at most 103 bytes, in a folder that exists.",
-  grant_socket_secret: "That socket sits with your keys or credentials, so it is never allowed.",
-  grant_socket_engine: "That socket belongs to CrazyAgent itself, so it is never allowed.",
-  grant_socket_agent: "That socket controls a terminal, an editor or an SSH connection (tmux, screen, dtach, Zellij, kitty, WezTerm, Alacritty, iTerm2, Emacs, Neovim, Kakoune, VS Code, Cursor and the like) or hands out your SSH keys, which can run anything as you, so it is never allowed.",
-  grant_socket_host: "That socket controls containers or virtual machines (Docker, containerd, Podman, Colima, Lima, OrbStack and the like), which can reach your whole computer, so it is never allowed.",
-  grant_socket_keys: "That socket belongs to a key or password agent (gpg-agent, 1Password, SSH or another agent), so it is never allowed.",
-  grant_socket_owner: "That socket belongs to the system or another user, has a second name, or sits in a folder other users can change, so it is never allowed.",
-  grant_socket_missing: "There is no socket at that path now. Start the program that makes it, then allow it again.",
-  grant_socket_refused: "That socket cannot be allowed. A socket can be allowed only when it is there now, belongs to the owner with one name, sits in a folder only the owner can change, and is no socket of CrazyAgent itself, of keys or credentials, of containers or virtual machines, or of a terminal, editor, SSH connection or key agent. Check the path and that the program making it runs, then ask again.",
-  grant_port_reserved: "That port belongs to your sign-in, your local model or CrazyAgent itself (its IDE or model proxy), or controls Docker, a browser or a debugger (Node, Java, Python or Go), so it is never allowed.",
-  grant_port_dynamic: "Ports from 49152 up are lent by the system to CrazyAgent's IDE and other apps for a while, so they are never allowed. Pick a fixed port below 49152.",
-  agent_grants_invalid: "A project allows at most 2 sockets, 4 ports and your temp folder, each once.",
-  grant_full: "This project already allows as many extras of that kind as it can.",
-  grant_requests_full: "Four access requests of this project are still waiting for the owner.",
-  grant_reason_invalid: "Give a reason in plain words.",
-  agent_grant_revoked: "An allowed extra this agent held (a socket, a port or your temp folder) was removed, so the agent was stopped. Its next start goes without it.",
+  ...AGENT_GIT_COPY, ...GRANT_COPY,
+  harness_launch_updating: "This harness is updating. Try again when it's done.",
 };
 
 export const KNOWN_ERROR_CODES = Object.keys(COPY);
@@ -367,75 +361,6 @@ export function dropUnconfirmed(): Promise<Result<ConnectionStatus>> {
 /** Pauses before each automatic check of an unconfirmed change, in milliseconds. */
 export const UNCONFIRMED_CHECKS_MS: readonly number[] = [2000, 4000, 8000, 16000, 30000];
 
-const MODEL_ACCESS_CHANGE: Record<ModelAccessEdit["kind"], string> = {
-  add_account: "adding an account",
-  remove_account: "deleting an account",
-  create_connection: "adding a connection",
-  replace_connection: "changing a connection",
-  remove_connection: "removing a connection",
-  create_pool: "creating a pool",
-  replace_pool: "changing a pool",
-  remove_pool: "deleting a pool",
-  assign_project_pool: "changing a project's pool",
-};
-
-const CHANGE: Record<PendingIntent["kind"], string> = {
-  message: "sending your message",
-  brief: "changing the project brief",
-  approve_baseline: "approving a baseline",
-  revoke_baseline: "revoking a baseline",
-  model_access: "changing accounts and pools",
-  create_project: "creating the project",
-  setup_project: "saving the project setup",
-  research_memory: "saving research to memory",
-  project_documents: "adding project documents",
-  project_context_delete: "removing a project file",
-  project_read_paths: "saving extra folders agents can read",
-  project_hidden_paths: "saving folders agents can't open",
-  project_agent_policy: "saving agent access",
-  account_schedule: "saving the account order",
-  memory_review: "reviewing a memory",
-  memory_add: "adding a memory",
-  memory_promote: "promoting a memory",
-  memory_delete: "deleting a memory",
-  memory_approve: "approving a memory",
-  memory_agent_writes: "saving agent memory writes",
-  memory_agent_scope: "saving where agents save memories",
-  memory_move: "moving a memory",
-  memory_forget: "forgetting a memory",
-  memory_remember: "saving a memory",
-  memory_selection: "changing the memory selection",
-  master: "changing the master conversation",
-  owner_profile: "saving your profile",
-  sandbox_settings: "changing the sandbox setting",
-  cleanup_settings: "changing when finished agents' worktrees go",
-  quit_settings: "changing what quitting does to team agents",
-  provider_retry: "changing what harnesses do when a model provider can't be reached",
-  master_step_settings: "changing the master step limit",
-  master_time_settings: "changing the master time limit",
-  master_frame_settings: "changing the master frame size limit",
-  learning_mark: "saving your learning progress",
-  projects_home: "changing the projects folder",
-  move_projects_home: "moving your projects",
-  add_existing_folder: "adding a folder",
-  project_move_home: "moving the project into your projects folder",
-  start_onboarding: "starting project setup",
-  run_setup: "running project setup",
-  install_dependency: "installing a tool",
-  fix_tool_permissions: "fixing a tool's permissions",
-  refused_tool: "saving what setup offers for unused tools",
-  pack_set: "changing the default pack",
-  pack_remove: "removing a pack",
-  team: "changing the team",
-  project_setup_update: "updating the project setup",
-  project_remove: "removing the project",
-  project_delete: "deleting the project",
-  create_demo: "creating the demo project",
-  research_cancel: "cancelling the research",
-  research_retry: "retrying the research",
-  plan_roadmap: "planning the roadmap",
-};
-
 /** Names a kept change in plain words. Input: the change. Output: a lower-case phrase, the
  * broader phrase for an access edit the window has no name for, and "your change" for a kind
  * it does not know, so the banner never fails to render. */
@@ -591,6 +516,26 @@ export function getProviderRetry(): Promise<Result<ProviderRetryView>> {
   return call<ProviderRetryView>("desktop_provider_retry");
 }
 
+/** The event log compaction switch, the engine's `LogCompaction`. */
+export type LogCompaction = "off" | "on";
+
+/** The owner's read of the switch, the engine's `LogCompactionView`: the stored choice and
+ * whether this build is a dev build, the only build that shows the row. */
+export interface LogCompactionView {
+  choice: LogCompaction;
+  dev_build: boolean;
+}
+
+/** Reads the event log compaction switch. Output: the view, Off before the first save. */
+export function getLogCompaction(): Promise<Result<LogCompactionView>> {
+  return call<LogCompactionView>("desktop_log_compaction");
+}
+
+/** Saves the event log compaction switch. Input: the choice. Output: ok once saved. */
+export function saveLogCompaction(choice: LogCompaction): Promise<Result<void>> {
+  return change("desktop_set_log_compaction", { choice, generation: nextGeneration() });
+}
+
 /** Saves what harnesses do when a model provider can't be reached. Input: the option.
  * Output: ok once saved. */
 export function saveProviderRetry(choice: ProviderRetry): Promise<Result<void>> {
@@ -650,52 +595,6 @@ export function getMasterFrameSettings(): Promise<Result<MasterFrameSettings>> {
 /** Saves the master frame size limit. Input: the full setting. Output: ok once saved. */
 export function saveMasterFrameSettings(settings: MasterFrameSettings): Promise<Result<void>> {
   return change("desktop_set_master_frame_settings", { settings, generation: nextGeneration() });
-}
-
-export type AccountProvider = "chatgpt" | "claude" | "openrouter" | "openai_api" | "anthropic_api" | "openai_compatible" | "local";
-export type SignInMethod = "subscription" | "api_key" | "url";
-export type AccountField = "hidden" | "optional" | "required";
-export type AccountStatus = "signed_in" | "not_signed_in" | "key_saved" | "unreachable" | "signing_in";
-
-export interface SignInMethodEntry {
-  method: SignInMethod;
-  label: string;
-  url: AccountField;
-  url_preset: string | null;
-  key: AccountField;
-  model: AccountField;
-}
-
-export interface ProviderEntry {
-  provider: AccountProvider;
-  name: string;
-  methods: SignInMethodEntry[];
-}
-
-export interface AccountDraft {
-  provider: AccountProvider;
-  method: SignInMethod;
-  name: string;
-  url?: string | null;
-  model?: string | null;
-}
-
-export interface AccountView {
-  id: string;
-  name: string;
-  provider: AccountProvider;
-  provider_name: string;
-  method: SignInMethod;
-  method_label: string;
-  url: string | null;
-  model: string | null;
-  status: AccountStatus;
-  status_label: string;
-}
-
-export interface AccountCheck {
-  account: AccountView;
-  models: string[];
 }
 
 /** Reads the provider catalog behind the Add account dialog. Output: providers in display
@@ -943,12 +842,7 @@ export function setAccountSchedule(scheduleChange: ScheduleChange, version: numb
   return change("desktop_set_account_schedule", { change: scheduleChange, version, generation: nextGeneration() });
 }
 
-/** Makes the id of a new pool, so the page can select the pool it creates. Output: the id. */
-export function newPoolId(): string {
-  const bytes = new Uint8Array(10);
-  crypto.getRandomValues(bytes);
-  return "pool-" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+export { newPoolId } from "./pool-id";
 
 /** Validates a pool before saving. Inputs: name and member ids. Output: the trimmed name
  * and members, or a plain error. */
@@ -1020,6 +914,10 @@ export async function deletePool(id: string): Promise<Result<void>> {
 
 export type HarnessAccountKind = "subscription" | "api_key" | "open_ai_compatible_url" | "local";
 
+/** One harness as the engine's catalog lists it: what was found on this machine, and what
+ * its manifest lets it be. `terminal` is true when the engine reads its replies back from a
+ * live terminal, `master` and `research` when it can run those; `sub_agents` says how its
+ * lead gets sub-agents and `account_protocols` the wire formats of its endpoint accounts. */
 export interface HarnessEntry {
   id: string;
   name: string;
@@ -1032,6 +930,11 @@ export interface HarnessEntry {
   account_kinds: HarnessAccountKind[];
   team: TeamUse;
   aliases: string[];
+  terminal: boolean;
+  master: boolean;
+  research: boolean;
+  sub_agents: HarnessSubAgents;
+  account_protocols: string[];
 }
 
 /** Reads the harness catalog with what is installed on this Mac, from the engine's last look
@@ -1210,7 +1113,7 @@ export function releaseAccount(accountId: string): Promise<Result<AccountUse>> {
 /** What the native folder chooser is for: a skill folder, an existing project folder to add,
  * the folder that holds the owner's projects, a folder of memory files to import, or a plugin
  * folder whose hooks are added. Each shows its own fixed prompt. */
-export type FolderPurpose = "skill" | "project" | "projects_home" | "memory" | "plugin";
+export type FolderPurpose = "skill" | "project" | "projects_home" | "memory" | "plugin" | "app_plugin";
 
 /** Opens the native folder chooser for one purpose. Input: what the folder is for. Output: the
  * chosen folder's full path, or null when the owner closed the chooser. */

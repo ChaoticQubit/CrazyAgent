@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub(super) const CODEX_RECORD: &str = "auth.json";
-pub(super) const CLAUDE_RECORD: &str = ".credentials.json";
+pub(crate) const CODEX_RECORD: &str = "auth.json";
+pub(crate) const CLAUDE_RECORD: &str = ".credentials.json";
 const RECORD_BYTES_MAX: u64 = 65_536;
 const USABLE_MIN: Duration = Duration::from_secs(60);
 
@@ -69,13 +69,13 @@ fn keychain_unavailable() -> EngineError {
 
 /// Whether an agent home lies in the account profiles folder below the engine folder, or the
 /// profiles folder cannot be read, so no agent keychain is made there. Both are compared in
-/// their [`crate::sandbox::canonical`] spelling, so neither passes the other through the
+/// their [`kernel_sandbox::paths::canonical`] spelling, so neither passes the other through the
 /// macOS data volume's name; a home that does not resolve is compared as given. Inputs: the
 /// engine folder and the agent home. Output: the answer.
 #[cfg(target_os = "macos")]
 fn inside_profiles(engine: &Path, home: &Path) -> bool {
-    let home = crate::sandbox::canonical(home).unwrap_or_else(|_| home.to_path_buf());
-    crate::sandbox::canonical(&engine.join(super::ROOT))
+    let home = kernel_sandbox::paths::canonical(home).unwrap_or_else(|_| home.to_path_buf());
+    kernel_sandbox::paths::canonical(&engine.join(super::ROOT))
         .map_or(true, |profiles| home.starts_with(profiles))
 }
 
@@ -127,7 +127,7 @@ pub(super) struct Record {
 
 impl Drop for Record {
     fn drop(&mut self) {
-        crate::credentials::wipe(&mut self.copy);
+        kernel_security::secret::wipe(&mut self.copy);
     }
 }
 
@@ -173,7 +173,7 @@ impl AgentKeychain {
     /// A native lead's teammates' home, when there is one beside it, gets the same keychain
     /// as its default, since teammates file the lead's sign-in under the lead's item name.
     /// The home must lie below the engine's own folder and outside the account profiles,
-    /// see [`crate::engine::keychain::fresh_profile_keychain`]. Every call names the
+    /// see [`kernel_security::keychain::fresh_profile_keychain`]. Every call names the
     /// keychain or runs with `HOME` set to an agent home, so the owner's keychain settings
     /// are untouched. Inputs: the engine folder and the agent home. Output: the keychain,
     /// or `native_profile_agent_keychain_unavailable`.
@@ -192,7 +192,7 @@ impl AgentKeychain {
             } else {
                 Vec::new()
             };
-        let keychain = crate::engine::keychain::fresh_profile_keychain(engine, home, &sharers)
+        let keychain = kernel_security::keychain::fresh_profile_keychain(engine, home, &sharers)
             .map_err(|_| keychain_unavailable())?;
         assert_eq!(
             keychain.parent(),
@@ -210,7 +210,7 @@ impl AgentKeychain {
     /// handoff already replaced is fine. Input: the keychain. Output: done, or
     /// `native_profile_agent_keychain_unavailable`.
     pub(super) fn forget(&self) -> Result<(), EngineError> {
-        crate::engine::keychain::forget_record(&self.home, &self.keychain, &self.service)
+        kernel_security::keychain::forget_record(&self.home, &self.keychain, &self.service)
             .map_err(|_| keychain_unavailable())
     }
 }
@@ -301,7 +301,7 @@ pub(super) fn account_record(
         Harness::Codex => codex_copy(&bytes),
         Harness::Claude => claude_copy(&bytes),
     };
-    crate::credentials::wipe(&mut bytes);
+    kernel_security::secret::wipe(&mut bytes);
     record
 }
 
@@ -474,6 +474,51 @@ impl NativeProfileUse {
     }
 }
 
+impl NativeProfileUse {
+    /// Makes the ChatGPT sign-in source a ChatGPT relay forwards with: the account's access
+    /// token and account id, read from its record into engine memory, renewed shortly
+    /// before they lapse only through the engine's own renewal under this account's lease,
+    /// and named after the account's native profile, which routing and the hand-over check.
+    /// Input: the Codex executable the renewal runs. Output: the source;
+    /// `native_profile_codex_api_key` or `native_profile_codex_token_unreadable` for a
+    /// record without usable ChatGPT tokens, or the unavailable refusal.
+    #[allow(
+        dead_code,
+        reason = "the launch that starts a ChatGPT relay is wired by the listed-launch task (T22 Q1)"
+    )]
+    pub(crate) fn chatgpt_source(
+        &self,
+        executable: &Path,
+    ) -> Result<crate::model_gateway::relay::chatgpt::ChatGptSource, EngineError> {
+        use crate::model_gateway::relay::chatgpt::{ChatGptSource, Renew};
+        self.revalidate_retained()?;
+        if self.configured.is_some()
+            || crate::harnesses::spec(self.binding.connection.harness.as_str()).map(|spec| spec.id)
+                != Some("codex")
+        {
+            return Err(unavailable());
+        }
+        let crate::config::ModelAuthentication::NativeManaged { profile_ref } =
+            &self.binding.connection.auth
+        else {
+            return Err(unavailable());
+        };
+        let profile = profile_ref.clone();
+        let mut record = account_record(Harness::Codex, &self.home.file, &self.profile_path()?)?;
+        let tokens = chatgpt_tokens(&record.copy);
+        record.copy.fill(0);
+        let tokens = tokens?;
+        let renewal = self.renewal(Harness::Codex, executable)?;
+        let renew: Renew = Box::new(move |stale: Duration, halted: &dyn Fn() -> bool| {
+            let mut record = renewal.renew_unless(stale, halted)?;
+            let tokens = chatgpt_tokens(&record.copy);
+            record.copy.fill(0);
+            tokens
+        });
+        Ok(ChatGptSource::new(profile, tokens, renew))
+    }
+}
+
 /// Opens an agent's home without following a link and checks it is this user's private
 /// folder. Input: the home path. Output: its descriptor, or `native_profile_agent_home_unsafe`.
 fn open_agent_home(path: &Path) -> Result<File, EngineError> {
@@ -517,7 +562,7 @@ fn read_record(folder: &File, name: &str) -> Result<Vec<u8>, EngineError> {
     let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX as usize + 1);
     let read = file.take(RECORD_BYTES_MAX + 1).read_to_end(&mut bytes);
     if read.is_err() || bytes.len() as u64 > RECORD_BYTES_MAX {
-        crate::credentials::wipe(&mut bytes);
+        kernel_security::secret::wipe(&mut bytes);
         return Err(unavailable());
     }
     Ok(bytes)
@@ -571,7 +616,7 @@ impl RecordText<'_> {
 impl Drop for RecordText<'_> {
     fn drop(&mut self) {
         if let Cow::Owned(text) = &mut self.0 {
-            crate::credentials::wipe(&mut std::mem::take(text).into_bytes());
+            kernel_security::secret::wipe(&mut std::mem::take(text).into_bytes());
         }
     }
 }
@@ -653,30 +698,12 @@ impl Serialize for ClaimsOnly<'_> {
 /// for an API-key sign-in without ChatGPT tokens, `native_profile_codex_token_unreadable`
 /// for a malformed record or token, or the unavailable refusal.
 fn codex_copy(record: &[u8]) -> Result<Record, EngineError> {
-    if !object(record) {
-        return Err(codex_unreadable());
-    }
-    let record: CodexRecord<'_> = serde_json::from_slice(record).map_err(|_| codex_unreadable())?;
-    let Some(tokens) = record
-        .tokens
-        .filter(|tokens| object(tokens.get().as_bytes()))
-    else {
-        let keyed = record
-            .api_key
-            .is_some_and(|key| key.get().starts_with('"') && key.get() != "\"\"");
-        return Err(if keyed {
-            codex_api_key()
-        } else {
-            codex_unreadable()
-        });
-    };
-    let tokens: CodexTokens<'_> =
-        serde_json::from_str(tokens.get()).map_err(|_| codex_unreadable())?;
+    let (record, tokens) = codex_record(record)?;
     let access = filled(tokens.access_token.as_ref()).ok_or_else(codex_unreadable)?;
     let identity = claims_only(filled(tokens.id_token.as_ref()).ok_or_else(codex_unreadable)?)?;
     let expires = Duration::from_secs(token_expiry(access)?);
     let null = Value::Null;
-    let copy = crate::credentials::sized_json(&CodexCopy {
+    let copy = kernel_security::secret::sized_json(&CodexCopy {
         api_key: (),
         last_refresh: record.last_refresh.as_ref().unwrap_or(&null),
         tokens: CodexCopyTokens {
@@ -782,10 +809,61 @@ fn polled(
     plan: Option<&Value>,
 ) -> Result<crate::usage::poll::PollCredential, EngineError> {
     Ok(crate::usage::poll::PollCredential {
-        token: crate::credentials::SecretString::bearer(token.as_bytes().to_vec())
+        token: kernel_security::secret::SecretString::bearer(token.as_bytes().to_vec())
             .map_err(|_| unavailable())?,
         account_id: account_id.and_then(Value::as_str).map(str::to_owned),
         plan: plan.and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+/// Reads a Codex `auth.json` record and its tokens table, the one read the agent copy and
+/// the ChatGPT sign-in share. Input: the record. Output: both, borrowed from it;
+/// `native_profile_codex_api_key` for an API-key sign-in without ChatGPT tokens, or
+/// `native_profile_codex_token_unreadable` for a malformed record or one naming a key twice.
+fn codex_record(record: &[u8]) -> Result<(CodexRecord<'_>, CodexTokens<'_>), EngineError> {
+    if !object(record) {
+        return Err(codex_unreadable());
+    }
+    let record: CodexRecord<'_> = serde_json::from_slice(record).map_err(|_| codex_unreadable())?;
+    let Some(tokens) = record
+        .tokens
+        .filter(|tokens| object(tokens.get().as_bytes()))
+    else {
+        let keyed = record
+            .api_key
+            .is_some_and(|key| key.get().starts_with('"') && key.get() != "\"\"");
+        return Err(if keyed {
+            codex_api_key()
+        } else {
+            codex_unreadable()
+        });
+    };
+    let tokens = serde_json::from_str(tokens.get()).map_err(|_| codex_unreadable())?;
+    Ok((record, tokens))
+}
+
+/// Reads a ChatGPT sign-in from a Codex `auth.json` record or an agent's copy of one: the
+/// access token, the account id when the record has one, and the access token's expiry.
+/// The refresh token is never decoded and the id token is not used. Input: the record.
+/// Output: the sign-in, or the refusals of [`codex_record`] and an unreadable access token.
+pub(crate) fn chatgpt_tokens(
+    record: &[u8],
+) -> Result<crate::model_gateway::relay::chatgpt::ChatGptTokens, EngineError> {
+    let (_, tokens) = codex_record(record)?;
+    let access = filled(tokens.access_token.as_ref()).ok_or_else(codex_unreadable)?;
+    let expires = Duration::from_secs(token_expiry(access)?);
+    let access = kernel_security::secret::SecretString::bearer(access.as_bytes().to_vec())
+        .map_err(|_| codex_unreadable())?;
+    let account_id = tokens
+        .account_id
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    Ok(crate::model_gateway::relay::chatgpt::ChatGptTokens {
+        access,
+        account_id,
+        expires,
     })
 }
 
@@ -908,7 +986,7 @@ fn claude_copy(record: &[u8]) -> Result<Record, EngineError> {
         .as_ref()
         .and_then(Value::as_u64)
         .ok_or_else(unavailable)?;
-    let copy = crate::credentials::sized_json(&ClaudeCopy {
+    let copy = kernel_security::secret::sized_json(&ClaudeCopy {
         oauth: ClaudeCopyOauth {
             access_token: access,
             expires_at: expires_ms,
@@ -940,7 +1018,7 @@ fn keychain_record(home: &File, path: &Path) -> Result<Vec<u8>, EngineError> {
     let library = open_folder(home, "Library")?;
     let keychains = open_folder(&library, "Keychains")?;
     let keychain =
-        crate::engine::keychain::open_profile_keychain(path).map_err(|_| unavailable())?;
+        kernel_security::keychain::open_profile_keychain(path).map_err(|_| unavailable())?;
     let name = keychain.file_name().ok_or_else(unavailable)?;
     let stat = rustix::fs::statat(&keychains, name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|_| unavailable())?;
@@ -951,7 +1029,7 @@ fn keychain_record(home: &File, path: &Path) -> Result<Vec<u8>, EngineError> {
         return Err(unavailable());
     }
     let service = claude_service(text);
-    let mut child = crate::spawn_gate::spawn(
+    let mut child = kernel_processes::spawn_gate::spawn(
         Command::new(SECURITY)
             .args(["find-generic-password", "-s", service.as_str(), "-w"])
             .arg(&keychain)
@@ -984,7 +1062,7 @@ fn keychain_record(home: &File, path: &Path) -> Result<Vec<u8>, EngineError> {
         None => Ok(0),
     };
     if read.is_err() || !status.success() || bytes.len() as u64 > RECORD_BYTES_MAX {
-        crate::credentials::wipe(&mut bytes);
+        kernel_security::secret::wipe(&mut bytes);
         return Err(unavailable());
     }
     while bytes.last() == Some(&b'\n') {

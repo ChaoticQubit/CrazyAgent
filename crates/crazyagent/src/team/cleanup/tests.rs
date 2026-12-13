@@ -19,7 +19,7 @@ struct Case {
 /// Runs git as the owner would in a test: an isolated home, no system config, in `dir`.
 /// Inputs: the owner home, the folder and the arguments. Output: standard output.
 fn git_in(home: &Path, dir: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -55,7 +55,7 @@ impl Case {
         for folder in [&repo, &home, &engine] {
             std::fs::create_dir(folder).unwrap();
         }
-        std::fs::create_dir(repo.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+        std::fs::create_dir(repo.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
         git_in(&home, &repo, &["init", "-q", "--template=", "-b", "main"]);
         git_in(&home, &repo, &["config", "user.name", "Repo Owner"]);
         git_in(
@@ -67,7 +67,7 @@ impl Case {
         write(&repo.join(".gitignore"), b"/.crazyagent/\ntarget/\n");
         git_in(&home, &repo, &["add", "README", ".gitignore"]);
         git_in(&home, &repo, &["commit", "-q", "-m", "Start"]);
-        let db = crate::landing::open(&engine).unwrap();
+        let db = crate::landing_log::seeded(crate::landing::open(&engine).unwrap());
         super::super::initialize(&db).unwrap();
         crate::storage::initialize_authority_schemas(&db).unwrap();
         crate::ide::workspace::tests::add_project(&db, "project-1", &repo);
@@ -412,6 +412,7 @@ fn removed(agents: &[i64]) -> Removal {
     Removal {
         agents: agents.to_vec(),
         kept: None,
+        folder: None,
     }
 }
 
@@ -611,117 +612,6 @@ fn a_removed_agent_is_listed_to_the_master_as_retired() {
         )),
         "{text}"
     );
-}
-
-/// DEC-123, After N days: the sweep removes the worktree of each finished agent past its wait,
-/// an agent with no finish time counting as past it, and keeps the rest, a check keeping one
-/// never stopping the others; once the wait is over the next pass takes the one that waited.
-#[test]
-fn the_sweep_after_n_days_removes_only_agents_past_their_wait() {
-    let case = Case::new();
-    for id in 1..=4 {
-        case.agent(id, "sub", "stopped");
-    }
-    case.stopped_at(1, Some(NOW - 3 * DAY_MS - 1));
-    case.stopped_at(2, Some(NOW - 3 * DAY_MS + 60_000));
-    case.stopped_at(3, None);
-    case.stopped_at(4, Some(NOW - 10 * DAY_MS));
-    write(&case.worktree(4).join("notes.txt"), b"never added\n");
-    assert_eq!(
-        case.sweep(CleanupMode::AfterDays, 3, 0, NOW),
-        swept(&[1, 3], 0)
-    );
-    for id in [1, 3] {
-        assert!(!case.worktree(id).exists() && !case.known(id), "agent {id}");
-        assert!(case.history_kept(id), "agent {id} keeps its history");
-    }
-    assert!(case.kept(2), "agent 2 has not waited 3 days");
-    assert!(case.kept(4), "a check keeps agent 4");
-    assert_eq!(case.held(), [(4, "cleanup_worktree_dirty".to_owned())]);
-    assert_eq!(
-        case.sweep(CleanupMode::AfterDays, 3, 0, NOW + DAY_MS),
-        swept(&[2], 0)
-    );
-    assert!(case.kept(4));
-}
-
-/// DEC-123, Once its work lands: the sweep removes a finished agent's worktree as soon as
-/// nothing in it is unlanded, with no wait, and keeps one whose commits never landed.
-#[test]
-fn the_sweep_once_landed_removes_a_landed_agent_at_once() {
-    let case = Case::new();
-    case.agent(1, "sub", "stopped");
-    case.agent(2, "sub", "stopped");
-    case.agent_commit(2, "unlanded.txt");
-    case.agent(3, "sub", "stopped");
-    write(&case.worktree(3).join("README"), b"landed\n");
-    let landed = case.turn_end(3);
-    case.accept(&landed);
-    assert_eq!(
-        case.sweep(CleanupMode::OnceLanded, 30, 0, NOW),
-        swept(&[1, 3], 0)
-    );
-    assert!(case.kept(2));
-    assert_eq!(case.held(), [(2, "cleanup_commits_unlanded".to_owned())]);
-    assert!(case.history_kept(1) && case.history_kept(3));
-}
-
-/// DEC-123, Only when I click Clean up: the sweep removes nothing, however long an agent
-/// finished, and the button still does.
-#[test]
-fn the_sweep_set_to_manual_removes_nothing() {
-    let case = Case::new();
-    case.agent(1, "sub", "stopped");
-    case.stopped_at(1, Some(NOW - 400 * DAY_MS));
-    case.agent(2, "sub", "stopped");
-    case.stopped_at(2, None);
-    assert_eq!(case.sweep(CleanupMode::Manual, 1, 0, NOW), swept(&[], 0));
-    assert!(case.kept(1) && case.kept(2));
-    assert_eq!(case.listed(), [2, 1]);
-    assert_eq!(case.remove(&[1, 2]), removed(&[1, 2]));
-}
-
-/// A sweep pass removes at most `RECLAIMABLE_MAX` worktrees and says where it stopped, and
-/// the next pass, starting there, takes the rest and starts over.
-#[test]
-fn a_sweep_pass_removes_at_most_its_bound_and_the_next_pass_takes_the_rest() {
-    let case = Case::new();
-    let last = i64::try_from(RECLAIMABLE_MAX).unwrap() + 1;
-    for id in 1..=last {
-        case.agent(id, "sub", "stopped");
-    }
-    let first = case.sweep(CleanupMode::OnceLanded, 1, 0, NOW);
-    let bound: Vec<i64> = (1..last).collect();
-    assert_eq!(first, swept(&bound, last - 1));
-    assert!(case.kept(last));
-    assert_eq!(
-        case.sweep(CleanupMode::OnceLanded, 1, first.after, NOW),
-        swept(&[last], 0)
-    );
-    assert!(!case.worktree(last).exists());
-}
-
-/// A sweep pass reads at most `CANDIDATES_MAX` agents, so agents a check keeps fill a pass
-/// without starving a newer one: the next pass starts after them and removes it.
-#[test]
-fn agents_a_check_keeps_never_hold_the_sweep_back_from_a_newer_one() {
-    let case = Case::new();
-    let held = i64::try_from(CANDIDATES_MAX).unwrap();
-    for id in 1..=held {
-        case.waiting_on_a_task(id);
-    }
-    case.agent(held + 1, "sub", "stopped");
-    let first = case.sweep(CleanupMode::OnceLanded, 1, 0, NOW);
-    assert_eq!(first, swept(&[], held));
-    assert!(
-        case.kept(held + 1),
-        "the newer agent waits for the next pass"
-    );
-    assert_eq!(
-        case.sweep(CleanupMode::OnceLanded, 1, first.after, NOW),
-        swept(&[held + 1], 0)
-    );
-    assert!(!case.worktree(held + 1).exists());
 }
 
 /// DEC-123: the code graph's copy at the top of a linked worktree is never the agent's work,
@@ -1031,6 +921,7 @@ fn a_removal_that_stops_part_way_says_what_it_removed_and_offers_the_rest_again(
         Removal {
             agents: vec![1],
             kept: Some("cleanup_worktree_leftover".into()),
+            folder: None,
         }
     );
     assert!(!case.worktree(1).exists() && case.history_kept(1));
@@ -1081,7 +972,9 @@ struct AclCleared(PathBuf);
 #[cfg(target_os = "macos")]
 impl Drop for AclCleared {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::collected(Command::new("/bin/chmod").arg("-N").arg(&self.0));
+        let _ = kernel_processes::spawn_gate::collected(
+            Command::new("/bin/chmod").arg("-N").arg(&self.0),
+        );
     }
 }
 
@@ -1098,7 +991,7 @@ fn removing_an_agent_tree_never_clears_an_acl_a_link_in_it_leads_to() {
     let owner = root.join("owner.txt");
     write(&owner, b"the owner's\n");
     let _owner = AclCleared(owner.clone());
-    let added = crate::spawn_gate::collected(
+    let added = kernel_processes::spawn_gate::collected(
         Command::new("/bin/chmod")
             .args(["+a", "everyone deny write"])
             .arg(&owner),
@@ -1114,7 +1007,8 @@ fn removing_an_agent_tree_never_clears_an_acl_a_link_in_it_leads_to() {
     let outcome = remove_agent_tree(&worktree);
 
     let listed =
-        crate::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(&owner)).unwrap();
+        kernel_processes::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(&owner))
+            .unwrap();
     assert_eq!(outcome, Ok(()));
     assert!(!worktree.exists(), "the tree stayed");
     assert!(
@@ -1127,9 +1021,10 @@ fn removing_an_agent_tree_never_clears_an_acl_a_link_in_it_leads_to() {
 /// ACL entry and the paths.
 #[cfg(target_os = "macos")]
 fn add_acl(entry: &str, paths: &[PathBuf]) {
-    let added =
-        crate::spawn_gate::collected(Command::new("/bin/chmod").arg("+a").arg(entry).args(paths))
-            .unwrap();
+    let added = kernel_processes::spawn_gate::collected(
+        Command::new("/bin/chmod").arg("+a").arg(entry).args(paths),
+    )
+    .unwrap();
     assert!(added.status.success(), "{added:?}");
 }
 
@@ -1137,7 +1032,8 @@ fn add_acl(entry: &str, paths: &[PathBuf]) {
 #[cfg(target_os = "macos")]
 fn denies(path: &Path) -> bool {
     let listed =
-        crate::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(path)).unwrap();
+        kernel_processes::spawn_gate::collected(Command::new("/bin/ls").arg("-led").arg(path))
+            .unwrap();
     String::from_utf8_lossy(&listed.stdout).contains("deny")
 }
 
@@ -1219,7 +1115,7 @@ fn removing_an_agent_tree_never_changes_an_owner_folder_a_swapped_folder_points_
 }
 
 /// RV-DS241-204: while the next IDE terminal's launch gives its cargo `git` cache's name to the
-/// owner's ([`crate::sandbox::toolchains::prepare_cargo_home`]), a process left in a terminal
+/// owner's ([`kernel_sandbox::toolchains::prepare_cargo_home`]), a process left in a terminal
 /// keeps swapping that cache's folders, each at mode 000, for links to owner folders. No ACL
 /// or mode of an owner folder changes, and a launch with nothing swapping still links the
 /// owner's cache.
@@ -1296,15 +1192,24 @@ fn an_ide_terminal_cargo_cache_reset_never_changes_an_owner_folder_a_swapped_fol
             }
         })
     };
-    let homes = crate::sandbox::toolchains::ToolHomes::at(&account);
+    let homes = kernel_sandbox::toolchains::ToolHomes::at(&account);
     let home = root.join("ide/home");
 
     let before = planted.load(Ordering::Relaxed);
-    let _ = crate::sandbox::toolchains::prepare_cargo_home(&home, &homes);
+    let _ = kernel_sandbox::toolchains::prepare_cargo_home(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &home,
+        &homes,
+    );
     let landed = planted.load(Ordering::Relaxed) - before;
     stop.store(true, Ordering::Relaxed);
     swapper.join().unwrap();
-    let cargo = crate::sandbox::toolchains::prepare_cargo_home(&home, &homes).unwrap();
+    let cargo = kernel_sandbox::toolchains::prepare_cargo_home(
+        &crate::sandbox::TOOLCHAIN_HOOKS,
+        &home,
+        &homes,
+    )
+    .unwrap();
 
     assert!(landed > 0, "no link was planted while the reset ran");
     assert_eq!(
@@ -1351,9 +1256,13 @@ fn an_ide_terminal_cargo_cache_reset_never_opens_up_an_owner_folder_swapped_in_a
             std::os::unix::fs::symlink(&target, &moved).unwrap();
         });
         OPEN_UP_STEP.with(|slot| *slot.borrow_mut() = Some((point, c"c00".to_owned(), swap)));
-        let homes = crate::sandbox::toolchains::ToolHomes::at(&account);
+        let homes = kernel_sandbox::toolchains::ToolHomes::at(&account);
 
-        let _ = crate::sandbox::toolchains::prepare_cargo_home(&root.join("ide/home"), &homes);
+        let _ = kernel_sandbox::toolchains::prepare_cargo_home(
+            &crate::sandbox::TOOLCHAIN_HOOKS,
+            &root.join("ide/home"),
+            &homes,
+        );
         let swapped = OPEN_UP_STEP.with(|slot| slot.borrow_mut().take().is_none());
         let mode = std::fs::symlink_metadata(&owned)
             .unwrap()
@@ -1494,11 +1403,11 @@ fn removing_a_large_agent_tree_one_read_only_folder_holds_starts_no_child() {
     let shut = tree.join("shut");
     write(&shut.join("f"), b"the agent's\n");
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let before = crate::spawn_gate::spawned();
+    let before = kernel_processes::spawn_gate::spawned();
 
     let outcome = remove_agent_tree(&tree);
 
-    let started = crate::spawn_gate::spawned() - before;
+    let started = kernel_processes::spawn_gate::spawned() - before;
     assert_eq!(outcome, Ok(()));
     assert!(!tree.exists(), "the tree stayed");
     assert_eq!(
@@ -1523,11 +1432,11 @@ fn removing_an_agent_tree_of_acl_pinned_files_clears_them_without_a_child() {
     }
     let _files: Vec<AclCleared> = files.iter().cloned().map(AclCleared).collect();
     add_acl("everyone deny delete", &files);
-    let before = crate::spawn_gate::spawned();
+    let before = kernel_processes::spawn_gate::spawned();
 
     let outcome = remove_agent_tree(&tree);
 
-    let started = crate::spawn_gate::spawned() - before;
+    let started = kernel_processes::spawn_gate::spawned() - before;
     assert_eq!(outcome, Ok(()));
     assert!(!tree.exists(), "the tree stayed");
     assert_eq!(started, 0, "{started} children for {} entries", files.len());
@@ -1568,7 +1477,9 @@ struct AclsCleared(Vec<PathBuf>);
 #[cfg(target_os = "macos")]
 impl Drop for AclsCleared {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::collected(Command::new("/bin/chmod").arg("-N").args(&self.0));
+        let _ = kernel_processes::spawn_gate::collected(
+            Command::new("/bin/chmod").arg("-N").args(&self.0),
+        );
     }
 }
 
@@ -1694,7 +1605,7 @@ fn a_link_in_an_agent_tree_loses_its_own_acl_and_its_target_keeps_its_own() {
     std::os::unix::fs::symlink(&owner, &link).unwrap();
     let _cleared = AclCleared(owner.clone());
     add_acl("everyone deny delete", std::slice::from_ref(&owner));
-    let added = crate::spawn_gate::collected(
+    let added = kernel_processes::spawn_gate::collected(
         Command::new("/bin/chmod")
             .args(["-h", "+a", "everyone deny delete"])
             .arg(&link),
@@ -1758,11 +1669,11 @@ fn removing_a_long_chain_of_folders_that_deny_listing_goes_without_a_child() {
     let _cleared = AclsCleared(levels.clone());
     let deepest_first: Vec<PathBuf> = levels.iter().rev().cloned().collect();
     add_acl("everyone deny list,search,delete_child", &deepest_first);
-    let before = crate::spawn_gate::spawned();
+    let before = kernel_processes::spawn_gate::spawned();
 
     let outcome = remove_agent_tree(&tree);
 
-    let started = crate::spawn_gate::spawned() - before;
+    let started = kernel_processes::spawn_gate::spawned() - before;
     assert_eq!(outcome, Ok(()));
     assert!(!tree.exists(), "the tree stayed");
     assert_eq!(
@@ -1934,7 +1845,7 @@ fn a_worktree_git_removes_only_part_way_is_finished_without_following_a_link_out
 fn an_agent_whose_cleanup_stopped_after_its_claim_keeps_the_older_root_in_the_git_ceiling() {
     let case = Case::new();
     let engine = case.team.parent().unwrap().to_path_buf();
-    let state = case.repo.join(crate::projects_home::CRAZYAGENT_DIRECTORY);
+    let state = case.repo.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
     std::fs::remove_dir(&state).unwrap();
     let older = || crate::ide::workspace::older_agents(&engine, &case.project, &case.repo);
     assert!(!older().unwrap(), "no engine-made worktree yet");
@@ -2265,7 +2176,7 @@ fn a_removed_native_lead_keeps_its_teammates_records_until_its_project_is_delete
 /// Inputs: the flag name and the file. Output: whether `chflags` succeeded.
 #[cfg(target_os = "macos")]
 fn chflags(flag: &str, file: &Path) -> bool {
-    crate::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Command::new("/usr/bin/chflags")
             .arg(flag)
             .arg(file)
@@ -2421,7 +2332,7 @@ fn a_leftover_removal_forgets_the_agent_branch_record_and_drops_the_branch() {
     assert_eq!(case.remove(&[1]), refused("cleanup_worktree_leftover"));
     assert!(!case.git_dir(1).exists() && stuck.exists());
     assert_eq!(recorded(&case), 0, "the branch record is forgotten");
-    let gone = crate::spawn_gate::output(
+    let gone = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .args([
                 "rev-parse",
@@ -2507,70 +2418,6 @@ fn a_removal_preview_names_each_agent_s_unlanded_work_without_running_git_in_a_c
     for id in [1, 2, 3, 4, 6] {
         assert!(case.kept(id), "a preview changes nothing for agent {id}");
     }
-}
-
-/// T8 design 9: Clean up takes the tool caches One per agent gave the agent whose worktree
-/// it removes, at each level, with its native teammates' and their priming records, and
-/// keeps another agent's and the shared caches, since a removed agent never runs again.
-#[cfg(target_os = "macos")]
-#[test]
-fn removing_an_agents_worktree_takes_its_own_tool_caches_and_keeps_the_shared_ones() {
-    use crate::sandbox::policy::{AgentAccess, ToolCacheScope};
-    use crate::sandbox::tool_cache::{CacheShape, key, prepare, project_folder};
-    let case = Case::new();
-    case.agent(1, "sub", "stopped");
-    case.agent(2, "sub", "stopped");
-    let runtime = case.team.parent().unwrap();
-    let project = case.repo.to_str().unwrap();
-    let names: Vec<String> = [
-        (
-            ToolCacheScope::PerAgent,
-            AgentAccess::Sandboxed,
-            CacheShape::Worktree,
-            "1",
-        ),
-        (
-            ToolCacheScope::PerAgent,
-            AgentAccess::OwnBranch,
-            CacheShape::Clone,
-            "1",
-        ),
-        (
-            ToolCacheScope::PerAgent,
-            AgentAccess::Sandboxed,
-            CacheShape::Teammate,
-            "1-teammates",
-        ),
-        (
-            ToolCacheScope::PerAgent,
-            AgentAccess::Sandboxed,
-            CacheShape::Worktree,
-            "2",
-        ),
-        (
-            ToolCacheScope::Shared,
-            AgentAccess::Sandboxed,
-            CacheShape::Worktree,
-            "1",
-        ),
-    ]
-    .into_iter()
-    .map(|(scope, access, shape, agent)| key(scope, access, shape, agent).unwrap())
-    .collect();
-    let folder = project_folder(runtime, project);
-    for name in &names {
-        prepare(runtime, project, name, None).unwrap();
-        write(&folder.join(format!("{name}.primed")), b"record\n");
-    }
-    assert_eq!(case.remove(&[1]), removed(&[1]));
-    let left = |name: &str| std::fs::symlink_metadata(folder.join(name)).is_ok();
-    for name in &names[..3] {
-        assert!(!left(name) && !left(&format!("{name}.primed")), "{name}");
-    }
-    for name in &names[3..] {
-        assert!(left(name) && left(&format!("{name}.primed")), "{name}");
-    }
-    assert!(case.history_kept(1) && case.kept(2));
 }
 
 /// Plants `tree` in a test home: folders `a` and `b` of three files each, so one reset walk
@@ -2866,41 +2713,7 @@ fn removing_a_deleted_agent_s_files_removes_what_it_shut_and_pinned_in_its_home(
     assert!(!left, "the agent folder stayed");
 }
 
-/// #616 r2 leader 16:37: a deleted project's research run folder and roadmap status run
-/// folder each hold a research agent's home, so removing the engine files a delete recorded
-/// clears what that agent shut or pinned there, and both folders go.
+mod deep_tests;
 #[cfg(target_os = "macos")]
-#[test]
-fn removing_a_deleted_project_s_run_folders_removes_what_their_agents_shut_and_pinned() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let mut runs = Vec::new();
-    for name in ["job-1-1", "roadmap-status-p1-1"] {
-        let folder = root.join("research").join("agents").join(name);
-        let planted = plant_shut_and_pinned(&folder.join("home"));
-        let inode =
-            std::os::unix::fs::MetadataExt::ino(&std::fs::symlink_metadata(&folder).unwrap());
-        runs.push((name, folder, planted, i64::try_from(inode).unwrap()));
-    }
-    let files: Vec<_> = runs
-        .iter()
-        .map(|(name, _, _, inode)| (name.to_string(), *inode))
-        .collect();
-    let refused = runs
-        .iter()
-        .all(|(_, _, planted, _)| std::fs::symlink_metadata(&planted.0).is_err());
-
-    let done = crate::projects_home::remove_engine_files(&root.join("engine.db"), &files);
-    let left: Vec<_> = runs
-        .iter()
-        .filter(|(_, folder, _, _)| folder.exists())
-        .map(|(name, ..)| *name)
-        .collect();
-    for (_, folder, planted, _) in &runs {
-        unplant(folder, planted);
-    }
-
-    assert!(refused, "a look at a shut folder was not refused");
-    assert_eq!(done, ["job-1-1", "roadmap-status-p1-1"]);
-    assert!(left.is_empty(), "these run folders stayed: {left:?}");
-}
+mod run_folder_tests;
+mod sweep;

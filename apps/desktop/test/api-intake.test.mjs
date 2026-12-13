@@ -1,9 +1,12 @@
-import "./load-source.mjs";
+import { eachComputer } from "./load-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const api = await import("../src/api-intake.ts");
+const { thisComputer } = await import("../src/ui/keys.ts");
 
 const failed = (code, message = "Something went wrong. Try again.") => ({ kind: "error", code, message });
 
@@ -120,8 +123,41 @@ test("a setup refusal for an unsafe download, an unlocked pin, a missing app dat
   }
 });
 
+test("a home move refused for a link, another user's folder, a folder in scope, an expired or full folder pick or another drive reads as its own sentence and reaches the window by name", () => {
+  const words = {
+    fs_link: "The folder you picked is a link to another place, so nothing was moved. Pick the real folder instead.",
+    fs_owner: "The folder you picked belongs to another user on this computer, so nothing was moved. Pick a folder you own.",
+    fs_scope: "The folder you picked is inside your projects folder or CrazyAgent's own data, or holds your projects folder, so nothing was moved. Pick a folder outside them.",
+    fs_pick_refused: "That folder choice has expired, so nothing was moved. Pick the folder again.",
+    fs_picks_full: "CrazyAgent is handling too many folder choices right now, so nothing was moved. Wait a moment, then try again.",
+    home_move_other_drive: "Moving the projects home to another drive is not available on Windows yet.",
+  };
+  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake/intake_codes.rs", import.meta.url), "utf8");
+  const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
+  for (const [code, sentence] of Object.entries(words)) {
+    assert.equal(api.intakeCopy(code), sentence, code);
+    assert.ok(listed.includes(`"${code}",`), `${code} reaches the window by name, never as owner_read_failed`);
+  }
+});
+
+test("a Windows copy refusal for a name, a link, a cloud file, hidden data or an encrypted file reads as its own sentence and reaches the window by name", () => {
+  const words = {
+    home_copy_name_refused: "A file or folder in it has a name Windows can't keep, such as one ending in a dot or a space, or a reserved name like CON. Rename it, then try again. The original is untouched.",
+    home_copy_link_point: "The folder holds a link or junction to another place, which can't be copied. Remove it or use the folder where it is. The original is untouched.",
+    home_cloud_not_downloaded: "Some files are still only in the cloud, so the folder wasn't added. Nothing was removed. Download them and try again.",
+    home_copy_named_stream: "A file or folder in it holds extra hidden data that a copy would lose. Use the folder where it is, or remove that data and try again. The original is untouched.",
+    home_copy_encrypted: "The folder holds an encrypted file, which can't be copied. Decrypt it or use the folder where it is. The original is untouched.",
+  };
+  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake/intake_codes.rs", import.meta.url), "utf8");
+  const listed = bridge.slice(bridge.indexOf("pub const INTAKE_CODES"), bridge.indexOf("];", bridge.indexOf("pub const INTAKE_CODES")));
+  for (const [code, sentence] of Object.entries(words)) {
+    assert.equal(api.intakeCopy(code), sentence, code);
+    assert.ok(listed.includes(`"${code}",`), `${code} reaches the window by name, never as setup_failed`);
+  }
+});
+
 test("every refusal code the native bridge can return has a plain sentence", () => {
-  const bridge = readFileSync(new URL("../src-tauri/src/bridge/intake.rs", import.meta.url), "utf8");
+  const bridge = ["intake.rs", "intake/github_codes.rs", "intake/intake_codes.rs"].map((path) => readFileSync(new URL(`../src-tauri/src/bridge/${path}`, import.meta.url), "utf8")).join("\n");
   const codes = new Set();
   for (const name of ["INTAKE_CODES", "GITHUB_CODES", "SETUP_CODES"]) {
     const start = bridge.indexOf(`const ${name}`);
@@ -143,9 +179,9 @@ test("each Move anyway and Copy anyway warning reads exactly as the owner asked"
   assert.deepEqual(api.ADD_WARNINGS, {
     close_apps: "Close editors, terminals and apps that use this folder first. Files saved while it moves can be lost.",
     old_place: "Anything that points at the old place (terminals, editors, scripts, shortcuts) stops working.",
-    across_disks: "This copies every file to the other disk, then removes the original. It can take a long time and needs as much free space again. If the Mac sleeps, loses power or the disk fills while it copies, your original stays whole and a part copy may be left in your projects folder to delete. If it stops while it removes the original, the full copy stays in your projects folder (keep it) and part of the original is left.",
+    across_disks: `This copies every file to the other disk, then removes the original. It can take a long time and needs as much free space again. If ${thisComputer()} sleeps, loses power or the disk fills while it copies, your original stays whole and a part copy may be left in your projects folder to delete. If it stops while it removes the original, the full copy stays in your projects folder (keep it) and part of the original is left.`,
     same_disk: "This is a rename on the same disk; it is quick.",
-    copy_all: "This copies every file into your projects folder. It can take a long time and needs as much free space again. If the Mac sleeps, loses power or the disk fills, the copy stops: your original stays, and a part copy may be left in your projects folder to delete.",
+    copy_all: `This copies every file into your projects folder. It can take a long time and needs as much free space again. If ${thisComputer()} sleeps, loses power or the disk fills, the copy stops: your original stays, and a part copy may be left in your projects folder to delete.`,
     large: "This folder is very large.",
     unmeasured: "CrazyAgent couldn't measure it.",
     too_many: "The folder is deeper or bigger than CrazyAgent checks, so the copy check can take a long time.",
@@ -181,11 +217,29 @@ test("an add anyway sends the overrides with the add and a bad override reads as
 
 test("an iCloud refusal reads as a plain sentence that keeps the folder safe", () => {
   assert.equal(api.intakeCopy("home_icloud_not_downloaded"), "Some files are still only in iCloud, so the folder wasn't added. Nothing was removed. Download them and try again.");
-  assert.match(api.intakeCopy("home_permission_denied"), /System Settings > Privacy & Security > Files and Folders/);
+  assert.match(api.intakeCopy("home_permission_denied", true), /System Settings > Privacy & Security > Files and Folders/);
+  const elsewhere = api.intakeCopy("home_permission_denied", false);
+  assert.equal(elsewhere, "CrazyAgent couldn't read or move this folder: its permissions don't allow it. Check the folder's owner and permissions, then try again. Nothing was removed.");
+  assert.doesNotMatch(elsewhere, /macOS|System Settings/);
 });
 
 test("a started onboarding's kept change guesses no project from the folder name, so only the engine's id names it (rv-secreview S2 F1)", () => {
   const bridge = readFileSync(new URL("../src-tauri/src/bridge.rs", import.meta.url), "utf8");
   assert.match(bridge, /OwnerMutation::StartOnboarding \{ \.\. \} => \("start_onboarding", None, None\)/);
   assert.ok(!bridge.includes("onboarded_project("), "no folder-name guess is left in the bridge");
+});
+
+test("the GitHub sign-in store lines name each computer's store, and macOS keeps saying your keychain", async () => {
+  const kept = (os, store) => (os === "mac" ? "your keychain" : store);
+  await eachComputer("../src/api-intake.ts", (each, { os, store }) => {
+    assert.equal(each.intakeCopy("credential_missing"), `The saved GitHub sign-in is gone from ${kept(os, store)}. Sign in again.`, os);
+    const lead = os === "mac" ? "Your system keychain" : store[0].toUpperCase() + store.slice(1);
+    assert.equal(each.intakeCopy("credential_store_unavailable"), `${lead} can't be used right now.`, os);
+  });
+  await eachComputer("../src/screens/intake/clone.tsx", (clone, { os, store }) => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(createElement(clone.GitHubSignInView, { device: null, now: 0, busy: false, problem: "", tokenOpen: true, tokenRef: { current: null },
+      onDevice: noop, onCli: noop, onTokenOpen: noop, onToken: noop, onOpenPage: noop }));
+    assert.ok(html.includes(`It goes to ${kept(os, store)} and isn`), `${os}: ${html}`);
+  });
 });

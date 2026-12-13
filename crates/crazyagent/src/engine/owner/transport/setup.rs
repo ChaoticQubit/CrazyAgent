@@ -9,10 +9,10 @@ use crate::setup::pack::PackManifestEntry;
 use crate::setup::pack::{PackKind, PackSource};
 use crate::setup::progress;
 use crate::setup::{
-    Dependency, DependencyState, DependencyStatus, InstallError, Installer, PackState, SETUP_JOB,
-    plain_reason,
+    Dependency, DependencyState, DependencyStatus, Installer, PackState, SETUP_JOB, plain_reason,
 };
 use crate::storage::setup::Command;
+use kernel_processes::run::InstallError;
 use tokio::sync::mpsc;
 
 #[cfg(unix)]
@@ -81,7 +81,9 @@ fn platform_installer(root: &Path) -> Arc<dyn Installer> {
 
 /// Finishes one owner request that touches setup, after the engine answered it: a setup
 /// status read gets each dependency's state from the last background version check, an
-/// applied setup run, one-dependency install or permission fix starts in the background, and every removal, applied or
+/// applied setup run, one-dependency install or permission fix starts in the background, an
+/// applied restore of the pinned 2.4 backup records itself pending and asks the engine to stop
+/// so it can run once every connection is closed, and every removal, applied or
 /// not, sweeps the folders and secrets it moved aside or left, an applied agent policy
 /// reaches the project's open IDE, and a Reconcile answered Committed with an applied result
 /// reaches every open IDE, since a Save's lost reply leaves that the only call after its
@@ -148,6 +150,15 @@ pub(super) async fn after_owner(
                 engine.harness_updates.clone(),
             )?;
         }
+        #[cfg(unix)]
+        (
+            OwnerOperation::Apply {
+                mutation: OwnerMutation::RestorePinned,
+            },
+            OwnerResponse::Applied { operation },
+        ) if !operation.historical_replay && matches!(operation.result, OwnerResult::Applied) => {
+            crate::restore::request(&engine_root(authority)?)?;
+        }
         (
             OwnerOperation::Apply {
                 mutation:
@@ -213,7 +224,7 @@ fn follow_saved_levels(authority: &Arc<Authority>) {
 fn follow_saved_levels(_authority: &Arc<Authority>) {}
 
 fn start_check(root: &Path) {
-    let mark = crate::tools::probe::mark();
+    let mark = kernel_processes::finding::probe::mark(crate::tools::finding_seed);
     let begin = progress::with(root, |state| {
         let stale = progress::check_due(state.checked.as_ref(), mark, std::time::Instant::now());
         let begin = stale && !state.checking;
@@ -250,7 +261,7 @@ fn look(
     installer: &dyn Installer,
 ) -> (
     Vec<(Dependency, crate::setup::Lookup)>,
-    std::collections::BTreeMap<Dependency, crate::tools::permission_fix::Target>,
+    std::collections::BTreeMap<Dependency, kernel_processes::finding::permission_fix::Target>,
 ) {
     let found: Vec<_> = Dependency::ALL
         .iter()
@@ -367,7 +378,7 @@ pub(super) fn begin_run(root: &Path, entries: &[PackManifestEntry]) -> bool {
         true
     });
     if begun {
-        crate::tools::probe::refresh_now();
+        kernel_processes::finding::probe::refresh_now(crate::tools::finding_seed);
     }
     begun
 }
@@ -489,7 +500,9 @@ async fn fix_dependency(
         fixed
     })
     .await
-    .unwrap_or(Err(crate::tools::permission_fix::TOOL_FIX_FAILED));
+    .unwrap_or(Err(
+        kernel_processes::finding::permission_fix::TOOL_FIX_FAILED,
+    ));
     match outcome {
         Ok(report) => eprintln!(
             "tool_fix_done tool={} tree={shown:?} changed={} shared={} skipped_foreign={} skipped_links={} skipped_other={}",
@@ -580,7 +593,9 @@ fn install_now(installer: &dyn Installer, root: &Path, dep: Dependency) -> Optio
     Some(match installed {
         Ok(version) => DependencyState::Installed { version },
         Err(code) if code.0 == "setup_version_unreadable" => match installer.lookup(dep) {
-            Ok(Err(missing)) if missing.reason == crate::tools::Reason::WrongVersion => {
+            Ok(Err(missing))
+                if missing.reason == kernel_processes::finding::Reason::WrongVersion =>
+            {
                 DependencyState::Missing {
                     line: missing.line(),
                 }
@@ -849,8 +864,8 @@ async fn run_setup(
 #[cfg(test)]
 mod install_tests {
     use super::*;
-    use crate::setup::Version;
-    use crate::tools::permission_fix::{Report, TOOL_FIX_CHANGED, Target};
+    use kernel_processes::finding::permission_fix::{Report, TOOL_FIX_CHANGED, Target};
+    use kernel_processes::run::Version;
     use std::collections::BTreeSet;
 
     /// V243-SETUP-PARALLEL (DEC-199): a lone install or fix of one tool clears only that
@@ -906,9 +921,9 @@ mod install_tests {
         }
 
         fn lookup(&self, dep: Dependency) -> crate::setup::Lookup {
-            Ok(Err(crate::tools::Missing {
+            Ok(Err(kernel_processes::finding::Missing {
                 tool: dep.program().to_owned(),
-                reason: crate::tools::Reason::WrongVersion,
+                reason: kernel_processes::finding::Reason::WrongVersion,
                 needs: Some("3.7".to_owned()),
                 found: Some("3.2a".to_owned()),
                 looked: vec![PathBuf::from("/usr/bin")],
@@ -969,7 +984,7 @@ mod install_tests {
             Err(InstallError("setup_install_failed"))
         }
 
-        fn fix_target(&self, missing: &crate::tools::Missing) -> Option<Target> {
+        fn fix_target(&self, missing: &kernel_processes::finding::Missing) -> Option<Target> {
             (missing.tool == Dependency::Graphify.program()).then(|| Target {
                 path: PathBuf::from("/h/t"),
                 recursive: true,
@@ -1015,7 +1030,7 @@ mod install_tests {
             state.checked = Some(progress::Checked {
                 at: std::time::Instant::now(),
                 found: Vec::new(),
-                probe: crate::tools::probe::mark(),
+                probe: kernel_processes::finding::probe::mark(crate::tools::finding_seed),
             });
         });
         let guard = begin_one(root.clone(), Dependency::Graphify).unwrap();

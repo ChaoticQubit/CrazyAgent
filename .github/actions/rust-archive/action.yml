@@ -74,19 +74,23 @@ runs:
           cargo build -p crazyagent-win-sandbox --bin crazyagent-win-boundary --locked --offline
           cp target/debug/crazyagent-win-boundary.exe target/debug/deps/crazyagent-win-boundary.exe
         fi
+    - name: Check the end-to-end bridge binary builds
+      if: inputs.os == 'macos'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo check -p crazyagent-desktop --bin desktop-e2e-bridge --features e2e-bridge --locked --offline
     - name: Build and archive every workspace test
       shell: bash
       run: |
         set -euo pipefail
-        exclude=()
-        if [ "$RUNNER_OS" = Windows ]; then exclude=(--exclude crazyagent-desktop); fi
         if [ "$RUNNER_OS" = macOS ]; then
           export CARGO_BUILD_JOBS=2
           (while sleep 300; do echo "memory $(date +%H:%M) $(sysctl -n vm.swapusage)"; done) &
           sampler=$!
           trap 'kill "$sampler" 2> /dev/null || true' EXIT
         fi
-        cargo nextest archive --workspace ${exclude[@]+"${exclude[@]}"} ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline --archive-file "$RUNNER_TEMP/farm-${{ inputs.os }}.tar.zst"
+        cargo nextest archive --workspace ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline --archive-file "$RUNNER_TEMP/farm-${{ inputs.os }}.tar.zst"
     - name: Show the free disk, the target and the archive size
       if: always()
       shell: bash

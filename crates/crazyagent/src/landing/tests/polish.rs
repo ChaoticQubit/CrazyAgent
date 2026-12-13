@@ -783,3 +783,242 @@ fn on_git_2_39_a_master_fix_of_a_conflict_waits_for_the_owner_and_lands_on_2_40(
     assert_eq!(case.owner(&["show", "main:README"]), resolved);
     shape_git(None);
 }
+
+/// A folder the owner saves hidden while a lockfile tool runs, one the tool's sandbox did not
+/// hide at its start, stops the tool at once: nothing is committed, the set goes back to its
+/// agent well before the tool would end, and no process of the run is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_hidden_while_a_lockfile_tool_runs_stops_it_and_the_set_goes_back_to_its_agent() {
+    let mut case = Case::new();
+    cargo_workspace(&mut case);
+    let token = token(&case);
+    stand_in_cargo(
+        &case,
+        "",
+        &format!(
+            "/usr/bin/perl -e 'open(my $f, \">\", \".tool-started\") or die; close($f); sleep 60' {token}"
+        ),
+        Duration::from_secs(90),
+    );
+    let (id, _) = lockfile_clash_at_turn_end(&case, "b = { path = \"../b\" }", "b");
+    tool_started(&case, &id, ".tool-started");
+    crate::sandbox::access_store::hidden::save(
+        &case.db,
+        case.workspace.project.as_str(),
+        &[case.repo.join("secret")],
+    )
+    .unwrap();
+    let set = set_within(&case, &id, Duration::from_secs(15), |set| {
+        set.state == ChangeState::Updating
+    });
+    assert_eq!(
+        set.state,
+        ChangeState::Updating,
+        "the hide stops the tool and the agent fixes the clash"
+    );
+    assert_eq!(
+        owner_notes_within(&case, OWNER_NOTE_WITHIN),
+        vec![went_back_note(&set, "hidden")]
+    );
+    assert!(!regenerated(&case, &set), "nothing was committed");
+    assert_eq!(survivors(&token), Vec::<String>::new());
+    assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
+}
+
+/// A folder the owner saves hidden while the lockfile tool's version probe waits for the row's
+/// signal, and that the sandbox did not hide at its start, refuses the set even when every
+/// tool run then exits on its own before its stop reads the saved folders again: nothing is
+/// committed, the set goes back to its agent and no process of the run is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_hidden_during_a_lockfile_run_that_then_exits_on_its_own_still_refuses_the_set() {
+    let mut case = Case::new();
+    cargo_workspace(&mut case);
+    let token = token(&case);
+    stand_in_cargo(
+        &case,
+        &format!(
+            "/usr/bin/perl -e '$SIG{{USR1}}=sub{{exit 0}}; open(my $f, \">\", \".version-started\") or die; close($f); sleep 60' {token}"
+        ),
+        "",
+        Duration::from_secs(90),
+    );
+    let (id, _) = lockfile_clash_at_turn_end(&case, "b = { path = \"../b\" }", "b");
+    tool_started(&case, &id, ".version-started");
+    crate::sandbox::access_store::hidden::save(
+        &case.db,
+        case.workspace.project.as_str(),
+        &[case.repo.join("secret")],
+    )
+    .unwrap();
+    let released = kernel_processes::spawn_gate::status(
+        Command::new("/usr/bin/pkill")
+            .args(["-USR1", "-f", &token])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .unwrap();
+    assert!(
+        matches!(released.code(), Some(0 | 1)),
+        "the version probe was signalled or had already ended: {released:?}"
+    );
+    let set = set_within(&case, &id, Duration::from_secs(15), |set| {
+        set.state == ChangeState::Updating || regenerated(&case, set)
+    });
+    assert!(
+        !regenerated(&case, &set),
+        "the late hide still let the commit land"
+    );
+    assert_eq!(
+        set.state,
+        ChangeState::Updating,
+        "the late hide refuses the set and the agent fixes the clash"
+    );
+    assert_eq!(
+        owner_notes_within(&case, OWNER_NOTE_WITHIN),
+        vec![went_back_note(&set, "hidden")]
+    );
+    assert_eq!(survivors(&token), Vec::<String>::new());
+    assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
+}
+
+/// What the owner reads once a set they heard waits in Changes went back to its agent, with
+/// the sentence on why cargo did not rewrite its Cargo.lock. Inputs: the set and that reason.
+#[cfg(target_os = "macos")]
+pub(super) fn went_back_note(set: &ChangeSetView, why: &str) -> String {
+    format!(
+        "The edits from {} went back to it to take in newer work, so they are not waiting for you in Changes yet. {}",
+        set.agent.label,
+        cargo_lock_because(why, set)
+    )
+}
+
+/// The sentence the owner reads after the went-back note when the engine did not rewrite a
+/// set's Cargo.lock with cargo: `tool` when cargo failed or ran out of time, `hidden` when a
+/// folder was hidden during the run and `outside` when cargo changed other files. Inputs:
+/// the reason and the set. Output: the sentence.
+#[cfg(target_os = "macos")]
+pub(super) fn cargo_lock_because(why: &str, set: &ChangeSetView) -> String {
+    let agent = &set.agent.label;
+    match why {
+        "tool" => format!(
+            "Cargo.lock could not be updated automatically because cargo failed or took too long, so {agent} will fix it itself."
+        ),
+        "hidden" => "Cargo.lock was not updated automatically because you hid a folder while cargo was running, so nothing it wrote was kept.".to_owned(),
+        "outside" => "Cargo.lock was not updated automatically because cargo also changed other files, so nothing it wrote was kept.".to_owned(),
+        other => panic!("no owner sentence for {other}"),
+    }
+}
+
+/// A lockfile tool that also writes a file other than the lockfiles lands nothing: the set
+/// goes back to its agent and the owner reads that cargo changed other files.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_lockfile_tool_that_writes_another_file_tells_the_owner_why_the_set_went_back() {
+    let mut case = Case::new();
+    cargo_workspace(&mut case);
+    stand_in_cargo(&case, "", ": > stray.txt", Duration::from_secs(60));
+    let (id, _) = lockfile_clash_at_turn_end(&case, "b = { path = \"../b\" }", "b");
+    let set = set_within(&case, &id, REGENERATED_WITHIN, |set| {
+        set.state == ChangeState::Updating
+    });
+    assert_eq!(
+        set.state,
+        ChangeState::Updating,
+        "a tool that changes another file lands nothing and the agent fixes the clash"
+    );
+    assert!(!regenerated(&case, &set), "nothing was committed");
+    assert_eq!(
+        owner_notes_within(&case, OWNER_NOTE_WITHIN),
+        vec![went_back_note(&set, "outside")]
+    );
+    assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
+}
+
+/// Asserts the last regeneration on this thread refused for `why` on macOS, the one OS that
+/// regenerates lockfiles, and for `Why::Other` on every other OS. Input: the reason. Output:
+/// none.
+pub(super) fn assert_refused(why: went_back::Why) {
+    let expected = if cfg!(target_os = "macos") {
+        why
+    } else {
+        went_back::Why::Other
+    };
+    assert_eq!(lockfiles::REFUSED.get(), Some(expected));
+}
+
+/// A lockfile folder name with a control character reads with U+FFFD in the owner's note,
+/// and sixteen long paths with the longest agent label still fit the note's bound, naming
+/// how many more there are.
+#[test]
+fn a_control_character_in_a_lockfile_folder_reads_replaced_and_the_note_stays_bounded() {
+    let mut files = vec!["sub\u{7}dir/Cargo.lock".to_owned()];
+    files.extend((1..16).map(|n| format!("{}{n}/Cargo.lock", "d".repeat(300))));
+    let refusal = went_back::Refusal {
+        why: went_back::Why::Tool,
+        tool: "cargo",
+        files,
+    };
+    let agent = "a".repeat(crate::agents::LABEL_BYTES_MAX);
+    let note = went_back::went_back_note(&agent, Some(&refusal));
+    assert!(note.contains("sub\u{fffd}dir/Cargo.lock, "), "{note}");
+    assert!(!note.contains(char::is_control), "{note}");
+    assert!(note.contains(" more could not be updated automatically because cargo failed"));
+    assert!(note.len() <= crate::team::NOTE_BYTES_MAX, "{}", note.len());
+}
+
+/// Waits until a set's stand-in tool has written its start mark in the regeneration's
+/// worktree, for at most `REGENERATED_WITHIN`. A regeneration that ends before the mark
+/// fails the row at once, naming the set's state, since its tool can no longer start.
+/// Inputs: the case, the set and the mark's file name. Output: none; panics on either.
+#[cfg(target_os = "macos")]
+pub(super) fn tool_started(case: &Case, id: &ChangeSetId, mark: &str) {
+    let started = crate::projects_home::state_folder(&case.repo)
+        .join("worktrees")
+        .join(format!("regenerate-{}", id.as_str()))
+        .join(mark);
+    let deadline = Instant::now() + REGENERATED_WITHIN;
+    while !started.exists() {
+        assert!(
+            lockfiles::is_running(id) || started.exists(),
+            "the regeneration ended before its tool wrote {mark}: the set is {:?}",
+            case.view(id).state
+        );
+        assert!(Instant::now() < deadline, "the tool never wrote {mark}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[path = "prune_rows.rs"]
+mod prune_rows;
+
+/// A store connection on any file but the engine database names no engine root, so the
+/// lockfile tool is never confined or run: the regeneration is refused as setup, the set
+/// stays as it was and nothing temporary is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_store_off_the_engine_database_regenerates_nothing() {
+    let mut case = Case::new();
+    cargo_workspace(&mut case);
+    let id = lockfile_clash(&case, "b = { path = \"../b\" }", "b");
+    let engine = Path::new(case.db.path().unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let other = engine.join("other.db");
+    case.db
+        .execute("VACUUM INTO ?1", [other.to_str().unwrap()])
+        .unwrap();
+    let copy = Connection::open(&other).unwrap();
+    let mut record = store::load(&copy, &id).unwrap();
+    let before = (record.head.clone(), record.base.clone(), record.state);
+    assert_eq!(
+        lockfiles::regenerate(&copy, &mut record, &["Cargo.lock".to_owned()], None).unwrap(),
+        None
+    );
+    assert_refused(went_back::Why::Setup);
+    assert_eq!((record.head, record.base, record.state), before);
+    assert_eq!(regenerate_leftovers(&case), Vec::<String>::new());
+}

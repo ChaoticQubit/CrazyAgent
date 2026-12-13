@@ -1,4 +1,5 @@
 mod routes;
+mod watch;
 
 use crazyagent::agent_git::Layout;
 use crazyagent::coord::settings::SkillRole;
@@ -30,6 +31,10 @@ const WORKTREE_MODE: &str = "record-worktree-start";
 const RECORD_ARGS_MAX: usize = 10;
 const IDE_OPEN: &str = "e2e_ide_open";
 const CONFIGURE_PROFILE: &str = "desktop_configure_account_profile";
+/// The stack each async worker thread gets. A dev build polls the one `routes::route`
+/// future unoptimized, and its frame overflows tokio's 2 MiB default on the first call;
+/// 4 MiB is the smallest power of two that answers, so this keeps four times that.
+const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 /// The one bridge every route shares, as the app's `NativeState` does.
 type Shared = Arc<BridgeQueue>;
@@ -185,8 +190,14 @@ async fn configure_profile(state: &Shared, args: Value) -> Routed {
 }
 
 /// Serves one connection: routes its invoke on the shared bridge and writes the answer.
-/// Input: the stream, the shared bridge and the token. Output: nothing; failures close it.
-async fn serve(mut stream: TcpStream, state: Shared, token: Arc<String>) {
+/// Input: the stream, the shared bridge, the engine watch and the token. Output: nothing;
+/// failures close it.
+async fn serve(
+    mut stream: TcpStream,
+    state: Shared,
+    watched: Arc<watch::Watched>,
+    token: Arc<String>,
+) {
     let (status, answer) = match request(&mut stream, &token).await {
         Err(reason) => ("400 Bad Request", json!({ "refused": reason })),
         Ok(body) => match serde_json::from_slice::<Value>(&body) {
@@ -197,6 +208,10 @@ async fn serve(mut stream: TcpStream, state: Shared, token: Arc<String>) {
                         ide_open(&state, args).await
                     } else if command == CONFIGURE_PROFILE {
                         configure_profile(&state, args).await
+                    } else if command == watch::WATCH {
+                        watch::watch(&state, &watched, args)
+                    } else if command == watch::WATCH_NEXT {
+                        watch::next(&watched).await
                     } else {
                         routes::route(&state, &command, args).await
                     };
@@ -512,8 +527,24 @@ fn role_skills(args: &[OsString]) -> Result<String, String> {
 /// agent worktree starts. Input: the engine socket path. Output: prints `ready <port> <token>`
 /// once listening, or the recorded change set, the question's id, the installed skills, the
 /// start's or finish's answer or `started`; exits non-zero when it cannot.
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+fn main() -> std::process::ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            eprintln!("no async runtime");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(run())
+}
+
+/// Runs the mode `main` was started in on the runtime it builds. Input: the process
+/// arguments. Output: the exit code `main` returns.
+async fn run() -> std::process::ExitCode {
     let all: Vec<OsString> = std::env::args_os().skip(1).take(RECORD_ARGS_MAX).collect();
     if all.first().is_some_and(|mode| mode == ASK_MODE) {
         return match ask_owner(&all[1..]) {
@@ -588,7 +619,7 @@ async fn main() -> std::process::ExitCode {
     }
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(token.len(), TOKEN_BYTES * 2);
-    let listener = match crazyagent::spawn_gate::bind_tcp("127.0.0.1:0").await {
+    let listener = match kernel_processes::spawn_gate::bind_tcp("127.0.0.1:0").await {
         Ok(listener) => listener,
         Err(_) => {
             eprintln!("cannot listen on 127.0.0.1");
@@ -604,6 +635,7 @@ async fn main() -> std::process::ExitCode {
         socket,
     )))));
     let token = Arc::new(token);
+    let watched = Arc::new(watch::Watched::default());
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         std::process::exit(0);
@@ -613,12 +645,17 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     loop {
-        let Ok((stream, peer)) = crazyagent::spawn_gate::accept_tcp(&listener).await else {
+        let Ok((stream, peer)) = kernel_processes::spawn_gate::accept_tcp(&listener).await else {
             continue;
         };
         if !peer.ip().is_loopback() {
             continue;
         }
-        tokio::spawn(serve(stream, Arc::clone(&state), Arc::clone(&token)));
+        tokio::spawn(serve(
+            stream,
+            Arc::clone(&state),
+            Arc::clone(&watched),
+            Arc::clone(&token),
+        ));
     }
 }

@@ -2,6 +2,7 @@ use super::prices::Charged;
 use super::rules::{CodexState, Usage, advisor_usages, claude_usage, codex_usage, timestamp_ms};
 use super::{LimitSource, LimitWindow, Observation, failure, record_observation, storage};
 use crate::engine::EngineError;
+use crate::harnesses::manifest::RecordKind;
 use crate::protocol::{CredentialRef, ProjectId};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -207,13 +208,23 @@ pub enum Format {
 }
 
 impl Format {
-    /// The format of a harness id's session records. Input: the harness id.
-    /// Output: the format, None for a harness whose records the engine cannot read.
+    /// The format of a harness's session records, by the record reader the registry names
+    /// for it. A reader kind usage is not counted from is listed here by name. Input: the
+    /// harness id or an alias. Output: the format, None for a harness whose records the
+    /// engine cannot read.
     pub fn of(harness: &str) -> Option<Format> {
-        match crate::harnesses::spec(harness).map(|spec| spec.id) {
-            Some("claude-code") => Some(Format::Claude),
-            Some("codex") => Some(Format::Codex),
-            _ => None,
+        match crate::harnesses::registry::registry()
+            .get(harness)?
+            .record()
+        {
+            RecordKind::ClaudeSession => Some(Format::Claude),
+            RecordKind::CodexRollouts => Some(Format::Codex),
+            RecordKind::JsonlAppend
+            | RecordKind::JsonRewrite
+            | RecordKind::SqlitePoll
+            | RecordKind::MarkdownHistory
+            | RecordKind::Screen
+            | RecordKind::Unavailable => None,
         }
     }
 }
@@ -445,61 +456,6 @@ fn codex_line(
     (usage, reported.then_some(observation))
 }
 
-/// Names the tool call one Codex rollout line records, the way adoption counts it: a
-/// function or custom tool call by its name and parsed arguments, a local shell call by its
-/// command, and a skill it read by `skill:` and the skill's name too. Arguments longer than
-/// `ARGUMENTS_BYTES_MAX` count the call by its name alone. Input: the parsed line. Output:
-/// the counted names, at most two, none for any other line.
-fn codex_tools(value: &Value) -> Vec<String> {
-    let payload = &value["payload"];
-    if value["type"] != "response_item" {
-        return Vec::new();
-    }
-    let (name, input) = match payload["type"].as_str() {
-        Some("function_call") => (
-            payload["name"].as_str().unwrap_or_default(),
-            payload["arguments"]
-                .as_str()
-                .filter(|arguments| arguments.len() <= ARGUMENTS_BYTES_MAX)
-                .and_then(|arguments| serde_json::from_str(arguments).ok())
-                .unwrap_or(Value::Null),
-        ),
-        Some("custom_tool_call") => (payload["name"].as_str().unwrap_or_default(), Value::Null),
-        Some("local_shell_call") => ("local_shell_call", payload["action"].clone()),
-        _ => return Vec::new(),
-    };
-    let names: Vec<String> = crate::coord::adoption::tool_key(name, &input)
-        .into_iter()
-        .chain(crate::coord::adoption::skill_key(name, &input))
-        .collect();
-    assert!(names.len() <= 2);
-    names
-}
-
-/// Names the tool calls one Claude Code transcript line records, the way adoption counts
-/// them: each `tool_use` item of an assistant line by its name and input, and a skill it
-/// called or read by `skill:` and the skill's name too. Input: the parsed line. Output: the
-/// counted names, at most two a call, none for any other line.
-fn claude_tools(value: &Value) -> Vec<String> {
-    if value["type"] != "assistant" {
-        return Vec::new();
-    }
-    let mut names = Vec::new();
-    for item in value["message"]["content"].as_array().into_iter().flatten() {
-        if item["type"] != "tool_use" {
-            continue;
-        }
-        let name = item["name"].as_str().unwrap_or_default();
-        let called: Vec<String> = crate::coord::adoption::tool_key(name, &item["input"])
-            .into_iter()
-            .chain(crate::coord::adoption::skill_key(name, &item["input"]))
-            .collect();
-        assert!(called.len() <= 2);
-        names.extend(called);
-    }
-    names
-}
-
 /// Lists a home's session records, at most `FILES_PER_SCAN_MAX`, most recently changed
 /// first by [`changed_at`]: Claude Code's `projects/<folder>/<session>.jsonl` with its
 /// sub-agent records further down, also in the home a native lead's teammates run with
@@ -618,7 +574,7 @@ const NO_IDENTITY: (u64, u64) = (0, 0);
 /// on Windows before, so the caller's other checks decide. Inputs: the stored and the live
 /// identity. Output: whether they name the same record.
 fn same_record(stored: (u64, u64), live: (u64, u64)) -> bool {
-    stored == NO_IDENTITY || crate::file_identity::same_files(&[stored], &[live])
+    stored == NO_IDENTITY || kernel_common::file_identity::same_files(&[stored], &[live])
 }
 
 /// The identity a record's progress is kept under: its device and inode, as
@@ -1286,7 +1242,7 @@ pub(super) fn recount_read(
         return stopped;
     };
     let (identity, length) = (opened.1, opened.2);
-    if !crate::file_identity::same_files(&[listed], &[identity])
+    if !kernel_common::file_identity::same_files(&[listed], &[identity])
         || length < before
         || head_holds(&mut opened.0, &progress) != Some(true)
     {
@@ -1993,3 +1949,8 @@ mod windows_tests {
         assert!(open_record(&link).is_none());
     }
 }
+
+/// The tool call names one Codex or Claude Code record line holds, the way adoption counts
+/// them.
+mod tool_calls;
+use tool_calls::{claude_tools, codex_tools};

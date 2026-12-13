@@ -1174,7 +1174,7 @@ fn lead_tree_orders_workers_under_their_leads() {
 
 #[cfg(unix)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -1203,9 +1203,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn branches_name_what_each_real_linked_worktree_and_own_clone_has_checked_out() {
     let directory = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(directory.path()).unwrap();
-    let repo = root.join("repo");
-    let worktrees = root.join("worktrees");
-    for folder in [&repo, &worktrees, &root.join("engine")] {
+    let (repo, worktrees) = (root.join("repo"), root.join("worktrees"));
+    let engine = root.join("engine");
+    for folder in [&repo, &worktrees, &engine] {
         std::fs::create_dir(folder).unwrap();
     }
     git(&repo, &["init", "-q", "--template=", "-b", "main"]);
@@ -1214,7 +1214,7 @@ fn branches_name_what_each_real_linked_worktree_and_own_clone_has_checked_out() 
     std::fs::write(repo.join("README"), "tidepool\n").unwrap();
     git(&repo, &["add", "README"]);
     git(&repo, &["commit", "-q", "-m", "Start"]);
-    let connection = crate::landing::open(&root.join("engine")).unwrap();
+    let connection = crate::landing_log::seeded(crate::landing::open(&engine).unwrap());
     crate::team::initialize(&connection).unwrap();
     let status = tree();
     let linked = |id: i64, task: Option<&str>| {
@@ -1459,7 +1459,7 @@ fn naming_more_kept_screens_than_a_host_keeps_is_refused() {
     let mut status = tree();
     status.show_finished = true;
     status.agents.extend(
-        (0..=crate::terminal::KEPT_MAX as i64).map(|offset| TeamAgent {
+        (0..=kernel_processes::terminal::kept::KEPT_MAX as i64).map(|offset| TeamAgent {
             parent: Some(3),
             finished: true,
             ..agent(100 + offset, AgentRole::Sub, "codex", AgentStatus::Failed)
@@ -1472,7 +1472,7 @@ fn naming_more_kept_screens_than_a_host_keeps_is_refused() {
             .iter()
             .filter(|node| node.status == Some(AgentStatus::Failed) && node.kind == NodeKind::Sub)
             .count()
-            > crate::terminal::KEPT_MAX
+            > kernel_processes::terminal::kept::KEPT_MAX
     );
     name_kept(&mut shown, |_| true);
 }

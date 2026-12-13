@@ -3,6 +3,7 @@ use crazyagent_win_sandbox::principals;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
 
 /// The medium integrity level.
 const MEDIUM: u32 = 0x2000;
@@ -102,7 +103,7 @@ async fn a_bind_in_a_root_that_is_not_private_is_refused() {
     let (temp, engine, config, _) = engine_at_a_private_root().await;
     let plain = temp.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
-    let granted = crate::spawn_gate::collected(
+    let granted = kernel_processes::spawn_gate::collected(
         std::process::Command::new("icacls")
             .arg(&plain)
             .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]),
@@ -151,7 +152,7 @@ async fn a_second_engine_on_a_served_root_is_refused_with_engine_pipe_taken() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rogue_instance_with_another_pin_gets_no_byte_from_a_request() {
     let (temp, _engine, _config, socket) = engine_at_a_private_root().await;
-    let rogue = crate::ipc::serve_unpinned(&socket).unwrap();
+    let rogue = bus_gateway::endpoint::serve_unpinned(&socket).unwrap();
     let reading = tokio::spawn(async move {
         rogue.connect().await.unwrap();
         let mut rogue = rogue;
@@ -177,7 +178,7 @@ async fn a_restricted_client_is_refused_before_any_frame_is_parsed() {
     let server = Server::bind(&socket, engine, &config).unwrap();
     let (stop, stopped) = oneshot::channel();
     let running = tokio::spawn(server.run(stopped));
-    let name = crate::ipc::pipe_name_at(&socket).unwrap();
+    let name = bus_gateway::endpoint::pipe_name_at(&socket).unwrap();
     let frame = encode_frame(&create_request("restricted", temp.path())).unwrap();
     let refused = exchange_as(principals::restricted(), name, frame)
         .await
@@ -202,7 +203,7 @@ async fn a_restricted_client_that_opens_the_pipe_gets_no_reply() {
     let server = Server::bind(&socket, engine, &config).unwrap();
     let (stop, stopped) = oneshot::channel();
     let running = tokio::spawn(server.run(stopped));
-    let name = crate::ipc::pipe_name_at(&socket).unwrap();
+    let name = bus_gateway::endpoint::pipe_name_at(&socket).unwrap();
     let frame = encode_frame(&create_request("opened", temp.path())).unwrap();
     let answered = exchange_as(principals::restricted_with_user(), name, frame)
         .await
@@ -242,7 +243,7 @@ async fn a_medium_client_of_an_elevated_engine_gets_no_reply() {
     let server = Server::bind(&socket, engine, &config).unwrap();
     let (stop, stopped) = oneshot::channel();
     let running = tokio::spawn(server.run(stopped));
-    let name = crate::ipc::pipe_name_at(&socket).unwrap();
+    let name = bus_gateway::endpoint::pipe_name_at(&socket).unwrap();
     let frame = encode_frame(&create_request("medium", temp.path())).unwrap();
     let own = crazyagent_win_sandbox::pipe::own_integrity().unwrap();
     let answered = exchange_as(principals::medium(), name, frame)

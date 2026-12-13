@@ -2,7 +2,7 @@ use crazyagent_win_sandbox::dacl::{
     self, ADMINISTRATORS, ALL_APPLICATION_PACKAGES, OWNER_RIGHTS, SYSTEM, TRUSTED_INSTALLER,
 };
 use crazyagent_win_sandbox::private::{
-    Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list,
+    Facts, Store, judge, judge_folder, judge_store_before_label, label_list, list, uninherited,
 };
 
 const USER: [u8; 28] = [
@@ -85,6 +85,28 @@ fn facts(list: Option<Vec<u8>>) -> Facts {
         links: 1,
         remote: false,
     }
+}
+
+#[test]
+fn an_uninherited_list_keeps_every_entry_in_order_without_its_inherited_mark() {
+    let listed = |mark: u8| {
+        acl(&[
+            (DENY, 0, GENERIC_READ, &OTHER_USER[..]),
+            (ALLOW, INHERITABLE | mark, FULL, &SYSTEM[..]),
+            (OBJECT_ALLOW, mark, FULL, &CONTAINER[..]),
+            (ALLOW, mark, FULL, &USER[..]),
+        ])
+    };
+    let (inherited, own) = (listed(INHERITED), listed(0));
+    assert_eq!(uninherited(&inherited), Ok(own.clone()));
+    assert_eq!(uninherited(&own), Ok(own.clone()));
+    let mut roomy = inherited.clone();
+    roomy.extend([0; 8]);
+    let size = roomy.len() as u16;
+    roomy[2..4].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(uninherited(&roomy), Ok(own));
+    assert_eq!(uninherited(&acl(&[])), Ok(acl(&[])));
+    assert!(uninherited(&inherited[..7]).is_err());
 }
 
 /// W1 D1: a list holding only the user, SYSTEM and the administrators is private.

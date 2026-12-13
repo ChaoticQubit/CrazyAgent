@@ -1,6 +1,9 @@
 #![cfg(unix)]
 
-use crazyagent::sandbox::{ProjectSandbox, SECRET_ROOT_REFUSED, SandboxError, SandboxNetwork};
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::paths::SECRET_ROOT_REFUSED;
+use kernel_sandbox::profile::ProjectSandbox;
 use std::fs;
 use std::path::PathBuf;
 
@@ -37,6 +40,7 @@ fn case() -> Case {
 
 fn sandbox(case: &Case) -> ProjectSandbox {
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &case.project,
         &case.home,
         &case.tmp,
@@ -46,7 +50,9 @@ fn sandbox(case: &Case) -> ProjectSandbox {
 }
 
 fn guarded(case: &Case) -> ProjectSandbox {
-    sandbox(case).guard_engine(&case.runtime).unwrap()
+    sandbox(case)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
+        .unwrap()
 }
 
 fn owner_home() -> PathBuf {
@@ -75,6 +81,7 @@ fn a_root_that_holds_an_owner_secret_is_refused_as_read_root_worktree_and_projec
         walled(sandbox(&case).allow_read(&root));
         walled(sandbox(&case).allow_worktree(&root));
         walled(ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &root,
             &case.home,
             &case.tmp,
@@ -97,6 +104,7 @@ fn a_root_inside_an_owner_secret_is_refused() {
         walled(sandbox(&case).allow_read(&root));
         walled(sandbox(&case).allow_worktree(&root));
         walled(ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project,
             &root,
             &case.tmp,
@@ -114,23 +122,24 @@ fn a_root_that_holds_engine_secrets_is_refused_in_either_order() {
         sandbox(&case)
             .allow_read(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         sandbox(&case)
             .allow_worktree(&case.runtime)
             .unwrap()
-            .guard_engine(&case.runtime),
+            .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     walled(
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.root,
             &case.home,
             &case.tmp,
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -146,18 +155,19 @@ fn a_root_inside_an_engine_secret_is_refused_in_either_order() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project,
             &inner,
             &case.tmp,
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
 }
 
@@ -177,16 +187,15 @@ fn the_native_profiles_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&profiles));
 }
 
-/// V243-BACKUPS-SECRET r2: the folder where 2.5 keeps the keys the owner entered for app
-/// plugins, which a failed 2.5 restore move leaves in place, is an engine secret on 2.4.3
-/// like the saved account keys: no read root or worktree may be it or sit inside it, in
-/// either order, and the guarded sandbox names it among its secret paths.
+/// The folder of keys the owner entered for app plugins is an engine secret like the saved
+/// account keys: no read root or worktree may be it or sit inside it, in either order, and
+/// the guarded sandbox names it among its secret paths.
 #[test]
 fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
     let case = case();
@@ -200,17 +209,18 @@ fn the_plugin_keys_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     assert!(guarded(&case).secret_paths().contains(&keys));
 }
 
-/// V243-BACKUPS-SECRET: the folder of engine backups, which holds full copies of engine.db,
-/// the settings texts kept with them and, after a 2.5 restore, the plugin and account keys
-/// moved into its dated copy, is an engine secret like the saved account keys:
-/// no read root, worktree or project may be it or sit inside one backup in it, in either
-/// order, and the guarded sandbox names it among its secret paths.
+/// The folder of engine backups, which holds full copies of engine.db, the settings texts
+/// kept with them and the dated copy a restore keeps of the data it replaces, account and
+/// plugin keys included, is an engine secret like the saved account keys: no read root,
+/// worktree or project may be it or sit inside one backup or dated copy in it, in either
+/// order: a read root or worktree meets the secret wall, a project the refusal of a project
+/// in the engine folder. The guarded sandbox names it among its secret paths.
 #[test]
 fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
     let case = case();
@@ -227,18 +237,24 @@ fn the_backups_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
-        walled(
-            ProjectSandbox::new(
-                root,
-                &case.home,
-                &case.tmp,
-                SandboxNetwork::Only(Vec::new()),
-            )
-            .unwrap()
-            .guard_engine(&case.runtime),
-        );
+        let in_engine = ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            root,
+            &case.home,
+            &case.tmp,
+            SandboxNetwork::Only(Vec::new()),
+        )
+        .unwrap()
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap());
+        match in_engine {
+            Err(SandboxError::Invalid(reason)) => assert_eq!(
+                reason,
+                kernel_sandbox::lines::project_in_engine_line(&case.runtime)
+            ),
+            other => panic!("expected the project in engine refusal, got {other:?}"),
+        }
     }
     assert!(guarded(&case).secret_paths().contains(&backups));
 }
@@ -260,19 +276,20 @@ fn the_configured_sdk_homes_folder_is_an_engine_secret_no_root_may_cover() {
             sandbox(&case)
                 .allow_read(root)
                 .unwrap()
-                .guard_engine(&case.runtime),
+                .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
         );
     }
     walled(guarded(&case).allow_read(&case.runtime));
     walled(
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project,
             &home,
             &case.tmp,
             SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
-        .guard_engine(&case.runtime),
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap()),
     );
     assert!(guarded(&case).secret_paths().contains(&homes));
 }
@@ -305,7 +322,7 @@ fn unrelated_roots_and_look_alike_names_still_pass() {
         .unwrap()
         .allow_worktree(&worktree)
         .unwrap()
-        .guard_engine(&case.runtime)
+        .guard_engine(&kernel_sandbox::engine_root::fixture_root(&case.runtime).unwrap())
         .unwrap();
     assert_eq!(regrouped.read_roots(), [sibling].as_slice());
     let secrets = regrouped.secret_paths();

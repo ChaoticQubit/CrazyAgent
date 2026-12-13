@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { withPage } from "../browser.mjs";
-import { LIB, ROUTES, commands, plan, render } from "./bridge-routes.mjs";
+import { LIB, ROUTES, commands, nativeSources, plan, render } from "./bridge-routes.mjs";
 import { INTERNALS, POLL_MS, STEP_MS, closedPort, owner, required, serveApp, start as launch, stop, value } from "./e2e-harness.mjs";
 
 const appRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -30,7 +30,7 @@ const NO_SUB_AGENTS = readFileSync(new URL("../../../../crates/crazyagent/src/te
   .match(/pub const NO_SUB_AGENTS: &str =\s*"([^"]+)";/u)?.[1];
 /** Each harness kind that runs only as a master, with its sub-agent and message row labels:
  * those rows say why instead of holding a control. */
-const MASTER_ONLY = new Map([["rcli", ["rcli sub-agents", "Messages to rcli agents"]]]);
+const MASTER_ONLY = new Map([["rcli", ["RCLI sub-agents", "Messages to RCLI agents"]]]);
 const DEFAULT_COUNTED = ["start_work", "inspect_work", "update_work", "transfer_work", "finish_work", "ctx_*", "graphify", "Skill"];
 const COUNTED = ["start_work", "ctx_*", "review_notes"];
 
@@ -62,7 +62,7 @@ async function until(what, wanted, read) {
 async function onEngine(t, prefix, steps) {
   const engineBinary = required("E2E_ENGINE", "crazyagent engine binary");
   const bridgeBinary = required("E2E_BRIDGE", "desktop-e2e-bridge binary (cargo build -p crazyagent-desktop --bin desktop-e2e-bridge --features e2e-bridge)");
-  assert.equal(readFileSync(ROUTES, "utf8"), render(readFileSync(LIB, "utf8")), "routes.rs is stale: run node test/native/bridge-routes.mjs");
+  assert.equal(readFileSync(ROUTES, "utf8"), render(nativeSources()), "routes.rs is stale: run node test/native/bridge-routes.mjs");
   process.umask(0o077);
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   const runtime = join(root, "engine");

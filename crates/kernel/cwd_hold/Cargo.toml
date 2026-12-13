@@ -1,0 +1,17 @@
+[package]
+name = "crazyagent-kernel-cwd-hold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "kernel_cwd_hold"
+path = "src/lib.rs"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+crazyagent-kernel-processes = { path = "../processes" }
+tempfile = "=3.27.0"

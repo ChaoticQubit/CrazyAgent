@@ -1,0 +1,89 @@
+{
+  "cases": [
+    {
+      "name": "plain text is unchanged",
+      "input": "Hello, world",
+      "output": "Hello, world"
+    },
+    {
+      "name": "a c0 control becomes the replacement character",
+      "input": "a\u0007b",
+      "output": "a\ufffdb"
+    },
+    {
+      "name": "an escape becomes the replacement character and its sequence stays text",
+      "input": "\u001b[31mred",
+      "output": "\ufffd[31mred"
+    },
+    {
+      "name": "a carriage return becomes the replacement character",
+      "input": "a\rb",
+      "output": "a\ufffdb"
+    },
+    {
+      "name": "del and a c1 control become the replacement character",
+      "input": "a\u007fb\u0085c",
+      "output": "a\ufffdb\ufffdc"
+    },
+    {
+      "name": "a bidi override and an isolate become the replacement character",
+      "input": "x\u202ey\u2066z",
+      "output": "x\ufffdy\ufffdz"
+    },
+    {
+      "name": "a newline is kept",
+      "input": "one\ntwo",
+      "output": "one\ntwo"
+    },
+    {
+      "name": "a tab goes to the next 4-column stop",
+      "input": "a\tb",
+      "output": "a   b"
+    },
+    {
+      "name": "a leading tab takes 4 columns",
+      "input": "\tx",
+      "output": "    x"
+    },
+    {
+      "name": "a tab at a stop takes a full 4 columns",
+      "input": "abcd\te",
+      "output": "abcd    e"
+    },
+    {
+      "name": "a newline restarts the columns",
+      "input": "ab\n\tc",
+      "output": "ab\n    c"
+    },
+    {
+      "name": "a zero-width character is shown escaped",
+      "input": "a\u200bb",
+      "output": "a\\u200bb"
+    },
+    {
+      "name": "a tab after an escape counts the escape's columns",
+      "input": "\u200b\tx",
+      "output": "\\u200b  x"
+    },
+    {
+      "name": "a tag character is shown escaped",
+      "input": "t\udb40\udc67",
+      "output": "t\\u{e0067}"
+    },
+    {
+      "name": "a wide character counts one column",
+      "input": "\u6f22\tx",
+      "output": "\u6f22   x"
+    },
+    {
+      "name": "a combining mark counts one column",
+      "input": "e\u0301\tx",
+      "output": "e\u0301  x"
+    },
+    {
+      "name": "an emoji with its selector stays",
+      "input": "\ud83d\udc4d\ufe0f up",
+      "output": "\ud83d\udc4d\ufe0f up"
+    }
+  ]
+}

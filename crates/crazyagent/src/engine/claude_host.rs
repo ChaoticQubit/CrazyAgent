@@ -13,7 +13,7 @@ use crate::master_step_limit::StepLimit;
 #[cfg(unix)]
 use crate::master_time_limit::{RUN_TIME_MAX, START_TIME_MAX};
 #[cfg(unix)]
-use crate::platform::fd_wait::{self, Wake};
+use kernel_processes::fd_wait::{self, Wake};
 
 /// The code a Claude master stops with when it has not started by its start bound: the
 /// run clock's end when the owner's time limit bounds it, as the other masters stop, else
@@ -28,7 +28,7 @@ pub(crate) fn start_end_code(clocked: bool) -> &'static str {
 }
 use crate::protocol::{CredentialRef, ProjectId, RequestId};
 use crate::routing::ResourceBudget;
-use crate::sandbox::InstalledSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
 #[cfg(unix)]
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -456,9 +456,10 @@ impl Fault {
             Self::Host(code) => failure(code),
             Self::Protocol(error) => protocol_error(error),
             Self::Exit(Some(code))
-                if crate::sandbox::held_stop(std::env::consts::OS, code).is_some() =>
+                if kernel_sandbox::profile::consts::held_stop(std::env::consts::OS, code)
+                    .is_some() =>
             {
-                failure(crate::sandbox::HELD_STOP_CAUSE)
+                failure(kernel_sandbox::profile::consts::HELD_STOP_CAUSE)
             }
             Self::Exit(Some(code)) => EngineError(format!("claude_host_native_exit_{code}")),
             Self::Exit(None) => failure("claude_host_native_exit_signal"),
@@ -472,7 +473,7 @@ impl Fault {
         let Self::Exit(Some(code)) = self else {
             return false;
         };
-        crate::sandbox::held_stop(std::env::consts::OS, code).is_some()
+        kernel_sandbox::profile::consts::held_stop(std::env::consts::OS, code).is_some()
     }
 }
 
@@ -592,7 +593,9 @@ impl ClaudeHost {
             group: Arc::clone(&group),
             diagnostic: Arc::clone(&kept),
             close_time: limits.cleanup_time
-                + if sandbox.lineage_check() != crate::sandbox::LineageCheck::Unneeded {
+                + if sandbox.lineage_check()
+                    != kernel_sandbox::profile::command::LineageCheck::Unneeded
+                {
                     crate::harnesses::leftovers::STOP_TIME
                 } else {
                     Duration::ZERO

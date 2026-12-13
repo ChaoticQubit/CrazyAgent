@@ -5,6 +5,7 @@ use super::*;
 /// line's bound, and says what to tell the owner; a launch with none says nothing of them.
 #[test]
 fn a_launch_that_left_batch_file_servers_out_names_them_in_its_tools_section() {
+    plugin_switches_loaded();
     assert_eq!(batch_files_line(&[]), None);
     let names = |count: usize| {
         (0..count)
@@ -87,6 +88,7 @@ fn a_launch_that_left_batch_file_servers_out_names_them_in_its_tools_section() {
 /// calls them no Windows program; a launch with both causes carries both lines.
 #[test]
 fn a_launch_that_left_not_found_servers_out_names_them_on_their_own_line() {
+    plugin_switches_loaded();
     assert_eq!(not_found_line(&[]), None);
     let one = not_found_line(&["gone".to_owned()]).unwrap();
     assert!(

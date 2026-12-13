@@ -234,9 +234,7 @@ impl ChannelCase {
 
     fn admission(&self) -> Admission {
         let client = self.client(OwnerClientKind::Tui);
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAO1");
-        packet[5..].copy_from_slice(&client.token);
+        let packet = crate::engine::secret_frame::owner_packet(b"CAO1", 0, &client.token);
         self.host.authority.authenticate(&packet).unwrap()
     }
 
@@ -297,7 +295,7 @@ impl ChannelCase {
         (fact, launch)
     }
 
-    fn token(&self) -> [u8; 32] {
+    fn token(&self) -> crate::engine::secret_frame::OwnerToken {
         self.host
             .authority
             .native_auth
@@ -306,13 +304,11 @@ impl ChannelCase {
             .as_ref()
             .unwrap()
             .token
+            .clone()
     }
 
-    fn packet(&self) -> [u8; 37] {
-        let mut packet = [0; 37];
-        packet[..4].copy_from_slice(b"CAN1");
-        packet[5..].copy_from_slice(&self.token());
-        packet
+    fn packet(&self) -> crate::engine::secret_frame::OwnerPacket {
+        crate::engine::secret_frame::owner_packet(b"CAN1", 0, &self.token())
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -358,9 +354,10 @@ impl ChannelCase {
     }
 
     async fn raw(&self, packet: &[u8; 37]) -> Stream {
-        let mut stream = crate::ipc::owner_connect(self.host.authority.root.path.join(SOCKET))
-            .await
-            .unwrap();
+        let mut stream =
+            bus_gateway::endpoint::owner_connect(self.host.authority.root.path.join(SOCKET))
+                .await
+                .unwrap();
         stream.write_all(packet).await.unwrap();
         stream
     }
@@ -536,7 +533,7 @@ async fn native_auth_channel_bootstrap_writes_exact_token_length_and_closes_chil
     channel_case(|case| async move {
         let (_, launch) = case.launch("bootstrap-token-pipe").await;
         let before = case.snapshot();
-        let mut child = crate::spawn_gate::spawn(
+        let mut child = kernel_processes::spawn_gate::spawn(
             ProcessCommand::new("/usr/bin/wc")
                 .arg("-c")
                 .env_clear()
@@ -588,7 +585,7 @@ async fn native_auth_channel_rejects_owner_runner_and_reserved_capability_roles(
                     } else {
                         OwnerClientKind::Desktop
                     };
-                    packet[5..].copy_from_slice(&case.client(kind).token);
+                    packet[5..].copy_from_slice(&**case.client(kind).token);
                 }
                 "as-tui" | "as-desktop" => {
                     packet[..4].copy_from_slice(b"CAO1");
@@ -1176,7 +1173,7 @@ async fn native_auth_channel_any_real_child_effect_forbids_no_effect_retirement(
         let guard = case.guard(&fact, NativeProfileUsePurpose::Authentication);
         assert!(channel.revalidate(&guard).await.is_ok());
         let mut session = CustodySession::new(guard);
-        let mut child = crate::spawn_gate::spawn(
+        let mut child = kernel_processes::spawn_gate::spawn(
             ProcessCommand::new("/usr/bin/true")
                 .env_clear()
                 .stdin(Stdio::null())
@@ -1251,4 +1248,18 @@ async fn native_auth_channel_logout_no_child_retirement_preserves_real_action_an
         drop((channel, launch));
     })
     .await;
+}
+
+/// Returns the size of the value an `Authority` field may hold. Input: a function that picks
+/// the field. Output: the held value's size in bytes.
+fn payload<T>(_: for<'a> fn(&'a Authority) -> &'a Mutex<Option<T>>) -> usize {
+    size_of::<T>()
+}
+
+/// The custody slot is held behind a pointer, so taking it moves only the pointer and leaves
+/// no copy of its owner token in the authority's memory.
+#[test]
+fn the_custody_slot_is_held_behind_a_pointer() {
+    let held = payload(|authority| &authority.native_auth);
+    assert_eq!(held, size_of::<usize>());
 }

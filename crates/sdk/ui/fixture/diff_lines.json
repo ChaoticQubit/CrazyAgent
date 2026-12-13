@@ -1,0 +1,464 @@
+{
+  "cases": [
+    {
+      "name": "invalid utf-8 becomes U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\ufffdb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a cut multi-byte sequence becomes one U+FFFD",
+      "kind": "remove",
+      "raw": [
+        {
+          "hex": "61e28262"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\ufffdb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a bidi control becomes U+FFFD",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "a\u202eb"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\ufffdb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a c0 control becomes U+FFFD",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "a\u0007b"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\ufffdb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a newline becomes U+FFFD",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "a\nb"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\ufffdb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a trailing carriage return becomes U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "x\r"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "x\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a zero-width space is escaped",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "a\u200bb"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a\\u200bb"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a tab goes to the next 4-column stop",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "ab\tc"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "ab  c"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "an input clipped flag is kept",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "abc"
+        }
+      ],
+      "clipped_in": true,
+      "text": [
+        {
+          "utf8": "abc"
+        }
+      ],
+      "clipped": true
+    },
+    {
+      "name": "a hunk line keeps its text",
+      "kind": "hunk",
+      "raw": [
+        {
+          "utf8": "@@ -1 +1 @@"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "@@ -1 +1 @@"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a no newline line keeps its text",
+      "kind": "no_newline",
+      "raw": [
+        {
+          "utf8": " No newline at end of file"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": " No newline at end of file"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "8192 bytes after escaping is not clipped",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "\t",
+          "repeat": 2048
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": " ",
+          "repeat": 8192
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "one byte past 8192 after escaping is clipped",
+      "kind": "context",
+      "raw": [
+        {
+          "utf8": "\t",
+          "repeat": 2048
+        },
+        {
+          "utf8": "a"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": " ",
+          "repeat": 8192
+        }
+      ],
+      "clipped": true
+    },
+    {
+      "name": "a literal backslash-u text at the edge stays as typed",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8186
+        },
+        {
+          "utf8": "\\u{e0067}"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8186
+        },
+        {
+          "utf8": "\\u{e00"
+        }
+      ],
+      "clipped": true
+    },
+    {
+      "name": "a tag character that fits exactly is shown whole",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8183
+        },
+        {
+          "utf8": "\udb40\udc67"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8183
+        },
+        {
+          "utf8": "\\u{e0067}"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a tag character past the edge is not shown at all",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8184
+        },
+        {
+          "utf8": "\udb40\udc67"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8184
+        }
+      ],
+      "clipped": true
+    },
+    {
+      "name": "a zwj sequence cut at the zwj shows the zwj escaped",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8182
+        },
+        {
+          "utf8": "\ud83d\udc68\u200d\ud83d\udc69"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8182
+        },
+        {
+          "utf8": "\ud83d\udc68\\u200d"
+        }
+      ],
+      "clipped": true
+    },
+    {
+      "name": "an overlong two-byte lead is two U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "c0af"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "an overlong three-byte form is three U+FFFD",
+      "kind": "remove",
+      "raw": [
+        {
+          "hex": "e080af"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "an encoded surrogate is three U+FFFD",
+      "kind": "context",
+      "raw": [
+        {
+          "hex": "eda080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a code point past U+10FFFF is four U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "f4908080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "lone continuation bytes are one U+FFFD each",
+      "kind": "context",
+      "raw": [
+        {
+          "hex": "8080"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a byte that never starts a sequence is one U+FFFD",
+      "kind": "remove",
+      "raw": [
+        {
+          "hex": "f5"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffd"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a truncated sequence before ascii is one U+FFFD",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "e28261"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ufffda"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a valid four-byte emoji is kept",
+      "kind": "add",
+      "raw": [
+        {
+          "hex": "f09f918d"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "\ud83d\udc4d"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "a joiner escaped at the cut does not hide a longer run that fits",
+      "kind": "add",
+      "raw": [
+        {
+          "utf8": "a",
+          "repeat": 8185
+        },
+        {
+          "hex": "c2a9e2808dc2a978"
+        }
+      ],
+      "clipped_in": false,
+      "text": [
+        {
+          "utf8": "a",
+          "repeat": 8185
+        },
+        {
+          "utf8": "\u00a9\u200d\u00a9"
+        }
+      ],
+      "clipped": true
+    }
+  ]
+}

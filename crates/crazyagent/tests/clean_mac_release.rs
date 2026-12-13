@@ -17,7 +17,9 @@ const RELEASE_SOURCES: [&str; 8] = [
     "apps/desktop/src-tauri/tauri.conf.json",
     "apps/desktop/src-tauri/tauri.linux.conf.json",
 ];
-const MANIFESTS_MAX: usize = 64;
+/// The most tracked manifests the release rows read: about twice the manifests the repo
+/// tracks, so a new crate fits and a runaway listing still stops the row.
+const MANIFESTS_MAX: usize = 128;
 const LISTING_BYTES_MAX: usize = 64 * 1024;
 
 fn repo() -> PathBuf {
@@ -44,7 +46,7 @@ fn names_feature(value: &toml::Value, feature: &str) -> bool {
 /// engine. Folders git does not track (agent worktrees, tool state) are never read.
 /// Input: the repo. Output: the manifests, relative to the repo.
 fn tracked_manifests(repo: &Path) -> Vec<PathBuf> {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("git")
             .arg("-C")
             .arg(repo)

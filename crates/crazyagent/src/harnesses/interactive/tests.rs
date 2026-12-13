@@ -108,22 +108,22 @@ fn with_git_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
         .map(|(_, home)| PathBuf::from(home))
         .unwrap();
     env.extend(
-        toolchains::agent_env(&home, &ToolHomes::owner().unwrap())
+        kernel_sandbox::toolchains::agent_env(&home, &ToolHomes::owner().unwrap())
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value.into_string().unwrap())),
     );
     let prefix = env
         .iter()
         .find(|(name, _)| name == "TMPDIR")
-        .map(|(_, tmp)| crate::sandbox::shell_tmp_prefix(Path::new(tmp)));
+        .map(|(_, tmp)| kernel_sandbox::profile::env::shell_tmp_prefix(Path::new(tmp)));
     if let Some(prefix) = prefix {
         env.push(("TMPPREFIX".to_owned(), prefix.to_str().unwrap().to_owned()));
     }
     env.extend(
-        crate::sandbox::AGENT_GIT_ENV
+        kernel_sandbox::profile::consts::AGENT_GIT_ENV
             .into_iter()
-            .chain(crate::sandbox::AGENT_TLS_ENV)
-            .chain(crate::sandbox::AGENT_HOME_ENV)
+            .chain(kernel_sandbox::profile::consts::AGENT_TLS_ENV)
+            .chain(kernel_sandbox::profile::consts::AGENT_HOME_ENV)
             .map(|(name, value)| (name.to_owned(), value.to_owned())),
     );
     env
@@ -146,26 +146,21 @@ fn no_secret(command: &InteractiveCommand) {
 #[test]
 fn every_catalog_harness_has_its_own_interactive_app_except_rcli() {
     let case = Case::new();
-    let expected: [(&str, &[&str], Option<&str>); 20] = [
+    let expected: [(&str, &[&str], Option<&str>); 15] = [
         ("opencode", &[], Some("--model")),
         ("gemini-cli", &[], Some("--model")),
-        ("cursor-agent", &[], Some("--model")),
         ("fx", &[], None),
-        ("antigravity", &[], None),
         ("openclaw", &["tui"], None),
         ("pi", &[], Some("--model")),
-        ("amp", &[], None),
         ("goose", &["session"], None),
         ("aider", &[], Some("--model")),
         ("qwen-code", &[], Some("--model")),
         ("crush", &[], None),
         ("droid", &[], None),
-        ("kiro", &["chat"], None),
         ("copilot", &[], Some("--model")),
         ("cline", &[], None),
         ("continue", &[], None),
         ("openhands", &[], None),
-        ("auggie", &[], None),
         ("kimi", &[], None),
     ];
     let ids: Vec<&str> = crate::harnesses::specs()
@@ -512,7 +507,7 @@ fn a_keyed_codex_reads_its_key_from_the_key_file_and_never_from_its_environment(
         key_file.display()
     );
     assert!(built.argv.contains(&provider), "{:?}", built.argv);
-    let helper = crate::spawn_gate::output(
+    let helper = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/cat")
             .arg(&key_file)
             .stdin(std::process::Stdio::null())
@@ -524,7 +519,7 @@ fn a_keyed_codex_reads_its_key_from_the_key_file_and_never_from_its_environment(
 
     #[cfg(target_os = "macos")]
     {
-        let output = crate::spawn_gate::output(
+        let output = kernel_processes::spawn_gate::output(
             std::process::Command::new(&built.argv[0])
                 .args(&built.argv[1..])
                 .env_clear()
@@ -576,7 +571,7 @@ fn the_codex_bridge_attaches_the_app_to_its_app_server_and_stops_the_server_afte
         )
     };
     let bridge = |codex: &Path, resume: &str| {
-        crate::spawn_gate::output(
+        kernel_processes::spawn_gate::output(
             std::process::Command::new("/bin/sh")
                 .args(["-c", CODEX_BRIDGE_SCRIPT, "codex-bridge"])
                 .arg(codex)
@@ -613,7 +608,7 @@ fn the_codex_bridge_attaches_the_app_to_its_app_server_and_stops_the_server_afte
     );
     let pid = std::fs::read_to_string(&server).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while crate::spawn_gate::output(
+    while kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/kill")
             .args(["-0", pid.trim()])
             .stdin(std::process::Stdio::null())
@@ -777,7 +772,7 @@ fn a_keyed_claude_gets_its_key_through_its_key_helper_and_a_local_one_a_placehol
             .iter()
             .any(|(name, _)| name == "ANTHROPIC_API_KEY")
     );
-    let helper = crate::spawn_gate::output(
+    let helper = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/sh")
             .args(["-c", settings["apiKeyHelper"].as_str().unwrap()])
             .stdin(std::process::Stdio::null())
@@ -886,7 +881,7 @@ fn a_key_written_under_a_narrow_umask_in_its_own_process() {
 #[test]
 fn a_key_written_under_a_narrow_umask_is_still_a_private_file() {
     let case = Case::new();
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -938,7 +933,7 @@ fn a_key_write_cut_short_in_its_own_process() {
 #[test]
 fn a_key_write_cut_short_leaves_no_key_file() {
     let case = Case::new();
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         std::process::Command::new("/bin/sh")
             .args([
                 "-c",
@@ -1132,9 +1127,11 @@ fn a_claude_config_that_is_a_fifo_or_link_is_refused_without_blocking() {
     let project = case.path().join("work");
     let config = case.home().join(".claude.json");
     assert!(
-        crate::spawn_gate::status(std::process::Command::new("/usr/bin/mkfifo").arg(&config))
-            .unwrap()
-            .success()
+        kernel_processes::spawn_gate::status(
+            std::process::Command::new("/usr/bin/mkfifo").arg(&config)
+        )
+        .unwrap()
+        .success()
     );
     assert_eq!(
         prepare_claude_home(&case.home(), &project).unwrap_err().0,
@@ -1181,13 +1178,13 @@ fn the_owner_git_identity_reaches_a_pane_agent_environment() {
 }
 
 fn tools_on_path() -> String {
-    toolchains::agent_path(&ToolHomes::owner().unwrap(), TOOLS_ON_PATH)
+    kernel_sandbox::toolchains::agent_path(&ToolHomes::owner().unwrap(), TOOLS_ON_PATH)
 }
 
 #[test]
 fn a_pane_gets_the_agent_short_temp_folder_and_the_toolchain_settings() {
     let case = Case::new();
-    let tmp = toolchains::make_tmp(&case.home()).unwrap();
+    let tmp = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
     for harness in ["codex", "claude-code"] {
         let request = case.request(harness, case.subscription(), true);
         let built = command(&request, None, &run(None)).unwrap();
@@ -1211,7 +1208,7 @@ fn a_pane_gets_the_agent_short_temp_folder_and_the_toolchain_settings() {
             );
         }
     }
-    toolchains::remove_tmp(&case.home()).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
 }
 
 /// Builds the real project context `for_project` gives the case's project: an engine
@@ -1495,7 +1492,7 @@ fn the_installed_codex_reads_a_native_lead_with_its_own_sub_agents_on() {
             .current_dir(case.path().join("work"))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let output = crate::spawn_gate::output(&mut features).unwrap();
+        let output = kernel_processes::spawn_gate::output(&mut features).unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(
             output.status.success(),
@@ -1681,7 +1678,7 @@ fn a_native_lead_s_teammates_get_their_own_config_home_and_the_lead_s_sign_in() 
 #[test]
 fn a_native_lead_s_temp_folder_is_its_own_and_its_teammates_keep_the_shared_one() {
     let case = Case::new();
-    let shared = toolchains::make_tmp(&case.home()).unwrap();
+    let shared = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
     let own = toolchains::native_lead_tmp(&shared);
     let request = case.request("claude-code", case.subscription(), true);
     let tmux = case.executable("tmux", "#!/bin/sh\nexit 0\n");
@@ -1727,7 +1724,7 @@ fn a_native_lead_s_temp_folder_is_its_own_and_its_teammates_keep_the_shared_one(
     );
     assert!(!script.exists());
     drop(installed);
-    toolchains::remove_tmp(&case.home()).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
 }
 
 #[test]
@@ -1807,7 +1804,7 @@ fn a_pane_path_starts_with_the_agent_git_only_while_the_temp_folder_holds_it() {
     };
     assert_eq!(path_of(true), tools_on_path());
     assert_eq!(path_of(false), TOOLS_OFF_PATH);
-    let tmp = toolchains::make_tmp(&case.home()).unwrap();
+    let tmp = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
     let bin = tmp.join("bin");
     assert_eq!(
         path_of(true),
@@ -1817,7 +1814,7 @@ fn a_pane_path_starts_with_the_agent_git_only_while_the_temp_folder_holds_it() {
         path_of(false),
         format!("{}:{TOOLS_OFF_PATH}", bin.display())
     );
-    toolchains::remove_tmp(&case.home()).unwrap();
+    toolchains::remove_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &case.home()).unwrap();
 }
 
 #[test]
@@ -2108,8 +2105,8 @@ fn a_harness_entry_inside_a_project_never_launches() {
     std::fs::create_dir_all(project.join(".crazyagent")).unwrap();
     let entry = project.join("bin").join("codex");
     stand_in(&entry);
-    let places = crate::tools::Places::from_environment(None);
-    let line = crate::tools::resolve_entry(&entry, &places)
+    let places = crate::tools::tools_places(None);
+    let line = kernel_processes::finding::resolve_entry(&entry, &places)
         .unwrap_err()
         .line();
     assert_eq!(launch_words(&entry), Err(LaunchError(line.clone(), None)));
@@ -2132,17 +2129,17 @@ fn a_shim_harness_starts_its_real_install_or_else_itself_unless_agents_can_write
     stand_in(&shim);
     let real = base.join("real");
     stand_in(&real.join(name));
-    let found = crate::tools::Places::new(vec![real.clone()], Some(home.clone()));
+    let found = crate::tools::tools_new(vec![real.clone()], Some(home.clone()));
     assert!(crate::harnesses::is_shim(found.home(), &shim));
     assert_eq!(launch_tool(&shim, &found).unwrap().entry, real.join(name));
-    let none = crate::tools::Places::new(Vec::new(), Some(home));
+    let none = crate::tools::tools_new(Vec::new(), Some(home));
     assert_eq!(launch_tool(&shim, &none).unwrap().entry, shim);
     let project = base.join("project");
     std::fs::create_dir_all(project.join(".crazyagent")).unwrap();
     let inside_home = project.join("home");
     let inside = inside_home.join(".volta/bin").join(name);
     stand_in(&inside);
-    let places = crate::tools::Places::new(Vec::new(), Some(inside_home));
+    let places = crate::tools::tools_new(Vec::new(), Some(inside_home));
     assert!(launch_tool(&inside, &places).is_err());
 }
 
@@ -2161,7 +2158,7 @@ fn a_shim_under_a_sticky_shared_folder_starts_as_given_by_the_resolver_rule() {
     let home = mine.join("home");
     let shim = home.join(".volta/bin").join(name);
     stand_in(&shim);
-    let places = crate::tools::Places::new(Vec::new(), Some(home));
+    let places = crate::tools::tools_new(Vec::new(), Some(home));
     assert!(crate::harnesses::is_shim(places.home(), &shim));
     assert_eq!(launch_tool(&shim, &places).unwrap().entry, shim);
     std::fs::set_permissions(
@@ -2191,7 +2188,7 @@ fn a_shim_reached_through_a_link_agents_can_move_never_starts_as_given() {
     let shim = home.join(".volta/bin").join(name);
     std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&hop, &shim).unwrap();
-    let places = crate::tools::Places::new(Vec::new(), Some(home));
+    let places = crate::tools::tools_new(Vec::new(), Some(home));
     assert!(crate::harnesses::is_shim(places.home(), &shim));
     assert!(
         !places.agent_writable(&shim),
@@ -2212,12 +2209,12 @@ fn a_pinned_harness_inside_a_project_is_refused_by_name_not_reported_missing() {
     std::fs::create_dir_all(project.join(".crazyagent")).unwrap();
     let entry = project.join("bin").join("codex");
     stand_in(&entry);
-    let places = crate::tools::Places::from_environment(None);
-    let missing = crate::tools::resolve_entry(&entry, &places).unwrap_err();
-    assert_eq!(missing.reason, crate::tools::Reason::Refused);
+    let places = crate::tools::tools_places(None);
+    let missing = kernel_processes::finding::resolve_entry(&entry, &places).unwrap_err();
+    assert_eq!(missing.reason, kernel_processes::finding::Reason::Refused);
     assert_eq!(
         missing.refused.map(|refused| refused.why),
-        Some(crate::tools::Refusal::AgentsCanWrite)
+        Some(kernel_processes::finding::Refusal::AgentsCanWrite)
     );
     let LaunchError(line, _) = launch_tool(&entry, &places).unwrap_err();
     assert!(line.contains(&entry.display().to_string()), "{line}");
@@ -2261,6 +2258,56 @@ fn a_claude_terminal_launch_takes_the_owner_retry_cap() {
             );
         }
     }
+}
+
+#[test]
+fn a_name_outside_the_catalog_keeps_its_headless_reason() {
+    for name in ["unknown", "Codex", ""] {
+        assert_eq!(
+            support(name),
+            Support::HeadlessOnly {
+                reason: "not in the harness catalog"
+            },
+            "{name}"
+        );
+    }
+}
+
+const STANDIN: &str = include_str!("../../../tests/fixtures/harness/standin-jsonl-append.yaml");
+
+fn standin_settings() -> settings::TerminalSettings {
+    let manifest = crate::harnesses::manifest::parse(STANDIN.as_bytes()).unwrap();
+    settings::TerminalSettings::read(&manifest).unwrap()
+}
+
+fn keyless(case: &Case) -> AccountBinding {
+    AccountBinding::Url {
+        home: case.home(),
+        base_url: "http://127.0.0.1:9/v1".into(),
+        key: None,
+    }
+}
+
+/// DEC-180 Task 16: until the tasks that hand them over land, a manifest harness's pane
+/// refuses an account with a key, tools off and Full access, as Task 11's turns do.
+#[test]
+fn a_manifest_command_refuses_a_keyed_account_tools_off_and_full_access() {
+    let case = Case::new();
+    let settings = standin_settings();
+    let keyed = case.request("standin-jsonl-append", case.keyed(None), true);
+    let key_file = case.path().join("key");
+    let refused = command_with(&keyed, None, &run(Some(&key_file)), Some(&settings));
+    assert_eq!(refused.err(), Some(failure("launch_key_relay_unsupported")));
+    let off = case.request("standin-jsonl-append", keyless(&case), false);
+    let refused = command_with(&off, None, &run(None), Some(&settings));
+    assert_eq!(refused.err(), Some(failure("launch_tools_off_unsupported")));
+    let mut full = case.request("standin-jsonl-append", keyless(&case), true);
+    let scratch = full.working_dir.parent().unwrap().to_path_buf();
+    full.boundary = super::super::launch::tests::full_access_for_test(&full.working_dir, &scratch);
+    let refused = command_with(&full, None, &run(None), Some(&settings));
+    let mac = cfg!(target_os = "macos");
+    let code = ["launch_sandbox_unavailable", "launch_harness_unsupported"][usize::from(mac)];
+    assert_eq!(refused.err(), Some(failure(code)));
 }
 
 /// RV-DS241-205: a Claude Code terminal launch, a native lead and the teammates its script
@@ -2323,7 +2370,7 @@ fn the_claude_sign_in_floor_never_falls_below_the_first_claude_with_the_snapshot
 #[test]
 #[ignore]
 fn a_teammate_command_written_under_a_narrow_umask_in_its_own_process() {
-    let Some(folder) = std::env::var_os(crate::spawn_gate::ROW_FOLDER) else {
+    let Some(folder) = std::env::var_os(kernel_processes::spawn_gate::ROW_FOLDER) else {
         return;
     };
     let case = Case::new();
@@ -2350,23 +2397,5 @@ fn a_teammate_command_written_under_a_narrow_umask_in_its_own_process() {
     std::fs::write(Path::new(&folder).join("outcome"), outcome).unwrap();
 }
 
-/// UMASK-MODE-ASSERTS: an engine that inherited a umask clearing the owner's write bit
-/// still writes a native lead's teammate command as a private 0700 program, where it used
-/// to panic on the file's mode after writing.
-#[test]
-fn a_teammate_command_written_under_a_narrow_umask_is_a_private_program() {
-    let folder = tempfile::tempdir().unwrap();
-    let status = crate::spawn_gate::row_alone(
-        "harnesses::interactive::tests::a_teammate_command_written_under_a_narrow_umask_in_its_own_process",
-        ":",
-        folder.path(),
-    );
-    assert!(
-        status.success(),
-        "the write under umask 0277 ended in {status}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(folder.path().join("outcome")).unwrap(),
-        "ok 700"
-    );
-}
+mod manifest_command_tests;
+mod teammate_command_tests;

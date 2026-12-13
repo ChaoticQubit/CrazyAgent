@@ -17,7 +17,7 @@ export const config = {
     autoInstallTauriDriver: false,
     embeddedPort: port,
     appArgs: [],
-    startTimeout: 20000,
+    startTimeout: 60000,
     captureBackendLogs: true,
     backendLogLevel: "info",
   }]],

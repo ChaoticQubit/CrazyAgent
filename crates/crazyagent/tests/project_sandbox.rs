@@ -1,11 +1,13 @@
 #![cfg(target_os = "macos")]
 
-use crazyagent::sandbox::policy::{AgentAccess, AgentPolicy, ToolCacheScope};
-use crazyagent::sandbox::tool_cache::CacheShape;
-use crazyagent::sandbox::{
-    InstalledSandbox, LinuxStrict, LinuxSupervisor, ProjectSandbox, Sandbox, SandboxError,
-    SandboxNetwork, SandboxRemote, agent_env, tool_cache,
-};
+use crazyagent::sandbox::tool_cache;
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy, ToolCacheScope};
+use kernel_sandbox::profile::env::agent_process_env;
+use kernel_sandbox::profile::{ProjectSandbox, command::Sandbox, installed::InstalledSandbox};
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::tool_cache::CacheShape;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -49,7 +51,14 @@ fn case() -> Case {
 }
 
 fn sandbox(case: &Case, network: SandboxNetwork) -> ProjectSandbox {
-    ProjectSandbox::new(&case.project, &case.home, &case.tmp, network).unwrap()
+    ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
+        &case.project,
+        &case.home,
+        &case.tmp,
+        network,
+    )
+    .unwrap()
 }
 
 fn run(sandbox: &ProjectSandbox, profile: &Path, script: &str) -> Output {
@@ -62,11 +71,11 @@ fn run(sandbox: &ProjectSandbox, profile: &Path, script: &str) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crazyagent::spawn_gate::output(&mut command).unwrap()
+    kernel_processes::spawn_gate::output(&mut command).unwrap()
 }
 
 fn owner_home() -> PathBuf {
-    crazyagent::sandbox::toolchains::ToolHomes::owner()
+    kernel_sandbox::toolchains::ToolHomes::owner()
         .unwrap()
         .home()
         .to_path_buf()
@@ -81,12 +90,19 @@ fn quoted(path: &Path) -> String {
 /// A tool cache prepared under an engine runtime folder beside the case, with the real uv
 /// the agent's PATH finds when `uv` is set. A machine without uv fails the rows that ask
 /// for it instead of skipping them (T8).
-fn tool_cache(case: &Case, uv: bool) -> tool_cache::Prepared {
+fn tool_cache(case: &Case, uv: bool) -> kernel_sandbox::tool_cache::Prepared {
     let runtime = case.root.join("runtime");
     fs::create_dir_all(&runtime).unwrap();
     let base = sandbox(case, SandboxNetwork::Only(Vec::new()));
     let program = uv.then(|| base.tool_program("uv").expect("uv missing"));
-    tool_cache::prepare(&runtime, "project-1", "sandboxed-root", program.as_deref()).unwrap()
+    kernel_sandbox::tool_cache::prepare(
+        &crazyagent::sandbox::TOOL_CACHE_HOOKS,
+        &runtime,
+        "project-1",
+        "sandboxed-root",
+        program.as_deref(),
+    )
+    .unwrap()
 }
 
 /// The variables a sandbox's commands start with, by name.
@@ -188,20 +204,6 @@ fn a_launch_gets_the_tool_cache_of_its_policy_level_and_shape() {
     );
 }
 
-/// T8: a tool cache inside another root, or a second one, is refused.
-#[test]
-fn a_tool_cache_inside_another_root_or_a_second_one_is_refused() {
-    let case = case();
-    let cache = tool_cache(&case, false);
-    let inside = case.project.join("cache");
-    fs::create_dir(&inside).unwrap();
-    let base = sandbox(&case, SandboxNetwork::Only(Vec::new()));
-    assert!(base.clone().allow_tool_cache(&inside, false).is_err());
-    assert!(base.clone().allow_tool_cache(&case.home, false).is_err());
-    let once = base.allow_tool_cache(&cache.root, false).unwrap();
-    assert!(once.allow_tool_cache(&cache.root, false).is_err());
-}
-
 /// T8 row 5 and P5: a sandbox with a tool cache points `pnpm_config_store_dir` into it, and
 /// `UV_CACHE_DIR` only when its uv markers are in place; one without sets neither; and a
 /// harness's own values never replace the ones the cache set.
@@ -238,11 +240,11 @@ fn a_tool_cache_sets_the_store_and_uv_cache_variables_a_harness_cannot_replace()
         (OsStr::new("UV_CACHE_DIR"), Some(OsStr::new("/elsewhere"))),
         (OsStr::new("pnpm_config_store_dir"), None),
     ];
-    let pinned = agent_env(&base, harness).unwrap();
+    let pinned = agent_process_env(&base, harness).unwrap();
     for (name, value) in base {
         assert!(pinned.contains(&(name.into(), value.to_owned())), "{name}");
     }
-    let passed = agent_env(&[], harness).unwrap();
+    let passed = agent_process_env(&[], harness).unwrap();
     assert!(passed.contains(&("UV_CACHE_DIR".into(), "/elsewhere".into())));
 }
 
@@ -480,93 +482,6 @@ fn sandboxed_child_writes_only_inside_the_project_and_its_own_dirs() {
     assert_eq!(fs::read_to_string(&tmp_file).unwrap(), "tmp\n");
 }
 
-#[test]
-fn sandboxed_child_cannot_write_outside_the_project_or_into_the_owner_home() {
-    let case = case();
-    let sandbox = sandbox(&case, SandboxNetwork::Only(Vec::new()));
-    let profile = case.profiles.join("denied.sb");
-    let outside = case.outside.join("escape.txt");
-    let marker = format!("crazyagent-sandbox-probe-{}", std::process::id());
-    let in_home = owner_home().join(&marker);
-    let in_context = case.project.join("context").join("tampered.md");
-    let sibling = case.root.join("sibling.txt");
-    for target in [&outside, &in_home, &in_context, &sibling] {
-        let script = format!("echo escaped > {}", quoted(target));
-        let output = run(&sandbox, &profile, &script);
-        assert!(!output.status.success(), "{}", target.display());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"),
-            "{}: {}",
-            target.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(!target.exists(), "{}", target.display());
-    }
-    let brief = case.project.join("context").join("brief.md");
-    let output = run(
-        &sandbox,
-        &profile,
-        &format!("echo tampered >> {}", quoted(&brief)),
-    );
-    assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(&brief).unwrap(), "brief\n");
-    let link = case.project.join("worktrees").join("context-link");
-    let output = run(
-        &sandbox,
-        &profile,
-        &format!(
-            "ln -s {} {} && echo tampered > {}/via-link.md",
-            quoted(&case.project.join("context")),
-            quoted(&link),
-            quoted(&link)
-        ),
-    );
-    assert!(!output.status.success());
-    assert!(!case.project.join("context").join("via-link.md").exists());
-}
-
-#[test]
-fn sandboxed_child_cannot_read_outside_files_or_the_owner_codex_and_claude_dirs() {
-    let case = case();
-    let sandbox = sandbox(&case, SandboxNetwork::Open);
-    let profile = case.profiles.join("reads.sb");
-    let output = run(
-        &sandbox,
-        &profile,
-        &format!(
-            "cat {} > /dev/null",
-            quoted(&case.outside.join("fixture.txt"))
-        ),
-    );
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"));
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("outside fixture"));
-    let home = owner_home();
-    for private in [home.join(".codex"), home.join(".claude")] {
-        assert!(
-            sandbox
-                .profile()
-                .contains(&format!("(subpath \"{}\")", private.display())),
-            "{}",
-            private.display()
-        );
-        if !private.exists() {
-            continue;
-        }
-        let script = format!(
-            "ls -d {dir} > /dev/null 2>&1 && exit 10; cat {dir}/config.toml > /dev/null 2>&1 && exit 11; ls {dir} > /dev/null 2>&1 && exit 12; ls -d {dir} 2>&1 >/dev/null; exit 0",
-            dir = quoted(&private)
-        );
-        let output = run(&sandbox, &profile, &script);
-        assert_eq!(output.status.code(), Some(0), "{}", private.display());
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("Operation not permitted"),
-            "{}",
-            private.display()
-        );
-    }
-}
-
 /// A sandboxed child commits in a worktree inside the project that the engine's own git
 /// step added, since only that step's profile may register a worktree
 /// (SECAUDIT-WORKTREE-ADMIN-PLANT): the child's own `git worktree add` is refused. It
@@ -591,7 +506,7 @@ fn sandboxed_child_can_run_git_worktrees_inside_the_project() {
             "start",
         ],
     ] {
-        let status = crazyagent::spawn_gate::status(
+        let status = kernel_processes::spawn_gate::status(
             std::process::Command::new("/usr/bin/git")
                 .args(arguments)
                 .current_dir(&case.project)
@@ -661,7 +576,7 @@ fn sandboxed_child_can_run_git_worktrees_inside_the_project() {
 /// configuration. Input: the folder, the agent home as HOME and the arguments.
 /// Output: the command's output.
 fn owner_git(folder: &Path, home: &Path, arguments: &[&str]) -> Output {
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -1228,8 +1143,8 @@ fn a_sandbox_refuses_writes_to_the_submodule_store() {
 #[test]
 fn network_is_open_only_when_tools_are_on() {
     let case = case();
-    let allowed = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
-    let other = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let allowed = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let other = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let allowed_port = allowed.local_addr().unwrap().port();
     let other_port = other.local_addr().unwrap().port();
     let connect = |sandbox: &ProjectSandbox, name: &str, port: u16| {
@@ -1295,14 +1210,14 @@ fn listen(
 fn a_tools_on_agent_serves_on_loopback_but_never_listens_on_an_owner_tool_port() {
     let case = case();
     let open = sandbox(&case, SandboxNetwork::Open);
-    let port = crazyagent::spawn_gate::free_low_tcp_port().unwrap();
+    let port = kernel_processes::spawn_gate::free_low_tcp_port().unwrap();
     assert_eq!(
         listen(&open, &case, "dev-server.sb", "127.0.0.1", port, true),
         ("hello".to_owned(), String::new()),
         "an agent's dev server on loopback takes connections"
     );
-    assert_eq!(crazyagent::sandbox::OWNER_PORTS, [1455, 11434]);
-    for port in crazyagent::sandbox::OWNER_PORTS {
+    assert_eq!(kernel_sandbox::ports::OWNER_PORTS, [1455, 11434]);
+    for port in kernel_sandbox::ports::OWNER_PORTS {
         for host in ["127.0.0.1", "0.0.0.0", "::1"] {
             let name = format!("owner-{port}-{}.sb", host.replace([':', '.'], "-"));
             let (got, said) = listen(&open, &case, &name, host, port, false);
@@ -1407,7 +1322,7 @@ fn settings_owner_ports_fail_closed_on_a_file_that_does_not_read() {
 #[test]
 fn a_configured_local_model_port_stays_reachable_but_no_tools_on_agent_listens_on_it() {
     let case = case();
-    let server = crazyagent::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let server = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();
     let ports = crazyagent::sandbox::owner_ports(&local_model_access(&case, port));
     assert_eq!(ports, [port]);
@@ -1427,7 +1342,7 @@ fn a_configured_local_model_port_stays_reachable_but_no_tools_on_agent_listens_o
         );
     }
     let served = std::thread::spawn(move || {
-        let (mut stream, _) = crazyagent::spawn_gate::accept_tcp_std(&server).unwrap();
+        let (mut stream, _) = kernel_processes::spawn_gate::accept_tcp_std(&server).unwrap();
         let mut got = String::new();
         std::io::Read::read_to_string(&mut stream, &mut got).unwrap();
         got
@@ -1487,13 +1402,13 @@ fn only_loopback_model_endpoints_name_kept_ports_and_the_count_is_bounded() {
         Err(SandboxError::Invalid(_))
     ));
     let many: Vec<u16> =
-        (20_000..20_000 + crazyagent::sandbox::KEPT_PORTS_MAX as u16 + 1).collect();
+        (20_000..20_000 + kernel_sandbox::ports::KEPT_PORTS_MAX as u16 + 1).collect();
     assert!(matches!(
         open.clone().keep_ports(&many),
         Err(SandboxError::Invalid(_))
     ));
     let kept = open
-        .keep_ports(&many[..crazyagent::sandbox::KEPT_PORTS_MAX])
+        .keep_ports(&many[..kernel_sandbox::ports::KEPT_PORTS_MAX])
         .unwrap()
         .keep_ports(&[1455, 11434, 20_000])
         .unwrap();
@@ -1508,11 +1423,39 @@ fn only_loopback_model_endpoints_name_kept_ports_and_the_count_is_bounded() {
 fn sandbox_refuses_unsafe_roots_and_profile_locations() {
     let case = case();
     let network = || SandboxNetwork::Only(Vec::new());
-    assert!(ProjectSandbox::new(Path::new("relative"), &case.home, &case.tmp, network()).is_err());
-    assert!(ProjectSandbox::new(&owner_home(), &case.home, &case.tmp, network()).is_err());
-    assert!(ProjectSandbox::new(Path::new("/"), &case.home, &case.tmp, network()).is_err());
     assert!(
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            Path::new("relative"),
+            &case.home,
+            &case.tmp,
+            network()
+        )
+        .is_err()
+    );
+    assert!(
+        ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            &owner_home(),
+            &case.home,
+            &case.tmp,
+            network()
+        )
+        .is_err()
+    );
+    assert!(
+        ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            Path::new("/"),
+            &case.home,
+            &case.tmp,
+            network()
+        )
+        .is_err()
+    );
+    assert!(
+        ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project,
             &owner_home().join(".codex"),
             &case.tmp,
@@ -1522,9 +1465,19 @@ fn sandbox_refuses_unsafe_roots_and_profile_locations() {
     );
     let quote = case.root.join("bad\"name");
     fs::create_dir_all(&quote).unwrap();
-    assert!(ProjectSandbox::new(&quote, &case.home, &case.tmp, network()).is_err());
     assert!(
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            &quote,
+            &case.home,
+            &case.tmp,
+            network()
+        )
+        .is_err()
+    );
+    assert!(
+        ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project.join("missing"),
             &case.home,
             &case.tmp,
@@ -1569,7 +1522,7 @@ fn wrap_puts_an_existing_harness_command_under_the_sandbox_and_keeps_only_safe_e
         .env("HOME", owner_home())
         .current_dir(case.project.join("worktrees"));
     let mut wrapped = sandbox.wrap(&profile, &harness).unwrap();
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         wrapped
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1661,7 +1614,7 @@ fn installed_sandbox_wraps_through_the_platform_seam_and_reports_its_policy() {
     let direct = installed.wrap(&harness).unwrap();
     assert_eq!(wrapped.get_program(), direct.get_program());
     assert!(wrapped.get_args().eq(direct.get_args()));
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         wrapped
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2135,7 +2088,7 @@ fn a_confined_agent_cannot_chmod_flag_or_acl_the_shared_git_objects_or_its_git_l
     let profile = case.profiles.join("object-modes.sb");
     let tried = run(&sandbox, &profile, &format!("{script}echo tried"));
     let after: Vec<Option<(u32, u32)>> = targets.iter().map(state).collect();
-    let listed = crazyagent::spawn_gate::output(
+    let listed = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/ls")
             .arg("-led")
             .args(&targets)
@@ -2147,7 +2100,7 @@ fn a_confined_agent_cannot_chmod_flag_or_acl_the_shared_git_objects_or_its_git_l
     for (target, found) in targets.iter().zip(&before) {
         let mode = found.map_or(0o700, |(mode, _)| mode & 0o7777);
         for (program, argument) in [("/usr/bin/chflags", "nouchg"), ("/bin/chmod", "-N")] {
-            let _ = crazyagent::spawn_gate::status(
+            let _ = kernel_processes::spawn_gate::status(
                 std::process::Command::new(program)
                     .arg(argument)
                     .arg(target),
@@ -2581,281 +2534,6 @@ fn an_own_branch_agent_never_writes_a_multi_pack_index_into_its_clone() {
     }
 }
 
-/// An Own branch agent's clone the engine made and checked once (DEC-102), for the tests
-/// of what an agent plants after that check: a committed project, `add_agent_clone`,
-/// `record_worktree_start`, the agent's sandbox, its first commit and the turn end where
-/// the engine checks the clone's store and fetches it.
-struct CheckedClone {
-    case: Case,
-    clone: PathBuf,
-    git_dir: PathBuf,
-    db: rusqlite::Connection,
-    workspace: crazyagent::landing::Workspace,
-    confined: ProjectSandbox,
-    profile: PathBuf,
-    git: String,
-}
-
-impl CheckedClone {
-    /// Makes and checks the clone. Output: the clone and the change set its first turn
-    /// end made.
-    fn new() -> (Self, crazyagent::landing::ChangeSetId) {
-        use crazyagent::landing::{AgentKind, ChangeAgent, Workspace};
-        assert!(Path::new(AGENT_GIT).is_file());
-        let case = case();
-        for arguments in [
-            &["init", "-q"][..],
-            &["config", "user.email", "owner@local"],
-            &["config", "user.name", "owner"],
-            &["commit", "-q", "--allow-empty", "-m", "start"],
-        ] {
-            let made = owner_git(&case.project, &case.home, arguments);
-            assert!(made.status.success(), "{made:?}");
-        }
-        let worktrees = case.project.join(".crazyagent").join("worktrees");
-        fs::create_dir_all(&worktrees).unwrap();
-        let clone = worktrees.join("agent-1");
-        crazyagent::landing::add_agent_clone(&case.project, &clone).unwrap();
-        let clone = clone.canonicalize().unwrap();
-        let git_dir = crazyagent::agent_git::git_dir(&clone);
-        let engine = case.root.join("engine");
-        fs::create_dir(&engine).unwrap();
-        let db = crazyagent::landing::open(&engine).unwrap();
-        crazyagent::landing::record_worktree_start(&db, &case.project, &clone, &git_dir).unwrap();
-        let workspace = Workspace {
-            project: crazyagent::protocol::ProjectId::new("project-1").unwrap(),
-            agent: ChangeAgent {
-                kind: AgentKind::Sub,
-                id: "1".into(),
-                label: "Agent 1".into(),
-            },
-            repository: case.project.clone(),
-            worktree: clone.clone(),
-            git_dir: git_dir.clone(),
-        };
-        let profile = case.profiles.join("agent.sb");
-        let confined = sandbox(&case, SandboxNetwork::Only(Vec::new()))
-            .confine_to_clone(&clone)
-            .unwrap();
-        let checked = Self {
-            case,
-            clone,
-            git_dir,
-            db,
-            workspace,
-            confined,
-            profile,
-            git: format!(
-                "{AGENT_GIT} -c user.email=agent@local -c user.name=agent -c core.hooksPath=/dev/null"
-            ),
-        };
-        checked.commit("one.txt");
-        let set = checked
-            .turn_end("turn-1")
-            .expect("the engine checked and fetched the clone");
-        (checked, set)
-    }
-
-    /// Runs a script as the agent, under its profile. Input: the script. Output: its result.
-    fn agent(&self, script: &str) -> Output {
-        run(&self.confined, &self.profile, script)
-    }
-
-    /// Commits one new file as the agent. Input: the file name.
-    fn commit(&self, file: &str) {
-        let committed = self.agent(&format!(
-            "cd {} && printf 'agent work\\n' > {file} && {git} add {file} && {git} commit -q -m {file}",
-            quoted(&self.clone),
-            git = self.git,
-        ));
-        assert!(committed.status.success(), "{committed:?}");
-    }
-
-    /// Ends one successful turn, where the engine checks the clone's store and fetches its
-    /// commits. Input: the turn name. Output: the change set the work belongs to.
-    fn turn_end(&self, name: &str) -> Option<crazyagent::landing::ChangeSetId> {
-        use crazyagent::landing::{TurnEnd, TurnOutcome};
-        crazyagent::landing::record_turn_end(
-            &self.db,
-            &self.workspace,
-            &TurnEnd {
-                outcome: TurnOutcome::Succeeded,
-                turn: name.into(),
-                prompt_line: "Write work".into(),
-            },
-        )
-        .unwrap()
-    }
-
-    /// Makes a second commit and turn end, then checks that the engine's check passed and
-    /// the project's one change set ends at the clone's HEAD, so only the agent's own
-    /// commits landed. Input: the set the first turn end made.
-    fn lands_only_its_own_commits(&self, set: &crazyagent::landing::ChangeSetId) {
-        self.commit("two.txt");
-        let again = self
-            .turn_end("turn-2")
-            .expect("the next check passes: nothing foreign was planted");
-        assert_eq!(&again, set);
-        let head = self.agent(&format!(
-            "cd {} && {} rev-parse HEAD",
-            quoted(&self.clone),
-            self.git
-        ));
-        let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
-        let sets = crazyagent::landing::list(&self.db, &self.workspace.project).unwrap();
-        assert_eq!(sets.len(), 1, "{sets:#?}");
-        assert_eq!(
-            sets[0].head, head,
-            "the set holds only the agent's own commits"
-        );
-    }
-}
-
-#[test]
-fn a_multi_pack_index_an_agent_plants_after_the_engine_checked_its_clone_never_lands() {
-    let (checked, set) = CheckedClone::new();
-    let git = &checked.git;
-    let pack = checked.git_dir.join("objects").join("pack");
-    let index = pack.join("multi-pack-index");
-    for script in [
-        format!("printf x > {}", quoted(&index)),
-        format!("printf x > {}", quoted(&pack.join("MULTI-PACK-INDEX"))),
-        format!(
-            "cd {} && {git} repack -q -a -d && {git} multi-pack-index write",
-            quoted(&checked.clone)
-        ),
-    ] {
-        write_refused(&checked.confined, &checked.profile, &script, &index);
-    }
-    checked.lands_only_its_own_commits(&set);
-    assert!(!index.exists());
-}
-
-/// A pack and a loose object in a repository outside the project, the objects an agent
-/// would slip into its clone's store. Input: the case. Output: the pack file, its index,
-/// the loose object's file and its id, and the id of a commit only the pack holds.
-fn foreign_objects(case: &Case) -> (PathBuf, PathBuf, PathBuf, String, String) {
-    let foreign = case.outside.join("foreign");
-    fs::create_dir(&foreign).unwrap();
-    let git = |arguments: &[&str]| {
-        let done = owner_git(&foreign, &case.home, arguments);
-        assert!(done.status.success(), "{done:?}");
-        String::from_utf8(done.stdout).unwrap().trim().to_owned()
-    };
-    git(&["init", "-q"]);
-    fs::write(foreign.join("foreign.txt"), "foreign work\n").unwrap();
-    git(&["add", "foreign.txt"]);
-    git(&["commit", "-q", "-m", "foreign"]);
-    let commit = git(&["rev-parse", "HEAD"]);
-    git(&["repack", "-q", "-a", "-d"]);
-    fs::write(foreign.join("loose.txt"), "foreign loose\n").unwrap();
-    let loose = git(&["hash-object", "-w", "loose.txt"]);
-    let objects = foreign.join(".git").join("objects");
-    let named = |suffix: &str| {
-        fs::read_dir(objects.join("pack"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.to_str().unwrap().ends_with(suffix))
-            .unwrap()
-    };
-    let file = objects.join(&loose[..2]).join(&loose[2..]);
-    assert!(file.is_file());
-    (named(".pack"), named(".idx"), file, loose, commit)
-}
-
-#[test]
-fn a_folder_an_agent_moves_into_its_clones_store_after_the_engine_checked_it_never_lands() {
-    let (checked, set) = CheckedClone::new();
-    let (pack_file, index_file, loose_file, loose, commit) = foreign_objects(&checked.case);
-    let objects = checked.git_dir.join("objects");
-    let fanout = objects.join(&loose[..2]);
-    assert!(objects.join("pack").is_dir() && fanout.is_dir());
-    let stage = checked.clone.join("stage");
-    let staged_pack = stage.join("pack");
-    let staged_fanout = stage.join(&loose[..2]);
-    let pack_name = pack_file.file_name().unwrap().to_str().unwrap();
-    let index_name = index_file.file_name().unwrap().to_str().unwrap();
-    let staged = checked.agent(&format!(
-        "mkdir -p {sp} {sf} && ln -s {pf} {sp}/{pack_name} && ln -s {xf} {sp}/{index_name} && printf x > {sp}/multi-pack-index && ln -s {lf} {sf}/{rest} && mkdir {stage}/control && /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' {stage}/control {stage}/renamed",
-        sp = quoted(&staged_pack),
-        sf = quoted(&staged_fanout),
-        pf = quoted(&pack_file),
-        xf = quoted(&index_file),
-        lf = quoted(&loose_file),
-        rest = &loose[2..],
-        stage = quoted(&stage),
-    ));
-    assert!(staged.status.success(), "{staged:?}");
-    assert!(
-        stage.join("renamed").is_dir(),
-        "perl renames a folder in the sandbox"
-    );
-    let rename = |from: &Path, to: &Path| {
-        format!(
-            "/usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' {} {}",
-            quoted(from),
-            quoted(to)
-        )
-    };
-    let pack = objects.join("pack");
-    let planted_pack = pack.join(pack_name);
-    let planted_loose = fanout.join(&loose[2..]);
-    let upper = objects.join(loose[..2].to_uppercase());
-    for (script, target) in [
-        (
-            format!(
-                "mv {} {}",
-                quoted(&pack),
-                quoted(&objects.join("pack-away"))
-            ),
-            objects.join("pack-away"),
-        ),
-        (
-            format!(
-                "mv {} {} && mv {} {}",
-                quoted(&pack),
-                quoted(&objects.join("pack-away")),
-                quoted(&staged_pack),
-                quoted(&pack)
-            ),
-            planted_pack.clone(),
-        ),
-        (rename(&staged_pack, &pack), planted_pack.clone()),
-        (format!("rmdir {}", quoted(&fanout)), stage.join("never")),
-        (rename(&staged_fanout, &fanout), planted_loose.clone()),
-        (
-            format!("mv {} {}", quoted(&upper), quoted(&stage.join("moved"))),
-            stage.join("moved"),
-        ),
-        (
-            format!(
-                "rmdir {} && mv {} {}",
-                quoted(&fanout),
-                quoted(&staged_fanout),
-                quoted(&fanout)
-            ),
-            planted_loose.clone(),
-        ),
-    ] {
-        write_refused(&checked.confined, &checked.profile, &script, &target);
-    }
-    assert!(pack.is_dir() && fanout.is_dir());
-    assert!(!pack.join("multi-pack-index").exists());
-    fs::remove_dir_all(&stage).unwrap();
-    checked.lands_only_its_own_commits(&set);
-    for id in [loose.as_str(), commit.as_str()] {
-        let found = owner_git(
-            &checked.case.project,
-            &checked.case.home,
-            &["cat-file", "-e", id],
-        );
-        assert!(
-            !found.status.success(),
-            "the project store never holds {id}"
-        );
-    }
-}
-
 #[test]
 fn an_own_branch_agent_keeps_commit_repack_gc_prune_and_fsck_in_its_clone() {
     assert!(Path::new(AGENT_GIT).is_file());
@@ -3021,8 +2699,10 @@ fn a_native_lead_s_teammates_write_only_their_worktrees_in_the_lead_s_clone() {
     let switched = owner_git(&clone, &case.home, &["switch", "-q", "-c", task]);
     assert!(switched.status.success(), "{switched:?}");
     let tmux = crazyagent::terminal::tmux::installed(&case.project).expect("tmux is installed");
-    let tmp = crazyagent::sandbox::toolchains::make_tmp(&case.home).unwrap();
-    for folder in crazyagent::sandbox::CLAUDE_TEAM_SHARED {
+    let tmp =
+        kernel_sandbox::toolchains::make_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &case.home)
+            .unwrap();
+    for folder in kernel_sandbox::profile::consts::CLAUDE_TEAM_SHARED {
         fs::create_dir_all(case.home.join(folder)).unwrap();
     }
     let mates_home = case.home.with_file_name("mates-home");
@@ -3256,8 +2936,10 @@ fn a_native_lead_s_teammates_never_move_a_lead_branch_of_teammate_shape() {
     let switched = owner_git(&clone, &case.home, &["switch", "-q", "-c", task]);
     assert!(switched.status.success(), "{switched:?}");
     let tmux = crazyagent::terminal::tmux::installed(&case.project).expect("tmux is installed");
-    let tmp = crazyagent::sandbox::toolchains::make_tmp(&case.home).unwrap();
-    for folder in crazyagent::sandbox::CLAUDE_TEAM_SHARED {
+    let tmp =
+        kernel_sandbox::toolchains::make_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &case.home)
+            .unwrap();
+    for folder in kernel_sandbox::profile::consts::CLAUDE_TEAM_SHARED {
         fs::create_dir_all(case.home.join(folder)).unwrap();
     }
     let mates_home = case.home.with_file_name("mates-home");
@@ -3494,8 +3176,10 @@ fn a_linked_lead_s_teammates_write_only_their_worktrees_in_the_lead_s_worktree()
         assert!(added.status.success(), "{added:?}");
     }
     let tmux = crazyagent::terminal::tmux::installed(&case.project).expect("tmux is installed");
-    let tmp = crazyagent::sandbox::toolchains::make_tmp(&case.home).unwrap();
-    for folder in crazyagent::sandbox::CLAUDE_TEAM_SHARED {
+    let tmp =
+        kernel_sandbox::toolchains::make_tmp(&crazyagent::sandbox::TOOLCHAIN_HOOKS, &case.home)
+            .unwrap();
+    for folder in kernel_sandbox::profile::consts::CLAUDE_TEAM_SHARED {
         fs::create_dir_all(case.home.join(folder)).unwrap();
     }
     let mates_home = case.home.with_file_name("mates-home");
@@ -3944,7 +3628,7 @@ fn the_harness_the_engine_launches_from_an_app_bundle_still_starts_but_its_bundl
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = crazyagent::spawn_gate::output(&mut launched).unwrap();
+    let output = kernel_processes::spawn_gate::output(&mut launched).unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -3994,62 +3678,6 @@ fn the_harness_the_engine_launches_from_an_app_bundle_still_starts_but_its_bundl
     refused(many.allow_exec(&program("tool-4")));
 }
 
-#[test]
-fn an_agent_still_runs_framework_python_whose_launcher_starts_its_python_app() {
-    let case = case();
-    let sandbox = sandbox(&case, SandboxNetwork::Only(Vec::new()));
-    let profile = case.profiles.join("python.sb");
-    let python = Path::new("/opt/homebrew/bin/python3");
-    let real = fs::canonicalize(python).unwrap();
-    assert!(
-        real.to_str().unwrap().contains(".framework/Versions/"),
-        "the probe needs a framework build at {}",
-        python.display()
-    );
-    let output = run(
-        &sandbox,
-        &profile,
-        &format!("{} -c 'print(\"ok\")'", quoted(python)),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
-}
-
-/// B5 r2 (rv-sec3 F1, rv-code4 F1): a project folder named with long runs of `s` and `f`
-/// gets a profile Seatbelt reads, so the agent starts, and the folder's own app deny still
-/// holds under the bounded spelling of its name: a framework Python app planted there,
-/// which the profile runs anywhere else, does not run.
-#[test]
-fn an_agent_starts_in_a_project_named_with_long_fold_runs_and_runs_no_app_planted_there() {
-    let case = case();
-    let project = case.root.join("Glasssssss-ffffffffff");
-    let bundle = project.join("Py.framework/Versions/3/Resources/Python.app/Contents/MacOS");
-    fs::create_dir_all(&bundle).unwrap();
-    fs::copy("/usr/bin/true", bundle.join("Python")).unwrap();
-    let sandbox = ProjectSandbox::new(
-        &project,
-        &case.home,
-        &case.tmp,
-        SandboxNetwork::Only(Vec::new()),
-    )
-    .unwrap();
-    let profile = case.profiles.join("runs.sb");
-    let started = run(&sandbox, &profile, "/usr/bin/true");
-    assert!(
-        started.status.success(),
-        "{}",
-        String::from_utf8_lossy(&started.stderr)
-    );
-    let planted = run(&sandbox, &profile, &quoted(&bundle.join("Python")));
-    assert!(!planted.status.success(), "the planted app ran");
-    let stderr = String::from_utf8_lossy(&planted.stderr);
-    assert!(stderr.contains("Operation not permitted"), "{stderr}");
-}
-
 /// SECAUDIT sandbox-seatbelt-unfiltered-sysctl-read-procargs: a confined child reads neither
 /// the arguments nor the environment of a process outside its sandbox through either
 /// process-arguments sysctl, and still reads a process of its own sandbox and an ordinary
@@ -4070,7 +3698,7 @@ fn a_confined_child_reads_no_process_arguments_by_sysctl() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        crazyagent::spawn_gate::spawn(command).unwrap()
+        kernel_processes::spawn_gate::spawn(command).unwrap()
     };
     let mut dummy = quiet(
         std::process::Command::new(std::env::current_exe().unwrap())
@@ -4099,7 +3727,7 @@ fn a_confined_child_reads_no_process_arguments_by_sysctl() {
             )
         };
         let plain = |target: u32| {
-            crazyagent::spawn_gate::output(
+            kernel_processes::spawn_gate::output(
                 std::process::Command::new("/usr/bin/perl")
                     .args(["-e", PROBE, &mib.to_string(), &target.to_string()])
                     .stdin(Stdio::null())
@@ -4156,23 +3784,6 @@ fn a_confined_child_reads_no_process_arguments_by_sysctl() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
-/// SECAUDIT sandbox-seatbelt-unfiltered-sysctl-read-procargs r2: `lsof` lists process ids
-/// before it reads one, so listing them stays open and a confined agent can still ask what
-/// its own process holds.
-#[test]
-fn a_confined_lsof_on_its_own_process_succeeds() {
-    let case = case();
-    let confined = sandbox(&case, SandboxNetwork::Only(Vec::new()));
-    let output = run(
-        &confined,
-        &case.profiles.join("lsof.sb"),
-        "/usr/sbin/lsof -p $$",
-    );
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{output:?}");
-    assert!(text.contains("COMMAND") && text.contains("cwd"), "{text}");
-}
-
 /// SECAUDIT sandbox-seatbelt-unfiltered-sysctl-read-procargs r2: a confined shell lists its
 /// own running child, the list a harness walks to stop a tool's processes. The probe makes
 /// the `proc_info` list call with the parent-only filter, which `proc_listchildpids` wraps.
@@ -4203,23 +3814,23 @@ fn a_confined_shell_lists_its_own_running_child() {
 /// TMPDIR and takes a new file there, and a port grant joins the limited network.
 #[test]
 fn access_grants_reach_one_socket_hand_over_the_temp_folder_and_keep_its_sockets() {
-    use crazyagent::sandbox::policy::AccessGrant;
+    use kernel_sandbox::policy::AccessGrant;
     let case = case();
     let owner_tmp = case.root.join("otmp");
     fs::create_dir_all(&owner_tmp).unwrap();
     let granted = owner_tmp.join("g.sock");
     let other = owner_tmp.join("o.sock");
-    let listener = crazyagent::spawn_gate::bind_unix_std(&granted).unwrap();
+    let listener = kernel_processes::spawn_gate::bind_unix_std(&granted).unwrap();
     listener.set_nonblocking(true).unwrap();
     let _served = std::thread::spawn(move || {
         for _ in 0..600 {
-            if crazyagent::spawn_gate::accept_unix_std(&listener).is_ok() {
+            if kernel_processes::spawn_gate::accept_unix_std(&listener).is_ok() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
-    let _other = crazyagent::spawn_gate::bind_unix_std(&other).unwrap();
+    let _other = kernel_processes::spawn_gate::bind_unix_std(&other).unwrap();
     let sandbox = sandbox(&case, SandboxNetwork::Only(Vec::new()))
         .grant_access(
             &[
@@ -4272,9 +3883,10 @@ fn access_grants_reach_one_socket_hand_over_the_temp_folder_and_keep_its_sockets
 /// the first and last open name and a plain file read, an unlisted name stays closed.
 #[test]
 fn a_profile_with_every_grant_kind_parses_and_keeps_its_rules() {
-    use crazyagent::sandbox::policy::AccessGrant;
-    use crazyagent::sandbox::shared_folders::{SharedFolders, apply};
-    use crazyagent::sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
+    use crazyagent::sandbox::shared_folders::apply;
+    use kernel_sandbox::policy::AccessGrant;
+    use kernel_sandbox::shared_folders::SharedFolders;
+    use kernel_sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
     let case = case();
     let own = case.project.join(".crazyagent/worktrees/agent-1");
     let owner_tmp = case.root.join("otmp");
@@ -4296,11 +3908,11 @@ fn a_profile_with_every_grant_kind_parses_and_keeps_its_rules() {
         fs::write(path, text).unwrap();
     }
     let granted = owner_tmp.join("g.sock");
-    let listener = crazyagent::spawn_gate::bind_unix_std(&granted).unwrap();
+    let listener = kernel_processes::spawn_gate::bind_unix_std(&granted).unwrap();
     listener.set_nonblocking(true).unwrap();
     let _served = std::thread::spawn(move || {
         for _ in 0..600 {
-            if crazyagent::spawn_gate::accept_unix_std(&listener).is_ok() {
+            if kernel_processes::spawn_gate::accept_unix_std(&listener).is_ok() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -4313,6 +3925,7 @@ fn a_profile_with_every_grant_kind_parses_and_keeps_its_rules() {
         .chain(open.iter().cloned())
         .collect();
     let base = ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &own,
         &case.home,
         &case.tmp,
@@ -4381,106 +3994,13 @@ fn a_profile_with_every_grant_kind_parses_and_keeps_its_rules() {
     assert_eq!(fs::read_to_string(shared.join("new.txt")).unwrap(), "hi\n");
 }
 
-/// v2.4.0 gate, security: every `SECRET_NAMES` entry stays denied once the secret rule is
-/// split into strings Seatbelt reads. Each entry has one sample path only it matches (grep
-/// -E outside the sandbox proves the pairing), and under the real profile no sample, at the
-/// top of the project or deeper, can be read, while a plain file next to them can.
-#[test]
-fn every_secret_name_stays_denied_once_the_secret_rule_is_split() {
-    use crazyagent::sandbox::shared_folders::{SECRET_NAMES, SharedFolders, apply};
-    const SAMPLES: [&str; 25] = [
-        ".env",
-        ".git-credentials",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        ".pgpass",
-        ".htpasswd",
-        ".dockercfg",
-        ".s3cfg",
-        ".yarnrc.yml",
-        "pip.conf",
-        "kubeconfig",
-        ".ssh/id",
-        ".aws/config",
-        ".gnupg/pubring.kbx",
-        ".kube/config",
-        ".docker/config.json",
-        ".config/gcloud/adc",
-        "id_ed25519",
-        "credentials.json",
-        "secrets.yaml",
-        "my-service-account.json",
-        "server.pem",
-        "main.tfstate.backup",
-        "prod.tfvars",
-    ];
-    assert_eq!(SAMPLES.len(), SECRET_NAMES.len());
-    let case = case();
-    let list = case.outside.join("samples.txt");
-    fs::write(&list, format!("{}\n", SAMPLES.join("\n"))).unwrap();
-    for (at, name) in SECRET_NAMES.iter().enumerate() {
-        let found = crazyagent::spawn_gate::output(
-            std::process::Command::new("/usr/bin/grep")
-                .arg("-Eix")
-                .arg(format!("(.*/)?({name})(/.*)?"))
-                .arg(&list)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        )
-        .unwrap();
-        let matched: Vec<String> = String::from_utf8_lossy(&found.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(matched, [SAMPLES[at]], "{name}");
-    }
-    let deep = case.project.join("deep").join("er");
-    let mut paths = Vec::new();
-    for sample in SAMPLES {
-        for base in [&case.project, &deep] {
-            let path = base.join(sample);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, "secret").unwrap();
-            paths.push(path);
-        }
-    }
-    let plain = deep.join("plain.txt");
-    fs::write(&plain, "plain").unwrap();
-    let sandbox = apply(
-        sandbox(&case, SandboxNetwork::Only(Vec::new())),
-        &case.project,
-        &SharedFolders::default(),
-    )
-    .unwrap();
-    let text = sandbox.profile();
-    let denies = text
-        .matches(&format!(
-            "(require-not (subpath \"{}/.git\"))",
-            case.project.display()
-        ))
-        .count();
-    assert!(denies >= 2, "{text}");
-    let script = paths
-        .iter()
-        .map(|path| {
-            format!(
-                "cat {p} >/dev/null 2>&1 && echo open {p};",
-                p = quoted(path)
-            )
-        })
-        .chain([format!(
-            "cat {} >/dev/null && echo plain-read",
-            quoted(&plain)
-        )])
-        .collect::<Vec<_>>()
-        .join(" ");
-    let out = run(&sandbox, &case.profiles.join("secret-names.sb"), &script);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "plain-read\n",
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "project_sandbox/secret_rule.rs"]
+mod secret_rule;
+
+#[path = "project_sandbox/tool_cache_roots.rs"]
+mod tool_cache_roots;
+
+#[path = "project_sandbox/checked_clone.rs"]
+mod checked_clone;
+
+mod owner_support;

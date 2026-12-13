@@ -170,8 +170,8 @@ fn a_down_providers_line_outranks_a_pause_and_the_first_line_found_is_kept() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_read_only_pick_with_the_reachable_member_paused_keeps_the_down_providers_line() {
-    let (_held, down) = crate::spawn_gate::refusing_tcp_port().unwrap();
-    let up = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let (_held, down) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
+    let up = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let up_port = up.local_addr().unwrap().port();
     let access = ModelAccess {
         accounts: vec![reference("owner-account")],
@@ -223,7 +223,7 @@ fn a_read_only_pick_with_the_reachable_member_paused_keeps_the_down_providers_li
 #[cfg(target_os = "macos")]
 #[test]
 fn the_log_line_of_a_passed_over_member_names_it_and_its_providers_host_and_port_only() {
-    let (_held, down) = crate::spawn_gate::refusing_tcp_port().unwrap();
+    let (_held, down) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let account = ResearchAccount::Endpoint {
         base_url: format!("http://127.0.0.1:{down}/private/v1"),
         model: "some-model".into(),
@@ -235,5 +235,22 @@ fn the_log_line_of_a_passed_over_member_names_it_and_its_providers_host_and_port
         format!(
             "read_only_pick_skipped connection=member-0 Can't reach the model provider at 127.0.0.1:{down}. Start it or pick another account in this pool, then try again."
         )
+    );
+}
+
+/// T19b 19b-4: a listed ACP harness whose manifest names research takes an endpoint account
+/// of the wire format its `accounts` block names, and that account names the harness, so a
+/// job on it never starts Codex; an account of another wire format is not its own.
+#[test]
+fn a_listed_research_harness_takes_an_endpoint_of_its_wire_format_and_the_account_names_it() {
+    let local = picked("local", "standin-acp");
+    assert!(matches!(local, AccountPick::Account { .. }), "{local:?}");
+    if let AccountPick::Account { account, .. } = local {
+        assert_eq!(account.harness().id(), "standin-acp");
+    }
+    let anthropic = picked("anthropic-keyed", "standin-acp");
+    assert!(
+        !matches!(anthropic, AccountPick::Account { .. }),
+        "{anthropic:?}"
     );
 }

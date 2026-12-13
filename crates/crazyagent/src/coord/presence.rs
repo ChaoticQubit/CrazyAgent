@@ -122,7 +122,7 @@ pub(crate) fn add_tool_hour(
 }
 
 /// Stores activity without checking the agent, for callers that already did.
-pub(super) fn seen(db: &Connection, agent_id: AgentId, now: i64) -> Result<(), EngineError> {
+pub(crate) fn seen(db: &Connection, agent_id: AgentId, now: i64) -> Result<(), EngineError> {
     db.execute(
         "INSERT INTO coord_activity(agent,last_seen) VALUES (?1,?2)
          ON CONFLICT(agent) DO UPDATE SET last_seen=MAX(last_seen, ?2)",

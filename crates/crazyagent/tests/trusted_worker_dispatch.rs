@@ -125,6 +125,33 @@ fn wire(id: &str, revision: u64, command: Command) -> WireRequest {
     }
 }
 
+/// Sends one wire request the way the engine's contract asks a client to: while the reply
+/// is outcome_unknown_retry_same_identity or a not-submitted code, the same request goes
+/// again and storage replays a recorded mutation's reply. Gives up after 30 s.
+/// Inputs: the client and the request. Output: the last reply.
+async fn settled(client: &Client, request: WireRequest) -> WireReply {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = client.request(request.clone()).await;
+        let again = match &reply {
+            Ok(WireReply {
+                outcome: Outcome::Rejected { code },
+                ..
+            }) => matches!(
+                code.as_str(),
+                "outcome_unknown_retry_same_identity"
+                    | "storage_busy_not_submitted"
+                    | "storage_starting_not_submitted"
+            ),
+            Err(EngineError(code)) => code == "outcome_unknown_retry_same_identity",
+            Ok(_) => false,
+        };
+        if !again || Instant::now() >= until {
+            return reply.unwrap();
+        }
+    }
+}
+
 fn owner_request(id: &str, revision: u64, operation: OwnerOperation) -> OwnerRequest {
     OwnerRequest {
         protocol_version: PROTOCOL_VERSION,
@@ -292,7 +319,7 @@ fn generation(root: &Path) -> PathBuf {
     root.join(generation)
 }
 
-fn capability(path: &Path) -> [u8; 32] {
+fn capability(path: &Path) -> crazyagent::engine::secret_frame::OwnerToken {
     let file = std::fs::File::from(
         rustix::fs::open(
             path,
@@ -310,7 +337,7 @@ fn capability(path: &Path) -> [u8; 32] {
     let mut bytes = Vec::new();
     file.take(33).read_to_end(&mut bytes).unwrap();
     assert!(bytes.len() == 32, "capability length changed");
-    let mut token = [0; 32];
+    let mut token = crazyagent::engine::secret_frame::owner_token();
     token.copy_from_slice(&bytes);
     token
 }
@@ -328,13 +355,10 @@ async fn exchange<T: Serialize>(
     request: &T,
 ) -> io::Result<Option<Value>> {
     tokio::time::timeout(Duration::from_secs(2), async {
-        let mut stream = crazyagent::spawn_gate::connect_unix(socket).await?;
+        let mut stream = kernel_processes::spawn_gate::connect_unix(socket).await?;
         if let Some((principal, slot, token)) = auth {
-            let mut prelude = [0; 37];
-            prelude[..4].copy_from_slice(principal);
-            prelude[4] = slot;
-            prelude[5..].copy_from_slice(token);
-            if let Err(error) = stream.write_all(&prelude).await {
+            let prelude = crazyagent::engine::secret_frame::owner_packet(principal, slot, token);
+            if let Err(error) = stream.write_all(&**prelude).await {
                 return if closed(&error) { Ok(None) } else { Err(error) };
             }
         }
@@ -373,7 +397,7 @@ impl OwnedRunner {
             .mode(0o600)
             .open(prepared.root().join("stderr.log"))
             .unwrap();
-        let process = crazyagent::spawn_gate::spawn(
+        let process = kernel_processes::spawn_gate::spawn(
             ProcessCommand::new(env!("CARGO_BIN_EXE_crazyagent-runner"))
                 .arg("serve")
                 .arg(prepared.root())
@@ -556,7 +580,7 @@ async fn actual_capabilities_cannot_cross_runner_and_human_principals() {
             registration_id: prepared.registration_id().clone(),
             boot,
         };
-        let actual = exchange(&socket, Some((b"CAR1", prepared.slot(), &token)), &request)
+        let actual = exchange(&socket, Some((b"CAR1", prepared.slot(), &*token)), &request)
             .await
             .unwrap()
             .unwrap();
@@ -573,7 +597,7 @@ async fn actual_capabilities_cannot_cross_runner_and_human_principals() {
         assert!(
             exchange(
                 &socket,
-                Some((b"CAR1", prepared.slot(), &token)),
+                Some((b"CAR1", prepared.slot(), &*token)),
                 &owner_read
             )
             .await
@@ -586,19 +610,19 @@ async fn actual_capabilities_cannot_cross_runner_and_human_principals() {
         ] {
             let human = capability(&directory.join(name));
             assert!(
-                exchange(&socket, Some((b"CAR1", prepared.slot(), &human)), &request)
+                exchange(&socket, Some((b"CAR1", prepared.slot(), &*human)), &request)
                     .await
                     .unwrap()
                     .is_none()
             );
             assert!(
-                exchange(&socket, Some((b"CAO1", slot, &token)), &owner_read)
+                exchange(&socket, Some((b"CAO1", slot, &*token)), &owner_read)
                     .await
                     .unwrap()
                     .is_none()
             );
             assert!(
-                exchange(&socket, Some((b"CAO1", slot, &human)), &request)
+                exchange(&socket, Some((b"CAO1", slot, &*human)), &request)
                     .await
                     .unwrap()
                     .is_none()
@@ -819,7 +843,7 @@ async fn a_runner_folder_an_earlier_runner_pinned_never_costs_a_runner_slot() {
 /// the program, its arguments and the path. Returns whether it exited successfully.
 #[cfg(target_os = "macos")]
 fn file_tool(program: &str, args: &[&str], path: &Path) -> bool {
-    crazyagent::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         ProcessCommand::new(program)
             .args(args)
             .arg(path)
@@ -890,7 +914,7 @@ async fn ready_rejects_a_different_boot_or_registration_without_poisoning_the_ac
             assert!(
                 exchange(
                     &directory.join("owner.sock"),
-                    Some((b"CAR1", prepared.slot(), &token)),
+                    Some((b"CAR1", prepared.slot(), &*token)),
                     &request
                 )
                 .await
@@ -900,7 +924,7 @@ async fn ready_rejects_a_different_boot_or_registration_without_poisoning_the_ac
         }
         let actual = exchange(
             &directory.join("owner.sock"),
-            Some((b"CAR1", prepared.slot(), &token)),
+            Some((b"CAR1", prepared.slot(), &*token)),
             &RunnerRequest::Ready {
                 protocol_version: PROTOCOL_VERSION,
                 registration_id: prepared.registration_id().clone(),
@@ -966,7 +990,7 @@ fn delivery_git(root: &Path, repository: &Path, label: &str, args: &[&str]) -> S
         .mode(0o600)
         .open(&error_path)
         .unwrap();
-    let mut process = crazyagent::spawn_gate::spawn(
+    let mut process = kernel_processes::spawn_gate::spawn(
         ProcessCommand::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -1204,12 +1228,12 @@ async fn engine_owned_attempt_is_consumed_and_denied_by_real_runner() {
             item_id: binding.task_id.clone(),
             reservation_cursor: reservation.cursor.clone(),
         };
-        let allocated = client.request(wire("delivery-allocate", revision, Command::AllocateWorktree {
+        let allocated = settled(&client, wire("delivery-allocate", revision, Command::AllocateWorktree {
             task_id: scope.task_id.clone(),
             repository: repository.to_str().unwrap().into(),
             owner_session: binding.session_id.clone(),
             native_descendant: None,
-        })).await.unwrap();
+        })).await;
         assert_eq!(allocated.outcome, Outcome::Applied);
         revision = allocated.revision.value();
         let leases = client.request(wire("delivery-lease-read", 0, Command::WorktreeLeases { task_id: scope.task_id.clone() })).await.unwrap();

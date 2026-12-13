@@ -1,12 +1,14 @@
-use crate::config::{EffectiveConfig, ModelConnection, ProviderQuotaPolicy};
+use crate::config::{EffectiveConfig, ModelConnection};
 use crate::coordination::Role;
 use crate::engine::EngineError;
 use crate::engine::owner::{
     NativeAuthAction, NativeAuthFact, NativeAuthMethod, NativeAuthPhase, NativeProfileBinding,
 };
-use crate::master_session::RcliConfiguredProfileProof;
+use crate::master_session::{ListedAccountProof, RcliConfiguredProfileProof};
+use crate::model_access_plugin::gateway::{self, retry_at};
 use crate::protocol::{ConfigId, CredentialRef, ProjectId, RequestId, TaskId};
 use crate::routing::{ResourceBudget, RouteRequest, validate_pool_scope};
+use crazyagent_plugin_model_access::gateway::Probe;
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -23,10 +25,16 @@ mod configured_conversation_tests;
 #[cfg(test)]
 mod local_completion_tests;
 
-const OBSERVATION_LIFETIME_MAX_MS: u64 = 86_400_000;
-const SUCCESS_READY_LIFETIME_MS: u64 = 3_600_000;
-const FAILURE_HOLD_MS: u64 = 60_000;
-const ATTEMPTS_MAX: usize = 64;
+#[cfg(test)]
+#[rustfmt::skip]
+mod gateway_reference_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod gateway_perf_tests;
+
+const OBSERVATION_LIFETIME_MAX_MS: u64 =
+    crazyagent_plugin_model_access::gateway::OBSERVATION_LIFETIME_MAX_MS;
+const FAILURE_HOLD_MS: u64 = crazyagent_plugin_model_access::gateway::FAILURE_HOLD_MS;
+const ATTEMPTS_MAX: usize = crazyagent_plugin_model_access::gateway::ATTEMPTS_MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,10 +169,18 @@ pub(crate) struct ConfiguredInitialConversationAuth<'a> {
     pub generation: u64,
 }
 
+/// What admits a listed master's first attempt on a turn (DEC-180 T20 Q7): the proof of its
+/// pool account and the binding that proof gives.
+pub(crate) struct ListedInitialConversationAuth<'a> {
+    pub proof: &'a ListedAccountProof,
+    pub binding: &'a NativeProfileBinding,
+}
+
 enum AttemptPurpose<'a> {
     Ordinary,
     InitialConversation(InitialConversationAuth<'a>),
     ConfiguredInitialConversation(ConfiguredInitialConversationAuth<'a>),
+    ListedInitialConversation(ListedInitialConversationAuth<'a>),
 }
 
 fn error(value: impl std::fmt::Display) -> EngineError {
@@ -176,32 +192,13 @@ pub fn initialize(connection: &Connection) -> Result<(), EngineError> {
 }
 
 fn connection_revision(connection: &ModelConnection) -> Result<String, EngineError> {
-    Ok(crate::memory::hash(
+    Ok(kernel_common::hash(
         &serde_json::to_vec(connection).map_err(error)?,
     ))
 }
 
-fn retry_at(kind: &ObservationKind) -> Option<u64> {
-    match kind {
-        ObservationKind::QuotaExhausted { retry_at_ms }
-        | ObservationKind::RateLimited { retry_at_ms }
-        | ObservationKind::TransientFailure { retry_at_ms } => *retry_at_ms,
-        _ => None,
-    }
-}
-
 fn validate_observation(observation: &Observation) -> Result<(), EngineError> {
-    if observation.sequence == 0
-        || observation.sequence > i64::MAX as u64
-        || observation.observed_at_ms >= observation.valid_until_ms
-        || observation.valid_until_ms > i64::MAX as u64
-        || observation.valid_until_ms - observation.observed_at_ms > OBSERVATION_LIFETIME_MAX_MS
-        || retry_at(&observation.kind).is_some_and(|retry| {
-            retry <= observation.observed_at_ms || retry > observation.valid_until_ms
-        })
-    {
-        return Err(error("gateway_observation_bounds"));
-    }
+    gateway::observation_bounds(observation)?;
     if let ObservationKind::Ready { capabilities, .. } = &observation.kind {
         let validation = RouteRequest {
             preferred_target: None,
@@ -274,7 +271,7 @@ pub(crate) fn sign_in_renewed(
     let observation = Observation {
         id: RequestId::new(format!(
             "sign-in:{}",
-            crate::memory::hash(format!("{revision}\n{}", latest.sequence).as_bytes())
+            kernel_common::hash(format!("{revision}\n{}", latest.sequence).as_bytes())
         ))
         .map_err(error)?,
         connection: model.clone(),
@@ -319,24 +316,7 @@ pub fn connection_state(
     if now_ms >= observation.valid_until_ms {
         return Ok(state);
     }
-    match observation.kind {
-        ObservationKind::Ready {
-            remaining,
-            capabilities,
-        } => {
-            state.health = Health::Ready;
-            state.quota = remaining.unwrap_or(Quota::Unknown);
-            state.capabilities = capabilities;
-        }
-        ObservationKind::QuotaExhausted { .. } => {
-            state.health = Health::Ready;
-            state.quota = Quota::Exhausted;
-        }
-        ObservationKind::RateLimited { .. } => state.health = Health::RateLimited,
-        ObservationKind::InvalidAuthentication => state.health = Health::InvalidAuthentication,
-        ObservationKind::TransientFailure { .. } => state.health = Health::TransientFailure,
-        ObservationKind::Unknown => {}
-    }
+    gateway::read_into(&mut state, observation.kind);
     assert_eq!(state.observed_at_ms, Some(observation.observed_at_ms));
     assert!(state.cooldown_until_ms.is_none_or(|until| until > now_ms));
     Ok(state)
@@ -356,49 +336,7 @@ fn validate_authority(
         &request.route.account_ref,
     )
     .map_err(error)?;
-    if !config
-        .settings
-        .allowed_destinations
-        .contains(&request.target_profile_ref)
-        || config
-            .settings
-            .revoked_destinations
-            .contains(&request.target_profile_ref)
-        || request
-            .route
-            .required_target
-            .as_ref()
-            .is_some_and(|required| required != &request.target_profile_ref)
-        || !request
-            .route
-            .resources
-            .fits(&config.settings.routing.task_capacity)
-    {
-        return Err(error("gateway_route_denied"));
-    }
-    if !config.settings.routing.fallback_allowed
-        && request.route.required_target.is_none()
-        && request
-            .route
-            .preferred_target
-            .as_ref()
-            .is_some_and(|preferred| preferred != &request.target_profile_ref)
-    {
-        return Err(error("gateway_fallback_denied"));
-    }
-    assert!(
-        request
-            .route
-            .resources
-            .fits(&config.settings.routing.task_capacity)
-    );
-    assert!(
-        !config
-            .settings
-            .revoked_destinations
-            .contains(&request.target_profile_ref)
-    );
-    Ok(())
+    gateway::authority(config, request)
 }
 
 fn live_connection(
@@ -430,41 +368,6 @@ fn live_connection(
     Ok(())
 }
 
-fn eligible(
-    state: &ConnectionState,
-    route: &RouteRequest,
-    policy: ProviderQuotaPolicy,
-) -> Result<(), EngineError> {
-    match state.health {
-        Health::Unknown => return Err(error("gateway_health_unknown")),
-        Health::InvalidAuthentication => return Err(error("gateway_invalid_authentication")),
-        Health::RateLimited => return Err(error("gateway_rate_limited")),
-        Health::TransientFailure => return Err(error("gateway_transient_failure")),
-        Health::Ready => {}
-    }
-    match &state.quota {
-        Quota::Unknown if policy == ProviderQuotaPolicy::Strict => {
-            return Err(error("gateway_quota_unknown"));
-        }
-        Quota::Exhausted => return Err(error("gateway_quota_exhausted")),
-        Quota::Unknown => {}
-    }
-    if state.cooldown_until_ms.is_some() {
-        return Err(error("gateway_cooldown"));
-    }
-    if !route
-        .required_capabilities
-        .iter()
-        .all(|required| state.capabilities.contains(required))
-    {
-        return Err(error("gateway_capability_unavailable"));
-    }
-    assert_eq!(state.health, Health::Ready);
-    assert_eq!(state.quota, Quota::Unknown);
-    assert_eq!(policy, ProviderQuotaPolicy::BoundedAttempt);
-    Ok(())
-}
-
 fn previous_accounts(
     tx: &Transaction<'_>,
     pinned: &EffectiveConfig,
@@ -485,16 +388,7 @@ fn previous_accounts(
         if prior.request != expected || prior.config_id != pinned.id {
             return Err(error("gateway_previous_attempt_mismatch"));
         }
-        let completion = prior
-            .completion
-            .as_ref()
-            .ok_or_else(|| error("gateway_attempt_active"))?;
-        if completion.outcome != AttemptOutcome::Failed(FailureKind::QuotaExhausted)
-            || completion.effects != Effects::None
-            || completion.finished_at_ms > now_ms
-        {
-            return Err(error("gateway_failover_unsafe"));
-        }
+        gateway::prior_failover(prior.completion.as_ref(), now_ms)?;
         if !accounts.insert(prior.connection.account_ref.clone()) {
             return Err(error("gateway_attempt_cycle"));
         }
@@ -558,6 +452,28 @@ pub(crate) fn begin_configured_initial_conversation_attempt(
     )
 }
 
+/// Begins a listed master's first attempt on a turn on the account its proof names, as an
+/// RCLI master's begins on its configured profile (DEC-180 T20 Q7). Inputs: the transaction,
+/// the pinned and current settings, the request, the proof and the time. Output: the attempt,
+/// or the gateway's refusal.
+pub(crate) fn begin_listed_initial_conversation_attempt(
+    tx: &Transaction<'_>,
+    pinned: &EffectiveConfig,
+    current: &EffectiveConfig,
+    request: &AttemptRequest,
+    auth: ListedInitialConversationAuth<'_>,
+    now_ms: u64,
+) -> Result<AttemptStart, EngineError> {
+    begin_attempt_for(
+        tx,
+        pinned,
+        current,
+        request,
+        now_ms,
+        AttemptPurpose::ListedInitialConversation(auth),
+    )
+}
+
 fn validate_initial_conversation(
     pinned: &EffectiveConfig,
     current: &EffectiveConfig,
@@ -607,39 +523,6 @@ fn validate_initial_conversation(
     Ok(())
 }
 
-/// Decides whether an authenticated conversation turn may use a connection. A known
-/// health follows ordinary eligibility; an unknown or expired readiness admits the turn
-/// as a probe unless the observation is dated in the future, the quota is exhausted or
-/// a cooldown is active. Inputs: the connection state, route, quota policy and time.
-/// Output: Ok when the turn is admitted.
-fn initial_conversation_eligible(
-    state: &ConnectionState,
-    route: &RouteRequest,
-    policy: ProviderQuotaPolicy,
-    now_ms: u64,
-) -> Result<(), EngineError> {
-    if state.health != Health::Unknown {
-        return eligible(state, route, policy);
-    }
-    if state.observed_at_ms.is_some_and(|at| now_ms < at) {
-        return Err(error("gateway_initial_readiness_stale"));
-    }
-    match state.quota {
-        Quota::Unknown if policy == ProviderQuotaPolicy::Strict => {
-            return Err(error("gateway_quota_unknown"));
-        }
-        Quota::Exhausted => return Err(error("gateway_quota_exhausted")),
-        Quota::Unknown => {}
-    }
-    if state.cooldown_until_ms.is_some() {
-        return Err(error("gateway_cooldown"));
-    }
-    assert_eq!(state.health, Health::Unknown);
-    assert!(route.required_capabilities.is_empty());
-    assert_eq!(policy, ProviderQuotaPolicy::BoundedAttempt);
-    Ok(())
-}
-
 fn begin_attempt_for(
     tx: &Transaction<'_>,
     pinned: &EffectiveConfig,
@@ -677,6 +560,23 @@ fn begin_attempt_for(
             )?;
             Some(auth.binding)
         }
+        AttemptPurpose::ListedInitialConversation(auth) => {
+            if request.role != Role::ProjectLeader
+                || !request.route.required_capabilities.is_empty()
+                || request.previous_attempt.is_some()
+            {
+                return Err(error("gateway_initial_conversation_scope"));
+            }
+            crate::storage::validate_listed_initial_conversation_receipt(
+                tx,
+                pinned,
+                current,
+                request,
+                auth.proof,
+                auth.binding,
+            )?;
+            Some(auth.binding)
+        }
     };
     if let Some(attempt) = read_attempt(tx, &request.id)? {
         if attempt.request != *request || attempt.config_id != pinned.id {
@@ -705,101 +605,41 @@ fn begin_attempt_for(
         .iter()
         .find(|pool| pool.id == request.pool_ref)
         .unwrap();
-    let fallback = pool.fallback_allowed
-        && live_pool.fallback_allowed
-        && pinned.settings.routing.fallback_allowed
-        && current.settings.routing.fallback_allowed;
-    let policy = if pool.provider_quota_policy == ProviderQuotaPolicy::Strict
-        || live_pool.provider_quota_policy == ProviderQuotaPolicy::Strict
-    {
-        ProviderQuotaPolicy::Strict
-    } else {
-        ProviderQuotaPolicy::BoundedAttempt
-    };
-    if !previous.is_empty() && !fallback {
-        return Err(error("gateway_fallback_denied"));
-    }
-    let mut candidates: Vec<_> = pool
-        .members
-        .iter()
-        .filter_map(|id| {
-            catalog
-                .connections
-                .iter()
-                .find(|connection| &connection.id == id)
-        })
-        .filter(|connection| {
-            initial
-                .as_ref()
-                .is_none_or(|binding| *connection == &binding.connection)
-        })
-        .collect();
-    candidates.sort_by_key(|connection| connection.account_ref != request.route.account_ref);
-    let preferred = candidates
-        .iter()
-        .find(|connection| connection.account_ref == request.route.account_ref)
-        .ok_or_else(|| error("gateway_preferred_account_missing"))?;
-    let mut quota_fallback = !previous.is_empty();
-    let mut unavailable = error("gateway_no_eligible_account");
-    for connection in candidates.iter().copied() {
-        if previous.contains(&connection.account_ref) {
-            continue;
-        }
-        let same_account = connection.account_ref == request.route.account_ref;
-        if !same_account && (!fallback || !quota_fallback) {
-            continue;
-        }
-        if connection.model != preferred.model
-            || connection.harness != preferred.harness
-            || connection.protocol != preferred.protocol
-        {
-            unavailable = error("gateway_incompatible_connection");
-            continue;
-        }
-        if let Err(failure) = live_connection(current, request, connection) {
-            unavailable = failure;
-            continue;
-        }
-        let state = connection_state(tx, connection, now_ms)?;
-        let eligibility = if initial.is_some() {
-            initial_conversation_eligible(&state, &request.route, policy, now_ms)
-        } else {
-            eligible(&state, &request.route, policy)
-        };
-        if let Err(failure) = eligibility {
-            if same_account && state.quota == Quota::Exhausted {
-                quota_fallback = true;
+    let (connection, choice) = gateway::choose(
+        &gateway::Ask {
+            pinned,
+            current,
+            pool,
+            live_pool,
+            binding: initial.as_ref().map(|binding| &binding.connection),
+            request,
+            previous: &previous,
+            initial: initial.is_some(),
+            now_ms,
+        },
+        |connection| {
+            if let Err(failure) = live_connection(current, request, connection) {
+                return Ok(Probe::Denied(failure));
             }
-            unavailable = failure;
-            continue;
-        }
-        let reason = if same_account {
-            "preferred_account"
-        } else {
-            "quota_failover"
-        };
-        let mut reasons = vec![reason.into(), "bounded_attempt_quota_unknown".into()];
-        if initial.is_some() && state.health == Health::Unknown {
-            reasons.push("initial_conversation_readiness_unknown".into());
-        }
-        let attempt = Attempt {
-            request: request.clone(),
-            config_id: pinned.id.clone(),
-            connection: connection.clone(),
-            connection_revision: connection_revision(connection)?,
-            selected_at_ms: now_ms,
-            reasons,
-            completion: None,
-        };
-        persistence::insert_attempt(tx, &attempt)?;
-        assert_eq!(attempt.config_id, pinned.id);
-        assert!(pool.members.contains(&attempt.connection.id));
-        return Ok(AttemptStart {
-            attempt,
-            replayed: false,
-        });
-    }
-    Err(unavailable)
+            connection_state(tx, connection, now_ms).map(Probe::Read)
+        },
+    )?;
+    let attempt = Attempt {
+        request: request.clone(),
+        config_id: pinned.id.clone(),
+        connection: connection.clone(),
+        connection_revision: connection_revision(connection)?,
+        selected_at_ms: now_ms,
+        reasons: gateway::reasons(&choice),
+        completion: None,
+    };
+    persistence::insert_attempt(tx, &attempt)?;
+    assert_eq!(attempt.config_id, pinned.id);
+    assert!(pool.members.contains(&attempt.connection.id));
+    Ok(AttemptStart {
+        attempt,
+        replayed: false,
+    })
 }
 
 pub fn finish_attempt(
@@ -832,54 +672,15 @@ fn finish_attempt_inner(
             Err(error("gateway_completion_conflict"))
         };
     }
-    if completion.finished_at_ms < attempt.selected_at_ms
-        || completion.finished_at_ms > i64::MAX as u64 - OBSERVATION_LIFETIME_MAX_MS
-        || completion.retry_at_ms.is_some_and(|retry| {
-            retry <= completion.finished_at_ms
-                || retry - completion.finished_at_ms > OBSERVATION_LIFETIME_MAX_MS
-        })
-        || matches!(
-            completion.outcome,
-            AttemptOutcome::Succeeded
-                | AttemptOutcome::Failed(FailureKind::InvalidAuthentication | FailureKind::Unknown)
-        ) && completion.retry_at_ms.is_some()
-    {
-        return Err(error("gateway_completion_bounds"));
-    }
+    gateway::completion_bounds(attempt.selected_at_ms, completion)?;
     if record_observation && let AttemptOutcome::Failed(kind) = &completion.outcome {
         let latest = persistence::latest_observation(tx, &attempt.connection_revision)?;
-        let observed_at_ms = latest.as_ref().map_or(completion.finished_at_ms, |value| {
-            completion.finished_at_ms.max(value.observed_at_ms)
-        });
-        let shift = observed_at_ms - completion.finished_at_ms;
-        let retry_at_ms = completion
-            .retry_at_ms
-            .map(|retry| {
-                retry
-                    .checked_add(shift)
-                    .ok_or_else(|| error("gateway_observation_bounds"))
-            })
-            .transpose()?;
-        let kind = match kind {
-            FailureKind::QuotaExhausted => ObservationKind::QuotaExhausted { retry_at_ms },
-            FailureKind::RateLimited => ObservationKind::RateLimited { retry_at_ms },
-            FailureKind::InvalidAuthentication => ObservationKind::InvalidAuthentication,
-            FailureKind::TransientFailure => ObservationKind::TransientFailure { retry_at_ms },
-            FailureKind::Unknown => ObservationKind::Unknown,
-        };
-        let sequence = latest
-            .map_or(Some(1), |value| value.sequence.checked_add(1))
-            .ok_or_else(|| error("gateway_observation_bounds"))?;
-        let valid_until_ms = match retry_at_ms {
-            Some(retry) => retry,
-            None => observed_at_ms
-                .checked_add(FAILURE_HOLD_MS)
-                .ok_or_else(|| error("gateway_observation_bounds"))?,
-        };
+        let (sequence, observed_at_ms, valid_until_ms, kind) =
+            gateway::failure_observation(kind, completion, latest.as_ref())?;
         let observation = Observation {
             id: RequestId::new(format!(
                 "failure:{}",
-                crate::memory::hash(id.as_str().as_bytes())
+                kernel_common::hash(id.as_str().as_bytes())
             ))
             .map_err(error)?,
             connection: attempt.connection.clone(),
@@ -888,14 +689,6 @@ fn finish_attempt_inner(
             valid_until_ms,
             kind,
         };
-        assert!(observation.observed_at_ms >= completion.finished_at_ms);
-        assert_eq!(
-            observation.valid_until_ms - observation.observed_at_ms,
-            completion
-                .retry_at_ms
-                .unwrap_or(completion.finished_at_ms + FAILURE_HOLD_MS)
-                - completion.finished_at_ms
-        );
         validate_observation(&observation)?;
         persistence::insert_observation(tx, &observation)?;
     }
@@ -921,29 +714,32 @@ fn record_success_observation(
 ) -> Result<(), EngineError> {
     assert_eq!(completion.outcome, AttemptOutcome::Succeeded);
     let latest = persistence::latest_observation(tx, &attempt.connection_revision)?;
-    if latest
-        .as_ref()
-        .is_some_and(|value| value.observed_at_ms > completion.finished_at_ms)
-    {
+    let Some((sequence, observed_at_ms, valid_until_ms)) =
+        gateway::success_observation(completion.finished_at_ms, latest.as_ref())?
+    else {
         return Ok(());
-    }
-    let capabilities = match latest.as_ref().map(|value| &value.kind) {
-        Some(ObservationKind::Ready { capabilities, .. }) => capabilities.clone(),
-        _ => Vec::new(),
     };
-    let sequence = latest
-        .map_or(Some(1), |value| value.sequence.checked_add(1))
-        .ok_or_else(|| error("gateway_observation_bounds"))?;
+    let capabilities = match latest.map(|value| value.kind) {
+        Some(ObservationKind::Ready { capabilities, .. }) => capabilities,
+        Some(
+            ObservationKind::QuotaExhausted { .. }
+            | ObservationKind::RateLimited { .. }
+            | ObservationKind::InvalidAuthentication
+            | ObservationKind::TransientFailure { .. }
+            | ObservationKind::Unknown,
+        )
+        | None => Vec::new(),
+    };
     let observation = Observation {
         id: RequestId::new(format!(
             "success:{}",
-            crate::memory::hash(id.as_str().as_bytes())
+            kernel_common::hash(id.as_str().as_bytes())
         ))
         .map_err(error)?,
         connection: attempt.connection.clone(),
         sequence,
-        observed_at_ms: completion.finished_at_ms,
-        valid_until_ms: completion.finished_at_ms + SUCCESS_READY_LIFETIME_MS,
+        observed_at_ms,
+        valid_until_ms,
         kind: ObservationKind::Ready {
             remaining: None,
             capabilities,

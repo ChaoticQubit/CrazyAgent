@@ -4,8 +4,10 @@ use crate::engine::bootstrap::EngineService;
 use crate::engine::owner::OwnerClientKind;
 use crate::harnesses::interactive::{InteractiveCommand, Transcript};
 use crate::team::master::{OwnerTyping, owner_key_ms};
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
-use crate::terminal::{FOLDER, Host};
+use crate::terminal::FOLDER;
+use crate::terminal::tmux::installed;
+use kernel_processes::terminal::Host;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -25,7 +27,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -55,7 +57,7 @@ async fn closed(output: &mut TerminalOutput) -> String {
 /// A connected viewer and engine socket pair made inside the spawn gate, as the engine makes
 /// every socket. Takes nothing. Returns the viewer's end and the engine's end.
 fn socket_pair() -> (Stream, Stream) {
-    let (viewer, engine) = crate::spawn_gate::unix_pair_std().unwrap();
+    let (viewer, engine) = kernel_processes::spawn_gate::unix_pair_std().unwrap();
     for end in [&viewer, &engine] {
         end.set_nonblocking(true).unwrap();
     }
@@ -134,8 +136,18 @@ async fn attach_sized_mid_session_is_refused() {
     let _launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &command).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&command),
+                )
+                .unwrap();
             launcher
         })
         .await
@@ -232,9 +244,9 @@ async fn a_pane_attach_on_a_lead_whose_servers_ended_is_refused_as_its_teammates
     };
     let record = crate::team::runtime::agent_teammates_socket_name(&root.join("team"), 1);
     private(record.parent().unwrap());
-    let socket = crate::terminal::renew_teammates_socket(root, &lead).unwrap();
+    let socket = crate::terminal::tmux::renew_teammates_socket(root, &lead).unwrap();
     private(socket.parent().unwrap());
-    drop(crate::spawn_gate::bind_unix_std(&socket).unwrap());
+    drop(kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap());
 
     let refused = owner
         .terminal_attach_pane(lead, "%0".into())
@@ -243,7 +255,7 @@ async fn a_pane_attach_on_a_lead_whose_servers_ended_is_refused_as_its_teammates
         .map_err(|problem| problem.0);
     assert_eq!(
         refused,
-        Err(crate::terminal::TEAMMATES_SERVER_ENDED.to_owned()),
+        Err(kernel_processes::terminal::TEAMMATES_SERVER_ENDED.to_owned()),
         "a pane attach on a lead whose servers ended was not refused as its teammates' server's end"
     );
 
@@ -376,8 +388,8 @@ impl Host for Holding {
     fn spawn(
         &self,
         _: &AgentId,
-        _: &InteractiveCommand,
-    ) -> Result<crate::terminal::PaneRef, HostError> {
+        _: &kernel_processes::terminal::PaneCommand,
+    ) -> Result<kernel_processes::terminal::PaneRef, HostError> {
         Err(HostError("terminal_unavailable".into()))
     }
 
@@ -439,7 +451,7 @@ async fn output_reaches_the_view_while_a_typed_keys_send_is_held() {
         started,
         release: std::sync::Mutex::new(released),
     });
-    let (feed, chunks) = crate::terminal::buffer::buffer();
+    let (feed, chunks) = kernel_processes::terminal::buffer::buffer();
     let viewer = TerminalStream {
         agent: AgentId::team(1).unwrap(),
         cols: 80,
@@ -518,7 +530,7 @@ async fn a_prompt_held_as_its_view_ends_is_still_recorded_as_heard() {
         started,
         release: std::sync::Mutex::new(released),
     });
-    let (feed, chunks) = crate::terminal::buffer::buffer();
+    let (feed, chunks) = kernel_processes::terminal::buffer::buffer();
     let viewer = TerminalStream {
         agent: AgentId::team(1).unwrap(),
         cols: 80,
@@ -602,8 +614,18 @@ async fn fifty_typed_keys_echo_back_within_budget() {
     let _launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &command).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&command),
+                )
+                .unwrap();
             launcher
         })
         .await
@@ -736,8 +758,8 @@ impl Host for Recording {
     fn spawn(
         &self,
         _: &AgentId,
-        _: &InteractiveCommand,
-    ) -> Result<crate::terminal::PaneRef, HostError> {
+        _: &kernel_processes::terminal::PaneCommand,
+    ) -> Result<kernel_processes::terminal::PaneRef, HostError> {
         Err(HostError("terminal_unavailable".into()))
     }
 
@@ -814,7 +836,7 @@ impl Viewing for Counted {
     fn allows(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.allows_left
-            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+            .try_update(SeqCst, SeqCst, |left| left.checked_sub(1))
             .is_ok()
     }
 
@@ -896,44 +918,6 @@ async fn paste_chunks_reach_the_host_once_after_the_last_filtered() {
         vec![b"one\x1b[201~\x03 ".to_vec(), second],
         "each paste chunk counts as the owner typing"
     );
-}
-
-/// Slice C: a paste chunk that is empty or over `INPUT_BYTES_MAX`, chunks past
-/// `PASTE_BYTES_MAX` or a paste that is not UTF-8 are refused whole, so the view ends; a
-/// paste of exactly `PASTE_BYTES_MAX` is taken.
-#[test]
-fn a_paste_out_of_bounds_is_refused_whole() {
-    let full = [b'a'; INPUT_BYTES_MAX];
-    assert_eq!(Pasting::default().add(&[], true), Err(()));
-    assert_eq!(
-        Pasting::default().add(&[b'a'; INPUT_BYTES_MAX + 1], true),
-        Err(())
-    );
-    assert_eq!(
-        Pasting::default().add(&[0xc3], true),
-        Err(()),
-        "half a UTF-8 character"
-    );
-    let mut over = Pasting::default();
-    for _ in 0..PASTE_BYTES_MAX / INPUT_BYTES_MAX {
-        assert_eq!(over.add(&full, false), Ok(None));
-    }
-    assert_eq!(
-        over.add(b"a", true),
-        Err(()),
-        "one byte past PASTE_BYTES_MAX"
-    );
-    let mut whole = Pasting::default();
-    for _ in 1..PASTE_BYTES_MAX / INPUT_BYTES_MAX {
-        assert_eq!(whole.add(&full, false), Ok(None));
-    }
-    assert_eq!(
-        whole
-            .add(&full, true)
-            .map(|keys| keys.map(|keys| keys.len())),
-        Ok(Some(PASTE_BYTES_MAX))
-    );
-    assert!(!whole.open());
 }
 
 /// Slice C: inside an open paste any other request ends the view as an invalid request, and
@@ -1030,7 +1014,8 @@ async fn an_input_only_view_types_writes_nothing_and_ends_when_its_agent_is_gone
 
 /// Slice C (DEC-203): an input-only view opens at the size it asked for and sends no output,
 /// and its typed keys and its paste reach the agent's pane, as a full view of the same agent
-/// then shows; a size out of bounds is refused at the handshake.
+/// then shows; a size out of bounds is refused at the handshake. The full view holds its control
+/// open until the line is read, so no detach can end its output first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_input_only_view_types_and_pastes_without_sending_output() {
     let tmp = tempfile::Builder::new()
@@ -1058,8 +1043,18 @@ async fn an_input_only_view_types_and_pastes_without_sending_output() {
     let _launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &command).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&command),
+                )
+                .unwrap();
             launcher
         })
         .await
@@ -1114,6 +1109,7 @@ async fn an_input_only_view_types_and_pastes_without_sending_output() {
         cols,
         rows,
         output: mut full,
+        control: full_control,
         ..
     } = owner.terminal_attach(agent).await.unwrap();
     assert_eq!(
@@ -1139,6 +1135,7 @@ async fn an_input_only_view_types_and_pastes_without_sending_output() {
     .unwrap_or_else(|_| "the pane never showed the typed and pasted line".into());
     assert_eq!(shown, "typed and pasted");
 
+    drop(full_control);
     drop(control);
     drop(owner);
     tokio::time::timeout(WAIT, service.shutdown())
@@ -1151,11 +1148,16 @@ async fn an_input_only_view_types_and_pastes_without_sending_output() {
 /// `list-windows`, so no view of the engine reads or sets it. Takes the tmux program, the
 /// server's socket and the agent. Returns the columns and rows, or none for no such window.
 fn window_size(tmux: &Path, socket: &Path, agent: &AgentId) -> Option<(u16, u16)> {
-    let listed = crate::spawn_gate::collected(
+    let listed = kernel_processes::spawn_gate::collected(
         Command::new(tmux)
             .arg("-S")
             .arg(socket)
-            .args(["list-windows", "-t", crate::terminal::tmux::SESSION, "-F"])
+            .args([
+                "list-windows",
+                "-t",
+                kernel_processes::terminal::tmux::SESSION,
+                "-F",
+            ])
             .arg("#{window_name} #{window_width} #{window_height}")
             .env_clear(),
     )
@@ -1197,8 +1199,16 @@ fn a_live_agent_s_unit_is_its_window_and_an_ended_one_keeps_its_own_key() {
         env: Vec::new(),
         transcript: Transcript::Unavailable,
     };
-    host.spawn(&named, &command).unwrap();
-    host.spawn(&other, &command).unwrap();
+    host.spawn(
+        &named,
+        &kernel_processes::terminal::PaneCommand::from(&command),
+    )
+    .unwrap();
+    host.spawn(
+        &other,
+        &kernel_processes::terminal::PaneCommand::from(&command),
+    )
+    .unwrap();
     let live = host.unit(&named).unwrap();
     let (server, window) = live.rsplit_once(" @").expect("a socket and a window id");
     assert_eq!(server, socket.display().to_string());
@@ -1253,8 +1263,18 @@ async fn a_follower_sizes_its_window_only_while_no_sizer_is_open() {
     let _launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &command).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&command),
+                )
+                .unwrap();
             launcher
         })
         .await
@@ -1461,8 +1481,18 @@ async fn an_input_only_view_never_moves_to_a_new_terminal_under_its_agents_name(
     let launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &first).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&first),
+                )
+                .unwrap();
             Arc::new(launcher)
         })
         .await
@@ -1508,7 +1538,12 @@ async fn an_input_only_view_never_moves_to_a_new_terminal_under_its_agents_name(
         let (launcher, agent) = (launcher.clone(), agent.clone());
         tokio::task::spawn_blocking(move || {
             launcher.kill(&agent).unwrap();
-            launcher.spawn(&agent, &second).unwrap();
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&second),
+                )
+                .unwrap();
         })
         .await
         .unwrap();
@@ -1575,95 +1610,6 @@ async fn a_pinned_input_only_view_is_gone_once_its_agents_own_pane_is_another() 
     }
 }
 
-/// V243-NATIVE-INPUT-PIN: a pinned input-only view types, pastes and sizes only its pane,
-/// never by name, and ends as `terminal_ended` at its first send once that pane is no longer
-/// its agent's own. Its prompt has its own row.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pinned_input_only_view_sends_only_to_its_pane_and_ends_once_it_cannot() {
-    let agent = AgentId::team(1).unwrap();
-    let at = PaneAt {
-        pane: "%3".into(),
-        serial: 7,
-    };
-    let recording = Recording::new(vec![agent.clone()]);
-    recording.own_is(Ok(at.clone()));
-    let (queue, mut asked) = tokio::sync::mpsc::channel(8);
-    let running = {
-        let host: Arc<dyn Host> = recording.clone();
-        let (agent, pinned) = (agent.clone(), Some(at.clone()));
-        tokio::spawn(async move {
-            let (mut ours, _theirs) = tokio::io::duplex(1 << 16);
-            let view = View {
-                seat: seated(&host, &agent, pinned.clone()),
-                agent,
-                cols: 80,
-                rows: 24,
-                viewer: None,
-                pinned,
-            };
-            let viewing = Counted::allowing(usize::MAX);
-            pump(&mut ours, view, &mut asked, host, &viewing).await
-        })
-    };
-    for request in [
-        TerminalRequest::Input {
-            bytes: b"a".to_vec(),
-        },
-        TerminalRequest::Paste {
-            bytes: b"p".to_vec(),
-            last: true,
-        },
-        TerminalRequest::Resize { cols: 90, rows: 30 },
-    ] {
-        queue.send(request).await.unwrap();
-    }
-    let landed = tokio::time::timeout(WAIT, async {
-        loop {
-            let count = recording.at_pane.lock().unwrap().len();
-            if count >= 3 {
-                return count;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert_eq!(
-        landed,
-        Ok(3),
-        "the key, paste and resize reached the pinned pane"
-    );
-    assert_eq!(
-        *recording.at_pane.lock().unwrap(),
-        vec![b"a".to_vec(), b"p".to_vec(), b"90x30".to_vec()]
-    );
-
-    recording.own_is(Ok(PaneAt {
-        pane: "%4".into(),
-        serial: 7,
-    }));
-    queue
-        .send(TerminalRequest::Input {
-            bytes: b"b".to_vec(),
-        })
-        .await
-        .unwrap();
-    let reason = tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
-    assert_eq!(reason, "terminal_ended");
-    assert!(
-        recording.typed.lock().unwrap().is_empty(),
-        "nothing was typed by name"
-    );
-    assert!(
-        recording.pasted.lock().unwrap().is_empty(),
-        "nothing was pasted by name"
-    );
-    assert_eq!(
-        recording.at_pane.lock().unwrap().len(),
-        3,
-        "the key after the move never landed"
-    );
-}
-
 /// V243-NATIVE-INPUT-PIN: a pin that is no pane id, or a prompt pin with no control serial, is
 /// a programmer error, so a pinned paste, send, prompt or liveness check stops at once instead
 /// of handing the host a name-like target.
@@ -1674,7 +1620,7 @@ async fn a_pin_that_is_no_pane_id_trips_every_pinned_path() {
         pane: "first".into(),
         serial: 7,
     };
-    assert!(!crate::terminal::pane_id_valid(&bogus.pane));
+    assert!(!kernel_processes::terminal::pane_id_valid(&bogus.pane));
     let host: Arc<dyn Host> = Recording::new(vec![agent.clone()]);
     let pasting = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         paste(&host, &agent, Some(bogus.clone()), b"p".to_vec())
@@ -1689,7 +1635,7 @@ async fn a_pin_that_is_no_pane_id_trips_every_pinned_path() {
     }));
     assert!(sending.is_err(), "a pinned send to no pane id panics");
     let prompting = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::terminal::type_prompt_at(host.as_ref(), &agent, &bogus, "hi")
+        kernel_processes::terminal::type_prompt_at(host.as_ref(), &agent, &bogus, "hi")
     }));
     assert!(prompting.is_err(), "a pinned prompt to no pane id panics");
     let unserialed = PaneAt {
@@ -1697,7 +1643,7 @@ async fn a_pin_that_is_no_pane_id_trips_every_pinned_path() {
         serial: 0,
     };
     let prompting = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::terminal::type_prompt_at(host.as_ref(), &agent, &unserialed, "hi")
+        kernel_processes::terminal::type_prompt_at(host.as_ref(), &agent, &unserialed, "hi")
     }));
     assert!(
         prompting.is_err(),
@@ -1756,7 +1702,7 @@ async fn a_prompt_through_a_pinned_view_lands_in_its_pane_and_is_heard() {
     drop(queue);
     let (reason, heard) = tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
     assert_eq!(reason, "terminal_detached");
-    let keys = crate::terminal::prompt_keys(text, true).unwrap();
+    let keys = kernel_processes::terminal::prompt_keys(text, true).unwrap();
     assert_eq!(
         *recording.at_pane.lock().unwrap(),
         vec![keys, b"\r".to_vec()],
@@ -1816,8 +1762,18 @@ async fn a_prompt_through_an_input_only_view_lands_in_a_real_tmux_pane() {
     let launcher = {
         let (agent, folder) = (agent.clone(), folder.clone());
         tokio::task::spawn_blocking(move || {
-            let launcher = Tmux::open(Some(tmux), &folder);
-            launcher.spawn(&agent, &stand_in).unwrap();
+            let launcher = Tmux::open(
+                Some(tmux),
+                &folder,
+                kernel_sandbox::confinement(),
+                crate::terminal::tmux::tmux_hooks(),
+            );
+            launcher
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&stand_in),
+                )
+                .unwrap();
             Arc::new(launcher)
         })
         .await
@@ -1866,3 +1822,6 @@ async fn a_prompt_through_an_input_only_view_lands_in_a_real_tmux_pane() {
         .unwrap()
         .unwrap();
 }
+
+mod paste_bounds;
+mod pinned_input_view;

@@ -6,7 +6,7 @@ use super::{
     AGENT_COLUMNS, Accounts, AgentRole, AgentStatus, CancelBy, CancelPath,
     DELEGATIONS_PER_REPLY_MAX, Delegation, MessageAuthor, MessageState, NOTE_BYTES_MAX, StoppedBy,
     TaskSource, TaskStatus, TeamAccount, TeamReach, admit, agent_row, append_message, bound_text,
-    eligible_accounts, launch_harness, names, now_ms, pick_account_held, tool,
+    eligible_accounts, launch_harness, master, names, now_ms, pick_account_held, tool,
 };
 use crate::agent_git::Layout;
 use crate::agents::{
@@ -36,15 +36,19 @@ use crate::research::runner::{
     CLAUDE_MODEL_HOSTS, CODEX_MODEL_HOSTS, ResearchAccount, RunError, add_worktree_at,
     confined_unavailable, endpoint_model_host, ensure_repository, model_remote,
 };
-use crate::sandbox::model_proxy::{ModelHost, ModelProxy};
-use crate::sandbox::policy::{
-    AccessApply, AccessGrant, AgentAccess, AgentNetwork, AgentPolicy, Narrowing,
-};
-use crate::sandbox::toolchains::{self, ToolHomes, Toolchain, Toolchains};
-use crate::sandbox::{
-    InstalledSandbox, LinuxStrict, ProjectSandbox, SandboxError, SandboxNetwork, SandboxRemote,
-};
-use crate::terminal::{AgentId, Host, PANES_PER_PROJECT_MAX};
+use crate::terminal::PANES_PER_PROJECT_MAX;
+use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::engine_root::EngineRoot;
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::model_proxy::{ModelHost, ModelProxy};
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+#[cfg(all(test, unix))]
+use kernel_sandbox::policy::AccessApply;
+use kernel_sandbox::policy::{AccessGrant, AgentAccess, AgentNetwork, AgentPolicy, Narrowing};
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::toolchains::{ToolHomes, Toolchain, Toolchains};
+use kernel_sandbox::{host::linux_unbridged_notice, toolchains};
+use kernel_sandbox::{profile::ProjectSandbox, profile::warden, settings::LinuxStrict};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
@@ -132,6 +136,9 @@ const MOVE_DWELL: Duration = Duration::from_secs(crate::scheduling::MOVE_DWELL_S
 /// desktop master area shows.
 const ACCESS_WIDER_WHEN_IDLE: &str = "The owner widened the project's agent access. Each running agent stops when it is next idle so its next start has it; the live master starts again in its own conversation. Teammates keep their old access until their next start.";
 const ACCESS_WIDER_NEXT_START: &str = "The owner widened the project's agent access. Running agents keep their old access until their next start (Apply access changes: At its next start).";
+/// Why the engine stopped an agent that could still open a folder the owner hid after it
+/// started, as the owner worded it.
+const FOLDER_HIDDEN_STOPPED: &str = "A folder was hidden from agents after this agent started, so the agent was stopped; Restart them starts it again without access to it.";
 const ACCESS_MASTER_RESTARTED: &str = "The live master stopped while idle and starts again in its own conversation with the owner's wider access.";
 const LIVE_MASTER_MOVED: &str = "The live master moved to the account that is now first in this pool's order and started again there (Live master account: Move when idle).";
 const SWEEP_EVERY: Duration = Duration::from_secs(2);
@@ -262,7 +269,7 @@ struct Grant {
 /// native-mode lead (DEC-104), which runs in a tmux server of its own inside its profile,
 /// and `tmux` is that server's program, which its teammates are split off with;
 /// `native_threads` is a native-mode Codex lead's sub-agent thread cap (PA-7); `hookless`
-/// marks a launch Claude Code starts `--bare`, which fires no hooks (DEC-104 bare-hooks);
+/// marks a launch that fires no hooks, as [`starts_hookless`] says (DEC-104 bare-hooks);
 /// `scratch_pin` is the agent's short temp folder as the engine made it (DEC-111 S1R1-1);
 /// `proxy` is the model proxy an agent with tools under the None network reaches its model
 /// through, the only network its profile allows (S4b); `relay` is the key relay a keyed
@@ -397,15 +404,13 @@ impl Plan {
         }
         assert_eq!(
             self.hookless,
-            crate::coord::settings::HarnessKind::from_harness(&self.harness)
-                == Some(crate::coord::settings::HarnessKind::ClaudeCode)
-                && claude_bare(&account),
+            starts_hookless(&self.harness, claude_bare(&account)),
             "an agent's recorded hooks state is the one its launch gets"
         );
         let boundary = if unconfined {
             let full = self.full_access.clone().ok_or_else(|| {
                 with_code(
-                    crate::sandbox::FULL_ACCESS_NEEDS_MACOS,
+                    kernel_sandbox::profile::consts::FULL_ACCESS_NEEDS_MACOS,
                     Some("sandbox_unavailable"),
                 )
             })?;
@@ -684,12 +689,14 @@ enum Busy {
 
 /// Why the engine stopped an agent whose running process holds more than the owner saved:
 /// what the saved policy no longer allows, toolchains a pane from before the engine kept
-/// them may hold, or an allowed extra the owner removed (F08).
+/// them may hold, an allowed extra the owner removed (F08), or a folder the owner hid after
+/// the agent started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Narrowed {
     Saved(Narrowing),
     Unrecorded,
     Revoked,
+    Hidden,
 }
 
 impl Narrowed {
@@ -729,6 +736,7 @@ impl Narrowed {
                 "the owner removed an allowed extra (socket, port or temp folder) the agent held, so the agent was stopped; its next start goes without it",
                 "agent_grant_revoked",
             ),
+            Self::Hidden => (FOLDER_HIDDEN_STOPPED, "agent_folder_hidden_held"),
         };
         with_code(text, Some(code))
     }
@@ -886,6 +894,7 @@ pub type TerminalProbe = Box<dyn Fn() -> Option<Arc<dyn Host>> + Send>;
 pub struct TeamRuntime {
     connection: Connection,
     root: PathBuf,
+    engine: EngineRoot,
     state: PathBuf,
     executables: BTreeMap<&'static str, PathBuf>,
     lookup: Option<crate::paths::HarnessLookup>,
@@ -916,6 +925,7 @@ pub struct TeamRuntime {
     live_starts: BTreeMap<ProjectId, Vec<Instant>>,
     unread: BTreeMap<ProjectId, (i64, Instant)>,
     resuming: Option<(i64, Resume)>,
+    named: BTreeMap<i64, Resume>,
     settled: bool,
     naming: Option<i64>,
     fresh_start: Option<i64>,
@@ -930,6 +940,7 @@ pub struct TeamRuntime {
     instructions_next: BTreeMap<ProjectId, Instant>,
     restarts: BTreeMap<i64, (ProjectId, Restart)>,
     hidden_next: BTreeMap<ProjectId, Instant>,
+    hidden_held: BTreeMap<i64, (ProjectId, AgentRole, bool)>,
     followed: Option<(i64, u64)>,
     access_restarts: BTreeMap<i64, ProjectId>,
     access_widened: BTreeSet<ProjectId>,
@@ -1130,7 +1141,7 @@ fn prepare_mates_home(
     let mates = crate::launch_context::mates_home(home);
     private_directory(&mates)?;
     crate::agent_home::reset_mates_home(&mates).map_err(|e| EngineError(e.0))?;
-    for folder in crate::sandbox::CLAUDE_TEAM_SHARED {
+    for folder in kernel_sandbox::profile::consts::CLAUDE_TEAM_SHARED {
         let shared = home.join(folder);
         match std::fs::DirBuilder::new().mode(0o700).create(&shared) {
             Ok(()) => {}
@@ -1149,7 +1160,8 @@ fn prepare_mates_home(
             return Err(EngineError("team_shared_folder_changed".into()));
         }
     }
-    toolchains::prepare_cargo_home(&mates, homes).map_err(error)?;
+    kernel_sandbox::toolchains::prepare_cargo_home(&crate::sandbox::TOOLCHAIN_HOOKS, &mates, homes)
+        .map_err(error)?;
     crate::harnesses::interactive::prepare_claude_home(&mates, project)
         .map_err(|e| EngineError(e.0))?;
     Ok(mates)
@@ -1173,7 +1185,7 @@ impl TeamRuntime {
             return Err(EngineError("team_state_not_canonical".into()));
         }
         private_directory(state)?;
-        if crate::projects_home::one_spelling(state.canonicalize().map_err(error)?) != state {
+        if kernel_sandbox::paths::one_spelling(state.canonicalize().map_err(error)?) != state {
             return Err(EngineError("team_state_not_canonical".into()));
         }
         for directory in ["agents", "profiles"] {
@@ -1237,6 +1249,7 @@ impl TeamRuntime {
         Ok(Self {
             connection,
             root,
+            engine: EngineRoot::of_database(database).map_err(error)?,
             state: state.to_path_buf(),
             executables,
             lookup: None,
@@ -1249,7 +1262,9 @@ impl TeamRuntime {
             agents: None,
             terminal: None,
             terminal_probe: None,
-            tools_refresh: crate::tools::probe::refresh_now,
+            tools_refresh: || {
+                kernel_processes::finding::probe::refresh_now(crate::tools::finding_seed)
+            },
             live_switched_on: BTreeSet::new(),
             swept: None,
             events: None,
@@ -1267,6 +1282,7 @@ impl TeamRuntime {
             live_starts: BTreeMap::new(),
             unread: BTreeMap::new(),
             resuming: None,
+            named: BTreeMap::new(),
             settled: false,
             naming: None,
             fresh_start: None,
@@ -1285,6 +1301,7 @@ impl TeamRuntime {
             instructions_next: BTreeMap::new(),
             restarts: BTreeMap::new(),
             hidden_next: BTreeMap::new(),
+            hidden_held: BTreeMap::new(),
             followed: None,
             access_restarts: BTreeMap::new(),
             access_widened: BTreeSet::new(),
@@ -1442,7 +1459,7 @@ impl TeamRuntime {
 
     /// Replaces what the runtime runs to look for tools again when the owner switches a live
     /// master on, for a row that counts those looks. Takes the function. Returns the runtime.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, unix))]
     fn with_tools_refresh(mut self, refresh: fn()) -> Self {
         self.tools_refresh = refresh;
         self
@@ -1601,7 +1618,7 @@ impl TeamRuntime {
         if !in_plan {
             return Ok(Err("the team plan no longer has room for it".into()));
         }
-        let saved = crate::sandbox::policy::load(&self.connection, project.as_str())
+        let saved = crate::sandbox::policy_store::load(&self.connection, project.as_str())
             .map_or(AgentNetwork::None, |policy| policy.network);
         let started = record.network.unwrap_or(AgentNetwork::Open);
         if tools && started.wider_than(saved) {
@@ -2188,7 +2205,7 @@ impl TeamRuntime {
             if !panes.iter().any(|pane| pane.pid == lead.pid) {
                 continue;
             }
-            let team: Vec<&crate::terminal::PaneInfo> = panes
+            let team: Vec<&kernel_processes::terminal::PaneInfo> = panes
                 .iter()
                 .filter(|pane| pane.pid != lead.pid && !pane.dead)
                 .collect();
@@ -2237,7 +2254,7 @@ impl TeamRuntime {
         &self,
         project: &ProjectId,
         agent: i64,
-        team: &[&crate::terminal::PaneInfo],
+        team: &[&kernel_processes::terminal::PaneInfo],
         at: i64,
     ) -> Result<(), EngineError> {
         for pane in team {
@@ -2290,7 +2307,7 @@ impl TeamRuntime {
         host: &dyn Host,
         project: &ProjectId,
         agent: i64,
-        team: &[&crate::terminal::PaneInfo],
+        team: &[&kernel_processes::terminal::PaneInfo],
         cap: Option<u8>,
         at: i64,
     ) -> Result<Option<String>, EngineError> {
@@ -2645,7 +2662,7 @@ impl TeamRuntime {
             .state
             .parent()
             .zip(AgentId::team(lead).ok())
-            .and_then(|(root, lead)| crate::terminal::teammates_socket(root, &lead).ok()));
+            .and_then(|(root, lead)| crate::terminal::tmux::teammates_socket(root, &lead).ok()));
         #[cfg(not(unix))]
         {
             let _ = lead;
@@ -2770,7 +2787,7 @@ impl TeamRuntime {
                     params![
                         project.as_str(),
                         lead,
-                        crate::terminal::PANES_LISTED_MAX as i64
+                        kernel_processes::terminal::PANES_LISTED_MAX as i64
                     ],
                     |row| row.get(0),
                 )
@@ -3147,7 +3164,7 @@ impl TeamRuntime {
             worker.stop_for("engine_stop:shutdown");
         }
         let uncertain = with_code(
-            crate::sandbox::warden::CLEANUP_UNCERTAIN,
+            warden::CLEANUP_UNCERTAIN,
             Some(crate::harnesses::leftovers::UNCERTAIN),
         );
         let mut unconfirmed = BTreeSet::new();
@@ -3444,7 +3461,7 @@ impl TeamRuntime {
             .filter_map(|row| row.ok().and_then(|p| ProjectId::new(p).ok()))
             .collect();
         projects.extend(self.workers.values().map(|w| w.project.clone()));
-        projects.extend(self.restarts.values().map(|(project, _)| project.clone()));
+        projects.extend(self.restarting_projects()?);
         Ok(projects.into_iter().collect())
     }
 
@@ -3459,22 +3476,7 @@ impl TeamRuntime {
     /// project holds itself after a limit its own agents reported (SECAUDIT-RATELIMIT-FORGE).
     /// Takes the project. Returns the connections.
     fn paused(&self, project: &ProjectId) -> Result<BTreeSet<CredentialRef>, EngineError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT connection FROM team_paused_accounts WHERE until_ms > ?1
-                 UNION SELECT connection FROM team_project_pauses
-                 WHERE project = ?2 AND until_ms > ?1",
-            )
-            .map_err(error)?;
-        let paused = statement
-            .query_map(params![now_ms(), project.as_str()], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(error)?
-            .filter_map(|row| row.ok().and_then(|c| CredentialRef::new(c).ok()))
-            .collect();
-        Ok(paused)
+        crate::scheduling::paused_accounts(&self.connection, project, now_ms())
     }
 
     fn step(&mut self, project: &ProjectId, access: &ModelAccess) -> Result<(), EngineError> {
@@ -3579,9 +3581,10 @@ impl TeamRuntime {
 
     /// Lists a project's idle sub-agents in a kept session that the Delivery setting leaves
     /// no channel of their own ([`crate::coord::delivery::no_channel`]): a tools-off Codex
-    /// agent under Native only has no bridge and is never typed into, so `wake_for_messages`
-    /// brings it its messages as a task of their own, as it does an asleep agent's (PA-11).
-    /// Takes the project. Returns their ids, or a database failure.
+    /// agent under Native only has no bridge and is never typed into, nor is a listed-harness
+    /// agent, tools on or off, so `wake_for_messages` brings it its messages as a task of
+    /// their own, as it does an asleep agent's (PA-11, T19). Takes the project. Returns their
+    /// ids, or a database failure.
     fn unreached(&self, project: &ProjectId) -> Result<BTreeSet<i64>, EngineError> {
         let mut found = BTreeSet::new();
         for (id, worker) in &self.workers {
@@ -3604,11 +3607,15 @@ impl TeamRuntime {
                 found.insert(*id);
             }
         }
-        assert!(
-            found
-                .iter()
-                .all(|id| self.workers[id].role == AgentRole::Sub && !self.workers[id].tools)
-        );
+        assert!(found.iter().all(|id| {
+            let worker = &self.workers[id];
+            worker.role == AgentRole::Sub
+                && (!worker.tools
+                    || matches!(
+                        crate::coord::settings::HarnessKind::from_harness(&worker.harness),
+                        Some(crate::coord::settings::HarnessKind::Listed(_))
+                    ))
+        }));
         Ok(found)
     }
 
@@ -4213,206 +4220,6 @@ impl TeamRuntime {
         }
     }
 
-    /// Stops the project's agents whose running process holds more than the owner saved now.
-    /// At a wider access level (AL-2) a kept or live agent stops at once and a per-turn agent
-    /// while its turn runs, since an idle one reads the level again in its next grant. An
-    /// agent with tools whose profile was made for a wider network than the saved one (CS-2)
-    /// stops whether it runs or idles, since its next turn would run in the same profile. With
-    /// a toolchain the saved policy no longer allows any agent stops, since its sandbox
-    /// profile was built once at its start; a pane whose record kept no toolchains counts as
-    /// holding every family. A stopped agent is held, so its task or message waits again
-    /// without a spent attempt, and every next start reads the policy again, so it starts
-    /// with the new level and network and without that toolchain. Each agent is checked once
-    /// per saved policy. An unreadable policy stops every agent holding more than Sandboxed
-    /// with no toolchain and, with tools, the None network, and a project folder that
-    /// toolchain detection cannot read stops every agent holding a toolchain the owner made no
-    /// choice for, each under its own reason. Takes the project's stored setup.
-    fn retire_narrowed(&mut self, stored: &StoredSetup) {
-        let project = &stored.project_id;
-        let saved = crate::sandbox::policy::load(&self.connection, project.as_str()).ok();
-        let stale: Vec<i64> = self
-            .workers
-            .iter()
-            .filter(|(_, w)| &w.project == project && !w.stopping)
-            .filter(|(_, w)| saved.is_none() || w.checked != saved)
-            .map(|(id, _)| *id)
-            .collect();
-        if stale.is_empty() {
-            return;
-        }
-        let root = stored
-            .project_folder()
-            .canonicalize()
-            .ok()
-            .map(crate::projects_home::one_spelling);
-        for id in stale {
-            let worker = self.workers.get_mut(&id).expect("worker exists");
-            let running =
-                !worker.managed || worker.live || worker.kept_session || worker.busy.is_some();
-            let narrowed = crate::sandbox::policy::narrowing(
-                saved.as_ref(),
-                root.as_deref(),
-                running.then_some(worker.access),
-                worker.tools.then_some(worker.network),
-                worker.toolchains.as_deref().unwrap_or(&Toolchain::ALL),
-            )
-            .map(|cause| match cause {
-                Narrowing::TurnedOff | Narrowing::NotAllowed if worker.toolchains.is_none() => {
-                    Narrowed::Unrecorded
-                }
-                cause => Narrowed::Saved(cause),
-            });
-            let revoked = saved
-                .as_ref()
-                .is_some_and(|saved| saved.revokes(&worker.access_grants));
-            let narrowed = narrowed.or(revoked.then_some(Narrowed::Revoked));
-            let Some(narrowed) = narrowed else {
-                let widened = saved.as_ref().is_some_and(|saved| {
-                    saved.widens(
-                        root.as_deref(),
-                        running.then_some(worker.access),
-                        worker.tools.then_some(worker.network),
-                        worker.toolchains.as_deref(),
-                        &worker.access_grants,
-                    )
-                });
-                if widened && worker.role != AgentRole::Teammate {
-                    self.access_restarts.insert(id, project.clone());
-                }
-                if widened {
-                    self.access_widened.insert(project.clone());
-                }
-                worker.checked = saved.clone();
-                continue;
-            };
-            self.access_restarts.remove(&id);
-            worker.stop_for("engine_stop:narrowed");
-            worker.held = true;
-            worker.narrowed = Some(narrowed);
-            worker.cancel.store(true, Ordering::SeqCst);
-            let _ = worker.orders.send(Order::Stop);
-        }
-    }
-
-    /// Applies a wider saved access to running agents under the owner's Apply access changes
-    /// choice (F08): one team note per saved widening; under When idle each agent stops at its
-    /// next idle point, the live master as a planned restart that resumes its own session,
-    /// and under At its next start none stops. Takes the project's stored setup. Returns any
-    /// SQLite failure.
-    fn restart_widened(&mut self, stored: &StoredSetup) -> Result<(), EngineError> {
-        let project = &stored.project_id;
-        let announce = self.access_widened.remove(project);
-        let ids: Vec<i64> = self
-            .access_restarts
-            .iter()
-            .filter(|(_, owner)| *owner == project)
-            .map(|(id, _)| *id)
-            .collect();
-        if !announce && ids.is_empty() {
-            return Ok(());
-        }
-        assert!(ids.len() <= self.access_restarts.len());
-        let apply = crate::sandbox::policy::load(&self.connection, project.as_str())
-            .map(|policy| policy.apply_changes)
-            .unwrap_or_default();
-        if announce {
-            let text = match apply {
-                AccessApply::WhenIdle => ACCESS_WIDER_WHEN_IDLE,
-                AccessApply::NextStart => ACCESS_WIDER_NEXT_START,
-            };
-            self.note(project, text)?;
-        }
-        for id in ids {
-            let gone = self.workers.get(&id).is_none_or(|worker| worker.stopping);
-            if gone || apply == AccessApply::NextStart {
-                self.access_restarts.remove(&id);
-                continue;
-            }
-            let waits = self.workers[&id].kept_session && self.lead_waits(id)?;
-            let quiet = self.workers[&id].live
-                && super::master::quiet(
-                    &self.connection,
-                    self.agents.as_deref().map(Agents::typing),
-                    project,
-                    now_ms(),
-                );
-            let worker = self.workers.get_mut(&id).expect("worker exists");
-            let idle = worker.busy.is_none() && worker.own_turn.is_none() && !waits;
-            let stops = match (worker.role, worker.live) {
-                (AgentRole::Master, true) => idle && quiet && worker.turn_started.is_none(),
-                (AgentRole::Teammate, _) => false,
-                _ => idle,
-            };
-            if !stops {
-                continue;
-            }
-            let live = worker.live;
-            worker.stop_for("engine_stop:widened");
-            let _ = worker.orders.send(Order::Stop);
-            self.access_restarts.remove(&id);
-            if live {
-                self.master_restarts.insert(project.clone());
-                self.note(project, ACCESS_MASTER_RESTARTED)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Lists the project's running agents that can still open a folder the owner hid after
-    /// they started, for the team status and the owner's Restart them (SA-VID14-A): each not
-    /// stopping, in the sandbox and not a teammate, whose start hid neither the folder nor
-    /// one above it, a pane from before the engine kept that list counting as hiding none.
-    /// Takes the project's stored setup. Returns any SQLite failure.
-    fn mark_seers(&mut self, stored: &StoredSetup) -> Result<(), EngineError> {
-        let project = &stored.project_id;
-        let saved = crate::sandbox::hidden_paths::load(&self.connection, project.as_str())
-            .map_err(error)?;
-        let seers: BTreeSet<i64> = self
-            .workers
-            .iter()
-            .filter(|(_, w)| &w.project == project && !w.stopping)
-            .filter(|(_, w)| w.access != AgentAccess::Full && w.role != AgentRole::Teammate)
-            .filter(|(_, w)| !crate::sandbox::hidden_paths::covers(w.hidden.as_deref(), &saved))
-            .map(|(id, _)| *id)
-            .collect();
-        assert!(seers.len() <= self.workers.len());
-        crate::sandbox::hidden_paths::set_seers(&self.connection, project.as_str(), &seers)
-            .map_err(error)
-    }
-
-    /// Serves the owner's Restart them (SA-VID14-A): each listed agent stops at once with its
-    /// work held for it, a sub-agent to start again in its own worktree and conversation once
-    /// its process ended and the live master as a planned restart, so its next start hides
-    /// every saved folder. Takes the project's stored setup. Returns any SQLite failure.
-    fn restart_seers(&mut self, stored: &StoredSetup) -> Result<(), EngineError> {
-        let project = &stored.project_id;
-        let asked = crate::sandbox::hidden_paths::restarts(&self.connection, project.as_str())
-            .map_err(error)?;
-        for id in asked {
-            let Some(worker) = self.workers.get_mut(&id) else {
-                continue;
-            };
-            if &worker.project != project || worker.stopping || worker.role == AgentRole::Teammate {
-                continue;
-            }
-            worker.stop_for("engine_stop:hidden");
-            worker.held = true;
-            worker.cancel.store(true, Ordering::SeqCst);
-            let _ = worker.orders.send(Order::Stop);
-            match (worker.role, worker.live) {
-                (AgentRole::Sub, _) => {
-                    worker.restarting = true;
-                    self.restarts.insert(id, (project.clone(), Restart::Hidden));
-                }
-                (AgentRole::Master, true) => {
-                    self.master_restarts.insert(project.clone());
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
     /// Proves a managed pool account is signed in for this engine run, and that the
     /// provider did not reject that sign-in, with the same check every master turn uses.
     /// Takes the live access and the pool member.
@@ -4531,7 +4338,7 @@ impl TeamRuntime {
             layout,
             self.workers[&id].live,
         )?;
-        let access = crate::sandbox::policy::load(&self.connection, project.as_str())
+        let access = crate::sandbox::policy_store::load(&self.connection, project.as_str())
             .map_err(|_| with_code("the project's agent access could not be read", None))?
             .access;
         if let Some((reason, code)) = access.refusal() {
@@ -4615,9 +4422,7 @@ impl TeamRuntime {
         if super::master::live(&self.connection, project)? {
             return self.feed_live(project);
         }
-        let settling = self.workers.values().any(|w| {
-            &w.project == project && w.role == AgentRole::Master && (w.restarting || w.stopping)
-        });
+        let settling = self.master_settling(project);
         let master = self.master(project);
         if settling
             || master.is_some_and(|id| self.workers[&id].live || self.workers[&id].busy.is_some())
@@ -4831,7 +4636,9 @@ impl TeamRuntime {
     /// installed is found, and the automatic start count clears, so the owner's own press
     /// is never refused by [`LIVE_STARTS_MAX`]; a Try again with the switch already on also
     /// stops a master that has not read keys [`MASTER_OVERDUE`] after its start, to start
-    /// again as the first counted start. Takes the setup, live access and paused accounts.
+    /// again as the first counted start. A master the switch started before any master
+    /// session takes the first session the owner opens, while it is empty, without a
+    /// restart. Takes the setup, live access and paused accounts.
     fn keep_live(
         &mut self,
         stored: &StoredSetup,
@@ -4847,12 +4654,10 @@ impl TeamRuntime {
             self.live_starts.remove(project);
             (self.tools_refresh)();
         }
-        if self.workers.values().any(|w| {
-            &w.project == project && w.role == AgentRole::Master && (w.restarting || w.stopping)
-        }) {
+        if self.master_settling(project) || self.master_held(project) {
             return Ok(());
         }
-        let session = crate::master_sessions::live_session(&self.connection, project)?;
+        let session = self.live_session_once(project, on)?;
         if let Some(id) = self.master(project) {
             let chosen_off = !on
                 && self.workers[&id].live
@@ -5341,35 +5146,6 @@ impl TeamRuntime {
             launch,
             &|kept| super::resumes_on(&pool, account, kept),
         )
-    }
-
-    /// Binds a live master that just started to the session it runs, with the seed its
-    /// briefing carries: the earlier turns for a fresh conversation, or the turns a kept
-    /// conversation does not hold for one that continues. A master that did not start live
-    /// and unbriefed is stopped and its start refused, so a start that read the switch off
-    /// never ends the team thread (RV-DS241-121). Takes the agent, the session, the seed and
-    /// the note of the start. Returns the agent and the note, or the refusal.
-    fn seat_session(
-        &mut self,
-        id: i64,
-        session: Option<&SessionId>,
-        seed: Option<String>,
-        note: Option<String>,
-    ) -> Start<(i64, Option<String>)> {
-        let Some(worker) = self
-            .workers
-            .get_mut(&id)
-            .filter(|worker| worker.live && !worker.briefed)
-        else {
-            if let Some(worker) = self.workers.get_mut(&id) {
-                worker.stop_for("engine_stop:not_live");
-                let _ = worker.orders.send(Order::Stop);
-            }
-            return Start::Refused(MASTER_NOT_LIVE.to_owned());
-        };
-        worker.session = session.map(|session| session.as_str().to_owned());
-        worker.seed = seed;
-        Start::Started((id, note))
     }
 
     /// Turns a project's live master off after it could not keep running, so the runtime
@@ -6973,8 +6749,9 @@ impl TeamRuntime {
                     } else {
                         self.agent_layout(project, pinned).map_err(error)?
                     };
-                    let refused = crate::sandbox::policy::load(&self.connection, project.as_str())
-                        .is_ok_and(|policy| confinement(layout, policy.access).is_err());
+                    let refused =
+                        crate::sandbox::policy_store::load(&self.connection, project.as_str())
+                            .is_ok_and(|policy| confinement(layout, policy.access).is_err());
                     if refused
                         && self
                             .connection
@@ -7145,6 +6922,7 @@ impl TeamRuntime {
             );
             prompt.push_str(&self.lead_lines(project, agent)?);
             prompt.push_str(&self.branch_line(project, agent));
+            prompt.push_str(&self.uncommitted_line(project, agent));
             let wake_only = matches!(
                 task_text,
                 super::master::WAKE_TASK | super::master::WAKE_DELIVERED
@@ -8192,6 +7970,7 @@ impl TeamRuntime {
             .map_err(error)?
             .flatten();
         self.hooks_checked.remove(&id);
+        self.named.remove(&id);
         self.workers.insert(
             id,
             Worker {
@@ -8283,7 +8062,7 @@ impl TeamRuntime {
     }
 
     fn git_layout(&self, project: &ProjectId) -> Layout {
-        match crate::sandbox::policy::load(&self.connection, project.as_str()) {
+        match crate::sandbox::policy_store::load(&self.connection, project.as_str()) {
             Ok(policy) if policy.access != AgentAccess::Sandboxed => Layout::Clone,
             _ => Layout::Linked,
         }
@@ -8537,7 +8316,8 @@ impl TeamRuntime {
                 };
                 #[cfg(unix)]
                 let hidden =
-                    crate::sandbox::hidden_paths::load(&self.connection, project.as_str()).ok();
+                    crate::sandbox::access_store::hidden::load(&self.connection, project.as_str())
+                        .ok();
                 for name in &wanted {
                     match crate::landing::add_teammate_worktree(
                         &self.connection,
@@ -8571,10 +8351,10 @@ impl TeamRuntime {
     }
 
     /// The sandbox and installed profile the engine's git runs under to make a lead's native
-    /// teammates' worktrees: the lead's own launch profile for its own clone, or for a
-    /// linked lead its teammates' setup profile on the lead's recorded branch, installed
-    /// now (OP-9b, AGENT-REF-ALLOW-NARROW). Takes the project folder, the lead's worktree,
-    /// its git folder and the lead. Returns both, or the plain cause.
+    /// teammates' worktrees, guarded against the engine root's secrets as a launch is: the
+    /// lead's own launch profile for its own clone, or for a linked lead its teammates' setup
+    /// profile on the lead's recorded branch, installed now. Takes the project folder, the
+    /// lead's worktree, its git folder and the lead. Returns both, or the plain cause.
     fn teammates_git(
         &self,
         repository: &Path,
@@ -8582,17 +8362,17 @@ impl TeamRuntime {
         git_dir: &Path,
         lead: i64,
     ) -> Result<(ProjectSandbox, PathBuf), &'static str> {
-        let unavailable = |_| "lead_sandbox_unavailable";
+        let refused = "lead_sandbox_unavailable";
+        let root = repository.canonicalize().map_err(|_| refused)?;
         let sandbox = ProjectSandbox::new(
-            &repository
-                .canonicalize()
-                .map(crate::projects_home::one_spelling)
-                .map_err(|_| "lead_sandbox_unavailable")?,
+            &crate::sandbox::PROFILE_HOOKS,
+            &kernel_sandbox::paths::one_spelling(root),
             &agent_home(&self.state, lead),
             &self.agent_folder(lead).join("tmp"),
             SandboxNetwork::Only(Vec::new()),
         )
-        .map_err(unavailable)?;
+        .and_then(|sandbox| sandbox.guard_engine(&self.engine))
+        .map_err(|_| refused)?;
         if git_dir == crate::agent_git::git_dir(worktree) {
             return Ok((sandbox, agent_profile(&self.state, lead)));
         }
@@ -9138,64 +8918,6 @@ impl TeamRuntime {
         .then_some(tools)
     }
 
-    /// What a harness reads about its git branch with each task (DEC-100): its task branch,
-    /// and for a native lead in its own clone (DEC-111 Q10) where its sub-agents work: each
-    /// teammate in `.worktrees/<name>` on `<task branch>--<name>`, merged before it reports
-    /// done, or, for a Codex lead with tools, its sub-agents in its own worktree (PA-7).
-    /// Takes the project and the agent. Returns the line, empty with no task branch.
-    fn branch_line(&self, project: &ProjectId, agent: i64) -> String {
-        let row: Option<(String, String)> = self
-            .connection
-            .query_row(
-                "SELECT worktree,git_dir FROM team_worktrees WHERE agent=?1 AND project=?2",
-                params![agent, project.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        let Some((worktree, git_dir)) = row else {
-            return String::new();
-        };
-        let branch = crate::landing::open(&self.root)
-            .and_then(|db| {
-                crate::landing::agent_branch(&db, Path::new(&worktree), Path::new(&git_dir))
-            })
-            .ok()
-            .flatten();
-        let Some(branch) = branch.filter(|branch| crate::agent_git::is_agent_branch(branch)) else {
-            return String::new();
-        };
-        if recorded_layout(&worktree, &git_dir) == Layout::Linked {
-            return format!("\nYour branch is {branch}; the engine commits your edits there.");
-        }
-        if self.has_lead(agent) {
-            return format!(
-                "\nYour branch is {branch}, checked out in your own worktree and cut from your lead's commit: commit your work there. Your lead merges it into its task branch after you call {finish}().",
-                finish = super::tool::FINISH_WORK_TOOL
-            );
-        }
-        let plain = format!(
-            "\nYour task branch is {branch}, checked out in your worktree: commit your work there."
-        );
-        if !matches!(
-            super::lead_mode(&self.connection, project, agent),
-            Ok(crate::coord::settings::SubagentMode::Native)
-        ) {
-            return plain;
-        }
-        match self.threads_lead_tools(agent) {
-            Some(false) => plain,
-            Some(true) => format!(
-                "{plain} Your Codex sub-agents work in this same worktree on {branch}, so give each its own files and never the same file to two of them. They must not call the team tools, because their calls count as yours: wait for each one, close it, then commit and report done yourself."
-            ),
-            None => format!(
-                "{plain} Each teammate of your agent team works only in its own worktree {folder}/<name> inside your worktree, on its own branch {branch}--<name>, which CrazyAgent makes for it when it starts. Merge each finished teammate branch into {branch} before you report done; nothing under {folder} lands by itself.",
-                folder = crate::agent_git::TEAMMATES_FOLDER
-            ),
-        }
-    }
-
     /// The branch a new sub-agent of a lead works on (DEC-104 K5b, Q32): `<the lead's task
     /// branch>--<name>`, claimed and stored before its own clone or linked worktree is made,
     /// so it commits there and its lead merges it by that name. Takes the project, the new
@@ -9304,15 +9026,17 @@ impl TeamRuntime {
             .ok_or_else(|| {
                 with_code(
                     "native teammates need tmux",
-                    Some(crate::terminal::OWN_SERVER_UNAVAILABLE),
+                    Some(kernel_processes::terminal::OWN_SERVER_UNAVAILABLE),
                 )
             })?;
-        let socket = scratch.join(crate::terminal::HARNESS_SOCKET);
+        let socket = scratch.join(kernel_processes::terminal::HARNESS_SOCKET);
         assert!(
             self.state
                 .parent()
                 .zip(AgentId::team(id).ok())
-                .and_then(|(runtime, lead)| crate::terminal::harness_socket(runtime, &lead).ok())
+                .and_then(
+                    |(runtime, lead)| crate::terminal::tmux::harness_socket(runtime, &lead).ok()
+                )
                 .is_some_and(|named| named == socket),
             "the lead's own socket is the one the terminal host routes to"
         );
@@ -9322,11 +9046,11 @@ impl TeamRuntime {
             .ok_or("the team state folder has no engine root")?;
         let lead = AgentId::team(id)
             .map_err(|e| with_code("the lead has no terminal name", Some(&e.0)))?;
-        let mates_socket = crate::terminal::renew_teammates_socket(runtime, &lead)
+        let mates_socket = crate::terminal::tmux::renew_teammates_socket(runtime, &lead)
             .map_err(|e| with_code("the teammates' socket could not be named", Some(&e.0)))?;
         assert!(
             mates_socket.parent() == Some(scratch)
-                && crate::terminal::teammates_socket(runtime, &lead)
+                && crate::terminal::tmux::teammates_socket(runtime, &lead)
                     .is_ok_and(|named| named == mates_socket),
             "the teammates' socket is the one the terminal host routes to"
         );
@@ -9348,7 +9072,7 @@ impl TeamRuntime {
             .native_team(&socket, &mates_socket, &callers, &tmux, &mates_home)
             .map_err(|e| {
                 with_code(
-                    "the agent sandbox could not be set up",
+                    &kernel_sandbox::lines::launch_refused_line(&e),
                     Some(sandbox_code(&e)),
                 )
             })?;
@@ -9371,7 +9095,7 @@ impl TeamRuntime {
     ) -> Result<(ProjectSandbox, ProjectSandbox, PathBuf), String> {
         Err(with_code(
             "Native teammates are not available on Windows in this version",
-            Some(crate::terminal::OWN_SERVER_UNAVAILABLE),
+            Some(kernel_processes::terminal::OWN_SERVER_UNAVAILABLE),
         ))
     }
 
@@ -9389,20 +9113,21 @@ impl TeamRuntime {
         switch: bool,
     ) -> Result<(PathBuf, Plan, Mode), String> {
         let launch = launch_harness(harness).ok_or("harness has no launch adapter")?;
+        let kind = crate::coord::settings::HarnessKind::parse(launch);
         let executable = &self.harness(launch).ok_or("harness is not installed")?;
         if let Some(line) = confined_unavailable(std::env::consts::OS) {
             return Err(line.to_owned());
         }
         let sandboxed = |e: SandboxError| {
             with_code(
-                "the agent sandbox could not be set up",
+                &kernel_sandbox::lines::launch_refused_line(&e),
                 Some(sandbox_code(&e)),
             )
         };
         let root = stored
             .project_folder()
             .canonicalize()
-            .map(crate::projects_home::one_spelling)
+            .map(kernel_sandbox::paths::one_spelling)
             .map_err(|e| with_code("the project folder could not be opened", Some(io_code(&e))))?;
         if root.starts_with(&self.state) {
             return Err("project folder overlaps engine state".into());
@@ -9416,15 +9141,16 @@ impl TeamRuntime {
                 .map_err(|e| with_code("the agent folder could not be made private", Some(&e.0)))?;
         }
         #[cfg(target_os = "macos")]
-        if launch == "claude-code" && matches!(account.reach, TeamReach::Endpoint { .. }) {
-            crate::engine::keychain::fresh_profile_keychain(&self.state, &own_home, &[]).map_err(
-                |_| {
+        if kind == Some(crate::coord::settings::HarnessKind::ClaudeCode)
+            && matches!(account.reach, TeamReach::Endpoint { .. })
+        {
+            kernel_security::keychain::fresh_profile_keychain(&self.state, &own_home, &[])
+                .map_err(|_| {
                     with_code(
                         "the agent's own keychain could not be made",
                         Some("agent_keychain_unavailable"),
                     )
-                },
-            )?;
+                })?;
         }
         let relay = match &account.reach {
             TeamReach::Endpoint {
@@ -9443,6 +9169,17 @@ impl TeamRuntime {
             .map(|relay| Secret::new(relay.token().to_owned()))
             .transpose()
             .map_err(|e| with_code(key_relay_sentence(&e.0), Some(&e.0)))?;
+        let handover = match (&kind, &account.reach) {
+            (Some(crate::coord::settings::HarnessKind::Listed(_)), TeamReach::Endpoint { .. }) => {
+                listed_handover(
+                    &(self.access)().unwrap_or_default(),
+                    launch,
+                    &account.connection,
+                    relay.as_deref(),
+                )?
+            }
+            _ => None,
+        };
         let (home, remote, model) = match &account.reach {
             TeamReach::Endpoint {
                 base_url, model, ..
@@ -9462,11 +9199,7 @@ impl TeamRuntime {
             }
         };
         let endpoint = matches!(account.reach, TeamReach::Endpoint { .. });
-        let hookless =
-            crate::coord::settings::HarnessKind::from_harness(launch).is_some_and(|kind| {
-                kind.lacks(endpoint, crate::coord::settings::Protection::Receipts)
-                    .is_some()
-            });
+        let hookless = starts_hookless(launch, endpoint);
         self.connection
             .execute(
                 "UPDATE team_agents SET hookless=?2 WHERE id=?1",
@@ -9517,8 +9250,9 @@ impl TeamRuntime {
             AgentRole::Sub | AgentRole::Master => context.task_start(launch, tools),
             AgentRole::Teammate => None,
         };
-        let policy = crate::sandbox::policy::load(&self.connection, stored.project_id.as_str())
-            .map_err(|_| with_code("the project's agent access could not be read", None))?;
+        let policy =
+            crate::sandbox::policy_store::load(&self.connection, stored.project_id.as_str())
+                .map_err(|_| with_code("the project's agent access could not be read", None))?;
         if let Some((reason, code)) = policy.access.refusal() {
             return Err(with_code(reason, Some(code)));
         }
@@ -9554,7 +9288,7 @@ impl TeamRuntime {
             .reach(os, tools, remote, proxy.as_ref().map(|proxy| proxy.port()))
             .map_err(sandboxed)?;
         let homes = ToolHomes::owner().map_err(sandboxed)?;
-        let scratch = toolchains::make_tmp(&home)
+        let scratch = toolchains::make_tmp(&crate::sandbox::TOOLCHAIN_HOOKS, &home)
             .map_err(|e| with_code("the agent temp folder could not be made", Some(io_code(&e))))?;
         #[cfg(unix)]
         let scratch_pin = toolchains::private_folder_pin(&scratch);
@@ -9564,27 +9298,44 @@ impl TeamRuntime {
                     .is_ok_and(|nested| depth < nested.depth)
             });
         let catch_up = context.catch_up_main();
-        if catch_up && let Err(error) = toolchains::catch_up_git(&scratch) {
+        if catch_up
+            && let Err(error) =
+                kernel_sandbox::toolchains::catch_up_git(&crate::sandbox::TOOLCHAIN_HOOKS, &scratch)
+        {
             eprintln!("agent_catch_up_git_not_written kind={:?}", error.kind());
         }
-        if leads && let Err(error) = toolchains::lead_git(&scratch, catch_up) {
+        if leads
+            && let Err(error) = kernel_sandbox::toolchains::lead_git(
+                &crate::sandbox::TOOLCHAIN_HOOKS,
+                &scratch,
+                catch_up,
+            )
+        {
             eprintln!("agent_lead_git_not_written kind={:?}", error.kind());
         }
         if role == AgentRole::Master
             && policy.access == AgentAccess::Full
-            && let Err(error) = toolchains::free_git(&scratch)
+            && let Err(error) =
+                kernel_sandbox::toolchains::free_git(&crate::sandbox::TOOLCHAIN_HOOKS, &scratch)
         {
             eprintln!("agent_free_git_not_written kind={:?}", error.kind());
         }
-        toolchains::prepare_cargo_home(&home, &homes).map_err(|e| cargo_home_problem(&e))?;
-        let mut sandbox = ProjectSandbox::new(&root, &home, &tmp, network)
-            .and_then(|sandbox| sandbox.keep_ports(&kept))
-            .map_err(sandboxed)?;
-        if let Some(runtime) = self.state.parent() {
-            sandbox = sandbox.guard_engine(runtime).map_err(sandboxed)?;
-        }
-        let extra = crate::sandbox::extra_paths::load(&self.connection, stored.project_id.as_str())
-            .map_err(|_| with_code("the project's read-only folders could not be read", None))?;
+        kernel_sandbox::toolchains::prepare_cargo_home(
+            &crate::sandbox::TOOLCHAIN_HOOKS,
+            &home,
+            &homes,
+        )
+        .map_err(|e| cargo_home_problem(&e))?;
+        let mut sandbox =
+            ProjectSandbox::new(&crate::sandbox::PROFILE_HOOKS, &root, &home, &tmp, network)
+                .and_then(|sandbox| sandbox.keep_ports(&kept))
+                .map_err(sandboxed)?;
+        sandbox = sandbox.guard_engine(&self.engine).map_err(sandboxed)?;
+        let extra =
+            crate::sandbox::access_store::read::load(&self.connection, stored.project_id.as_str())
+                .map_err(|_| {
+                    with_code("the project's read-only folders could not be read", None)
+                })?;
         let toolchains = policy.allowed(&root);
         (sandbox, _) = sandbox
             .allow_tools(&Toolchains::grant(&homes, &toolchains))
@@ -9599,7 +9350,7 @@ impl TeamRuntime {
             .map(Path::to_path_buf)
             .ok_or("harness install folder")?;
         let resolved =
-            crate::tools::resolve_entry(&program, &crate::tools::Places::from_environment(None));
+            kernel_processes::finding::resolve_entry(&program, &crate::tools::tools_places(None));
         sandbox = sandbox
             .allow_read(&install)
             .and_then(|sandbox| sandbox.allow_exec(&program))
@@ -9616,9 +9367,9 @@ impl TeamRuntime {
             sandbox = sandbox.allow_engine(engine).map_err(sandboxed)?;
         }
         (sandbox, _) = sandbox
-            .allow_extra_reads(&toolchains::graphify(&homes))
+            .allow_extra_reads(&kernel_sandbox::toolchains::graphify(&homes))
             .map_err(sandboxed)?;
-        if launch == "codex"
+        if kind == Some(crate::coord::settings::HarnessKind::Codex)
             && let Some(socket) = crate::coord::delivery::codex::socket(&home)
             && crate::coord::delivery::codex::prepare_folder().is_ok()
         {
@@ -9634,11 +9385,16 @@ impl TeamRuntime {
         let owner_tmp = policy
             .grants
             .contains(&AccessGrant::TempFolder)
-            .then(crate::sandbox::grants::owner_temp_folder)
+            .then(kernel_sandbox::grants::owner_temp_folder)
             .transpose()
-            .map_err(|code| with_code(crate::sandbox::grants::refusal_text(code), Some(code)))?;
-        let data = crate::sandbox::grants::data_root(&self.connection).unwrap_or_default();
-        let held = crate::sandbox::grants::held_now(&policy.grants, &kept, &data);
+            .map_err(|code| with_code(kernel_sandbox::grants::refusal_text(code), Some(code)))?;
+        let data = crate::sandbox::grants_store::data_root(&self.connection).unwrap_or_default();
+        let held = kernel_sandbox::grants::held_now(
+            &crate::sandbox::GRANT_HOOKS,
+            &policy.grants,
+            &kept,
+            &data,
+        );
         sandbox = sandbox
             .grant_access(&held, owner_tmp.as_deref())
             .map_err(sandboxed)?;
@@ -9736,10 +9492,12 @@ impl TeamRuntime {
             Layout::Clone => sandbox.confine_to_clone(&working_dir),
         }
         .map_err(sandboxed)?;
-        let hidden =
-            crate::sandbox::hidden_paths::load(&self.connection, stored.project_id.as_str())
-                .map_err(|_| with_code("the project's hidden folders could not be read", None))?;
-        crate::sandbox::hidden_paths::none_tracked(&root, &hidden)
+        let hidden = crate::sandbox::access_store::hidden::load(
+            &self.connection,
+            stored.project_id.as_str(),
+        )
+        .map_err(|_| with_code("the project's hidden folders could not be read", None))?;
+        kernel_sandbox::hidden_paths::none_tracked(&crate::sandbox::ACCESS_HOOKS, &root, &hidden)
             .map_err(|code| with_code("a hidden folder is now tracked by git", Some(code)))?;
         for folder in &hidden {
             sandbox = sandbox.hide(folder).map_err(sandboxed)?;
@@ -9786,7 +9544,8 @@ impl TeamRuntime {
         expose_graph(&root, &working_dir)?;
         #[cfg(target_os = "macos")]
         if let Some(runtime) = self.state.parent() {
-            use crate::sandbox::tool_cache::{CacheShape, grant};
+            use crate::sandbox::tool_cache::grant;
+            use kernel_sandbox::tool_cache::CacheShape;
             let shape = match layout {
                 Layout::Linked => CacheShape::Worktree,
                 Layout::Clone => CacheShape::Clone,
@@ -9835,7 +9594,6 @@ impl TeamRuntime {
                 )
             })?
             .terminal_display;
-        let relayed = relay.is_some();
         let plan = Plan {
             harness: launch.into(),
             entry: executable.clone(),
@@ -9857,7 +9615,7 @@ impl TeamRuntime {
                 .clone()
                 .map(|host| {
                     if native {
-                        crate::terminal::own_server(host, relayed)
+                        crate::terminal::own_server(host)
                     } else {
                         host
                     }
@@ -9879,18 +9637,31 @@ impl TeamRuntime {
             task_start,
             hidden: hidden
                 .iter()
-                .map(|folder| crate::sandbox::hidden_paths::digest(folder))
+                .map(|folder| kernel_sandbox::hidden_paths::digest(folder))
                 .collect(),
         };
+        let listed = matches!(kind, Some(crate::coord::settings::HarnessKind::Listed(_)));
         let mode = match &account.reach {
-            TeamReach::Endpoint { base_url, .. } => Mode::Kept {
-                account: AccountBinding::Url {
-                    home,
-                    base_url: relay_url.unwrap_or_else(|| base_url.clone()),
-                    key: relay_token,
-                },
-                context: Box::new(context),
-            },
+            TeamReach::Endpoint { base_url, .. } => {
+                let (binding, context) = match listed {
+                    true => (
+                        listed_home(&home, launch, &account.connection)?,
+                        context.with_tool_home(&home),
+                    ),
+                    false => (home, context),
+                };
+                Mode::Kept {
+                    account: AccountBinding::Url {
+                        home: binding,
+                        base_url: relay_url.unwrap_or_else(|| base_url.clone()),
+                        key: relay_token,
+                    },
+                    context: Box::new(match handover {
+                        Some(handover) => context.with_handover(handover),
+                        None => context,
+                    }),
+                }
+            }
             TeamReach::Managed { .. } => Mode::PerTurn { home },
         };
         made.keep();
@@ -9899,7 +9670,7 @@ impl TeamRuntime {
 
     /// Keeps in an agent's Messages timeline, once while it is kept, the engine's notice that
     /// this launch stays on this computer's network on a Linux that nests agents
-    /// ([`crate::sandbox::linux_unbridged_notice`]). Takes the project, the agent, the
+    /// ([`linux_unbridged_notice`]). Takes the project, the agent, the
     /// project's network choice and the agent's sandbox as launched, under the owner's call
     /// supervisor setting. Returns nothing; a notice that cannot be kept is logged, never a
     /// reason not to start.
@@ -9913,7 +9684,7 @@ impl TeamRuntime {
         let calls = crate::sandbox_settings::load(&self.connection)
             .ok()
             .map(|settings| settings.linux_supervisor);
-        let Some(text) = crate::sandbox::linux_unbridged_notice(choice, sandbox, calls) else {
+        let Some(text) = linux_unbridged_notice(choice, sandbox, calls) else {
             return;
         };
         let kept = id > 0
@@ -10384,6 +10155,8 @@ impl TeamRuntime {
                         session,
                         &kept,
                     )?;
+                } else if worker.live && worker.role == AgentRole::Master {
+                    self.named.insert(id, resume);
                 }
                 Ok(false)
             }
@@ -10661,6 +10434,7 @@ impl TeamRuntime {
                 }
                 #[cfg(unix)]
                 let _ = toolchains::remove_tmp_keeping(
+                    &crate::sandbox::TOOLCHAIN_HOOKS,
                     &self.agent_folder(id).join("home"),
                     super::caller::CALLER_SOCKET,
                 );
@@ -11008,6 +10782,7 @@ impl TeamRuntime {
         let kept = landed.is_ok();
         let note = match landed {
             Ok((_, false)) => {
+                self.note_uncommitted(whole, project, &workspace, (lead, lands), &what)?;
                 return Ok(true);
             }
             Ok((_, true)) => {
@@ -11913,8 +11688,10 @@ fn live_serve(
                     let _ = reports.send(Report::InputReady);
                 }
                 Err(problem) if problem.0 == "launch_closed" => reads_keys = true,
-                Err(found) if crate::harnesses::codex_folder::ended_the_launch(&found) => {
-                    problem = Some(with_code(PROCESS_CLOSED, Some(&found.0)));
+                Err(found) if crate::harnesses::terminal_session::ended_the_launch(&found) => {
+                    let reason = session.first_screen_reason();
+                    let sentence = reason.as_deref().unwrap_or(PROCESS_CLOSED);
+                    problem = Some(with_code(sentence, Some(&found.0)));
                     break;
                 }
                 Err(_) => {}
@@ -12044,7 +11821,7 @@ fn settle_stop(
                 std::mem::forget(profile);
             }
             Some(with_code(
-                crate::sandbox::warden::CLEANUP_UNCERTAIN,
+                warden::CLEANUP_UNCERTAIN,
                 Some(crate::harnesses::leftovers::UNCERTAIN),
             ))
         }
@@ -12842,7 +12619,7 @@ const UNKNOWN_LOOK_PAUSE: Duration = Duration::from_millis(200);
 
 /// One native teammate's end that ran on a thread of its own: the agent and the host's
 /// answer, whether its pane was proven gone, or the host's failure.
-type PaneEnd = (i64, Result<bool, crate::terminal::HostError>);
+type PaneEnd = (i64, Result<bool, kernel_processes::terminal::HostError>);
 
 /// Who learns of a native teammate's end once its row is marked: the owner's side stop, by
 /// its project and maker, or the lead whose cap it was over, by project, lead and cap.
@@ -12890,7 +12667,7 @@ fn end_teammate(
     host: &dyn Host,
     agent: &AgentId,
     mates: Option<&Path>,
-) -> Result<bool, crate::terminal::HostError> {
+) -> Result<bool, kernel_processes::terminal::HostError> {
     let stays = || mates.is_some_and(socket_refuses);
     for look in 1..=UNKNOWN_LOOKS_MAX {
         match end_left_pane(host, agent, "team") {
@@ -12912,7 +12689,7 @@ fn end_teammate(
 fn socket_refuses(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket())
-        && crate::spawn_gate::connect_unix_std(path).is_err()
+        && kernel_processes::spawn_gate::connect_unix_std(path).is_err()
 }
 
 /// Whether a path names a socket that refuses a connect, never on this platform. Takes the
@@ -12930,7 +12707,7 @@ fn socket_refuses(_: &Path) -> bool {
 fn end_reported(
     id: i64,
     sender: Sender<PaneEnd>,
-    end: impl FnOnce() -> Result<bool, crate::terminal::HostError>,
+    end: impl FnOnce() -> Result<bool, kernel_processes::terminal::HostError>,
 ) -> bool {
     let mut guard = EndGuard {
         id,
@@ -12947,7 +12724,7 @@ fn end_reported(
 /// Whether a native teammate's end settled its row: it ran, or the host no longer knows the
 /// agent. Takes the end's outcome. Returns whether the cleanup was confirmed when it
 /// settled, or None when another host failure leaves the row to a later tick.
-fn end_settled(outcome: &Result<bool, crate::terminal::HostError>) -> Option<bool> {
+fn end_settled(outcome: &Result<bool, kernel_processes::terminal::HostError>) -> Option<bool> {
     match outcome {
         Ok(confirmed) => Some(*confirmed),
         Err(problem) if problem.0 == "terminal_agent_unknown" => Some(true),
@@ -13024,45 +12801,6 @@ fn quoted_lines(names: &[String], max: usize) -> String {
         text.push_str(&line);
     }
     text
-}
-
-/// Keeps the harness conversation a sub-agent's pane records, replacing the one kept
-/// before, so waking the agent continues it (DEC-102). A record path that is not plain text
-/// or too long, or an id out of bounds, is not kept. Takes the database, the agent, its
-/// project, launch harness and account, and the conversation. Returns any SQLite failure.
-fn keep_agent_conversation(
-    connection: &Connection,
-    agent: i64,
-    project: &ProjectId,
-    harness: &str,
-    account: &CredentialRef,
-    resume: &Resume,
-) -> Result<(), EngineError> {
-    let Some(record) = resume
-        .record
-        .to_str()
-        .filter(|record| !record.is_empty() && record.len() <= 4096)
-    else {
-        return Ok(());
-    };
-    if resume.id.is_empty() || resume.id.len() > 128 {
-        return Ok(());
-    }
-    connection
-        .execute(
-            "INSERT OR REPLACE INTO team_agent_conversations(agent,project,harness,connection,conversation,record)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![
-                agent,
-                project.as_str(),
-                harness,
-                account.as_str(),
-                resume.id,
-                record
-            ],
-        )
-        .map_err(error)?;
-    Ok(())
 }
 
 /// The newest result a sub-agent reported for a task, on one line and bounded, the handoff a
@@ -13633,8 +13371,8 @@ fn mates_home_problem(error: &EngineError) -> String {
 
 /// The owner's line for an agent whose harness could not start: a command that would hold
 /// an MCP secret names its server and secret, skills left in a Codex home or a home reset
-/// past its walk budget say so, and any other refusal names its plain code. Input: the
-/// launch error. Output: the line.
+/// past its walk budget say so, a terminal refusal gives its plain sentence, and every one
+/// names its plain code. Input: the launch error. Output: the line.
 fn start_problem(problem: &LaunchError) -> String {
     match crate::launch_context::secret_in_command_text(problem) {
         Some(sentence) => format!("The agent could not start. {sentence}"),
@@ -13645,7 +13383,7 @@ fn start_problem(problem: &LaunchError) -> String {
         None if problem.0 == crate::team::cleanup::WALK_TOO_LONG => {
             with_code(WALK_TOO_LONG_PROBLEM, Some(&problem.0))
         }
-        None => with_code("The agent could not start", Some(&problem.0)),
+        None => crate::terminal::start_refused(&problem.0),
     }
 }
 
@@ -13654,11 +13392,11 @@ fn start_problem(problem: &LaunchError) -> String {
 /// it is (SA vid 10). Inputs: whether the end was confirmed and the reason. Output: the
 /// reason to note.
 fn uncertain_unless(confirmed: bool, reason: String) -> String {
-    let named = reason.ends_with(crate::sandbox::warden::CLEANUP_UNCERTAIN);
+    let named = reason.ends_with(warden::CLEANUP_UNCERTAIN);
     if confirmed || named {
         reason
     } else {
-        format!("{reason}. {}", crate::sandbox::warden::CLEANUP_UNCERTAIN)
+        format!("{reason}. {}", warden::CLEANUP_UNCERTAIN)
     }
 }
 
@@ -13801,54 +13539,6 @@ impl Drop for NewClone {
     }
 }
 
-/// Reads where Git keeps a new agent worktree's metadata while no agent has run in it yet,
-/// so the engine's later commits never rely on what the agent may write: for a linked
-/// worktree a folder directly in the project's `.git/worktrees` whose `gitdir` file names
-/// this worktree, both pointer files read through one open that follows no link and never
-/// waits on a FIFO, kept only when regular and within `GIT_POINTER_BYTES_MAX` bytes, since
-/// an agent with Full access can replace them; for an agent's own clone the real folder
-/// `agent_git::git_dir` names. Inputs: the project root, the worktree and its layout.
-/// Output: the root, worktree and metadata folder as text, or the plain reason.
-fn agent_git_dir(root: &Path, worktree: &Path, layout: Layout) -> Result<[String; 3], String> {
-    if layout == Layout::Clone {
-        let git_dir = crate::agent_git::git_dir(worktree);
-        let plain = std::fs::symlink_metadata(&git_dir).is_ok_and(|found| found.is_dir());
-        let text = |path: &Path| path.to_str().map(str::to_owned);
-        let found = [text(root), text(worktree), text(&git_dir)];
-        return match found {
-            [Some(root), Some(worktree), Some(git_dir)] if plain => Ok([root, worktree, git_dir]),
-            _ => Err(with_code(
-                "the agent worktree could not be checked",
-                Some("team_worktree_git_dir"),
-            )),
-        };
-    }
-    let refused = || {
-        with_code(
-            "the agent worktree could not be checked",
-            Some("team_worktree_git_dir"),
-        )
-    };
-    let read = |path: &Path| {
-        crate::platform::read_plain_file(path, GIT_POINTER_BYTES_MAX).ok_or_else(refused)
-    };
-    let pointer = read(&worktree.join(".git"))?;
-    let git_dir = pointer
-        .strip_prefix("gitdir: ")
-        .and_then(|path| path.strip_suffix('\n'))
-        .map(PathBuf::from)
-        .ok_or_else(refused)?;
-    if git_dir.parent() != Some(root.join(".git").join("worktrees").as_path())
-        || read(&git_dir.join("gitdir"))? != format!("{}\n", worktree.join(".git").display())
-    {
-        return Err(refused());
-    }
-    let text = |path: &Path| path.to_str().map(str::to_owned).ok_or_else(refused);
-    let found = [text(root)?, text(worktree)?, text(&git_dir)?];
-    assert!(found[2].starts_with(&found[0]) && found[1].starts_with(&found[0]));
-    Ok(found)
-}
-
 /// The plain code for a failed file step, named by its kind so an owner line never quotes
 /// the system's error text or a path. Input: the I/O error. Output: the code.
 fn io_code(error: &std::io::Error) -> &'static str {
@@ -13873,13 +13563,14 @@ fn io_code(error: &std::io::Error) -> &'static str {
 /// endpoint. Inputs: the launch harness and the account's reach. Output: the hosts, or the
 /// plain refusal for an endpoint no proxy can reach by name or a harness with no list.
 fn model_hosts(launch: &str, reach: &TeamReach) -> Result<Vec<ModelHost>, String> {
+    use crate::coord::settings::HarnessKind;
     let fixed = |hosts: &[(&str, u16)]| -> Vec<ModelHost> {
         hosts
             .iter()
             .filter_map(|(name, port)| ModelHost::new(name, *port))
             .collect()
     };
-    let hosts = match (reach, launch) {
+    let hosts = match (reach, HarnessKind::parse(launch)) {
         (TeamReach::Endpoint { base_url, .. }, _) => match endpoint_model_host(base_url) {
             Some(host) => vec![host],
             None => {
@@ -13889,25 +13580,25 @@ fn model_hosts(launch: &str, reach: &TeamReach) -> Result<Vec<ModelHost>, String
                 ));
             }
         },
-        (TeamReach::Managed { .. }, "codex") => fixed(CODEX_MODEL_HOSTS),
-        (TeamReach::Managed { .. }, "claude-code") => fixed(CLAUDE_MODEL_HOSTS),
-        (TeamReach::Managed { .. }, _) => {
+        (TeamReach::Managed { .. }, Some(HarnessKind::Codex)) => fixed(CODEX_MODEL_HOSTS),
+        (TeamReach::Managed { .. }, Some(HarnessKind::ClaudeCode)) => fixed(CLAUDE_MODEL_HOSTS),
+        (TeamReach::Managed { .. }, Some(HarnessKind::Rcli | HarnessKind::Listed(_)) | None) => {
             return Err(with_code(
                 "this harness has no model hosts for the no network setting",
                 Some("network_none_harness_unlisted"),
             ));
         }
     };
-    assert!(!hosts.is_empty() && hosts.len() <= crate::sandbox::model_proxy::HOSTS_MAX);
+    assert!(!hosts.is_empty() && hosts.len() <= kernel_sandbox::model_proxy::HOSTS_MAX);
     Ok(hosts)
 }
 
 /// The plain code for a failed agent sandbox step. Input: the error. Output: the code.
 fn sandbox_code(error: &SandboxError) -> &'static str {
     match error {
-        SandboxError::Invalid(_) => "sandbox_refused",
-        SandboxError::Unavailable(_) if crate::sandbox::model_loopback_windows(error) => {
-            crate::sandbox::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS
+        SandboxError::Invalid(_) => kernel_sandbox::lines::invalid_code(error),
+        SandboxError::Unavailable(_) if kernel_sandbox::lines::model_loopback_windows(error) => {
+            kernel_sandbox::lines::MODEL_LOOPBACK_UNAVAILABLE_WINDOWS
         }
         SandboxError::Unavailable(_) | SandboxError::Unreadable(_) => "sandbox_unavailable",
         SandboxError::Io(error) => io_code(error),
@@ -14057,15 +13748,7 @@ fn turn(
             }
             Ok(Some(LaunchEvent::Interrupted)) => interrupted = true,
             Ok(Some(LaunchEvent::TurnFinished { success })) => {
-                break if success {
-                    TurnEnd::Success
-                } else if interrupted {
-                    TurnEnd::Interrupted
-                } else if limited {
-                    TurnEnd::RateLimited
-                } else {
-                    TurnEnd::Failed
-                };
+                break turn_end::launched_end(limited, interrupted, success);
             }
             Ok(Some(LaunchEvent::Exited { .. })) => break TurnEnd::Closed,
             Err(problem) => {
@@ -14112,23 +13795,6 @@ pub(crate) fn wake_loops() {
     let mut wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
     *wakes = wakes.wrapping_add(1);
     WOKEN.notify_all();
-}
-
-/// The count of team loop wakes so far, read before a tick so a wake during it is not
-/// missed. Output: the count.
-fn wakes_seen() -> u64 {
-    *WAKES.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Waits until a wake newer than `seen` or `tick` has passed. Inputs: the count read before
-/// the tick and the tick. Output: the count now.
-fn wait_for_wake(seen: u64, tick: Duration) -> u64 {
-    let wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
-    let (wakes, waited) = WOKEN
-        .wait_timeout_while(wakes, tick, |wakes| *wakes == seen)
-        .unwrap_or_else(PoisonError::into_inner);
-    assert!(waited.timed_out() || *wakes != seen);
-    *wakes
 }
 
 /// Background loop that keeps every project's team moving.
@@ -14280,7 +13946,7 @@ fn pane_member(
     lead: i64,
     (pane, pid): (&str, u32),
 ) -> Option<PaneMember> {
-    if !crate::terminal::pane_id_valid(pane) {
+    if !kernel_processes::terminal::pane_id_valid(pane) {
         return None;
     }
     let teammate: Option<(i64, Option<i64>)> = connection
@@ -14391,6 +14057,77 @@ pub fn agent_home(state: &Path, id: i64) -> PathBuf {
         .join("agents")
         .join(format!("agent-{id}"))
         .join("home")
+}
+
+/// Tells whether an agent of one launch harness starts with no hooks, so with no receipts,
+/// owner hooks or edit guard (DEC-141 PA-12): what its harness kind lacks for receipts on
+/// that account kind, true for Claude Code on an API key or URL account and for every
+/// listed harness. `prepare` records it and every start of the plan checks it. Inputs: the
+/// launch harness and whether the account is anything but a signed-in subscription.
+/// Output: the answer.
+fn starts_hookless(harness: &str, endpoint: bool) -> bool {
+    crate::coord::settings::HarnessKind::from_harness(harness).is_some_and(|kind| {
+        kind.lacks(endpoint, crate::coord::settings::Protection::Receipts)
+            .is_some()
+    })
+}
+
+/// The private home a team agent of a listed harness runs in on one account (T18 LEAD-1),
+/// `<agent home>/<harness id>/<account>`, made 0700 through no-follow steps inside the agent
+/// home its sandbox allows. Inputs: the agent home, the launch harness and the account.
+/// Output: the home, or the owner line with the private home's refusal code.
+fn listed_home(own: &Path, launch: &str, account: &CredentialRef) -> Result<PathBuf, String> {
+    let home = crate::harnesses::home::prepare(own, launch, account).map_err(|error| {
+        with_code(
+            "the agent's private harness home could not be made",
+            Some(&error.0),
+        )
+    })?;
+    assert!(home.starts_with(own) && home != own);
+    Ok(home)
+}
+
+/// The account hand-over a team agent of a listed harness starts with (T19b 19b-2): the
+/// stored connection's wire format picks the manifest's `accounts` entry, filled with the
+/// relay of a keyed account or the address and local placeholder of a keyless one, for a
+/// piped and a terminal-only harness alike. A harness with no `accounts` block reads no
+/// connection here. Inputs: the live access, the launch harness, the account and its relay.
+/// Output: the hand-over, none for a harness with no entry for the format, or the owner
+/// line with the refusal code.
+fn listed_handover(
+    access: &ModelAccess,
+    launch: &str,
+    account: &CredentialRef,
+    relay: Option<&crate::model_gateway::relay::Relay>,
+) -> Result<Option<crate::harnesses::accounts::Handover>, String> {
+    let harness = crate::harnesses::registry::registry()
+        .get(launch)
+        .ok_or("harness has no launch adapter")?;
+    if harness.manifest().block("accounts").is_none() {
+        return Ok(None);
+    }
+    let connection = access
+        .connections
+        .iter()
+        .find(|connection| &connection.id == account)
+        .ok_or_else(|| {
+            with_code(
+                "the agent's account is no longer in its pool",
+                Some("team_account_left_pool"),
+            )
+        })?;
+    if !crate::harnesses::accounts::hands_over(harness, connection.protocol.as_str()) {
+        return Ok(None);
+    }
+    let handover =
+        crate::harnesses::accounts::handover(harness, connection, relay).map_err(|error| {
+            with_code(
+                "the account could not be handed to the agent's harness",
+                Some(&error.0),
+            )
+        })?;
+    assert!(kernel_common::relay_names::is_placeholder(handover.token()));
+    Ok(Some(handover))
 }
 
 /// The most bytes of a worktree's `.gitignore` read to see whether it ignores the graph.
@@ -14658,7 +14395,7 @@ fn end_keepers(_pins: &[KeeperPin]) -> bool {
 /// none when `ps` cannot be run or its answer cannot be read.
 #[cfg(target_os = "macos")]
 fn keeper_seen(pin: &KeeperPin) -> Option<bool> {
-    let shown = crate::spawn_gate::output(
+    let shown = kernel_processes::spawn_gate::output(
         std::process::Command::new("/bin/ps")
             .env_clear()
             .env("LC_ALL", "C")
@@ -14714,7 +14451,7 @@ pub fn start_for_engine(
 ) -> Result<TeamService, String> {
     let runtime = runtime
         .canonicalize()
-        .map(crate::projects_home::one_spelling)
+        .map(kernel_sandbox::paths::one_spelling)
         .map_err(|e| format!("team runtime: {e}"))?;
     let state = runtime.join("team");
     private_directory(&state).map_err(|e| e.0)?;
@@ -14851,10 +14588,23 @@ mod delivery;
 #[path = "runtime/resume.rs"]
 mod resume;
 
+#[path = "runtime/narrowing.rs"]
+mod narrowing;
+
 #[path = "runtime/spawn_ledger.rs"]
 mod spawn_ledger;
 
+mod task_prompt_lines;
+#[path = "runtime/turn_end.rs"]
+mod turn_end;
+
+mod live_adopt;
 mod teammates;
+
+/// The team loop's side of a wake: the count read before a tick, and the wait that ends at
+/// a newer wake or the tick. Inputs: the count and the tick. Outputs: the count.
+mod wake;
+use wake::{wait_for_wake, wakes_seen};
 
 /// Who a test's agent is to a leftover hold: no project, so a hold it leaves ends its
 /// processes by the default setting and no owner view lists it. Output: the label.
@@ -14934,3 +14684,10 @@ mod live_network_none_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "runtime/live_stop_hook_tests.rs"]
 mod live_stop_hook_tests;
+
+/// Where Git keeps a new agent worktree's metadata, read before any agent runs in it.
+mod worktree_git_dir;
+use worktree_git_dir::agent_git_dir;
+
+mod agent_conversation;
+use agent_conversation::keep_agent_conversation;

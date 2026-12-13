@@ -483,7 +483,7 @@ impl Server {
         let step = "i=$((i+1)); sleep 0.05; done";
         let ticks =
             |name: &str| format!("i=0; while [ $i -lt 600 ]; do printf '{name}-%s\\n' $i; {step}");
-        let session = crazyagent::terminal::tmux::SESSION;
+        let session = kernel_processes::terminal::tmux::SESSION;
         let size = ["-x", "80", "-y", "24"];
         let first = ["new-session", "-d", "-s", session, "-n", "team-1"];
         let tick = ticks("tick");
@@ -525,7 +525,7 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let done = crazyagent::spawn_gate::output(&mut command).expect("tmux runs");
+        let done = kernel_processes::spawn_gate::output(&mut command).expect("tmux runs");
         assert!(done.status.success(), "tmux {arguments:?}: {done:?}");
         String::from_utf8_lossy(&done.stdout).into_owned()
     }
@@ -556,7 +556,7 @@ impl Drop for Server {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let killed = crazyagent::spawn_gate::output(&mut command);
+        let killed = kernel_processes::spawn_gate::output(&mut command);
         assert!(
             killed.is_ok() || std::thread::panicking(),
             "tmux kill-server: {killed:?}"
@@ -681,7 +681,7 @@ fn flood(time: u64, number: u64) -> String {
 fn a_pane_printing_guard_rows_while_its_history_grows_restores_every_bind_and_forges_nothing() {
     let server = Server::start();
     let (time, number) = server.guard();
-    let session = crazyagent::terminal::tmux::SESSION;
+    let session = kernel_processes::terminal::tmux::SESSION;
     let script = flood(time, number);
     server.run(&["new-window", "-d", "-t", session, "-n", "flood", &script]);
     let (sender, events) = mpsc::channel();

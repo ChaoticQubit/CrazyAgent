@@ -15,7 +15,7 @@ import { useLoad } from "../../state";
 import { homePath } from "../settings/harnesses";
 import { accessSummary } from "./access";
 import { GitHubPublishCard } from "./github-publish";
-import { MarkdownView } from "./markdown";
+import { MarkdownView } from "../../render/markdown";
 import { ProjectOverviewTabs } from "./overview-tabs";
 import { Badge, NotReady, valueOf } from "./shared";
 import type { ProjectData } from "./shared";

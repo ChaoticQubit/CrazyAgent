@@ -11,7 +11,7 @@ mod tests;
 mod updates;
 #[cfg(unix)]
 pub(super) use updates::sign_in_version;
-pub(super) use updates::{UPDATES_TIMEOUT, slow};
+pub(super) use updates::{UPDATES_TIMEOUT, listed_install, slow};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,22 +93,16 @@ impl OwnerClient {
             })
             .map_err(|_| failure("harness_catalog_request_bounds"))?;
             self.root.verify()?;
-            if self.root.socket_identity()? != self.socket {
-                return Err(failure("owner_socket_replaced"));
-            }
-            let mut stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
-                .await
-                .map_err(|_| failure("harness_catalog_owner_unavailable"))?;
-            verify_server(&stream)?;
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAO1");
-            packet[4] = match self.kind {
-                OwnerClientKind::Tui => 0,
-                OwnerClientKind::Desktop => 1,
-            };
-            packet[5..].copy_from_slice(&self.token);
+            let mut stream = self
+                .connect_checked(|_| failure("harness_catalog_owner_unavailable"))
+                .await?;
+            let packet = crate::engine::secret_frame::owner_packet(
+                b"CAO1",
+                crate::engine::secret_frame::client_tag(self.kind),
+                &self.token,
+            );
             stream
-                .write_all(&packet)
+                .write_all(&**packet)
                 .await
                 .map_err(|_| failure("harness_catalog_owner_unavailable"))?;
             stream
@@ -222,7 +216,7 @@ pub(super) async fn serve(
         .map_err(|_| failure("harness_catalog_unavailable"))?;
     let root = super::changes::engine_root(authority)?;
     let entries = tokio::task::spawn_blocking(move || {
-        let places = crate::tools::Places::from_environment(Some(&root));
+        let places = crate::tools::tools_places(Some(&root));
         crate::harnesses::with_needs(entries, &places)
     })
     .await

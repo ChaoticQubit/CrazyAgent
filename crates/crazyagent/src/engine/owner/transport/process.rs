@@ -4,6 +4,7 @@ pub use crate::coord::adoption::Adoption;
 use crate::engine::native_auth_host::RegisteredNativeAuthHost;
 use crate::instruction_check::{Finding, FindingKind};
 use crate::instruction_cleanup as cleanup;
+pub use crate::instruction_files::sources::Source as InstructionSource;
 pub use crate::instruction_files::{
     AppSettings as AppInstructionSettings, ImportCommit, ImportFile, Mode as InstructionMode,
     Record as InstructionRecord, Settings as InstructionSettings, UncommittedImport,
@@ -12,6 +13,12 @@ use crate::protocol::{CredentialRef, encode_frame};
 use crate::storage::versioned::{self, LastWriter, Refusal, Writer};
 use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+
+mod store;
+use store::{given_text, project_folder, read_only};
+mod settings_store;
+use settings_store::{app_settings, instruction_settings};
+pub(crate) use settings_store::{save_settings_at, stored_settings};
 
 const REQUEST_BYTES_MAX: usize = 1024;
 const PAYLOAD_TIME: Duration = Duration::from_secs(5);
@@ -61,6 +68,7 @@ pub const PROCESS_CODES: &[&str] = &[
     "owner_socket_replaced",
     "owner_socket_unsafe",
     "peer_owner_mismatch",
+    "plugin_call_refused",
     "process_adoption_unavailable",
     "process_agent_unknown",
     "process_agent_unsupported",
@@ -73,6 +81,7 @@ pub const PROCESS_CODES: &[&str] = &[
     "process_commit_staged",
     "process_folder_missing",
     "process_folder_unsafe",
+    "process_import_agents_can_write",
     "process_import_missing",
     "process_import_outside",
     "process_import_unmovable",
@@ -121,6 +130,10 @@ enum Action {
     },
     ReadFile {
         path: PathBuf,
+    },
+    Sources,
+    ReadSource {
+        harness: String,
     },
     Default,
     Given {
@@ -231,6 +244,9 @@ enum Reply {
     },
     Committed {
         commit: ImportCommit,
+    },
+    Sources {
+        sources: Vec<InstructionSource>,
     },
     Rejected {
         code: String,
@@ -379,6 +395,7 @@ enum Answer {
     Imports(Vec<ImportFile>),
     Uncommitted(UncommittedImport),
     Committed(ImportCommit),
+    Sources(Vec<InstructionSource>),
 }
 
 /// Names the requests that only read, for the log of replies this client could not read.
@@ -389,6 +406,8 @@ fn read_kind(action: &Action) -> Option<&'static str> {
         Action::PendingImport { .. } => Some("process.pending_import"),
         Action::UncommittedImport { .. } => Some("process.uncommitted_import"),
         Action::ReadFile { .. } => Some("process.read_file"),
+        Action::Sources => Some("process.sources"),
+        Action::ReadSource { .. } => Some("process.read_source"),
         Action::Default => Some("process.default"),
         Action::Given { .. } => Some("process.given"),
         Action::Agent { .. } => Some("process.agent"),
@@ -502,6 +521,32 @@ impl OwnerClient {
             return Err(failure("process_request_invalid"));
         }
         self.process_text_reply(Action::ReadFile { path }).await
+    }
+
+    /// Lists each harness's own instruction file in the owner's home that the owner's import
+    /// into the app-wide instructions may read, as its manifest's `import.instructions` names
+    /// it; reads no file. Output: the sources in catalog order, empty when none is there.
+    pub async fn instruction_sources(&self) -> Result<Vec<InstructionSource>, EngineError> {
+        match self.process_exchange(Action::Sources, None).await? {
+            (Reply::Sources { sources }, None)
+                if sources.len() <= crate::harnesses::registry::HARNESSES_MAX =>
+            {
+                Ok(sources)
+            }
+            _ => Err(unknown()),
+        }
+    }
+
+    /// Reads one harness's own instruction file for the app-wide instructions editor the
+    /// owner may then save; the engine takes the path from the harness's manifest. Input: the
+    /// harness id. Output: the text, at most `agent_home::TEXT_BYTES_MAX` bytes, or a
+    /// `PROCESS_CODES` refusal such as `process_import_agents_can_write`.
+    pub async fn read_instruction_source(&self, harness: String) -> Result<String, EngineError> {
+        if harness.is_empty() || harness.len() > crate::harnesses::manifest::NAME_BYTES_MAX {
+            return Err(failure("process_request_invalid"));
+        }
+        self.process_text_reply(Action::ReadSource { harness })
+            .await
     }
 
     /// Lists the project's own instruction files (CLAUDE.md, .claude/CLAUDE.md, AGENTS.md,
@@ -869,22 +914,14 @@ impl OwnerClient {
             };
             let frame = encode_frame(&envelope).map_err(|_| failure("process_request_bounds"))?;
             self.root.verify()?;
-            if self.root.socket_identity()? != self.socket {
-                return Err(failure("owner_socket_replaced"));
-            }
             let unavailable = |_| failure("process_owner_unavailable");
-            let mut stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
-                .await
-                .map_err(unavailable)?;
-            verify_server(&stream)?;
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAO1");
-            packet[4] = match self.kind {
-                OwnerClientKind::Tui => 0,
-                OwnerClientKind::Desktop => 1,
-            };
-            packet[5..].copy_from_slice(&self.token);
-            stream.write_all(&packet).await.map_err(unavailable)?;
+            let mut stream = self.connect_checked(unavailable).await?;
+            let packet = crate::engine::secret_frame::owner_packet(
+                b"CAO1",
+                crate::engine::secret_frame::client_tag(self.kind),
+                &self.token,
+            );
+            stream.write_all(&**packet).await.map_err(unavailable)?;
             stream.write_all(&frame).await.map_err(unavailable)?;
             if let Some(text) = &text {
                 stream
@@ -1135,6 +1172,10 @@ pub(super) async fn serve(
             assert!(!commit.files.is_empty());
             (Reply::Committed { commit }, None)
         }
+        Ok(Answer::Sources(sources)) => {
+            assert!(sources.len() <= crate::harnesses::registry::HARNESSES_MAX);
+            (Reply::Sources { sources }, None)
+        }
         Err(error) => (
             Reply::Rejected {
                 code: public_code(error),
@@ -1294,6 +1335,28 @@ fn run(root: &Path, action: Action, text: Option<String>) -> Result<Answer, Engi
         (Action::ReadFile { path }, None) => {
             Answer::Text(crate::instruction_files::read_picked(&path)?)
         }
+        (Action::Sources, None) => Answer::Sources(
+            crate::skills::import::home()
+                .map(|home| {
+                    crate::instruction_files::sources::sources(
+                        &home,
+                        crate::harnesses::registry::registry(),
+                    )
+                })
+                .unwrap_or_default(),
+        ),
+        (Action::ReadSource { harness }, None) => {
+            let registry = crate::harnesses::registry::registry();
+            if crate::instruction_files::sources::file_of(registry, &harness).is_none() {
+                return Err(failure("process_request_invalid"));
+            }
+            let home =
+                crate::skills::import::home().ok_or_else(|| failure("process_import_missing"))?;
+            let places = crate::tools::tools_places(Some(root));
+            Answer::Text(crate::instruction_files::sources::read(
+                &home, registry, &places, &harness,
+            )?)
+        }
         (Action::Default, None) => Answer::Text(crate::agent_home::DEFAULT_PROCESS.to_owned()),
         (Action::ConfirmImport { project }, None) => {
             let folder = project_folder(root, &project)?;
@@ -1320,7 +1383,7 @@ fn run(root: &Path, action: Action, text: Option<String>) -> Result<Answer, Engi
 
 /// Tells whether a team agent belongs to a project. Inputs: a connection to `engine.db`,
 /// the project and the agent id, above 0. Output: true for an agent of that project.
-fn team_member(
+pub(crate) fn team_member(
     connection: &rusqlite::Connection,
     project: &ProjectId,
     agent: i64,
@@ -1401,7 +1464,7 @@ fn save_agent_text(
     let writer = Writer::Owner {
         force_after_conflict: opened.is_some(),
     };
-    match crate::storage::agent_text::save(&tx, project, agent, text, version, &writer) {
+    match crate::sessions_log::agent_text(&tx, project, agent, text, version, &writer) {
         Ok(next) => {
             tx.commit().map_err(|_| unknown())?;
             assert_eq!(next, version + 1);
@@ -1791,129 +1854,6 @@ fn agent_instructions(
     })
 }
 
-/// Reads one set-up project's agent instruction settings, or stores new ones whole first
-/// when the version the owner's screen read is still current. A save that names no version
-/// replaces stored settings the engine cannot read, which no screen could show with a
-/// version, and is refused once they are readable. The setup check, the version write, the
-/// save and the read back run in one transaction, taken for writing up front on a save, so
-/// no other save or project removal lands between them. Inputs: the engine root, the project
-/// and the settings to store with the version read, none to only read. Output: the settings
-/// as stored with their version, `process_project_unknown` for a project with no setup,
-/// `stale_revision` for a save from an older version, or a plain code.
-fn instruction_settings(
-    root: &Path,
-    project: &ProjectId,
-    save: Option<(InstructionSettings, Option<u64>)>,
-) -> Result<InstructionView, EngineError> {
-    let unavailable = |_| failure("instruction_settings_unavailable");
-    let mut connection = match save {
-        None => read_only(root)?,
-        Some(_) => {
-            let connection = rusqlite::Connection::open_with_flags(
-                root.join("engine.db"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .map_err(unavailable)?;
-            connection
-                .busy_timeout(Duration::from_secs(5))
-                .map_err(unavailable)?;
-            connection
-        }
-    };
-    let behavior = match save {
-        None => rusqlite::TransactionBehavior::Deferred,
-        Some(_) => rusqlite::TransactionBehavior::Immediate,
-    };
-    let tx = connection
-        .transaction_with_behavior(behavior)
-        .map_err(unavailable)?;
-    let known: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_setups WHERE project=?1)",
-            [project.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(unavailable)?;
-    if !known {
-        return Err(failure("process_project_unknown"));
-    }
-    let item = versioned::instruction_settings_item(project);
-    let current = |tx: &rusqlite::Transaction<'_>| {
-        versioned::current(tx, &item)
-            .map(|current| current.version)
-            .map_err(|_| failure("instruction_settings_unavailable"))
-    };
-    let mut expected = None;
-    if let Some((settings, version)) = save {
-        let read = match version {
-            Some(version) => version,
-            None if crate::instruction_files::load(&tx, project).is_err() => current(&tx)?,
-            None => return Err(failure(versioned::STALE_CODE)),
-        };
-        let written = versioned::owner_write(&tx, &item, read)
-            .map_err(|_| failure("instruction_settings_unavailable"))?;
-        if written.is_err() {
-            return Err(failure(versioned::STALE_CODE));
-        }
-        let mode_kept = crate::instruction_files::load(&tx, project)
-            .is_ok_and(|stored| stored.mode == settings.mode);
-        crate::instruction_files::save(&tx, project, settings).map_err(unavailable)?;
-        if !mode_kept {
-            let agent = crate::launch_context::agent_project(&tx, project)
-                .map_err(|_| failure("instruction_settings_unavailable"))?;
-            refuse_none_given(&agent, None, None)?;
-        }
-        expected = Some((settings, read + 1));
-    }
-    let stored = crate::instruction_files::load(&tx, project).map_err(failure)?;
-    let version = current(&tx)?;
-    assert!(expected.is_none_or(|expected| expected == (stored, version)));
-    let repeats = repeats(&tx, project, stored);
-    tx.commit().map_err(|_| match expected {
-        Some(_) => unknown(),
-        None => failure("instruction_settings_unavailable"),
-    })?;
-    Ok(InstructionView {
-        settings: stored,
-        version,
-        repeats,
-    })
-}
-
-/// Reads the app-wide instruction settings, or stores them whole first. Inputs: the engine
-/// root and the settings to store, none for a read. Output: the settings as stored, on when
-/// never stored, `instruction_settings_save_unavailable` for a store that did not happen or
-/// `instruction_settings_unavailable`.
-fn app_settings(
-    root: &Path,
-    save: Option<AppInstructionSettings>,
-) -> Result<AppInstructionSettings, EngineError> {
-    let Some(settings) = save else {
-        return crate::instruction_files::load_app(&read_only(root)?).map_err(failure);
-    };
-    let unsaved = |_| failure("instruction_settings_save_unavailable");
-    let mut connection = rusqlite::Connection::open_with_flags(
-        root.join("engine.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(unsaved)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(unsaved)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(unsaved)?;
-    crate::instruction_files::save_app(&tx, settings).map_err(unsaved)?;
-    let stored = crate::instruction_files::load_app(&tx).map_err(failure)?;
-    assert!(stored == settings);
-    tx.commit().map_err(|_| unknown())?;
-    Ok(stored)
-}
-
 /// Makes one Edit with AI proposal (DEC-132 Q6, Q8; DEC-172): checks the pool rule, the
 /// scope's setting and a project's master harness, runs the engine's checks of the saved
 /// text, and sends a project's run the app text only when its agents get both texts and the
@@ -1993,13 +1933,14 @@ fn checks(root: &Path, project: Option<&ProjectId>, text: &str, app: Option<&str
         findings.push(Finding::new(FindingKind::OverBudget, Vec::new(), &note));
     }
     let (folder, skills, servers) = inventory(root, project);
-    let places = crate::tools::Places::from_environment(Some(root));
-    let pending = crate::tools::probe::mark().first_run_pending;
+    let places = crate::tools::tools_places(Some(root));
+    let pending =
+        kernel_processes::finding::probe::mark(crate::tools::finding_seed).first_run_pending;
     let program = |name: &str| {
         if pending {
             return None;
         }
-        match crate::tools::resolve(name, &places) {
+        match kernel_processes::finding::resolve(name, &places) {
             Ok(_) => Some(true),
             Err(missing) => missing.refused.is_none().then_some(false),
         }
@@ -2096,61 +2037,6 @@ fn adoption(root: &Path, project: &ProjectId) -> Result<Adoption, EngineError> {
         .collect();
     crate::coord::adoption::view(&tx, project, &skills, crate::team::now_ms())
         .map_err(|_| failure("process_adoption_unavailable"))
-}
-
-fn read_only(root: &Path) -> Result<rusqlite::Connection, EngineError> {
-    let connection = rusqlite::Connection::open_with_flags(
-        root.join("engine.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| failure("process_unavailable"))?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(|_| failure("process_unavailable"))?;
-    Ok(connection)
-}
-
-/// Reads what a launch now gives every agent of the project: `agent_home::text`, the
-/// render every launch uses, for the project's mode. A launch-size refusal names its larger
-/// part in a code the Process page does not answer with, so it reads as
-/// `agent_instructions_too_large`. Inputs: the engine root and the project. Output: the
-/// text, `process_project_unknown` for a project not set up, or the code of the part the
-/// engine cannot read.
-fn given_text(root: &Path, project: &ProjectId) -> Result<String, EngineError> {
-    let connection = read_only(root)?;
-    let tx = connection
-        .unchecked_transaction()
-        .map_err(|_| failure("process_unavailable"))?;
-    let agent = crate::launch_context::agent_project(&tx, project)
-        .map_err(|_| failure("process_unavailable"))?;
-    drop(tx);
-    if agent.folder.is_none() {
-        return Err(failure("process_project_unknown"));
-    }
-    crate::agent_home::text(&agent)
-        .map(|given| given.text)
-        .map_err(|problem| {
-            if problem.0.starts_with("agent_instructions_too_large") {
-                failure("agent_instructions_too_large")
-            } else {
-                EngineError(problem.0)
-            }
-        })
-}
-
-/// Finds one project's folder from its stored setup. Inputs: the engine root and the
-/// project. Output: the folder, or `process_project_unknown`.
-fn project_folder(root: &Path, project: &ProjectId) -> Result<PathBuf, EngineError> {
-    let connection = read_only(root)?;
-    let tx = connection
-        .unchecked_transaction()
-        .map_err(|_| failure("process_unavailable"))?;
-    crate::launch_context::agent_project(&tx, project)
-        .map_err(|_| failure("process_unavailable"))?
-        .folder
-        .ok_or_else(|| failure("process_project_unknown"))
 }
 
 #[cfg(all(test, unix))]

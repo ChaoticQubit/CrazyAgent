@@ -22,6 +22,22 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 
 const DAY_MS: i64 = 86_400_000;
+/// 2025-10-19 00:00 UTC in epoch milliseconds: the day the old project was created.
+const OCT_19_2025_UTC_MS: i64 = 1_760_832_000_000;
+
+/// The old project's creation time: noon of Oct 19 2025 on the local clock the Home card
+/// reads, so the card says "Oct 19" on every later date and at any UTC offset.
+/// Output: epoch milliseconds.
+fn oct_19_local_ms() -> i64 {
+    let offset_s = clock::local_offset();
+    assert!(offset_s.abs() < DAY_MS / 1000);
+    let ms = OCT_19_2025_UTC_MS + DAY_MS / 2 - offset_s * 1000;
+    assert_eq!(
+        (ms / 1000 + offset_s).div_euclid(86_400),
+        OCT_19_2025_UTC_MS / DAY_MS
+    );
+    ms
+}
 
 fn ctx(width: u16, height: u16) -> Ctx {
     let mut ctx = Ctx::new(
@@ -47,10 +63,20 @@ pub(in crate::tui) fn ready(width: u16, height: u16) -> Ctx {
 }
 
 pub(in crate::tui) fn render(shell: &mut Shell, width: u16, height: u16) -> Vec<String> {
+    draw_rows(width, height, |frame| shell.draw(frame))
+}
+
+/// Paints one frame on a test terminal and reads it back as text rows, the cursor cell shown
+/// as a block. Inputs: the size and the painter. Output: one string per row.
+pub(in crate::tui) fn draw_rows(
+    width: u16,
+    height: u16,
+    paint: impl FnOnce(&mut ratatui::Frame),
+) -> Vec<String> {
     let away = Position::new(u16::MAX, u16::MAX);
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.backend_mut().set_cursor_position(away).unwrap();
-    terminal.draw(|frame| shell.draw(frame)).unwrap();
+    terminal.draw(paint).unwrap();
     let cursor = terminal.backend_mut().get_cursor_position().ok();
     let shown = cursor != Some(away);
     let buffer = terminal.backend().buffer().clone();
@@ -77,7 +103,7 @@ pub(in crate::tui) fn render(shell: &mut Shell, width: u16, height: u16) -> Vec<
 }
 
 fn fixture(name: &str, swaps: &[(&str, &str)]) -> Vec<String> {
-    let path = format!("{}/src/tui/frames/{name}.txt", env!("CARGO_MANIFEST_DIR"));
+    let path = super::screens::frame_path(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing fixture {path}"));
     text.lines()
         .map(|row| {
@@ -123,7 +149,7 @@ fn chars(row: &str, from: usize, to: usize) -> String {
     row.chars().skip(from).take(to - from).collect()
 }
 
-fn check_modal(name: &str, actual: &[String], title: &str) {
+pub(in crate::tui) fn check_modal(name: &str, actual: &[String], title: &str) {
     save(name, actual);
     let expected = fixture(name, &[]);
     let top = expected
@@ -181,7 +207,7 @@ fn pool(name: &str, ready: usize, waiting: usize, projects: usize) -> PoolSummar
     }
 }
 
-fn pools() -> Vec<PoolSummary> {
+pub(in crate::tui) fn pools() -> Vec<PoolSummary> {
     vec![
         pool("Main", 6, 1, 2),
         pool("Research", 3, 1, 0),
@@ -195,7 +221,7 @@ fn card(
     platforms: &[Platform],
     pool: Option<&str>,
     research: ResearchCounts,
-    age_ms: i64,
+    created_ms: i64,
 ) -> ProjectCard {
     ProjectCard {
         id: ProjectId::new(format!(
@@ -211,12 +237,12 @@ fn card(
             CredentialRef::new(format!("pool-{}", name.replace(' ', "-").to_lowercase())).unwrap()
         }),
         research,
-        created_ms: Some(clock::now_ms() - age_ms),
+        created_ms: Some(created_ms),
         activity: Default::default(),
     }
 }
 
-fn projects() -> Vec<ProjectCard> {
+pub(in crate::tui) fn projects() -> Vec<ProjectCard> {
     vec![
         card(
             "Tidepool",
@@ -228,7 +254,7 @@ fn projects() -> Vec<ProjectCard> {
                 running: 2,
                 ..Default::default()
             },
-            4 * 60_000 + 5_000,
+            clock::now_ms() - (4 * 60_000 + 5_000),
         ),
         card(
             "Ledgerline",
@@ -239,7 +265,7 @@ fn projects() -> Vec<ProjectCard> {
                 done: 3,
                 ..Default::default()
             },
-            DAY_MS,
+            clock::now_ms() - DAY_MS,
         ),
         card(
             "Fieldnotes Mobile",
@@ -250,7 +276,7 @@ fn projects() -> Vec<ProjectCard> {
                 needs_pool: 1,
                 ..Default::default()
             },
-            4 * DAY_MS,
+            oct_19_local_ms(),
         ),
     ]
 }
@@ -279,15 +305,13 @@ const BIO_80: [(&str, &str); 2] = [
     ("TypeScript, learning Rust.", "Rust.                     "),
 ];
 
-fn old_date() -> String {
-    clock::ago(
-        clock::now_ms() - 4 * DAY_MS,
-        clock::now_ms(),
-        clock::local_offset(),
-    )
+pub(in crate::tui) fn old_date() -> String {
+    let old = clock::ago(oct_19_local_ms(), clock::now_ms(), clock::local_offset());
+    assert_eq!(old, "Oct 19");
+    old
 }
 
-fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
+pub(in crate::tui) fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
     vec![
         (
             "Research: 2 done, 1 running",
@@ -302,7 +326,9 @@ fn project_swaps(old: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn swapped<'a>(swaps: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+pub(in crate::tui) fn swapped<'a>(
+    swaps: &'a [(&'static str, String)],
+) -> Vec<(&'static str, &'a str)> {
     swaps
         .iter()
         .map(|(from, to)| (*from, to.as_str()))
@@ -349,6 +375,49 @@ fn the_engine_down_screen_asks_to_start_the_engine_and_names_no_command() {
             "{text}"
         );
         assert!(!text.contains("crazyagent service start"), "{text}");
+    }
+}
+
+/// L5 F1: the engine-down screen names a restore that holds the engine in the restore's own
+/// sentence, wrapped to the screen, as the desktop's engine-down view shows its problem.
+#[test]
+fn the_engine_down_screen_says_a_restore_holds_the_engine() {
+    for (width, height) in [(120, 36), (80, 24)] {
+        let mut shell = Shell::new(ctx(width, height));
+        shell.ctx.starts_engine = true;
+        shell.ctx.link = Link::Down(crate::restore::ENGINE_RESTORED.into());
+        let text = render(&mut shell, width, height).join("\n");
+        assert!(text.contains("  Your 2.4 data is back."), "{text}");
+        assert!(text.contains("Install CrazyAgent 2.4.2"), "{text}");
+        assert!(
+            text.contains("Press r to go back to 2.5 instead."),
+            "{text}"
+        );
+        shell.ctx.link = Link::Down(crate::restore::ENGINE_RESTORING.into());
+        let text = render(&mut shell, width, height).join("\n");
+        assert!(
+            text.contains("  CrazyAgent is bringing back your 2.4 data"),
+            "{text}"
+        );
+        assert!(!text.contains("Your 2.4 data is back."), "{text}");
+        assert!(
+            text.contains("Press r to start it and try again."),
+            "{text}"
+        );
+    }
+}
+
+/// A restore that did not finish shows the recovery screen in place of the engine-down one:
+/// its sentence, and no key that starts the engine, whose start the restore refuses.
+#[test]
+fn the_engine_down_screen_for_a_broken_restore_is_the_recovery_screen() {
+    for (width, height) in [(120, 36), (80, 24)] {
+        let mut shell = Shell::new(ctx(width, height));
+        shell.ctx.link = Link::Down(crate::restore::ENGINE_RESTORE_BROKEN.into());
+        let text = render(&mut shell, width, height).join("\n");
+        assert!(text.contains("Restore did not finish."), "{text}");
+        assert!(!text.contains("press r to try again"), "{text}");
+        assert!(!text.contains("Press r to start it"), "{text}");
     }
 }
 
@@ -473,7 +542,7 @@ fn home_frames_match_the_design() {
             &[
                 ("[x] Check your harnesses", "[ ] Check your harnesses"),
                 ("2 of 9 harnesses ready", "Harness checks are not"),
-                ("on this Mac.", "ready yet."),
+                ("on this computer.", "ready yet."),
             ],
         );
     }
@@ -795,7 +864,7 @@ fn settings_frames_match_the_design() {
 
     for (width, height) in [(120, 36), (80, 24)] {
         let mut ctx = ready(width, height);
-        ctx.colors = Colors::FollowMacos;
+        ctx.colors = Colors::FollowSystem;
         ctx.store.profile = Load::Ready(Some(profile()));
         ctx.store.pools = Load::Ready(pools());
         if width == 80 {
@@ -810,11 +879,12 @@ fn settings_frames_match_the_design() {
             BIO_80[0],
             BIO_80[1],
         ];
-        check(
-            &format!("profile-{width}"),
-            &render(&mut shell, width, height),
-            &swaps,
-        );
+        let frame = if cfg!(target_os = "macos") {
+            format!("profile-{width}")
+        } else {
+            format!("profile-{width}-system")
+        };
+        check(&frame, &render(&mut shell, width, height), &swaps);
     }
 }
 
@@ -922,7 +992,7 @@ const POOL_ROWS: [(&str, &str, &str); 23] = [
     ("OpenRouter - shared", "OpenRouter", "Key saved"),
 ];
 
-fn accounts() -> Vec<super::seam::AccountRow> {
+pub(in crate::tui) fn accounts() -> Vec<super::seam::AccountRow> {
     (0..240)
         .map(|index| {
             let (name, provider, status) = POOL_ROWS
@@ -1201,7 +1271,7 @@ fn every_cell_uses_only_theme_colors_at_every_depth() {
         (Depth::TrueColor, Colors::Light, Appearance::Dark),
         (Depth::TrueColor, Colors::Terminal, Appearance::Dark),
         (Depth::Ansi256, Colors::Dark, Appearance::Dark),
-        (Depth::Ansi256, Colors::FollowMacos, Appearance::Light),
+        (Depth::Ansi256, Colors::FollowSystem, Appearance::Light),
         (Depth::Ansi16, Colors::Dark, Appearance::Dark),
         (Depth::NoColor, Colors::Light, Appearance::Light),
     ];

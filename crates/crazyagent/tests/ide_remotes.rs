@@ -13,7 +13,7 @@ fn git_run(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn owner_git_run(dir: &Path, global: &Path, args: &[&str]) -> Output {
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         Process::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -130,6 +130,7 @@ async fn agent_worktree(project: &Project) -> (Engine, PathBuf) {
     let engine = Engine::open(&project.root.join("db"), config.clone())
         .await
         .unwrap();
+    engine.start_owner_runtime().await.unwrap();
     let project_id = ProjectId::new("project").unwrap();
     let repository = project.repo.to_str().unwrap().to_owned();
     applied(
@@ -175,7 +176,7 @@ async fn agent_worktree(project: &Project) -> (Engine, PathBuf) {
     applied(
         &engine,
         "allocate",
-        3,
+        4,
         Command::AllocateWorktree {
             task_id: TaskId::new("task").unwrap(),
             repository,
@@ -363,9 +364,10 @@ async fn an_owner_rewrite_with_a_transport_allow_cannot_carry_an_agent_worktree_
 #[cfg(target_os = "macos")]
 #[test]
 fn agent_sandbox_cannot_reach_owner_git_credentials() {
-    use crazyagent::sandbox::{
-        ProjectSandbox, SandboxError, SandboxNetwork, agent_variable_allowed,
-    };
+    use kernel_sandbox::error::SandboxError;
+    use kernel_sandbox::net::SandboxNetwork;
+    use kernel_sandbox::profile::ProjectSandbox;
+    use kernel_sandbox::profile::env::agent_variable_allowed;
     use std::ffi::OsStr;
 
     let temporary = tempfile::tempdir().unwrap();
@@ -379,13 +381,13 @@ fn agent_sandbox_cannot_reach_owner_git_credentials() {
         std::fs::create_dir_all(folder).unwrap();
     }
     let socket = owner_agent.join("agent.sock");
-    let _listener = crazyagent::spawn_gate::bind_unix_std(&socket).unwrap();
-    crazyagent::spawn_gate::connect_unix_std(&socket).unwrap();
+    let _listener = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
+    kernel_processes::spawn_gate::connect_unix_std(&socket).unwrap();
     assert!(!agent_variable_allowed(
         OsStr::new("SSH_AUTH_SOCK"),
         socket.as_os_str()
     ));
-    let owner = crazyagent::sandbox::toolchains::ToolHomes::owner()
+    let owner = kernel_sandbox::toolchains::ToolHomes::owner()
         .unwrap()
         .home()
         .to_path_buf();
@@ -393,7 +395,14 @@ fn agent_sandbox_cannot_reach_owner_git_credentials() {
         (SandboxNetwork::Open, "open.sb"),
         (SandboxNetwork::Only(Vec::new()), "closed.sb"),
     ] {
-        let sandbox = ProjectSandbox::new(&project, &home, &tmp, network).unwrap();
+        let sandbox = ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
+            &project,
+            &home,
+            &tmp,
+            network,
+        )
+        .unwrap();
         let profile = profiles.join(name);
         sandbox.install(&profile).unwrap();
         let secrets = sandbox.secret_paths();
@@ -421,7 +430,7 @@ fn agent_sandbox_cannot_reach_owner_git_credentials() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         assert!(
-            !crazyagent::spawn_gate::output(&mut connect)
+            !kernel_processes::spawn_gate::output(&mut connect)
                 .unwrap()
                 .status
                 .success(),
@@ -431,7 +440,7 @@ fn agent_sandbox_cannot_reach_owner_git_credentials() {
         env.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let printed = crazyagent::spawn_gate::output(&mut env).unwrap();
+        let printed = kernel_processes::spawn_gate::output(&mut env).unwrap();
         assert!(printed.status.success(), "{name}: {printed:?}");
         assert!(
             !String::from_utf8_lossy(&printed.stdout)

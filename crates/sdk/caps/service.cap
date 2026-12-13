@@ -1,0 +1,21 @@
+type ServiceState { installed: bool, running: bool, current: bool }
+capability service.status() -> ServiceState
+  tier: kernel
+  needs: service.read
+  access: read
+  words: "Check whether the engine's login service is set up and running"
+capability service.repair() -> unit
+  tier: kernel
+  needs: service.write
+  access: write
+  words: "Repair the engine's login service"
+capability service.install() -> unit
+  tier: kernel
+  needs: service.write
+  access: write
+  words: "Set up the service that starts the engine when you log in"
+capability service.uninstall() -> unit
+  tier: kernel
+  needs: service.write
+  access: write
+  words: "Remove the engine's login service"

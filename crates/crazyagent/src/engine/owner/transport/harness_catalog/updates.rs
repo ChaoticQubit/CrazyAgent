@@ -210,22 +210,16 @@ impl OwnerClient {
             .map_err(|_| failure("harness_catalog_request_bounds"))?;
             assert!(frame.len() <= REQUEST_BYTES_MAX + 4);
             self.root.verify()?;
-            if self.root.socket_identity()? != self.socket {
-                return Err(failure("owner_socket_replaced"));
-            }
-            let mut stream = crate::ipc::owner_connect(self.root.path.join(SOCKET))
-                .await
-                .map_err(|_| failure("harness_catalog_owner_unavailable"))?;
-            verify_server(&stream)?;
-            let mut packet = [0; 37];
-            packet[..4].copy_from_slice(b"CAO1");
-            packet[4] = match self.kind {
-                OwnerClientKind::Tui => 0,
-                OwnerClientKind::Desktop => 1,
-            };
-            packet[5..].copy_from_slice(&self.token);
+            let mut stream = self
+                .connect_checked(|_| failure("harness_catalog_owner_unavailable"))
+                .await?;
+            let packet = crate::engine::secret_frame::owner_packet(
+                b"CAO1",
+                crate::engine::secret_frame::client_tag(self.kind),
+                &self.token,
+            );
             stream
-                .write_all(&packet)
+                .write_all(&**packet)
                 .await
                 .map_err(|_| failure("harness_catalog_owner_unavailable"))?;
             stream
@@ -306,6 +300,43 @@ pub(crate) async fn sign_in_version(
     .await
     .ok()
     .flatten()
+}
+
+/// The catalog entry a listed master turn runs and its installed version, as Settings,
+/// Harnesses shows them, with the same search the catalog list uses (DEC-180 Task 20). An
+/// entry agents or other users can change is refused before its version is read
+/// ([`crate::harnesses::finding::out_of_reach`], T19B-4-R2, T19B-SPACE-F1).
+/// Inputs: the engine, the engine root, the catalog search and the catalog id. Output: the
+/// entry's file and its installed version, none for a missing or refused entry.
+pub(crate) async fn listed_install(
+    engine: &Arc<Engine>,
+    root: PathBuf,
+    search: Search,
+    id: &str,
+) -> (Option<PathBuf>, Option<String>) {
+    let Some(entry) = entry(engine, search, id, false).await.ok() else {
+        return (None, None);
+    };
+    let Some(executable) = entry.executable.clone() else {
+        return (None, None);
+    };
+    let updates = engine.harness_updates.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        let db = open(&root).ok()?;
+        let space = finding::AgentSpace::read(&root, &db).ok()?;
+        finding::out_of_reach(&executable, &space).ok()?;
+        let installed = updates
+            .versions(&db, &entry, &Roots::engine(&root), false)
+            .installed;
+        Some((executable, installed))
+    })
+    .await
+    .ok()
+    .flatten();
+    match checked {
+        Some((executable, installed)) => (Some(executable), installed),
+        None => (None, None),
+    }
 }
 
 /// Runs one blocking piece of harness update work off the request path.
@@ -395,7 +426,7 @@ async fn answer(
                 install,
             };
             blocking(move || {
-                update::set_settings(&open(&root)?, settings)?;
+                crate::settings_log::harness_update(&open(&root)?, settings)?;
                 Ok(settings_reply(settings))
             })
             .await

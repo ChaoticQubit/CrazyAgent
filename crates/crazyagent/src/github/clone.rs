@@ -1,18 +1,15 @@
 use super::CloneReceipt;
 use super::api::Endpoints;
-use crate::credentials::Store;
 use crate::engine::EngineError;
 use crate::protocol::CredentialRef;
+use kernel_common::names::NULL_DEVICE;
+use kernel_security::store::Store;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[cfg(not(windows))]
-pub(crate) const NULL_DEVICE: &str = "/dev/null";
-#[cfg(windows)]
-pub(crate) const NULL_DEVICE: &str = "NUL";
 const SESSION_BUS_NAMES: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 const CLONE_TIME: Duration = Duration::from_secs(1800);
 pub(super) const GIT_USER: &str = "x-access-token";
@@ -213,7 +210,7 @@ pub(super) fn clone_repo(
     if std::fs::symlink_metadata(&destination).is_ok() {
         return Err(failure("clone_destination_exists"));
     }
-    let helper = store.git_credential_helper(credential, GIT_USER)?;
+    let helper = store.git_credential_helper(&crate::protocol::kernel(credential)?, GIT_USER)?;
     let git = git_program(std::env::var_os("PATH").as_deref())
         .ok_or_else(|| failure("github_git_missing"))?;
     let mut token = [0u8; 8];
@@ -282,7 +279,7 @@ pub(super) fn finish(
     failed: &str,
     timed_out: &str,
 ) -> Result<(), EngineError> {
-    let mut child = crate::spawn_gate::spawn(command).map_err(|_| failure(failed))?;
+    let mut child = kernel_processes::spawn_gate::spawn(command).map_err(|_| failure(failed))?;
     let stderr = child.stderr.take().expect("git stderr is piped");
     let reader = std::thread::spawn(move || {
         let mut sink = Vec::new();
@@ -325,7 +322,7 @@ pub(super) fn verify_config(
     if !metadata.is_file() || metadata.len() > CONFIG_BYTES_MAX {
         return Err(failed());
     }
-    let listed = crate::spawn_gate::output(
+    let listed = kernel_processes::spawn_gate::output(
         git_command(git, empty_home)
             .args(["config", "--file"])
             .arg(config)

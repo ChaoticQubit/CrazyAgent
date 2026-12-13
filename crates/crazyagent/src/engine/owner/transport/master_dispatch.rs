@@ -338,12 +338,11 @@ fn validate_commit(
         return Err(failure("master_dispatch_binding_mismatch"));
     }
     let slots = authority
-        .slots
-        .lock()
+        .registrations()
         .map_err(|_| failure("master_dispatch_owner_unavailable"))?;
     let admitted = slots.iter().any(|slot| {
-        let admission = &slot.registration.admission;
-        slot.registration.active
+        let admission = &slot.admission;
+        slot.active
             && admission.db_instance == authority.host.db_instance
             && admission.engine_epoch == authority.host.engine_epoch
             && admission.owner_id == provenance.owner_id

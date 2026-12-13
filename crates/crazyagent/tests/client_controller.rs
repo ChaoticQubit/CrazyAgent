@@ -14,13 +14,17 @@ use std::path::Path;
 use std::process::{Child, Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "client_controller/fixtures.rs"]
+mod fixtures;
+use fixtures::draft;
+
 struct OwnedCli {
     child: Child,
 }
 
 impl OwnedCli {
     fn start(root: &Path) -> Self {
-        let child = crazyagent::spawn_gate::spawn(
+        let child = kernel_processes::spawn_gate::spawn(
             ProcessCommand::new(env!("CARGO_BIN_EXE_crazyagent"))
                 .args(["engine"])
                 .arg(root)
@@ -122,31 +126,6 @@ fn request(id: &str, revision: Cursor, operation: OwnerOperation) -> OwnerReques
         request_id: RequestId::new(id).unwrap(),
         expected_revision: revision,
         operation,
-    }
-}
-
-fn draft() -> BaselineDraft {
-    BaselineDraft {
-        version: 1,
-        project_id: ProjectId::new("project").unwrap(),
-        origin: BaselineOrigin::Imported,
-        requirements: "Actual queued late delivery fixture".into(),
-        checks: vec![
-            CheckSpec {
-                id: RequestId::new("code").unwrap(),
-                kind: CheckKind::Code,
-                minimum_risk: Risk::Low,
-                content: b"real code".to_vec(),
-            },
-            CheckSpec {
-                id: RequestId::new("integrity").unwrap(),
-                kind: CheckKind::TestIntegrity,
-                minimum_risk: Risk::Low,
-                content: b"real integrity".to_vec(),
-            },
-        ],
-        rules: vec![],
-        retry_limit: 0,
     }
 }
 
@@ -1037,6 +1016,9 @@ async fn controller_epoch_reconnect_invalidates_cursor_and_preserves_known_pendi
     assert!(matches!(count.data, OwnerData::Page { items, .. } if items.len() == 1));
 }
 
+/// A change sent from a stale revision comes back as the engine's recorded inner refusal.
+/// Its last read is `Capabilities`, which carries no form data, so the controller does not
+/// resend it after the intervening write (V250-OWN-REVISION-RETRY).
 #[tokio::test]
 async fn controller_stale_decision_is_inner_rejected_not_success() {
     use crazyagent::client_controller::OwnerController;
@@ -1055,10 +1037,7 @@ async fn controller_stale_decision_is_inner_rejected_not_success() {
     )
     .await
     .unwrap();
-    let state = controller
-        .read_page(OwnerView::Baselines, None, None)
-        .await
-        .unwrap();
+    let state = controller.read(OwnerRead::Capabilities).await.unwrap();
     let expected = state.revision;
     let config_identity = state.config_id;
     let pending = controller
@@ -1128,6 +1107,7 @@ async fn controller_preserves_actual_unavailable_verification_outcome() {
     let engine = crazyagent::engine::Engine::open(&root.path().join("engine.db"), config.clone())
         .await
         .unwrap();
+    engine.start_owner_runtime().await.unwrap();
     let seeded: Result<(), crazyagent::engine::EngineError> = async {
         let mut revision = Cursor::new(0);
         let baseline = draft();

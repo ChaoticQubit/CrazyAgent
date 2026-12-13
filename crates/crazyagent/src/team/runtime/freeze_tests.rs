@@ -35,7 +35,7 @@ fn endpoint_runtimes(fixture: &Fixture) -> impl Fn() -> TeamRuntime + '_ {
 fn free_proxy_port() -> u16 {
     let model = ModelHost::new("models.crazyagent.test", 443).unwrap();
     let port = ModelProxy::bind(7, vec![model], None, &[]).unwrap().port();
-    assert!(crate::sandbox::model_proxy::PROXY_PORTS.contains(&port));
+    assert!(kernel_sandbox::ports::PROXY_PORTS.contains(&port));
     port
 }
 
@@ -120,9 +120,9 @@ impl Proxied {
             .mode(0o700)
             .create(state.parent().unwrap())
             .unwrap();
-        let argv = crate::sandbox::kept_pane(
+        let argv = kernel_sandbox::profile::command::kept_pane(
             vec![
-                crate::sandbox::SANDBOX_EXEC.to_owned(),
+                kernel_sandbox::profile::command::SANDBOX_EXEC.to_owned(),
                 "-f".to_owned(),
                 profile.display().to_string(),
                 "/bin/sh".to_owned(),
@@ -142,7 +142,12 @@ impl Proxied {
         };
         let agent = AgentId::team(id).unwrap();
         let since = SystemTime::now();
-        let pane = host.spawn(&agent, &command).unwrap();
+        let pane = host
+            .spawn(
+                &agent,
+                &kernel_processes::terminal::PaneCommand::from(&command),
+            )
+            .unwrap();
         let record = PaneRecord {
             access: Some(AgentAccess::Sandboxed),
             toolchains: Some(Vec::new()),
@@ -208,7 +213,7 @@ impl Proxied {
 /// The first letter of a process's state as `ps` shows it, `T` for stopped, or none for a
 /// process that is gone. Input: the process id. Output: the letter.
 fn state_of(pid: u32) -> Option<char> {
-    let shown = crate::spawn_gate::output(
+    let shown = kernel_processes::spawn_gate::output(
         Command::new("/bin/ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .stdin(Stdio::null())
@@ -226,14 +231,14 @@ fn state_of(pid: u32) -> Option<char> {
 /// Holds a loopback address on `port` that answers nothing. Inputs: the address and the
 /// port. Output: the listener, not blocking.
 fn hold(address: &str, port: u16) -> TcpListener {
-    let listener = crate::spawn_gate::bind_tcp_std((address, port)).unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std((address, port)).unwrap();
     listener.set_nonblocking(true).unwrap();
     listener
 }
 
 /// Tells whether a held listener took a connection. Input: the listener. Output: true then.
 fn requested(listener: &TcpListener) -> bool {
-    crate::spawn_gate::accept_tcp_std(listener).is_ok()
+    kernel_processes::spawn_gate::accept_tcp_std(listener).is_ok()
 }
 
 /// DEC-158: a kept pane with a model proxy is stopped once the engine quits, every process
@@ -293,7 +298,7 @@ fn a_kept_proxied_pane_whose_agent_killed_its_warden_is_not_recorded_plainly_sto
         (
             AgentStatus::Stopped,
             Some(with_code(
-                crate::sandbox::warden::CLEANUP_UNCERTAIN,
+                kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN,
                 Some(crate::harnesses::leftovers::UNCERTAIN)
             ))
         )
@@ -324,7 +329,7 @@ fn a_kept_pane_whose_agent_killed_its_warden_fails_its_thaw_with_its_cleanup_nam
     assert!(
         fixture.note(&format!(
             "The terminal of team agent {id} was closed: it could not be continued after its freeze. {}.",
-            crate::sandbox::warden::CLEANUP_UNCERTAIN
+            kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN
         )),
         "the note names the cleanup uncertain"
     );
@@ -357,7 +362,7 @@ fn a_pane_refused_before_its_thaw_after_its_warden_was_killed_names_its_cleanup_
         fixture.note(&format!(
             "The terminal of team agent {id} was closed: its model proxy port {} is taken. {}.",
             pane.port,
-            crate::sandbox::warden::CLEANUP_UNCERTAIN
+            kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN
         )),
         "the note names the cleanup uncertain"
     );
@@ -403,7 +408,7 @@ fn an_agent_stopped_at_quit_after_its_warden_was_killed_is_not_recorded_plainly_
         (
             AgentStatus::Stopped,
             Some(with_code(
-                crate::sandbox::warden::CLEANUP_UNCERTAIN,
+                kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN,
                 Some(crate::harnesses::leftovers::UNCERTAIN)
             ))
         )
@@ -572,12 +577,12 @@ impl NativeLead {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        crate::sandbox::policy::save(
+        crate::sandbox::policy_store::save(
             &fixture.connection,
             PROJECT,
-            &crate::sandbox::policy::AgentPolicy {
-                network: crate::sandbox::policy::AgentNetwork::None,
-                ..crate::sandbox::policy::AgentPolicy::default()
+            &kernel_sandbox::policy::AgentPolicy {
+                network: kernel_sandbox::policy::AgentNetwork::None,
+                ..kernel_sandbox::policy::AgentPolicy::default()
             },
         )
         .unwrap();
@@ -621,7 +626,7 @@ impl NativeLead {
             .unwrap();
         spawn_ledger::settle(&runtime.connection, &runtime.root, id, true);
         let lead = AgentId::team(id).unwrap();
-        let mates_socket = crate::terminal::teammates_socket(&fixture.base, &lead).unwrap();
+        let mates_socket = crate::terminal::tmux::teammates_socket(&fixture.base, &lead).unwrap();
         let down = LeadServersDown {
             host: host.clone(),
             lead: lead.clone(),
@@ -700,7 +705,7 @@ impl NativeLead {
             .expect("a frozen native lead keeps its server keepers")
             .iter()
             .flat_map(|keeper| {
-                let shown = crate::spawn_gate::output(
+                let shown = kernel_processes::spawn_gate::output(
                     Command::new("/usr/bin/pgrep")
                         .args(["-P", &keeper.pid.to_string()])
                         .stdin(Stdio::null())
@@ -919,19 +924,24 @@ impl Host for ListFails {
     fn spawn(
         &self,
         agent: &AgentId,
-        command: &InteractiveCommand,
-    ) -> Result<crate::terminal::PaneRef, crate::terminal::HostError> {
+        command: &kernel_processes::terminal::PaneCommand,
+    ) -> Result<kernel_processes::terminal::PaneRef, kernel_processes::terminal::HostError> {
         self.0.spawn(agent, command)
     }
 
     fn attach(
         &self,
         agent: &AgentId,
-    ) -> Result<crate::terminal::TerminalStream, crate::terminal::HostError> {
+    ) -> Result<kernel_processes::terminal::TerminalStream, kernel_processes::terminal::HostError>
+    {
         self.0.attach(agent)
     }
 
-    fn input(&self, agent: &AgentId, bytes: &[u8]) -> Result<(), crate::terminal::HostError> {
+    fn input(
+        &self,
+        agent: &AgentId,
+        bytes: &[u8],
+    ) -> Result<(), kernel_processes::terminal::HostError> {
         self.0.input(agent, bytes)
     }
 
@@ -940,16 +950,18 @@ impl Host for ListFails {
         agent: &AgentId,
         cols: u16,
         rows: u16,
-    ) -> Result<(), crate::terminal::HostError> {
+    ) -> Result<(), kernel_processes::terminal::HostError> {
         self.0.resize(agent, cols, rows)
     }
 
-    fn kill(&self, agent: &AgentId) -> Result<(), crate::terminal::HostError> {
+    fn kill(&self, agent: &AgentId) -> Result<(), kernel_processes::terminal::HostError> {
         self.0.kill(agent)
     }
 
-    fn alive(&self) -> Result<Vec<AgentId>, crate::terminal::HostError> {
-        Err(crate::terminal::HostError("terminal_list_failed".into()))
+    fn alive(&self) -> Result<Vec<AgentId>, kernel_processes::terminal::HostError> {
+        Err(kernel_processes::terminal::HostError(
+            "terminal_list_failed".into(),
+        ))
     }
 }
 
@@ -1060,12 +1072,12 @@ fn an_unrecorded_native_lead_whose_teammates_server_ended_is_ended_by_a_next_eng
         std::thread::sleep(Duration::from_millis(50));
     }
     let agent = AgentId::team(lead.id).unwrap();
-    let mates = crate::terminal::teammates_socket(&lead.fixture.base, &agent).unwrap();
+    let mates = crate::terminal::tmux::teammates_socket(&lead.fixture.base, &agent).unwrap();
     assert!(
-        crate::spawn_gate::connect_unix_std(&mates).is_ok(),
+        kernel_processes::spawn_gate::connect_unix_std(&mates).is_ok(),
         "the lead's teammates' server listens"
     );
-    let ended = crate::spawn_gate::status(
+    let ended = kernel_processes::spawn_gate::status(
         Command::new(&lead.fixture.tmux)
             .arg("-S")
             .arg(&mates)
@@ -1078,7 +1090,7 @@ fn an_unrecorded_native_lead_whose_teammates_server_ended_is_ended_by_a_next_eng
     .unwrap();
     assert!(ended.success(), "the teammates' server was not ended");
     let deadline = Instant::now() + WAIT;
-    while crate::spawn_gate::connect_unix_std(&mates).is_ok() {
+    while kernel_processes::spawn_gate::connect_unix_std(&mates).is_ok() {
         assert!(
             Instant::now() < deadline,
             "the ended teammates' server still listens"
@@ -1287,9 +1299,10 @@ fn a_proxied_agent_s_pane_record_says_its_keeper_can_freeze_it() {
 /// the keepers do not count as ended, so the lead's proxy stays bound.
 #[test]
 fn a_keeper_whose_state_cannot_be_read_is_not_signalled() {
-    let mut child =
-        crate::spawn_gate::spawn(Command::new("/bin/sleep").arg("30").stdin(Stdio::null()))
-            .unwrap();
+    let mut child = kernel_processes::spawn_gate::spawn(
+        Command::new("/bin/sleep").arg("30").stdin(Stdio::null()),
+    )
+    .unwrap();
     let pin = KeeperPin {
         pid: child.id(),
         started: keeper_started(child.id()).expect("the stand-in keeper's start reads"),
@@ -1315,9 +1328,10 @@ fn a_keeper_whose_state_cannot_be_read_is_not_signalled() {
 #[test]
 fn a_keeper_whose_first_read_fails_is_signalled_once_it_reads_running() {
     use std::os::unix::process::ExitStatusExt;
-    let mut child =
-        crate::spawn_gate::spawn(Command::new("/bin/sleep").arg("30").stdin(Stdio::null()))
-            .unwrap();
+    let mut child = kernel_processes::spawn_gate::spawn(
+        Command::new("/bin/sleep").arg("30").stdin(Stdio::null()),
+    )
+    .unwrap();
     let pin = KeeperPin {
         pid: child.id(),
         started: keeper_started(child.id()).expect("the stand-in keeper's start reads"),

@@ -713,7 +713,8 @@ impl Usage {
         let Some(balance) = extras::balance_url(adapter, url) else {
             return Ok(());
         };
-        let credits = match crate::storage::accounts::read_key_file(&self.root, credential_ref) {
+        let keys = crate::storage::account_keys::AccountKeys::open(&self.root);
+        let credits = match keys.get(credential_ref) {
             Ok(Some(key)) => poll_balance(adapter, balance, &key, false),
             Ok(None) | Err(_) => Field::Absent,
         };

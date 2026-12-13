@@ -5,7 +5,7 @@ use crate::protocol::{ProjectId, SessionId};
 use crate::storage::versioned::{self, Item, Writer};
 use crate::team::events::{self, NotificationKind};
 use crate::team::{MessageAuthor, MessageState, append_message, bound_text, now_ms};
-use crate::terminal::AgentId;
+use kernel_processes::terminal::AgentId;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -641,7 +641,7 @@ pub fn answer(
     let how = How::Answer(&text, AnsweredBy::Owner);
     let settled = settle(&tx, question, how, &owner(), version)?;
     if settled == Settlement::Settled {
-        let allowed = crate::sandbox::grants::allows(&answer.picks);
+        let allowed = kernel_sandbox::grants::allows(&answer.picks);
         crate::sandbox::grants::decide(&tx, &project, &asker, allowed, now_ms())?;
         let approved = crate::github::proposals::approves(&answer.picks);
         crate::github::proposals::decide(&tx, &project, &asker, approved)?;
@@ -736,7 +736,7 @@ pub fn relay(
     let tx = immediate(db)?;
     let question = found(&tx, id)?;
     let owners = [
-        crate::sandbox::grants::ASKER_PREFIX,
+        kernel_sandbox::grants::ASKER_PREFIX,
         crate::github::proposals::ASKER_PREFIX,
     ];
     let owner_only = owners
@@ -1586,7 +1586,7 @@ fn tell_coord(
         None => COORD_DISMISSED.to_owned(),
     };
     assert!(!body.is_empty() && body.len() <= crate::coord::BODY_BYTES_MAX);
-    crate::coord::reply(tx, crate::coord::Party::Owner, message, body, now_ms())
+    crate::sdk_comms::reply_through(tx, crate::coord::Party::Owner, message, body, now_ms())
         .map_err(unavailable)?;
     Ok(true)
 }
@@ -1595,7 +1595,7 @@ fn tell_coord(
 /// alert settles. Inputs: the transaction and the message id. Output: nothing, or
 /// `questions_unavailable`.
 fn end_coord(tx: &Transaction<'_>, message: i64) -> Result<(), EngineError> {
-    crate::coord::withdraw(tx, message, now_ms()).map_err(unavailable)?;
+    crate::sdk_comms::withdraw_through(tx, message, now_ms()).map_err(unavailable)?;
     Ok(())
 }
 

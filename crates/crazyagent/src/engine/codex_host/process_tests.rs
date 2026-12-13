@@ -75,7 +75,10 @@ async fn codex_host_process_the_sandbox_stopped_ends_with_the_sandbox_cause() {
     })
     .await
     .unwrap();
-    assert_eq!(ended.as_deref(), Some(crate::sandbox::HELD_STOP_CAUSE));
+    assert_eq!(
+        ended.as_deref(),
+        Some(kernel_sandbox::profile::consts::HELD_STOP_CAUSE)
+    );
     let closed = process.close().await.map(|status| status.code());
     assert_eq!(closed.map_err(|error| error.0), Ok(Some(122)));
     assert_eq!(process.operation_result().map_err(|error| error.0), Ok(()));
@@ -151,7 +154,7 @@ async fn flood_then_count(root: &Path, output_bytes: u64) -> CodexHostProcess {
         &limits,
         None,
         None,
-        crate::sandbox::LineageCheck::Unneeded,
+        kernel_sandbox::profile::command::LineageCheck::Unneeded,
     )
     .await
     .unwrap();
@@ -1290,6 +1293,7 @@ async fn every_master_backend_maps_the_master_step_limit_to_one_stop() {
                 assert_eq!(ended.0, cause);
             }
             MasterBackend::Rcli => {}
+            MasterBackend::Listed(id) => unreachable!("{id} is not a native backend"),
         }
     }
     assert_eq!(steps_of_cause(&cause), Some(50));

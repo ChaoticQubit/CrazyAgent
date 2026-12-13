@@ -755,7 +755,7 @@ fn serve_part(
 pub(crate) fn tag_key(tag: &str) -> Option<String> {
     let number: u128 = if tag == LEAD_TAG {
         0
-    } else if crate::terminal::pane_id_valid(tag) {
+    } else if kernel_processes::terminal::pane_id_valid(tag) {
         tag[1..].parse::<u128>().ok()? + 1
     } else {
         return None;
@@ -874,7 +874,7 @@ fn recipients(
         .map_err(state)?;
     for row in rows {
         let (id, pane) = row.map_err(state)?;
-        if crate::terminal::pane_id_valid(&pane) {
+        if kernel_processes::terminal::pane_id_valid(&pane) {
             team.insert(pane, id);
         }
     }
@@ -1284,7 +1284,7 @@ fn read_receipts(
     }
     for (id, (agent, turn)) in &turns {
         if !tails.shown.contains(id) && tails.aborted.contains(turn) {
-            super::messages::requeue_aborted(db, *id, *agent, turn, now)?;
+            super::requeue_aborted(db, *id, *agent, turn, now)?;
         }
     }
     Ok(())

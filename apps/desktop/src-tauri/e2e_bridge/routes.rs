@@ -12,6 +12,7 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
     use crazyagent::coord::tool_switches::Switch;
     use crazyagent::engine::owner::ModelAccessCollection;
     use crazyagent::engine::owner::NativeAuthMethod;
+    use crazyagent::engine::owner::TurnOff;
     use crazyagent::github::GitHubPublishPlan;
     use crazyagent::github::GitHubRule;
     use crazyagent::ide::bridge::run_command::RunMode;
@@ -33,11 +34,11 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
     use crazyagent::protocol::ProjectSpec;
     use crazyagent::quit_settings::QuitSettings;
     use crazyagent::roadmap_status::Refresh;
-    use crazyagent::sandbox_settings::SandboxSettings;
     use crazyagent::scheduling::ScheduleChange;
     use crazyagent::team::TerminalsPerWindow;
     use crazyagent::usage::money::MoneyChoice;
     use crazyagent::usage::spend::SpendChoice;
+    use kernel_sandbox::settings::SandboxSettings;
     use std::collections::BTreeSet;
     match command {
         "desktop_connect" => {
@@ -648,7 +649,7 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
             struct Args {
                 id: String,
                 version: u64,
-                policy: crazyagent::sandbox::policy::AgentPolicy,
+                policy: kernel_sandbox::policy::AgentPolicy,
                 generation: u64,
             }
             let Args { id, version, policy, generation } = match parse(args) {
@@ -1521,10 +1522,6 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
                 Err(invalid) => return invalid,
             };
             let result: Result<_, BridgeError> = async { read(state).await?.team_graph(&id).await }.await;
-            routed(result)
-        }
-        "desktop_native_terminal_enabled" => {
-            let result: Result<_, BridgeError> = async { Ok(cfg!(target_os = "macos")) }.await;
             routed(result)
         }
         "desktop_team_terminals_per_window" => {
@@ -3358,6 +3355,20 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
             let result: Result<_, BridgeError> = async { let call = lock(state).await?.ide_run(project_id, command)?; call.await }.await;
             routed(result)
         }
+        "desktop_ide_reveal" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                project_id: String,
+                path: String,
+            }
+            let Args { project_id, path } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.ide_reveal(project_id, path)?; call.await }.await;
+            routed(result)
+        }
         "desktop_ide_run_mode" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -3800,6 +3811,23 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
             let result: Result<_, BridgeError> = async { let call = read(state).await?.ide_state(retry)?; call.await }.await;
             routed(result)
         }
+        "desktop_instruction_sources" => {
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.instruction_sources()?; call.await }.await;
+            routed(result)
+        }
+        "desktop_import_instruction_source" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                harness: String,
+            }
+            let Args { harness } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.read_instruction_source(harness)?; call.await }.await;
+            routed(result)
+        }
         "desktop_instruction_import" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -4120,6 +4148,201 @@ pub(super) async fn route(state: &super::Shared, command: &str, args: serde_json
                 Err(invalid) => return invalid,
             };
             let result: Result<_, BridgeError> = async { lock(state).await?.logout_native_auth(&ticket).await }.await;
+            routed(result)
+        }
+        "desktop_app_plugins" => {
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugins()?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_grants" => {
+            let result: Result<_, BridgeError> = async { lock(state).await?.app_plugin_grants().await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_preview" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                folder: String,
+            }
+            let Args { folder } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_preview(folder)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_review" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+            }
+            let Args { name } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_review(name)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_add" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                folder: String,
+                sha256: String,
+                replace: bool,
+            }
+            let Args { folder, sha256, replace } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state) .await? .app_plugin_add(folder, sha256, replace)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_trust" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+                sha256: String,
+            }
+            let Args { name, sha256 } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_trust(name, sha256)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_set_enabled" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+                enabled: bool,
+                when_off: Option<TurnOff>,
+            }
+            let Args { name, enabled, when_off } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state) .await? .app_plugin_set_enabled(name, enabled, when_off)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_users" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+            }
+            let Args { name } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_users(name)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_remove" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+            }
+            let Args { name } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_remove(name)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_bind_account" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+                secret: String,
+                account: String,
+            }
+            let Args { name, secret, account } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state) .await? .app_plugin_bind_account(name, secret, account)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_set_key" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+                secret: String,
+                key: String,
+            }
+            let Args { name, secret, key } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_set_key(name, secret, key)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_unbind" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                name: String,
+                secret: String,
+            }
+            let Args { name, secret } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_unbind(name, secret)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_app_plugin_set_when_off" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                when_off: TurnOff,
+            }
+            let Args { when_off } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { let call = lock(state).await?.app_plugin_set_when_off(when_off)?; call.await }.await;
+            routed(result)
+        }
+        "desktop_restore_recovery" => {
+            let result: Result<_, BridgeError> = async { Err::<(), _>(BridgeError { code: "not_configured", cause: None, account: None }) }.await;
+            routed(result)
+        }
+        "desktop_restore_recover" => {
+            let result: Result<_, BridgeError> = async { Err::<(), _>(BridgeError { code: "not_configured", cause: None, account: None }) }.await;
+            routed(result)
+        }
+        "desktop_restore_open_backups" => {
+            let result: Result<_, BridgeError> = async { Err::<(), _>(BridgeError { code: "not_configured", cause: None, account: None }) }.await;
+            routed(result)
+        }
+        "desktop_log_compaction" => {
+            let result: Result<_, BridgeError> = async { state.log_compaction().await }.await;
+            routed(result)
+        }
+        "desktop_set_log_compaction" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                choice: crazyagent::log_compaction::LogCompaction,
+                generation: u64,
+            }
+            let Args { choice, generation } = match parse(args) {
+                Ok(args) => args,
+                Err(invalid) => return invalid,
+            };
+            let result: Result<_, BridgeError> = async { lock(state) .await? .set_log_compaction(choice, generation) .await }.await;
+            routed(result)
+        }
+        "desktop_native_terminal_enabled" => {
+            let result: Result<_, BridgeError> = async { Ok(false) }.await;
             routed(result)
         }
         _ => Routed::Unknown,

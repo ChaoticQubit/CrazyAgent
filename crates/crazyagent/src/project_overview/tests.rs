@@ -1483,8 +1483,8 @@ fn a_writing_run_is_shown_nothing_in_a_hidden_folder_and_no_secret_looking_path(
     )
     .unwrap();
     let hidden =
-        crate::sandbox::hidden_paths::checked(notes.to_str().unwrap(), folder.path()).unwrap();
-    crate::sandbox::hidden_paths::save(&db, project.as_str(), &[hidden]).unwrap();
+        kernel_sandbox::hidden_paths::checked(notes.to_str().unwrap(), folder.path()).unwrap();
+    crate::sandbox::access_store::hidden::save(&db, project.as_str(), &[hidden]).unwrap();
     let research = [
         Research {
             path: "notes/rivals.md".into(),
@@ -2118,10 +2118,10 @@ fn a_writing_run_whose_provider_refuses_connections_fails_at_once_with_the_reach
     private(&state);
     let root = base.join("repo");
     std::fs::create_dir(&root).unwrap();
-    std::fs::create_dir(root.join(crate::projects_home::CRAZYAGENT_DIRECTORY)).unwrap();
+    std::fs::create_dir(root.join(kernel_common::names::CRAZYAGENT_DIRECTORY)).unwrap();
     let runner =
         ResearchRunner::without_codex(&database, &state, ResearchLimits::default()).unwrap();
-    let (_held, port) = crate::spawn_gate::refusing_tcp_port().unwrap();
+    let (_held, port) = kernel_processes::spawn_gate::refusing_tcp_port().unwrap();
     let account = ResearchAccount::Endpoint {
         base_url: format!("http://127.0.0.1:{port}/v1"),
         model: "local-model".into(),

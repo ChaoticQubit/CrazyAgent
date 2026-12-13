@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "build": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build --configLoader runner",
+    "build:e2e": "node node_modules/typescript/bin/tsc --noEmit && node node_modules/vite/bin/vite.js build --configLoader runner --mode e2e",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "build:plugins": "node node_modules/vite/bin/vite.js build --configLoader runner --config vite.plugins.config.ts",
     "tauri": "node node_modules/@tauri-apps/cli/tauri.js",
     "test:native": "node test/native/run.mjs"
   },

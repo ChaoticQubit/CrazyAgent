@@ -31,7 +31,6 @@ mod claims;
 pub mod delivery;
 pub mod hook;
 pub mod lane;
-mod messages;
 mod presence;
 pub mod relay;
 pub mod settings;
@@ -40,16 +39,23 @@ pub mod tool_switches;
 pub mod watch;
 mod work;
 
+pub(crate) use crate::sdk_comms::{delivered_into, requeue_aborted};
+pub use crate::sdk_comms::{
+    mark, outbox, pending, reply, requeue_dead, send, unread, unseen, withdraw,
+};
 pub use claims::{
     breadth, claims_full_notice, covers, held_sets, held_sets_in, hold_for_set, latest_wait,
     overlapping, overlaps_of, path_scopes, release_claims, release_set, release_unheld,
     restore_set, stopped_with_unheld, wait_cycle_notices, wake_waiters,
 };
-pub use messages::{mark, outbox, pending, reply, requeue_dead, send, unread, unseen, withdraw};
 #[cfg(all(test, unix))]
 pub(crate) use presence::{TOOL_HOURS_MAX, TOOLS_PER_HOUR_MAX};
-pub(crate) use presence::{add_tool_hour, count_tool};
+pub(crate) use presence::{add_tool_hour, count_tool, seen};
 pub use presence::{owner_questions, record_tool, set_waiting, snapshot, touch};
+pub(crate) use store::{
+    Change, MESSAGE_COLUMNS, agent_in, check_text, failure, message_from_row, party_columns,
+    party_in, state,
+};
 pub use store::{ensure, forget_project, is_master, master_of, message};
 pub use work::{finish, start_work, transfer, work, works};
 
@@ -353,4 +359,4 @@ pub struct Snapshot {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

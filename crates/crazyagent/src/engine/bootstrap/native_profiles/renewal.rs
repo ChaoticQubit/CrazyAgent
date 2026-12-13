@@ -177,7 +177,7 @@ impl Renewal {
     /// and shares the renewal lock, so a run left behind by an engine that exits keeps the
     /// lock until it ends. Inputs: the expiry the caller saw and the stop test. Output: the
     /// record after renewal, or the refusal.
-    fn renew_unless(
+    pub(super) fn renew_unless(
         &self,
         stale: Duration,
         halted: &dyn Fn() -> bool,
@@ -233,7 +233,7 @@ fn managed_command(executable: &Path, managed: &Path) -> Result<Command, EngineE
 fn spawn_locked(command: &mut Command, lock: &HeldLock) -> Result<Child, EngineError> {
     let shared = rustix::io::fcntl_dupfd_cloexec(&lock.0, 3)
         .map_err(|_| failure("native_profile_renewal_failed"))?;
-    crate::spawn_gate::spawn_handing(command, shared)
+    kernel_processes::spawn_gate::spawn_handing(command, shared)
         .map_err(|_| failure("native_profile_renewal_failed"))
 }
 

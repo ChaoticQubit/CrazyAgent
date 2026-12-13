@@ -236,6 +236,20 @@ test("macOS CI on the owner's runner builds with the release's pinned, checksum-
   assert.equal(bunPaths.length, 0, "lint-only CI runs no Node or Bun suite, so no step names a bun");
 });
 
+test("every workflow pins Node at the SDK's engines floor, and the owner's runner checks the arm64 archive the product's installer checks", async () => {
+  const sdk = JSON.parse(await readFile(new URL("../../crates/sdk/ts/package.json", import.meta.url), "utf8"));
+  assert.match(sdk.engines.node, /^>=\d+\.\d+\.\d+$/, "crates/sdk/ts/package.json engines.node is a >= floor");
+  const floor = sdk.engines.node.slice(2);
+  for (const name of ["ci.yml", "release.yml", "tests.yml"]) {
+    assert.equal(envValue(await workflow(name), "NODE_VERSION"), `"${floor}"`, `${name} pins Node at the SDK's floor`);
+  }
+  const installer = await readFile(new URL("../../crates/crazyagent/src/setup/node.rs", import.meta.url), "utf8");
+  assert(installer.includes(`pub const NODE_VERSION: &str = "${floor}";`), "crates/crazyagent/src/setup/node.rs installs the floor");
+  const sums = [...installer.matchAll(/"darwin-arm64",\s*"([0-9a-f]{64})"/g)].map((match) => match[1]);
+  assert.equal(sums.length, 1, "crates/crazyagent/src/setup/node.rs pins one darwin-arm64 archive");
+  assert.equal(envValue(await workflow("ci.yml"), "NODE_DARWIN_ARM64_SHA256"), sums[0], "ci.yml checks the darwin-arm64 sum in node.rs");
+});
+
 test("nothing macOS CI runs on the owner's runner installs globally or reads or writes the runner user's home", async () => {
   const all = steps(await workflow("ci.yml"), "macos");
   const index = all.findIndex((step) => /^ {6}- name: Keep CI state out of the runner user's home\n/.test(step));
@@ -344,7 +358,7 @@ test("Linux CI frees the hosted runner's unused toolsets first, builds with line
   const removals = free.split("\n").filter((line) => /\brm\b/.test(line)).map((line) => line.trim());
   assert.deepEqual(removals, ["sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL"], "only the five literal toolset folders");
   const last = all.at(-1);
-  assert.match(all.at(-2), /^ {6}- name: Lint workspace\n/, "the disk report comes right after the lint");
+  assert.deepEqual(all.slice(-3, -1).map((step) => step.split("\n")[0]), ["      - name: Lint workspace", "      - name: Check the bundled plugins"], "the disk report comes right after the lint and the bundled plugins check");
   assert.match(last, /^ {6}- name: [^\n]+\n {8}if: always\(\)\n/, "it runs even when a step failed");
   assert.match(last, /\n\s+df -h \/\n/);
   assert.match(last, /\n\s+target="\$\{CARGO_TARGET_DIR:-target\}"\n\s+if \[ -d "\$target" \]; then\n\s+du -sh "\$target"\n\s+fi\n/, "the target size shows, so the disk need is known");

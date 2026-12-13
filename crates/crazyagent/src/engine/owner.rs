@@ -1,5 +1,5 @@
 pub(crate) mod account_profile;
-
+mod model_access;
 pub(crate) mod native_auth;
 pub(crate) mod transport;
 
@@ -12,14 +12,18 @@ pub use account_profile::{
 pub use crate::engine::native_auth_host::claude_auth::types::ClaudeAuthChallenge;
 pub use transport::native_auth_channel::claude::ClaudeAuthInput;
 
+pub use model_access::{ModelAccessCollection, ModelAccessCursor, ModelAccessRecord};
 pub use native_auth::{
     NativeAuthAccount, NativeAuthAction, NativeAuthCancel, NativeAuthChallenge, NativeAuthFact,
     NativeAuthLogout, NativeAuthMethod, NativeAuthPhase, NativeAuthQuery, NativeAuthReply,
     NativeAuthScope, NativeAuthStart, SignInWay, ends_operation,
 };
 
+pub use kernel_plugin_host::views::{Listing, Preview};
+pub use kernel_plugin_host::{grants::PluginGrants, usage::TurnOff};
 pub use transport::accounts::{AccountCheck, AccountPage};
 pub use transport::agents::{AGENT_CONTROL_CODES, AGENTS_PAGE, AgentPage, RELEASE_WAIT};
+pub use transport::app_plugins::{APP_PLUGINS_CODES, AppPluginsPage, PluginUser, WhenTurnedOff};
 pub use transport::changes::CHANGES_CODES;
 pub use transport::cleanup::CLEANUP_CODES;
 pub use transport::ide::IDE_CODES;
@@ -29,8 +33,8 @@ pub use transport::overview::OVERVIEW_CODES;
 pub use transport::plugins::{HookPage, ServerPage, SkillPage};
 pub use transport::process::{
     Adoption, AgentInstructions, AppInstructionSettings, ImportCommit, ImportFile, InstructionMode,
-    InstructionRecord, InstructionSettings, InstructionView, PROCESS_CODES, ProcessSaved,
-    ProcessText, Proposal, SavedText, UncommittedImport,
+    InstructionRecord, InstructionSettings, InstructionSource, InstructionView, PROCESS_CODES,
+    ProcessSaved, ProcessText, Proposal, SavedText, UncommittedImport,
 };
 pub use transport::questions::QUESTIONS_CODES;
 pub use transport::recovery::{
@@ -94,15 +98,26 @@ impl OwnerClientKind {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Admission {
+pub struct Admission {
     pub(crate) db_instance: String,
     pub(crate) engine_epoch: String,
     pub(crate) owner_id: String,
     pub(crate) owner_epoch: i64,
 }
 
+impl host::owner_auth::Admitted for Admission {
+    fn same_owner(&self, other: &Self) -> bool {
+        (&self.db_instance, &self.engine_epoch, &self.owner_id)
+            == (&other.db_instance, &other.engine_epoch, &other.owner_id)
+    }
+
+    fn epoch(&self) -> i64 {
+        self.owner_epoch
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct HostStamp {
+pub struct HostStamp {
     pub(crate) db_instance: String,
     pub(crate) engine_epoch: String,
 }
@@ -174,7 +189,7 @@ pub enum OwnerMutation {
     SetProjectAgentPolicy {
         project_id: ProjectId,
         version: u64,
-        policy: crate::sandbox::policy::AgentPolicy,
+        policy: kernel_sandbox::policy::AgentPolicy,
     },
     Team {
         action: crate::team::TeamAction,
@@ -221,6 +236,7 @@ pub enum OwnerMutation {
     SetRefusedTool {
         choice: crate::setup::RefusedTool,
     },
+    RestorePinned,
     SetProjectsHome {
         path: String,
     },
@@ -270,7 +286,7 @@ pub enum OwnerMutation {
         profile: crate::owner_profile::OwnerProfile,
     },
     SetSandboxSettings {
-        settings: crate::sandbox_settings::SandboxSettings,
+        settings: kernel_sandbox::settings::SandboxSettings,
         version: u64,
     },
     SetCleanupSettings {
@@ -281,6 +297,12 @@ pub enum OwnerMutation {
     },
     SetProviderRetry {
         choice: crate::provider_retry::ProviderRetry,
+    },
+    SetLogCompaction {
+        choice: crate::log_compaction::LogCompaction,
+    },
+    SetPluginEventsKeep {
+        days: u16,
     },
     SetMasterStepSettings {
         settings: crate::master_step_limit::MasterStepSettings,
@@ -509,6 +531,9 @@ impl OwnerMutation {
             Self::SetRefusedTool { choice } => Command::OwnerSetup {
                 action: crate::setup::SetupAction::SetRefusedTool { choice: *choice },
             },
+            Self::RestorePinned => Command::OwnerSetup {
+                action: crate::setup::SetupAction::RestorePinned,
+            },
             Self::RemovePackEntry { id, version } => Command::OwnerSetup {
                 action: crate::setup::SetupAction::Remove {
                     id: id.clone(),
@@ -631,6 +656,8 @@ impl OwnerMutation {
                 settings: *settings,
             },
             Self::SetProviderRetry { choice } => Command::OwnerProviderRetry { choice: *choice },
+            Self::SetLogCompaction { choice } => Command::OwnerLogCompaction { choice: *choice },
+            Self::SetPluginEventsKeep { days } => Command::OwnerPluginEventsKeep { days: *days },
             Self::SetMasterStepSettings { settings } => Command::OwnerMasterSteps {
                 settings: *settings,
             },
@@ -846,6 +873,7 @@ pub enum OwnerRead {
     CleanupSettings,
     QuitSettings,
     ProviderRetry,
+    LogCompaction,
     MasterStepSettings,
     MasterTimeSettings,
     MasterFrameSettings,
@@ -917,6 +945,7 @@ pub enum OwnerRead {
         after: Cursor,
     },
     Capabilities,
+    PluginGrants,
 }
 
 impl OwnerRead {
@@ -934,6 +963,7 @@ impl OwnerRead {
             | Self::Page { .. }
             | Self::Baseline { .. }
             | Self::Capabilities
+            | Self::PluginGrants
             | Self::ConversationHistory { .. }
             | Self::CurrentBrief { .. }
             | Self::ProjectSetup { .. }
@@ -952,6 +982,7 @@ impl OwnerRead {
             | Self::CleanupSettings
             | Self::QuitSettings
             | Self::ProviderRetry
+            | Self::LogCompaction
             | Self::MasterStepSettings
             | Self::MasterTimeSettings
             | Self::MasterFrameSettings
@@ -1096,105 +1127,6 @@ pub struct OwnerRequest {
     pub request_id: RequestId,
     pub expected_revision: Cursor,
     pub operation: OwnerOperation,
-}
-
-impl OwnerRequest {
-    pub fn validate(&self) -> Result<(), EngineError> {
-        if self.protocol_version != PROTOCOL_VERSION {
-            return Err(failure("owner_protocol_version"));
-        }
-        encode_frame(self).map_err(|_| failure("owner_request_bounds"))?;
-        match &self.operation {
-            OwnerOperation::Apply {
-                mutation: OwnerMutation::ProjectMaster { action },
-            } => crate::master_session::validate_action(action)?,
-            OwnerOperation::Apply {
-                mutation:
-                    OwnerMutation::PrepareWorkerDispatch {
-                        attempt,
-                        repository_slot,
-                    },
-            } => {
-                crate::worker_dispatch::validate_prepare(attempt, *repository_slot)?;
-            }
-            OwnerOperation::Apply {
-                mutation:
-                    OwnerMutation::CancelWorkerDispatch { .. }
-                    | OwnerMutation::ReconcileWorkerDispatch { .. },
-            } => {}
-            OwnerOperation::Apply {
-                mutation:
-                    OwnerMutation::ResumeWorkerDispatch {
-                        expected_delivery_generation,
-                        ..
-                    },
-            } => {
-                if !(1..crate::worker_dispatch::DISPATCH_GENERATIONS_MAX)
-                    .contains(expected_delivery_generation)
-                {
-                    return Err(failure("dispatch_delivery_generation"));
-                }
-            }
-            OwnerOperation::Apply { mutation } => {
-                mutation.command()?;
-            }
-            OwnerOperation::Read { query } => {
-                query.command()?;
-                if let OwnerRead::ProjectMasterTurns { cursor, limit, .. } = query {
-                    crate::master_session::validate_page(cursor.as_ref(), *limit)?;
-                }
-                if let OwnerRead::ProjectMasterMessages { before, limit, .. } = query {
-                    crate::master_sessions::validate_messages_page(*before, *limit)?;
-                }
-                if let OwnerRead::ModelAccessPage { limit, cursor, .. } = query {
-                    if !(1..=16).contains(limit) {
-                        return Err(failure("model_access_page_limit"));
-                    }
-                    if let Some(cursor) = cursor
-                        && (!is_hex_id(&cursor.source_hash)
-                            || !is_hex_id(&cursor.owner_id)
-                            || !is_hex_id(&cursor.db_instance)
-                            || !is_hex_id(&cursor.engine_epoch))
-                    {
-                        return Err(failure("model_access_cursor"));
-                    }
-                }
-                if let OwnerRead::ConversationHistory {
-                    project_id,
-                    cursor,
-                    limit,
-                } = query
-                {
-                    crate::conversation::validate_history(project_id, cursor.as_ref(), *limit)?;
-                }
-                if let OwnerRead::Page { limit, cursor, .. } = query {
-                    if !(1..=32).contains(limit) {
-                        return Err(failure("owner_page_limit"));
-                    }
-                    if let Some(cursor) = cursor {
-                        RequestId::new(cursor.after_id.clone())
-                            .map_err(|_| failure("owner_page_cursor"))?;
-                    }
-                }
-            }
-            OwnerOperation::Reconcile {
-                expected_hash: Some(hash),
-                ..
-            } if !is_hex_id(hash) => return Err(failure("owner_hash")),
-            _ => {}
-        }
-        Ok(())
-    }
-
-    pub fn mutation_hash(&self) -> Result<String, EngineError> {
-        self.validate()?;
-        if !matches!(self.operation, OwnerOperation::Apply { .. }) {
-            return Err(failure("owner_mutation_required"));
-        }
-        Ok(crate::memory::hash(
-            &serde_json::to_vec(self).map_err(|_| failure("owner_request_encoding"))?,
-        ))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1347,13 +1279,13 @@ pub enum OwnerData {
         paths: Vec<String>,
         version: u64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        runs: Vec<crate::sandbox::hidden_paths::RunKind>,
+        runs: Vec<kernel_sandbox::hidden_paths::RunKind>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unavailable: bool,
     },
     ProjectAgentPolicy {
         project_id: ProjectId,
-        policy: crate::sandbox::policy::PolicyView,
+        policy: kernel_sandbox::policy::PolicyView,
     },
     ResearchJobs {
         project_id: ProjectId,
@@ -1402,7 +1334,7 @@ pub enum OwnerData {
         profile: Option<crate::owner_profile::OwnerProfile>,
     },
     SandboxSettings {
-        settings: crate::sandbox_settings::SandboxSettings,
+        settings: kernel_sandbox::settings::SandboxSettings,
         version: u64,
     },
     CleanupSettings {
@@ -1411,8 +1343,14 @@ pub enum OwnerData {
     QuitSettings {
         settings: crate::quit_settings::QuitSettings,
     },
+    PluginGrants {
+        plugins: Vec<kernel_plugin_host::grants::PluginGrants>,
+    },
     ProviderRetry {
         settings: crate::provider_retry::ProviderRetryView,
+    },
+    LogCompaction {
+        settings: crate::log_compaction::LogCompactionView,
     },
     MasterStepSettings {
         settings: crate::master_step_limit::MasterStepSettings,
@@ -1494,52 +1432,6 @@ pub enum OwnerData {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelAccessCollection {
-    Accounts,
-    Connections,
-    Pools,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ModelAccessRecord {
-    Account {
-        account_ref: CredentialRef,
-    },
-    Connection {
-        connection: crate::config::ModelConnection,
-    },
-    Pool {
-        pool: crate::config::AccountPool,
-    },
-}
-
-impl ModelAccessRecord {
-    pub fn id(&self) -> &CredentialRef {
-        match self {
-            Self::Account { account_ref } => account_ref,
-            Self::Connection { connection } => &connection.id,
-            Self::Pool { pool } => &pool.id,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelAccessCursor {
-    pub db_instance: String,
-    pub owner_id: String,
-    pub engine_epoch: String,
-    pub owner_epoch: i64,
-    pub config_id: ConfigId,
-    pub at_revision: Cursor,
-    pub source_hash: String,
-    pub collection: ModelAccessCollection,
-    pub after_id: CredentialRef,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerReadReply {
@@ -1595,24 +1487,12 @@ pub struct OwnerControlReply {
     pub epoch_exhausted_revoked: bool,
 }
 
-pub(crate) fn failure(code: &str) -> EngineError {
-    EngineError(code.into())
-}
+/// The owner's error builder and random 64-hex ids: `failure` wraps a code, `is_hex_id`
+/// checks an id's shape and `random_id` draws one from the OS entropy source.
+mod ids;
+pub(crate) use ids::{failure, is_hex_id, random_id};
 
-pub(crate) fn is_hex_id(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub(crate) fn random_id() -> Result<String, EngineError> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| failure("owner_entropy_unavailable"))?;
-    use std::fmt::Write;
-    let mut id = String::with_capacity(64);
-    for byte in bytes {
-        write!(&mut id, "{byte:02x}").map_err(|_| failure("owner_identity_encoding"))?;
-    }
-    assert!(is_hex_id(&id));
-    Ok(id)
-}
+/// The owner request checks: a request's protocol version, frame size and operation fields
+/// (page limits, cursors, hashes) are validated, and an Apply request's mutation hash is
+/// computed. Inputs and outputs: per method.
+mod request;

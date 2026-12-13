@@ -40,6 +40,8 @@ const PREFIX: &str = r"\\.\pipe\";
 const NAME_MAX: usize = 256;
 /// The buffer size each way, as Tokio's named pipe server uses.
 const BUFFER_BYTES: u32 = 65_536;
+/// The mode of every engine pipe: byte stream, byte reads, blocking, remote clients refused.
+const PIPE_MODE: u32 = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
 /// The most instances one name may allow below Windows' unlimited value.
 pub const INSTANCES_MAX: u32 = 254;
 /// The most bytes a token's restricting SID list may take.
@@ -101,7 +103,7 @@ pub fn create(name: &str, first: bool, instances: u32) -> io::Result<OwnedHandle
         CreateNamedPipeW(
             wide.as_ptr(),
             open,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_MODE,
             instances,
             BUFFER_BYTES,
             BUFFER_BYTES,
@@ -357,4 +359,14 @@ fn information(
         return Err(io::Error::last_os_error());
     }
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pipe_refuses_a_remote_client() {
+        assert_ne!(PIPE_MODE & PIPE_REJECT_REMOTE_CLIENTS, 0);
+    }
 }

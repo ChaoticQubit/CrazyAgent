@@ -1,3 +1,5 @@
+mod freed_bytes_support;
+
 use crazyagent::engine::owner::AccountSecret;
 use crazyagent::harnesses::launch::Secret;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -10,15 +12,19 @@ const KEPT: u8 = 2;
 static WATCHED: AtomicUsize = AtomicUsize::new(0);
 static FREED: AtomicU8 = AtomicU8::new(UNSEEN);
 
-/// The system allocator, which also records whether the one watched block held only zeros
-/// when it was freed.
+/// The system allocator, handing out zeroed blocks, which also records whether the one
+/// watched block held only zeros when it was freed. Zeroed blocks leave no byte of it
+/// unwritten, capacity past what was asked for included.
 struct FreeWatch;
 
 unsafe impl GlobalAlloc for FreeWatch {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        unsafe { System.alloc(layout) }
+        unsafe { System.alloc_zeroed(layout) }
     }
 
+    /// Checks a freed block through a [`freed_bytes_support::Copied`] copy, so the scan reads
+    /// no uninitialized byte, then frees it. Inputs: the block and its layout. Safety: the
+    /// block is valid for reads of the layout's size, as `GlobalAlloc::dealloc` guarantees.
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         let address = block as usize;
         if address != 0
@@ -26,7 +32,8 @@ unsafe impl GlobalAlloc for FreeWatch {
                 .compare_exchange(address, 0, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
         {
-            let bytes = unsafe { std::slice::from_raw_parts(block, layout.size()) };
+            let copied = unsafe { freed_bytes_support::Copied::new(block, layout.size()) };
+            let bytes = copied.bytes();
             let seen = if bytes.iter().all(|byte| *byte == 0) {
                 WIPED
             } else {

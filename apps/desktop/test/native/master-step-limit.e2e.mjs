@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { withPage } from "../browser.mjs";
-import { LIB, ROUTES, commands, plan, render } from "./bridge-routes.mjs";
+import { LIB, ROUTES, commands, nativeSources, plan, render } from "./bridge-routes.mjs";
 import { INTERNALS, POLL_MS, STEP_MS, closedPort, endTerminals, owner, required, serveApp, start as launch, stop, terminalServers, value } from "./e2e-harness.mjs";
 
 const appRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -90,7 +90,7 @@ async function until(what, wanted, read) {
 async function onEngine(t, prefix, steps) {
   const engineBinary = required("E2E_ENGINE", "crazyagent engine binary");
   const bridgeBinary = required("E2E_BRIDGE", "desktop-e2e-bridge binary (cargo build -p crazyagent-desktop --bin desktop-e2e-bridge --features e2e-bridge)");
-  assert.equal(readFileSync(ROUTES, "utf8"), render(readFileSync(LIB, "utf8")), "routes.rs is stale: run node test/native/bridge-routes.mjs");
+  assert.equal(readFileSync(ROUTES, "utf8"), render(nativeSources()), "routes.rs is stale: run node test/native/bridge-routes.mjs");
   process.umask(0o077);
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   const runtime = join(root, "engine");
@@ -204,7 +204,7 @@ async function master(me, open) {
   await open("#/settings/master", "the Master setting", (text) => text.includes(TOP));
   await me.waitFor("the four step options", (text) => ["Master step limit", "No limit", "50 steps", "100 steps", "200 steps", "reply with 'continue' to go on"].every((words) => text.includes(words)));
   await me.waitFor("the four time options", (text) => ["Master time limit", "10 min", "30 min", "60 min", "Stopped after N minutes"].every((words) => text.includes(words)));
-  await me.waitFor("the three frame size options", (text) => ["Master frame size limit", "64 KiB", "256 KiB", "1 MiB", "rcli keeps 64 KiB"].every((words) => text.includes(words)));
+  await me.waitFor("the three frame size options", (text) => ["Master frame size limit", "64 KiB", "256 KiB", "1 MiB", "RCLI keeps 64 KiB"].every((words) => text.includes(words)));
 }
 
 /** One stored master limit as the engine reads it. Inputs: the bridge and the limit's entry.

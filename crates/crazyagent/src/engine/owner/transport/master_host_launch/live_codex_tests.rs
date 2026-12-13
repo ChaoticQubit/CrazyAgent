@@ -27,7 +27,8 @@ async fn a_real_codex_master_turn_is_signed_in_inside_the_master_sandbox() {
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -37,6 +38,7 @@ async fn a_real_codex_master_turn_is_signed_in_inside_the_master_sandbox() {
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -145,7 +147,8 @@ async fn a_real_codex_master_with_tools_on_works_in_its_worktree_and_delegates()
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     private_directory(&repository);
@@ -155,6 +158,7 @@ async fn a_real_codex_master_with_tools_on_works_in_its_worktree_and_delegates()
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,
@@ -341,7 +345,8 @@ async fn browsky_master_turn(prompt: &str, tools_section: bool) -> BrowskyTurn {
         .unwrap();
     std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let base = temporary.path().canonicalize().unwrap();
-    let root = Root::open(&base).unwrap();
+    let (engine_root, generation) = live_generation(&base);
+    let root = Root::open(&generation).unwrap();
     let repository = base.join("repository");
     let worktree = base.join("worktrees").join("lease");
     match std::env::var_os("CRAZYAGENT_LIVE_REPOSITORY") {
@@ -349,7 +354,7 @@ async fn browsky_master_turn(prompt: &str, tools_section: bool) -> BrowskyTurn {
             let mut url = std::ffi::OsString::from("file://");
             url.push(&source);
             let git = |arguments: &[&std::ffi::OsStr]| {
-                let status = crate::spawn_gate::status(
+                let status = kernel_processes::spawn_gate::status(
                     std::process::Command::new("/usr/bin/git").args(arguments),
                 )
                 .unwrap();
@@ -384,6 +389,7 @@ async fn browsky_master_turn(prompt: &str, tools_section: bool) -> BrowskyTurn {
     let folder = MasterRuntimeFolder::new(&root, &runtime_ref);
     let place = MasterTurnPlace {
         root: &root,
+        engine_root: &engine_root,
         runtime_ref: &runtime_ref,
         repository: &repository,
         worktree: &worktree,

@@ -11,9 +11,11 @@ use crazyagent::protocol::{
 };
 use crazyagent::setup::{Dependency, DependencyState};
 use crazyagent::team::NodeKind;
-use crazyagent::terminal::tmux::{SOCKET, installed};
-use crazyagent::terminal::{AgentId, FOLDER, TerminalFrame};
+use crazyagent::terminal::tmux::installed;
+use crazyagent::terminal::{FOLDER, TerminalFrame};
 use e2e_support::{ENGINE, Engine, Owner, Survivors, TMUX, hex, scratch, stop_tmux};
+use kernel_processes::terminal::AgentId;
+use kernel_processes::terminal::tmux::SOCKET;
 use std::collections::BTreeSet;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ struct Server {
 
 impl Server {
     fn run(&self, args: &[&str]) -> Output {
-        crazyagent::spawn_gate::output(
+        kernel_processes::spawn_gate::output(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(&self.socket)
@@ -71,7 +73,7 @@ impl Drop for Server {
 }
 
 fn processes(root: &Path) -> Vec<String> {
-    let output = crazyagent::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("ps")
             .args(["axww", "-o", "pid=,command="])
             .stdin(Stdio::null())
@@ -97,7 +99,7 @@ fn settled(what: &str, check: impl Fn() -> bool) {
 }
 
 fn running(pid: u32) -> bool {
-    crazyagent::spawn_gate::status(
+    kernel_processes::spawn_gate::status(
         Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
             .stdout(Stdio::null())
@@ -194,7 +196,7 @@ async fn the_engine_starts_answers_a_plain_read_and_stops_with_nothing_left() {
         );
     }
     assert!(generations(&root).is_empty(), "{:?}", generations(&root));
-    assert!(crazyagent::spawn_gate::connect_unix_std(root.join("engine.sock")).is_err());
+    assert!(kernel_processes::spawn_gate::connect_unix_std(root.join("engine.sock")).is_err());
     settled("no process runs from the engine root after stop", || {
         processes(&root).is_empty()
     });
@@ -225,7 +227,12 @@ async fn the_engine_private_tmux_server_runs_a_pane_and_never_touches_the_defaul
     let (host, pane) = {
         let agent = agent.clone();
         tokio::task::spawn_blocking(move || {
-            let pane = host.spawn(&agent, &command).unwrap();
+            let pane = host
+                .spawn(
+                    &agent,
+                    &kernel_processes::terminal::PaneCommand::from(&command),
+                )
+                .unwrap();
             (host, pane)
         })
         .await
@@ -251,7 +258,7 @@ async fn the_engine_private_tmux_server_runs_a_pane_and_never_touches_the_defaul
 
     let private = server.checked(&["list-panes", "-a", "-F", "#{pane_start_command}"]);
     assert!(private.contains(&marker), "{private}");
-    let default = crazyagent::spawn_gate::output(
+    let default = kernel_processes::spawn_gate::output(
         Command::new(&server.tmux)
             .args(["list-panes", "-a", "-F", "#{pane_start_command}"])
             .env_remove("TMUX")
@@ -360,6 +367,32 @@ fn desktop_source(path: &str) -> String {
     std::fs::read_to_string(folder.join(path)).unwrap()
 }
 
+/// Every Rust file under the desktop crate's `src` folder, read in path order and joined, so a
+/// command function counts wherever its module sits, a module a glob `use` brings in
+/// included. Output: the joined text.
+fn desktop_sources() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src-tauri/src");
+    let mut files = Vec::new();
+    let mut folders = vec![root];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(files.iter().any(|file| file.ends_with("lib.rs")));
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn listed(text: &str, open: &str, close: &str) -> Vec<String> {
     let start = text
         .find(open)
@@ -373,12 +406,22 @@ fn listed(text: &str, open: &str, close: &str) -> Vec<String> {
         .collect()
 }
 
+/// The name a window calls a handler entry by: the last part of its path, as the
+/// `native_commands!` macro takes it. Input: the entry. Output: the bare command name.
+fn bare(entry: &str) -> &str {
+    entry.rsplit("::").next().unwrap_or(entry)
+}
+
 fn command_function(lib: &str, command: &str) -> bool {
     let head = format!("fn {command}");
     lib.match_indices(&head).any(|(at, _)| {
         let next = lib[at + head.len()..].chars().next();
         let before = lib[..at].trim_end();
         let before = before.strip_suffix("async").unwrap_or(before).trim_end();
+        let before = before
+            .strip_suffix("pub(crate)")
+            .unwrap_or(before)
+            .trim_end();
         matches!(next, Some('(' | '<')) && before.ends_with("#[tauri::command]")
     })
 }
@@ -402,10 +445,19 @@ fn the_desktop_app_links_and_registers_every_command_its_build_lists() {
     assert_eq!(unique.len(), build.len(), "build.rs lists a command twice");
 
     let lib = desktop_source("src/lib.rs");
-    let handler = listed(&lib, "native_commands! {", "}")
+    let entries = listed(&lib, "native_commands! {", "}")
         .into_iter()
         .map(|item| item.trim_start_matches(';').trim().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bare("restore::desktop_restore_status"),
+        "desktop_restore_status"
+    );
+    let handler = entries
+        .iter()
+        .map(|entry| bare(entry).to_owned())
         .collect::<BTreeSet<_>>();
+    let sources = desktop_sources();
     assert_eq!(
         handler,
         build.iter().cloned().collect::<BTreeSet<_>>(),
@@ -426,7 +478,7 @@ fn the_desktop_app_links_and_registers_every_command_its_build_lists() {
     let webview = granted("webview-terminal.json");
     for command in &build {
         assert!(
-            command_function(&lib, command),
+            command_function(&sources, command),
             "{command} has no #[tauri::command] function"
         );
         let permission = format!("allow-{}", command.replace('_', "-"));

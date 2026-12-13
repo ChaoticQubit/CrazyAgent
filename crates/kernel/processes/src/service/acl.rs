@@ -1,0 +1,399 @@
+use std::path::Path;
+
+/// The `KAUTH_VNODE_*` rights that let a principal change an entry, what a folder holds, or
+/// the entry's attributes, access list or owner: write data or add a file, delete, append or
+/// add a folder, delete a child, write attributes, write extended attributes, write the
+/// access list, take ownership, and the generic all and write rights a list may carry.
+#[cfg(any(test, target_os = "macos"))]
+const CHANGE_RIGHTS: u32 = (1 << 2)
+    | (1 << 4)
+    | (1 << 5)
+    | (1 << 6)
+    | (1 << 8)
+    | (1 << 10)
+    | (1 << 12)
+    | (1 << 13)
+    | (1 << 21)
+    | (1 << 23);
+
+/// The low bits of an access-list entry's flags that name its kind.
+#[cfg(any(test, target_os = "macos"))]
+const KIND_MASK: u32 = 0xf;
+
+/// The kind of an access-list entry that allows its rights.
+#[cfg(any(test, target_os = "macos"))]
+const KIND_ALLOW: u32 = 1;
+
+/// The kind of an access-list entry that denies its rights.
+#[cfg(any(test, target_os = "macos"))]
+const KIND_DENY: u32 = 2;
+
+/// One access-list entry: the principal's GUID, the flags and the rights.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) type Entry = ([u8; 16], u32, u32);
+
+/// An entry as it was when its access list was read: device, inode and change time, which
+/// any change to its access list, mode or owner moves; to the nanosecond on APFS, to the
+/// whole second on HFS+.
+#[cfg(target_os = "macos")]
+type Stamp = (u64, u64, i64, i64);
+
+/// How many times an entry whose stamp moved during its read is read again alone before
+/// two last reads decide it.
+#[cfg(target_os = "macos")]
+const RELIST_TRIES: u32 = 3;
+
+/// Whether each entry carries an access-list entry that lets someone other than this user or
+/// root change it. Every entry's list is read on every call ([`list`]), and each entry is
+/// read again with `lstat` after the reads, so nothing an earlier call read is reused. An
+/// entry whose stamp moved meanwhile, as a folder's does when a file is made in it, is read
+/// again alone ([`moved_answer`]). Each list is read without following a link, so an
+/// entry that is a link answers for the link itself, not what it names. Input: the
+/// entries, each with what `lstat` read of it first. Output: one answer per entry, in order; none when it cannot be read,
+/// which counts as changeable.
+#[cfg(target_os = "macos")]
+pub(super) fn shared_all(entries: &[(&Path, &std::fs::Metadata)]) -> Vec<Option<bool>> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let listed: Vec<&Path> = entries.iter().map(|(entry, _)| *entry).collect();
+    let stamps: Vec<Stamp> = entries
+        .iter()
+        .map(|(_, metadata)| stamp(metadata))
+        .collect();
+    let read = list(&listed, &stamps);
+    assert_eq!(read.len(), entries.len());
+    let answers: Vec<Option<bool>> = entries
+        .iter()
+        .zip(read)
+        .map(|((entry, metadata), answer)| {
+            if lstat_stamp(entry) == Some(stamp(metadata)) {
+                answer
+            } else {
+                moved_answer(entry, metadata)
+            }
+        })
+        .collect();
+    assert_eq!(answers.len(), entries.len());
+    answers
+}
+
+/// Whether an entry read with one `getattrlist` through a held handle carries an access-list
+/// entry that lets someone other than this user or root change it, judged from the list that
+/// same call returned, with nothing kept or reused across calls. Inputs: the read and whether
+/// its volume keeps access lists for its device. Output: the answer, none when the volume
+/// keeps no lists or the trusted principals cannot be read.
+#[cfg(target_os = "macos")]
+pub(super) fn held_shared(
+    read: &crazyagent_macos_fs::HeldEntry,
+    keeps_lists: bool,
+) -> Option<bool> {
+    if !keeps_lists {
+        return None;
+    }
+    let entries: Vec<Entry> = read
+        .entries
+        .iter()
+        .map(|entry| (entry.principal, entry.flags, entry.rights))
+        .collect();
+    assert_eq!(entries.len(), read.entries.len());
+    read_answer(Some(&entries), trusted())
+}
+
+/// Reads again one entry whose stamp moved during its read: read alone up to
+/// [`RELIST_TRIES`] times, an answer counting once the `lstat` before and after one read
+/// agree; past that, two last reads decide, since a busy folder's change time moves with
+/// every file made in it: shared when either reads shared, not shared only when both read
+/// so and hold the same access-list entries. Every read must find the same file, mode and
+/// owner the caller judged from its first `lstat`, or the answer is none. Inputs: the entry
+/// and that first read. Output: the answer, none when it cannot be read or the entry was
+/// replaced or re-permissioned.
+#[cfg(target_os = "macos")]
+fn moved_answer(entry: &Path, first: &std::fs::Metadata) -> Option<bool> {
+    let judged = |now: &std::fs::Metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (now.dev(), now.ino(), now.mode(), now.uid(), now.gid())
+            == (
+                first.dev(),
+                first.ino(),
+                first.mode(),
+                first.uid(),
+                first.gid(),
+            )
+    };
+    let read_now = || {
+        std::fs::symlink_metadata(entry)
+            .ok()
+            .filter(|now| judged(now))
+    };
+    for _ in 0..RELIST_TRIES {
+        let before = read_now()?;
+        let answer = list(&[entry], &[stamp(&before)])[0];
+        let after = read_now()?;
+        if stamp(&after) == stamp(&before) {
+            return answer;
+        }
+    }
+    let mut last = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let before = read_now()?;
+        let (answers, lists) = list_entries(&[entry], &[stamp(&before)]);
+        last.push((answers[0], lists.into_iter().next().flatten()));
+    }
+    assert_eq!(last.len(), 2);
+    read_now()?;
+    match (&last[0], &last[1]) {
+        ((Some(true), _), _) | (_, (Some(true), _)) => Some(true),
+        ((Some(false), Some(first)), (Some(false), Some(second))) if first == second => Some(false),
+        _ => None,
+    }
+}
+
+/// The stamp of what `lstat` read of an entry. Input: the read. Output: the stamp.
+#[cfg(target_os = "macos")]
+fn stamp(metadata: &std::fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+/// The stamp of an entry read now with `lstat`. Input: the entry. Output: the stamp, or
+/// none when it is gone or unreadable.
+#[cfg(target_os = "macos")]
+fn lstat_stamp(entry: &Path) -> Option<Stamp> {
+    std::fs::symlink_metadata(entry).ok().map(|now| stamp(&now))
+}
+
+/// Reads each entry's access list ([`list_entries`]). Inputs: the entries and their stamps.
+/// Output: one answer per entry, in order.
+#[cfg(target_os = "macos")]
+fn list(entries: &[&Path], stamps: &[Stamp]) -> Vec<Option<bool>> {
+    list_entries(entries, stamps).0
+}
+
+/// Reads each entry's access list with one `getattrlist` that follows no link
+/// ([`crazyagent_macos_fs::access_list`]), and answers it only for the object its stamp names
+/// ([`read_answer`]). A path with a trailing slash is read without it, so a link there is
+/// read itself and never followed. Inputs: the entries and their stamps. Output: one answer
+/// per entry, in order, and the entries of each list read for that object, none otherwise.
+#[cfg(target_os = "macos")]
+fn list_entries(
+    entries: &[&Path],
+    stamps: &[Stamp],
+) -> (Vec<Option<bool>>, Vec<Option<Vec<Entry>>>) {
+    assert_eq!(entries.len(), stamps.len());
+    #[cfg(test)]
+    if RECORD_LISTINGS.with(std::cell::Cell::get) {
+        LISTINGS.with(|listings| {
+            let mut listings = listings.borrow_mut();
+            assert!(
+                listings.len() < LISTINGS_MAX,
+                "a row kept {LISTINGS_MAX} listings"
+            );
+            listings.push(entries.iter().map(|entry| entry.to_path_buf()).collect())
+        });
+    }
+    let trusted = trusted();
+    let (answers, lists): (Vec<Option<bool>>, Vec<Option<Vec<Entry>>>) = entries
+        .iter()
+        .zip(stamps)
+        .map(|(entry, stamp)| {
+            let read = c_path(entry)
+                .and_then(|path| crazyagent_macos_fs::access_list(&path))
+                .ok()
+                .filter(|read| (read.device, read.inode) == (stamp.0, stamp.1))
+                .map(|read| {
+                    read.entries
+                        .iter()
+                        .map(|entry| (entry.principal, entry.flags, entry.rights))
+                        .collect::<Vec<Entry>>()
+                });
+            (read_answer(read.as_deref(), trusted), read)
+        })
+        .unzip();
+    assert_eq!(answers.len(), entries.len());
+    assert_eq!(lists.len(), entries.len());
+    #[cfg(test)]
+    if let Some(hook) = AFTER_LISTING.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+    (answers, lists)
+}
+
+/// An entry's path as a C string, without a trailing slash, which would make the read follow
+/// a link at the last part. Input: the path. Output: the string, or an error for a path with
+/// a NUL byte.
+#[cfg(target_os = "macos")]
+pub(super) fn c_path(entry: &Path) -> std::io::Result<std::ffi::CString> {
+    let mut bytes = entry.as_os_str().as_encoded_bytes();
+    while bytes.len() > 1 && bytes.ends_with(b"/") {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    std::ffi::CString::new(bytes).map_err(std::io::Error::other)
+}
+
+/// The answer for an entry's access list read for the object its stamp names, judged
+/// against this user's and the trusted principals' GUIDs ([`entries_shared`]). Inputs: the
+/// entries read, none when the read failed or found another object, and the trusted GUIDs,
+/// none when they could not be read. Output: the answer, none when either is missing.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn read_answer(read: Option<&[Entry]>, trusted: Option<&[[u8; 16]]>) -> Option<bool> {
+    entries_shared(read?, trusted?)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    /// The entries of each access read this test thread ran since it asked to record them,
+    /// in order.
+    static LISTINGS: std::cell::RefCell<Vec<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether this test thread asked to record its access reads; off until it does.
+    static RECORD_LISTINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The most access reads one test thread records, so a row that would keep more fails.
+#[cfg(all(test, target_os = "macos"))]
+const LISTINGS_MAX: usize = 4096;
+#[cfg(all(test, target_os = "macos"))]
+const _: () = assert!(LISTINGS_MAX >= 64 && LISTINGS_MAX <= 65_536);
+
+/// Makes this test thread record the entries of each access read from now on, for a row
+/// that reads them back ([`take_listings`], [`last_listing`]). Output: none.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn record_listings() {
+    RECORD_LISTINGS.with(|record| record.set(true));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    /// What runs once on this test thread between the next access read and the `lstat`
+    /// after it, so a row can change an entry while its access list is being read.
+    static AFTER_LISTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the hook once on this test thread between the next access read and the `lstat`
+/// after it. Input: the hook.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn after_next_listing(hook: impl FnOnce() + 'static) {
+    AFTER_LISTING.with(|after| *after.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// The entries of the last access read this test thread ran, so a hook can tell which
+/// entries were just read. Output: the entries, empty before any read.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn last_listing() -> Vec<std::path::PathBuf> {
+    LISTINGS.with(|listings| listings.borrow().last().cloned().unwrap_or_default())
+}
+
+/// Takes the entries of each access read this test thread ran since the last take.
+/// Output: one list of entries per read, in the order they ran.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn take_listings() -> Vec<Vec<std::path::PathBuf>> {
+    LISTINGS.with(|listings| std::mem::take(&mut *listings.borrow_mut()))
+}
+
+/// The GUIDs of this user, root, and the wheel, daemon and admin groups, whose members can
+/// already act as root, read once. Output: the GUIDs, or none when any lookup failed, so
+/// every answer is unknown.
+#[cfg(target_os = "macos")]
+fn trusted() -> Option<&'static [[u8; 16]]> {
+    static GUIDS: std::sync::OnceLock<Option<[[u8; 16]; 5]>> = std::sync::OnceLock::new();
+    GUIDS
+        .get_or_init(|| {
+            Some([
+                crazyagent_macos_fs::user_guid(nix::unistd::getuid().as_raw()).ok()?,
+                crazyagent_macos_fs::user_guid(0).ok()?,
+                crazyagent_macos_fs::group_guid(0).ok()?,
+                crazyagent_macos_fs::group_guid(1).ok()?,
+                crazyagent_macos_fs::group_guid(80).ok()?,
+            ])
+        })
+        .as_ref()
+        .map(<[[u8; 16]; 5]>::as_slice)
+}
+
+/// Whether an access list lets someone else change its entry: an allow entry that gives a
+/// change right ([`CHANGE_RIGHTS`]) to a principal whose GUID is not one of the trusted
+/// ones. Deny entries and read rights never do; an entry marked only for inheritance counts
+/// all the same. Inputs: the entries and the trusted GUIDs. Output: the answer, or none for
+/// an entry whose kind is neither allow nor deny.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn entries_shared(entries: &[Entry], trusted: &[[u8; 16]]) -> Option<bool> {
+    let mut shared = false;
+    for (principal, flags, rights) in entries {
+        let kind = flags & KIND_MASK;
+        if kind != KIND_ALLOW && kind != KIND_DENY {
+            return None;
+        }
+        shared |= kind == KIND_ALLOW && rights & CHANGE_RIGHTS != 0 && !trusted.contains(principal);
+    }
+    Some(shared)
+}
+
+/// The largest POSIX access list read, far above the entries a folder carries.
+#[cfg(all(unix, not(target_os = "macos")))]
+const POSIX_ACL_BYTES_MAX: usize = 8 * 1024;
+
+/// Whether an entry carries a POSIX access-list entry that lets someone other than this
+/// user or root write it, read from `system.posix_acl_access` without following a link; a
+/// file system without access lists, or an entry without one, has none. Inputs: the entry,
+/// this user and the trusted-group rule. Output: the answer, or none when the list cannot be
+/// read, which counts as changeable.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn shared(entry: &Path, me: u32, trusted: fn(u32) -> bool) -> Option<bool> {
+    use rustix::io::Errno;
+    let mut value = vec![0u8; POSIX_ACL_BYTES_MAX];
+    match rustix::fs::lgetxattr(entry, "system.posix_acl_access", &mut value[..]) {
+        Ok(length) => posix_shared(value.get(..length)?, me, trusted),
+        Err(error) if error == Errno::NODATA || error == Errno::NOTSUP => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The version the kernel writes at the head of a POSIX access-list value.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const POSIX_ACL_VERSION: u32 = 2;
+/// A named user entry of a POSIX access list.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const POSIX_ACL_USER: u16 = 0x02;
+/// A named group entry of a POSIX access list.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const POSIX_ACL_GROUP: u16 = 0x08;
+/// The write right of a POSIX access-list entry.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const POSIX_ACL_WRITE: u16 = 0x02;
+/// The bytes of one POSIX access-list entry: tag, rights and id.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const POSIX_ACL_ENTRY_BYTES: usize = 8;
+
+/// Reads one `system.posix_acl_access` value: a version, then tag, rights and id entries.
+/// Inputs: the value, this user and the trusted-group rule. Output: whether a named user
+/// other than this user or root, or a named group the rule does not trust, has write, or
+/// none for a value that does not read that way.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub(super) fn posix_shared(value: &[u8], me: u32, trusted: impl Fn(u32) -> bool) -> Option<bool> {
+    let (version, entries) = value.split_first_chunk::<4>()?;
+    if u32::from_le_bytes(*version) != POSIX_ACL_VERSION
+        || entries.len() % POSIX_ACL_ENTRY_BYTES != 0
+    {
+        return None;
+    }
+    let mut shared = false;
+    for entry in entries.as_chunks::<POSIX_ACL_ENTRY_BYTES>().0 {
+        let tag = u16::from_le_bytes([entry[0], entry[1]]);
+        let rights = u16::from_le_bytes([entry[2], entry[3]]);
+        let id = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        let other = match tag {
+            POSIX_ACL_USER => id != me && id != 0,
+            POSIX_ACL_GROUP => !trusted(id),
+            _ => false,
+        };
+        shared |= other && rights & POSIX_ACL_WRITE != 0;
+    }
+    Some(shared)
+}

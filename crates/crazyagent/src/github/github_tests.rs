@@ -1,54 +1,15 @@
 use super::test_server::{Answer, Seen, Server, base64};
 use super::*;
-use crate::credentials::test_keychain::TestKeychain;
-use crate::credentials::{Keychain, reference};
+use kernel_security::store::reference;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-struct Scratch {
-    root: tempfile::TempDir,
-    namespace: String,
-    store: Arc<Keychain>,
-    _keychain: TestKeychain,
-}
-
-impl Scratch {
-    fn new() -> Self {
-        let mut bytes = [0_u8; 6];
-        getrandom::fill(&mut bytes).unwrap();
-        let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        let namespace = format!("dev.crazyagent.test-{suffix}");
-        let mut keychain = TestKeychain::temporary();
-        keychain.serve(&namespace);
-        Self {
-            root: tempfile::tempdir().unwrap(),
-            store: Arc::new(Keychain::new(&namespace).unwrap()),
-            namespace,
-            _keychain: keychain,
-        }
-    }
-
-    fn account(&self, server: &Server) -> GitHub {
-        GitHub::new(
-            &self.root.path().canonicalize().unwrap(),
-            self.namespace.clone(),
-            Arc::clone(&self.store) as Arc<dyn Store>,
-            Endpoints::loopback(server.port),
-        )
-    }
-
-    fn state(&self) -> Option<String> {
-        std::fs::read_to_string(self.root.path().join("github.json")).ok()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let item = reference(&format!("{}.github", self.namespace), "token").unwrap();
-        let _ = self.store.delete(&item);
-    }
-}
+#[path = "github_tests/curl_config.rs"]
+mod curl_config;
+#[path = "github_tests/scratch.rs"]
+mod scratch;
+use scratch::Scratch;
 
 fn token() -> String {
     let mut bytes = [0_u8; 18];
@@ -92,7 +53,7 @@ fn wait_for(account: &GitHub, done: impl Fn(&GitHubStatus) -> bool) -> GitHubSta
 }
 
 fn git(args: &[&str], directory: &Path) {
-    let status = crate::spawn_gate::status(
+    let status = kernel_processes::spawn_gate::status(
         Command::new("/usr/bin/git")
             .args(args)
             .current_dir(directory)
@@ -125,55 +86,6 @@ fn tree_holds(path: &Path, needle: &str) -> bool {
             kind.is_file() && contains(&std::fs::read(entry.path()).unwrap(), needle)
         }
     })
-}
-
-#[test]
-fn curl_command_keeps_url_headers_token_and_form_out_of_argv_and_env() {
-    let secret_text = token();
-    let token = secret(&secret_text);
-    let request = http::Request {
-        url: url::Url::parse("https://api.github.com/user?probe=1").unwrap(),
-        accept: "application/json",
-        token: Some(&token),
-        form: Some(vec![("client_id", "Ov23-public"), ("scope", SCOPES)]),
-        headers: Vec::new(),
-        allow_http: false,
-    };
-    let (command, config) = request.command().unwrap();
-    let argv: Vec<String> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    let env: Vec<String> = command
-        .get_envs()
-        .map(|(name, value)| format!("{name:?}={value:?}"))
-        .collect();
-    for shown in argv.iter().chain(env.iter()) {
-        assert!(!shown.contains(&secret_text));
-        assert!(!shown.contains("api.github.com"));
-        assert!(!shown.contains("Ov23-public"));
-    }
-    assert!(argv.contains(&"=https".to_owned()));
-    assert!(argv.contains(&"--max-redirs".to_owned()));
-    assert_eq!(env, vec![r#""PATH"=Some("/usr/bin:/bin")"#.to_owned()]);
-    assert!(contains(
-        &config,
-        &format!("Authorization: Bearer {secret_text}")
-    ));
-    assert!(contains(&config, "client_id=Ov23-public"));
-    assert!(contains(
-        &config,
-        "scope=repo+read%3Auser+read%3Aorg+workflow"
-    ));
-    let plain = http::Request {
-        url: url::Url::parse("http://api.github.com/user").unwrap(),
-        accept: "application/json",
-        token: None,
-        form: None,
-        headers: Vec::new(),
-        allow_http: true,
-    };
-    assert_eq!(plain.command().err().unwrap().0, "github_request_invalid");
 }
 
 #[test]
@@ -257,12 +169,20 @@ fn device_sign_in_honors_pending_and_slow_down_then_keeps_only_a_reference() {
     assert!(state.contains(&format!("{}.github:token", scratch.namespace)));
     let saved = state::load(&account.root).unwrap().unwrap();
     assert_eq!(
-        scratch.store.get(&saved.credential).unwrap().expose(),
+        scratch
+            .store
+            .get(&crate::protocol::kernel(&saved.credential).unwrap())
+            .unwrap()
+            .expose(),
         secret_text
     );
     assert!(!account.sign_out().unwrap().signed_in);
     assert_eq!(
-        scratch.store.get(&saved.credential).unwrap_err().0,
+        scratch
+            .store
+            .get(&crate::protocol::kernel(&saved.credential).unwrap())
+            .unwrap_err()
+            .0,
         "credential_missing"
     );
     assert_eq!(scratch.state(), None);
@@ -1338,7 +1258,7 @@ fn namespaces_differ_per_engine_root_and_stay_short() {
     assert_ne!(first, second);
     assert!(first.starts_with("dev.crazyagent.e"));
     assert_eq!(first.len(), "dev.crazyagent.e".len() + 12);
-    assert!(crate::credentials::checked_name(&format!("{first}.github")).is_ok());
+    assert!(kernel_security::store::checked_name(&format!("{first}.github")).is_ok());
 }
 
 #[test]
@@ -1530,7 +1450,7 @@ fn a_repository_record_is_found_in_any_case_and_a_tampered_one_is_refused() {
 }
 
 fn git_out(args: &[&str], directory: &Path) -> String {
-    let output = crate::spawn_gate::output(
+    let output = kernel_processes::spawn_gate::output(
         Command::new("/usr/bin/git")
             .args(args)
             .current_dir(directory)
@@ -1570,7 +1490,7 @@ fn http_backend(served: &Path, seen: &Seen) -> Answer {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = crate::spawn_gate::spawn(&mut command).unwrap();
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let body = seen.body.clone();
     let writer = std::thread::spawn(move || {
@@ -2323,7 +2243,7 @@ fn project_id(id: &str) -> crate::protocol::ProjectId {
 
 #[test]
 fn the_publish_prompt_asks_a_project_without_a_remote_and_not_now_waits_exactly_seven_days() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::logged();
     let server = unused_server();
     let account = scratch.account(&server);
     let (_folder, project) = new_project(&[("main.rs", "fn main() {}\n")]);
@@ -2356,7 +2276,7 @@ fn the_publish_prompt_asks_a_project_without_a_remote_and_not_now_waits_exactly_
 
 #[test]
 fn dont_ask_again_never_asks_and_a_later_not_now_does_not_undo_it() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::logged();
     let server = unused_server();
     let account = scratch.account(&server);
     let (_folder, project) = new_project(&[("main.rs", "fn main() {}\n")]);
@@ -3511,76 +3431,4 @@ fn publish_job_blocks_on_a_secret_written_after_its_check() {
     }
     assert!(!project.join(".git/refs/heads/main").exists());
     assert!(creates(&server).is_empty());
-}
-
-/// SECRET-FORMAT-COPIES: curl's config keeps the same bytes, with the token, a header, a
-/// form value and a JSON body that need escaping or encoding, and a control byte in a
-/// header still refuses the request.
-#[test]
-fn curl_config_bytes_stay_the_same() {
-    let token = secret("gho_pin\"q\\b0123");
-    let form = http::Request {
-        url: url::Url::parse("https://api.github.com/user?probe=1").unwrap(),
-        accept: "application/vnd.github+json",
-        token: Some(&token),
-        form: Some(vec![
-            ("client_id", "Ov23-public"),
-            ("device_code", "a b&c=d%e\"f\\g"),
-        ]),
-        headers: vec![("X-Pin", "quote\" back\\slash")],
-        allow_http: false,
-    };
-    let (_, config) = form.command().unwrap();
-    assert_eq!(
-        String::from_utf8(config).unwrap(),
-        concat!(
-            r#"url = "https://api.github.com/user?probe=1""#,
-            "\n",
-            r#"header = "Accept: application/vnd.github+json""#,
-            "\n",
-            r#"user-agent = "CrazyAgent""#,
-            "\n",
-            r#"header = "X-GitHub-Api-Version: 2022-11-28""#,
-            "\n",
-            r#"header = "Authorization: Bearer gho_pin\"q\\b0123""#,
-            "\n",
-            r#"header = "X-Pin: quote\" back\\slash""#,
-            "\n",
-            r#"data = "client_id=Ov23-public&device_code=a+b%26c%3Dd%25e%22f%5Cg""#,
-            "\n",
-        )
-    );
-    let json = http::Request {
-        url: url::Url::parse("https://api.github.com/repos/x/y").unwrap(),
-        accept: "application/json",
-        token: None,
-        form: None,
-        headers: Vec::new(),
-        allow_http: false,
-    };
-    let (_, config) = json.json_command(r#"{"a":"q\"b\\c"}"#).unwrap();
-    assert_eq!(
-        String::from_utf8(config).unwrap(),
-        concat!(
-            r#"url = "https://api.github.com/repos/x/y""#,
-            "\n",
-            r#"header = "Accept: application/json""#,
-            "\n",
-            r#"user-agent = "CrazyAgent""#,
-            "\n",
-            r#"header = "X-GitHub-Api-Version: 2022-11-28""#,
-            "\n",
-            r#"request = "POST""#,
-            "\n",
-            r#"header = "Content-Type: application/json""#,
-            "\n",
-            r#"data-raw = "{\"a\":\"q\\\"b\\\\c\"}""#,
-            "\n",
-        )
-    );
-    let refused = http::Request {
-        headers: vec![("X-Pin", "line\u{1}break")],
-        ..form
-    };
-    assert_eq!(refused.command().err().unwrap().0, "github_request_invalid");
 }

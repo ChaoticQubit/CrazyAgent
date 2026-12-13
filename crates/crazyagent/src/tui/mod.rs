@@ -5,19 +5,28 @@ pub(crate) mod clock;
 mod ctx;
 mod dispatch;
 mod frame;
-mod glyphs;
-mod keys;
+use crazyagent_tui::glyphs;
+use crazyagent_tui::js_host;
+#[cfg(any(test, feature = "test-support"))]
+pub use crazyagent_tui::keys;
+#[cfg(not(any(test, feature = "test-support")))]
+use crazyagent_tui::keys;
 mod master_session;
 mod prefs;
+use crazyagent_tui::render;
 mod run;
 mod screens;
 mod seam;
 mod shell;
 mod terminal_pane;
 mod text;
-mod theme;
-mod widgets;
+use crazyagent_tui::theme;
+#[cfg(any(test, feature = "test-support"))]
+pub use crazyagent_tui::widgets;
+#[cfg(not(any(test, feature = "test-support")))]
+use crazyagent_tui::widgets;
 pub use master_session::default_master_open;
+pub use screens::settings::restore::plain as restore_words;
 mod model_access;
 mod native_auth;
 pub mod views;
@@ -27,6 +36,12 @@ mod key_tests;
 
 #[cfg(all(test, unix))]
 mod project_creation_tests;
+
+#[cfg(test)]
+mod keys_tests;
+
+#[cfg(test)]
+mod plugin_view_tests;
 
 #[cfg(test)]
 pub(in crate::tui) mod render_tests;
@@ -157,7 +172,7 @@ fn force_exit() -> ! {
 /// Output: Ok after a clean exit, or the terminal or connection error.
 pub fn run_tui(
     client: Client,
-    engine: Option<(crate::paths::Layout, crate::service::Service)>,
+    engine: Option<(crate::paths::Layout, kernel_processes::service::Service)>,
 ) -> Result<(), TuiError> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(TuiError("TUI requires terminal stdin and stdout".into()));

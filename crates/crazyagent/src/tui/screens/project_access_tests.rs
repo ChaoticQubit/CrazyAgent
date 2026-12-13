@@ -1,3 +1,4 @@
+use super::project::plain_problem;
 #[cfg(target_os = "macos")]
 use super::project_access::FULL_ACCESS_WARNING;
 use super::project_access::{
@@ -6,16 +7,15 @@ use super::project_access::{
     SHARED_FOLDERS, SHARED_FOLDERS_IGNORED_UNDER_FULL, SHARED_FOLDERS_NEXT_START,
     SHARED_SECRETS_LINE, TOOLCHAIN_OFF_STOPS_AGENTS, agent_files_help, network_help, summary,
 };
-use crate::sandbox::policy::{
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use kernel_sandbox::lines::{LINUX_NESTED_GIT_LINE, LINUX_PORTS_ANY_HOST_LINE};
+use kernel_sandbox::policy::{
     AgentAccess, AgentNetwork, HomeCaches, IdeAgentFiles, LevelView, NetworkView, PolicyView,
     ToolchainView,
 };
-use crate::sandbox::shared_folders::{
-    CHOSEN_MAX, OFF_MACOS_LINE, SharedAccess, SharedFolders, SharedScope, UNREACHABLE_SECRETS_LINE,
-};
-use crate::sandbox::toolchains::Toolchain;
-use crate::sandbox::{LINUX_NESTED_GIT_LINE, LINUX_PORTS_ANY_HOST_LINE};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use kernel_sandbox::shared_folders::{CHOSEN_MAX, SharedAccess, SharedFolders, SharedScope};
+use kernel_sandbox::shared_folders::{OFF_MACOS_LINE, UNREACHABLE_SECRETS_LINE};
+use kernel_sandbox::toolchains::Toolchain;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -79,7 +79,7 @@ fn view() -> PolicyView {
 /// so saving the level from the TUI never revokes a grant.
 #[test]
 fn a_tui_save_keeps_the_saved_grants_and_apply_choice() {
-    use crate::sandbox::policy::{AccessApply, AccessGrant, GrantView};
+    use kernel_sandbox::policy::{AccessApply, AccessGrant, GrantView};
     let grant = AccessGrant::Port { port: 47_821 };
     let edit = AccessEdit::of(&PolicyView {
         apply_changes: AccessApply::NextStart,
@@ -287,7 +287,7 @@ fn the_access_box_saves_the_ide_hooks_switch_on_its_row_with_its_line() {
 /// T8: the access box keeps the project's tool cache choice when it saves.
 #[test]
 fn the_access_box_keeps_the_tool_cache_choice_when_it_saves() {
-    let scope = crate::sandbox::policy::ToolCacheScope::PerAgent;
+    let scope = kernel_sandbox::policy::ToolCacheScope::PerAgent;
     let edit = AccessEdit::of(&PolicyView {
         tool_cache: scope,
         ..view()
@@ -443,7 +443,7 @@ fn the_access_box_says_beside_the_level_that_saving_restarts_the_projects_ide() 
 
 /// The Full access confirm box says what Full access means for the IDE, in the desktop's words.
 /// macOS only: Linux runs agents Sandboxed alone in this version, so Own branch and Full
-/// access are refused there (`LINUX_UNAVAILABLE`, asserted in `sandbox::policy::tests`).
+/// access are refused there (`LINUX_UNAVAILABLE`, asserted in `kernel_sandbox::policy::tests`).
 #[cfg(target_os = "macos")]
 #[test]
 fn the_full_access_box_says_what_full_access_means_for_the_ide() {
@@ -717,7 +717,7 @@ fn the_box_names_nested_git_once_and_only_as_the_engine_sends_it_for_the_level()
 
 #[test]
 fn the_box_shows_what_the_engine_says_this_linux_cannot_hold_for_the_level() {
-    use crate::sandbox::LINUX_SIGNALS_LINE;
+    use kernel_sandbox::lines::LINUX_SIGNALS_LINE;
     let mut told = view();
     assert_eq!(told.levels[0].access, AgentAccess::Sandboxed);
     told.levels[0].gaps = vec![LINUX_SIGNALS_LINE.to_owned()];
@@ -729,4 +729,127 @@ fn the_box_shows_what_the_engine_says_this_linux_cannot_hold_for_the_level() {
     assert!(!words.contains(LINUX_SIGNALS_LINE), "{words}");
     let words = shown_words(&AccessEdit::of(&view()));
     assert!(!words.contains(LINUX_SIGNALS_LINE), "{words}");
+}
+
+#[test]
+fn every_engine_refusal_for_agent_access_reads_its_own_sentence() {
+    let families = [
+        "agent_access_",
+        "agent_policy_",
+        "agent_network_",
+        "agent_toolchain_",
+        "agent_project_",
+    ];
+    let mut missing = Vec::new();
+    for source in [
+        include_str!("../../../../kernel/sandbox/src/policy.rs"),
+        include_str!("../../project_setup.rs"),
+        include_str!("../../storage.rs"),
+    ] {
+        for code in source.split('"').filter(|text| {
+            families.iter().any(|family| text.starts_with(family))
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        }) {
+            if plain_problem(code).contains("(code: ") && !missing.contains(&code) {
+                missing.push(code);
+            }
+        }
+    }
+    assert_eq!(
+        missing,
+        Vec::<&str>::new(),
+        "every access, policy, network, toolchain and project refusal has a sentence"
+    );
+    for (code, sentence) in [
+        (
+            "agent_access_lowered",
+            "This project's agent access was lowered below what the agent started with, so it was stopped. What it changed in its own folder is still in Changes; an agent that ran at Full access may also have changed files outside it.",
+        ),
+        (
+            "agent_network_narrowed",
+            "This project's agent network was narrowed, so the agent was stopped. Its next start uses the new network.",
+        ),
+        (
+            "agent_toolchain_lowered",
+            "A toolchain the agent started with is no longer allowed for this project, so the agent was stopped. Its next start goes without it.",
+        ),
+        (
+            "agent_project_unreadable",
+            "CrazyAgent couldn't read the project folder to check the agent's toolchains, so the agent was stopped. Try again.",
+        ),
+        (
+            "agent_folder_hidden_held",
+            "A folder was hidden from agents after this agent started, so the agent was stopped; Restart them starts it again without access to it.",
+        ),
+    ] {
+        assert_eq!(
+            plain_problem(code),
+            sentence,
+            "{code} reads as on the desktop"
+        );
+    }
+}
+
+/// TN-L1: every cause a process stops for under a narrowed policy reads its own sentence,
+/// word for word the same in the TUI and in the desktop's copy table. The walk follows one
+/// match with no catch-all arm, whose arm for each Narrowing names its code and the next
+/// Narrowing, so a new one fails to compile here until it has an arm, and that arm puts it
+/// on the walk, where its sentence is checked, whatever its code's family and wherever that
+/// code is defined (TN-L1 r1).
+#[test]
+fn every_narrowing_stop_reads_the_same_sentence_in_both_uis() {
+    use kernel_sandbox::policy::Narrowing;
+    let source = include_str!("../../../../../apps/desktop/src/api.ts");
+    let start = source
+        .find("const COPY: Record<string, string> = {")
+        .unwrap();
+    let body = &source[start..];
+    let body = &body[..body.find("\n};").unwrap()];
+    let desktop: std::collections::BTreeMap<&str, &str> = body
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (code, sentence) = line.trim().split_once(": ")?;
+            Some((
+                code,
+                sentence
+                    .strip_suffix(',')?
+                    .strip_prefix('"')?
+                    .strip_suffix('"')?,
+            ))
+        })
+        .collect();
+    let mut walked = Vec::new();
+    let mut next = Some(Narrowing::Access);
+    while let Some(narrowing) = next {
+        assert!(
+            !walked.contains(&narrowing),
+            "the walk reaches {narrowing:?} once"
+        );
+        walked.push(narrowing);
+        let (code, after) = match narrowing {
+            Narrowing::Access => ("agent_access_lowered", Some(Narrowing::Network)),
+            Narrowing::Network => ("agent_network_narrowed", Some(Narrowing::TurnedOff)),
+            Narrowing::TurnedOff => ("agent_toolchain_lowered", Some(Narrowing::NotAllowed)),
+            Narrowing::NotAllowed => ("agent_toolchain_lowered", Some(Narrowing::PolicyUnreadable)),
+            Narrowing::PolicyUnreadable => {
+                ("agent_policy_unreadable", Some(Narrowing::FolderUnreadable))
+            }
+            Narrowing::FolderUnreadable => ("agent_project_unreadable", None),
+        };
+        next = after;
+        assert_eq!(narrowing.code(), code, "{narrowing:?} reports its code");
+        let sentence = plain_problem(code);
+        assert!(
+            !sentence.contains("(code: "),
+            "{code} has its own sentence in the TUI: {sentence}"
+        );
+        assert_eq!(
+            desktop.get(code).copied(),
+            Some(sentence.as_str()),
+            "{code} reads the same on the desktop"
+        );
+    }
 }

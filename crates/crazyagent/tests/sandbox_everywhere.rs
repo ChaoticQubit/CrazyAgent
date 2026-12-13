@@ -1,9 +1,11 @@
 #![cfg(target_os = "macos")]
 
-use crazyagent::sandbox::{
-    HIDDEN_MAX, InstalledSandbox, LinuxStrict, LinuxSupervisor, ProjectSandbox, SandboxError,
-    SandboxNetwork, SandboxRemote,
-};
+use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::hidden_paths::HIDDEN_MAX;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -45,6 +47,7 @@ fn case() -> Case {
 
 fn sandbox(case: &Case) -> ProjectSandbox {
     ProjectSandbox::new(
+        &crazyagent::sandbox::PROFILE_HOOKS,
         &case.project,
         &case.home,
         &case.tmp,
@@ -64,7 +67,7 @@ fn shell(installed: &InstalledSandbox, cwd: &Path, script: &str) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crazyagent::spawn_gate::output(&mut command).unwrap()
+    kernel_processes::spawn_gate::output(&mut command).unwrap()
 }
 
 fn quoted(path: &Path) -> String {
@@ -158,6 +161,7 @@ fn worktrees_are_checked_bounded_and_kept_out_of_the_profile_location() {
 
     let base = || {
         ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &case.project,
             &case.home,
             &case.tmp,
@@ -167,7 +171,7 @@ fn worktrees_are_checked_bounded_and_kept_out_of_the_profile_location() {
     };
     let link = case.root.join("link");
     std::os::unix::fs::symlink(&case.worktree, &link).unwrap();
-    let owner = crazyagent::sandbox::toolchains::ToolHomes::owner()
+    let owner = kernel_sandbox::toolchains::ToolHomes::owner()
         .unwrap()
         .home()
         .to_path_buf();

@@ -94,7 +94,7 @@ fn marker(scratch: &Path) -> PathBuf {
     )
     .unwrap();
     let program = scratch.join("marker.exe");
-    let built = crate::spawn_gate::status(
+    let built = kernel_processes::spawn_gate::status(
         Command::new("rustc")
             .arg("-O")
             .arg(source)
@@ -109,7 +109,7 @@ fn marker(scratch: &Path) -> PathBuf {
 /// Runs a setup git and returns what it printed, trimmed, failing the row when it fails.
 /// Input: the command. Output: the standard output.
 fn setup(command: &mut Command) -> String {
-    let output = crate::spawn_gate::collected(command).unwrap();
+    let output = kernel_processes::spawn_gate::collected(command).unwrap();
     assert!(
         output.status.success(),
         "{command:?}: {}",
@@ -216,9 +216,10 @@ fn ide_git(git: &Path, project: &Path, home: &Path, path: &str) -> Command {
 /// and `dev\null\<hook>.exe`, the project, a folder first on the path), publish's git, a
 /// stage init, a commit, a signature check per armor (also with the owner's temp folder,
 /// which it needs to start a program) and the IDE's git run none, and every git ends well.
+/// Fails naming the variable when USERPROFILE is not set.
 #[test]
 #[ignore = "plants programs under the drive roots: the farm runs it by name (V244-WIN-GIT-SAFE-PROGRAM-PATH)"]
-fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
+fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() -> Result<(), String> {
     let engine_path = std::env::var_os("PATH").unwrap();
     let git = clone::git_program(Some(engine_path.as_os_str())).expect("git on the PATH");
     let publish_git = PublishGit::plain(git.clone());
@@ -226,7 +227,7 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
     let elsewhere = std::env::var_os("RUNNER_TEMP")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?);
     let bases = [
         tempfile::Builder::new()
             .prefix("ca-plant")
@@ -290,20 +291,22 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         let first = &commits[0].1;
         check(
             format!("{at} publish update-ref"),
-            crate::spawn_gate::collected(project_git(&publish_git, home, project).args([
-                "update-ref",
-                "-m",
-                "row",
-                "refs/heads/published",
-                first.as_str(),
-            ]))
+            kernel_processes::spawn_gate::collected(project_git(&publish_git, home, project).args(
+                [
+                    "update-ref",
+                    "-m",
+                    "row",
+                    "refs/heads/published",
+                    first.as_str(),
+                ],
+            ))
             .unwrap(),
             true,
             None,
         );
         check(
             format!("{at} stage init"),
-            crate::spawn_gate::collected(
+            kernel_processes::spawn_gate::collected(
                 clone::git_command(&git, home)
                     .args(git_safe())
                     .args(["init", "--bare", "-q", "--template=", "--"])
@@ -315,7 +318,7 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         );
         check(
             format!("{at} commit"),
-            crate::spawn_gate::collected(
+            kernel_processes::spawn_gate::collected(
                 project_git(&publish_git, home, project)
                     .args([
                         "-c",
@@ -332,20 +335,22 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         for (armor, commit) in commits {
             check(
                 format!("{at} {armor} signature check"),
-                crate::spawn_gate::collected(project_git(&publish_git, home, project).args([
-                    "log",
-                    "--show-signature",
-                    "-1",
-                    "--format=%s",
-                    commit.as_str(),
-                ]))
+                kernel_processes::spawn_gate::collected(
+                    project_git(&publish_git, home, project).args([
+                        "log",
+                        "--show-signature",
+                        "-1",
+                        "--format=%s",
+                        commit.as_str(),
+                    ]),
+                )
                 .unwrap(),
                 true,
                 Some(subject.as_str()),
             );
             check(
                 format!("{at} {armor} signature check with TEMP"),
-                crate::spawn_gate::collected(
+                kernel_processes::spawn_gate::collected(
                     with_temp(&mut project_git(&publish_git, home, project)).args([
                         "log",
                         "--show-signature",
@@ -360,7 +365,7 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
             );
             check(
                 format!("{at} {armor} IDE signature check with TEMP"),
-                crate::spawn_gate::collected(
+                kernel_processes::spawn_gate::collected(
                     with_temp(&mut ide_git(&git, project, home, &path)).args([
                         "log",
                         "--show-signature",
@@ -375,13 +380,15 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
             );
             check(
                 format!("{at} {armor} IDE signature check"),
-                crate::spawn_gate::collected(ide_git(&git, project, home, &path).args([
-                    "log",
-                    "--show-signature",
-                    "-1",
-                    "--format=%s",
-                    commit.as_str(),
-                ]))
+                kernel_processes::spawn_gate::collected(ide_git(&git, project, home, &path).args(
+                    [
+                        "log",
+                        "--show-signature",
+                        "-1",
+                        "--format=%s",
+                        commit.as_str(),
+                    ],
+                ))
                 .unwrap(),
                 true,
                 Some(subject.as_str()),
@@ -389,7 +396,7 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         }
         check(
             format!("{at} IDE ssh"),
-            crate::spawn_gate::collected(
+            kernel_processes::spawn_gate::collected(
                 ide_git(&git, project, home, &path).args(["ls-remote", "ssh://example.invalid/x"]),
             )
             .unwrap(),
@@ -398,7 +405,7 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         );
         check(
             format!("{at} IDE commit"),
-            crate::spawn_gate::collected(
+            kernel_processes::spawn_gate::collected(
                 ide_git(&git, project, home, &path)
                     .args([
                         "-c",
@@ -417,4 +424,5 @@ fn no_planted_program_runs_for_a_hook_a_signature_check_or_the_ssh_command() {
         failures.is_empty(),
         "a Windows git ran a planted program or ended wrong: {failures:#?}"
     );
+    Ok(())
 }

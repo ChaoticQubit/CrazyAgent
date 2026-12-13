@@ -487,7 +487,7 @@ pub(crate) fn gather(repo: &Path, hidden: &[std::path::PathBuf]) -> Evidence {
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_owned();
-                if crate::instruction_files::names_one_of(&name, &SKIPPED_ENTRIES)
+                if kernel_sandbox::paths::names_one_of(&name, &SKIPPED_ENTRIES)
                     || name.starts_with(".env")
                     || name.len() > ENTRY_NAME_BYTES_MAX
                     || name.chars().any(char::is_control)
@@ -533,7 +533,7 @@ pub(crate) fn gather(repo: &Path, hidden: &[std::path::PathBuf]) -> Evidence {
                     .then(|| format!("graph.json, {} bytes", metadata.len()))
             });
     }
-    if let Some(layout) = open_folder(&repo.join(crate::projects_home::CRAZYAGENT_DIRECTORY)) {
+    if let Some(layout) = open_folder(&repo.join(kernel_common::names::CRAZYAGENT_DIRECTORY)) {
         evidence.overview = open_in(&layout, OVERVIEW_FILE)
             .and_then(|file| file_text(file, OVERVIEW_EVIDENCE_BYTES_MAX))
             .filter(|text| fences_closed(text));

@@ -109,6 +109,7 @@ pub fn cleanup_pool<'a>(
 /// plan stores it. Output: the harness to run on, none when Edit with AI cannot run on it.
 pub fn edit_harness(master: &str) -> Option<ResearchHarness> {
     ResearchHarness::of(crate::harnesses::canonical(master))
+        .filter(|harness| !matches!(harness, ResearchHarness::Listed(_)))
 }
 
 /// Reads the harness a project's Edit with AI runs on: its master's, by `edit_harness`.
@@ -629,7 +630,7 @@ mod run {
         let root = request
             .root
             .canonicalize()
-            .map(crate::projects_home::one_spelling)
+            .map(kernel_sandbox::paths::one_spelling)
             .map_err(|_| UNAVAILABLE)?;
         let stem = run_stem(crate::team::now_ms());
         let _slot = Slot::take(&root, request.project, &stem, request.holds_seat)?;

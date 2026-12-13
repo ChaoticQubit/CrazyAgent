@@ -9,7 +9,7 @@ use super::settings_accounts::{plain, send, settings_event};
 use super::{Flow, Place, Screen, SettingsSection};
 use crate::harnesses::finding::{self, Found};
 use crate::harnesses::update::{
-    HarnessVersions, Latest, Method, UNSUPPORTED_HERE, UpdateMode, UpdateSettings,
+    HarnessVersions, Latest, Method, UpdateMode, UpdateSettings, needs_newer_line,
 };
 use crate::harnesses::{AccountKind, HarnessEntry, HarnessStatus, ToolControl};
 use crate::setup::{Dependency, DependencyState, SetupStatus};
@@ -28,11 +28,25 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use std::collections::{BTreeMap, BTreeSet};
+use words::{COPY, PATH_COPY};
 
 const LABEL_WIDTH: usize = 13;
 const DETAIL_ROWS: usize = 6;
 const CHROME_ROWS: usize = 4 + 1;
-const SUBTITLE: &str = "Agents run inside these tools. CrazyAgent finds them on this Mac. It can install one with Homebrew or npm and update one with that harness's own updater, each only when you choose it.";
+/// The page's subtitle on macOS and Linux: where CrazyAgent finds the harnesses and how it
+/// installs and updates one when the owner chooses it.
+#[cfg(not(windows))]
+pub(super) const SUBTITLE: &str = on_this_computer!(
+    "Agents run inside these tools. CrazyAgent finds them on ",
+    ". It can install one with Homebrew or npm and update one with that harness's own updater, each only when you choose it."
+);
+/// The page's subtitle on Windows: where CrazyAgent finds the harnesses and how it installs
+/// one with npm and updates one when the owner chooses it; Windows has no Homebrew.
+#[cfg(windows)]
+pub(super) const SUBTITLE: &str = on_this_computer!(
+    "Agents run inside these tools. CrazyAgent finds them on ",
+    ". It can install one with npm and update one with that harness's own updater, each only when you choose it."
+);
 const MODAL_WIDTH: u16 = 72;
 const UPDATE_POLLS_MAX: usize = 240;
 const NODE_POLLS_MAX: usize = 240;
@@ -42,150 +56,6 @@ const OUTCOME_UNKNOWN: &str = "The update ended in a way CrazyAgent doesn't know
 const NOT_FOUND: &str = "harness_install_not_found";
 const LOOKED_SHOWN_MAX: usize = 20;
 const SHIMS: &str = "Volta, asdf and mise folders hold shims that start another program, so CrazyAgent doesn't use them.";
-const PATH_COPY: [(&str, &str); 13] = [
-    (
-        finding::UNKNOWN_HARNESS,
-        "You can only choose the file for Codex and Claude Code.",
-    ),
-    (finding::PATH_INVALID, "That isn't a full path to one file."),
-    (finding::PATH_NOT_FOUND, "There's no file there."),
-    (
-        finding::PATH_NOT_EXECUTABLE,
-        "That file isn't a program this Mac can run.",
-    ),
-    (
-        finding::PATH_AGENT_SPACE,
-        "That file is in CrazyAgent's own folders, where agents work, so CrazyAgent won't run it.",
-    ),
-    (
-        finding::PATH_SHIM,
-        "That file is a Volta, asdf or mise shim, which starts another program. Choose the real file instead.",
-    ),
-    (
-        finding::PATH_CHANGEABLE,
-        "Another user on this Mac can change that file or a folder above it, so CrazyAgent won't run it.",
-    ),
-    (
-        finding::PATH_UNREADABLE,
-        "CrazyAgent couldn't read or save the chosen file. Try again.",
-    ),
-    (
-        "native_auth_host_executable_unsafe",
-        "Another user on this Mac can change that file, or it isn't a plain program file, so CrazyAgent won't run it.",
-    ),
-    (
-        "native_auth_host_executable_changed",
-        "That file changed while CrazyAgent checked it. Try again.",
-    ),
-    (
-        "native_auth_host_unavailable",
-        "The engine can't add a harness right now. Restart the engine, then try again.",
-    ),
-    (
-        "native_auth_host_registration_frozen",
-        "The engine is stopping, so it can't add a harness now. Try again once it has restarted.",
-    ),
-    ("owner_runtime_stale", "The engine restarted. Try again."),
-];
-const COPY: [(&str, &str); 28] = [
-    (
-        UNKNOWN_INSTALL,
-        "CrazyAgent can't tell how this was installed, so it won't update it.",
-    ),
-    (
-        "harness_update_with_app",
-        "Comes with CrazyAgent and updates with it.",
-    ),
-    (
-        "harness_update_tool_missing",
-        "The tool that updates it is no longer on this Mac.",
-    ),
-    (
-        "harness_update_tool_unsafe",
-        "The tool that updates it can be changed by another user, so CrazyAgent won't run it.",
-    ),
-    (
-        "harness_update_needs_admin",
-        "Updating it needs an administrator. Update it yourself.",
-    ),
-    (
-        "harness_update_as_root",
-        "CrazyAgent is running as the root user, so it won't run an update.",
-    ),
-    ("harness_update_off", "Harness updates are off in settings."),
-    (
-        "harness_update_check_only",
-        "Harness updates are set to Check only.",
-    ),
-    (
-        "harness_update_busy",
-        "This harness is already updating or installing.",
-    ),
-    (
-        "harness_update_not_installed",
-        "It isn't installed on this Mac.",
-    ),
-    (
-        "harness_update_timeout",
-        "The update took too long and was stopped.",
-    ),
-    ("harness_update_failed", "The update didn't finish."),
-    (
-        "harness_update_unsupported_here",
-        "CrazyAgent can't update it on this computer.",
-    ),
-    (LOOKUP_FAILED, "Couldn't check for a newer version."),
-    (
-        "harness_update_check_unreadable",
-        "Couldn't read the newer version from the vendor's site.",
-    ),
-    (
-        "harness_update_unknown_harness",
-        "CrazyAgent doesn't know this harness.",
-    ),
-    ("harness_update_outcome_unknown", OUTCOME_UNKNOWN),
-    (
-        "harness_update_check_failed",
-        "The check for a newer version didn't finish.",
-    ),
-    (
-        "harness_update_start_failed",
-        "CrazyAgent couldn't start the tool that updates or installs it.",
-    ),
-    (
-        "harness_update_settings_unreadable",
-        "CrazyAgent couldn't read the harness update settings.",
-    ),
-    (
-        "harness_update_unavailable",
-        "The engine couldn't open its update records. Try again.",
-    ),
-    (
-        "harness_install_no_tool",
-        "CrazyAgent installs with Homebrew or npm and found no way to install this one.",
-    ),
-    (
-        "harness_install_off",
-        "Install from the app is off in settings.",
-    ),
-    (
-        "harness_install_already",
-        "It's already installed on this Mac.",
-    ),
-    (
-        NOT_FOUND,
-        "The install finished, but CrazyAgent can't find the harness. Choose Check again.",
-    ),
-    ("harness_install_failed", "The install didn't finish."),
-    (
-        "harness_install_needs_node",
-        "CrazyAgent installs this one with npm, and Node.js isn't on this Mac yet.",
-    ),
-    (
-        "harness_install_list_invalid",
-        "CrazyAgent couldn't install that list of harnesses. Pick them again.",
-    ),
-];
 
 /// What an owner-confirmed job does to a harness: update an installed one or install a
 /// missing one. Both run in the engine and are read back the same way.
@@ -471,14 +341,18 @@ pub fn works_with(kinds: &[AccountKind]) -> String {
 }
 
 /// One sentence on how much CrazyAgent controls a harness.
-/// Input: the catalog entry. Output: the sentence with the engine's reasons.
+/// Input: the catalog entry. Output: the sentence with the engine's reasons, each once: a
+/// harness limited only by its tools is served that reason as its status too.
 pub fn control_sentence(entry: &HarnessEntry) -> String {
     let mut reasons: Vec<&str> = Vec::new();
     if let HarnessStatus::Limited { reason } = &entry.status {
         reasons.push(reason.trim_end_matches('.'));
     }
     if let ToolControl::Limited { reason } = &entry.tools {
-        reasons.push(reason.trim_end_matches('.'));
+        let reason = reason.trim_end_matches('.');
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
     }
     if !reasons.is_empty() {
         return format!("Limited control: {}.", reasons.join("; "));
@@ -1187,6 +1061,16 @@ impl Harnesses {
             lines.extend(wrap(&line, limit.max(8)).into_iter().map(Line::raw));
         }
         let sentence = control_sentence(entry);
+        let research = crate::research::runner::listed_research_words(&entry.id, entry.research);
+        let labelled = |lines: &mut Vec<Line<'static>>, name: &str, text: &str, room: usize| {
+            for (index, part) in wrap(text, room).into_iter().enumerate() {
+                if index == 0 {
+                    lines.push(label(name, part));
+                } else {
+                    lines.push(Line::raw(format!("{}{part}", " ".repeat(LABEL_WIDTH))));
+                }
+            }
+        };
         match &entry.executable {
             Some(path) => {
                 let room = limit.saturating_sub(LABEL_WIDTH).max(8);
@@ -1201,8 +1085,14 @@ impl Harnesses {
                         lines.push(Line::raw(format!("{}{part}", " ".repeat(LABEL_WIDTH))));
                     }
                 }
+                if let Some(words) = research {
+                    labelled(&mut lines, "Research", words, room);
+                }
                 if let Some(versions) = versions.filter(|_| needs.is_none() && !off) {
                     let mut text = version_line(versions);
+                    if let Some(old) = needs_newer_line(&entry.name, versions) {
+                        text = format!("{old} {text}");
+                    }
                     if let Some(state) = update_state(versions, &entry.name, waits) {
                         text = format!("{text} {state}");
                     }
@@ -1231,6 +1121,10 @@ impl Harnesses {
             }
             None => {
                 lines.extend(wrap(&sentence, limit.max(8)).into_iter().map(Line::raw));
+                if let Some(words) = research {
+                    let room = limit.saturating_sub(LABEL_WIDTH).max(8);
+                    labelled(&mut lines, "Research", words, room);
+                }
                 match versions {
                     None => lines.push(Line::raw(
                         "Install it yourself, then press r to check again.",
@@ -1280,7 +1174,7 @@ impl Harnesses {
                     Line::default(),
                     Line::from(vec![
                         Span::styled(ctx.spinner(), theme.running),
-                        Span::raw(" Looking for harnesses on this Mac"),
+                        Span::raw(on_this_computer!(" Looking for harnesses on ", "")),
                     ]),
                 ];
             }
@@ -1459,275 +1353,8 @@ impl Harnesses {
     }
 }
 
-impl Screen for Harnesses {
-    fn wraps_hints(&self) -> bool {
-        true
-    }
-
-    fn crumbs(&self) -> Vec<String> {
-        vec!["Settings".into(), "Harnesses".into()]
-    }
-
-    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        let arrows = format!("{}{}", ctx.glyphs.up, ctx.glyphs.down);
-        let again = if self.blocked_selected() {
-            TRY_AGAIN
-        } else {
-            "Check again"
-        };
-        let mut hints = vec![hint(&arrows, "Move"), hint("r", again)];
-        let mode = self.mode();
-        let missing = self
-            .entries
-            .get(self.selected)
-            .filter(|entry| entry.executable.is_none());
-        if let Some(entry) = missing {
-            let offered = self
-                .versions
-                .get(&entry.id)
-                .is_none_or(|versions| versions.install.is_some());
-            if offered {
-                hints.push(hint("i", "Install"));
-            }
-        }
-        if let Some(id) = self.choosable() {
-            hints.push(hint("f", "Choose file"));
-            hints.push(hint("w", "Where it looked"));
-            if matches!(self.found.get(&id), Some(Found::Refused { .. })) {
-                hints.push(hint("x", "Forget the chosen file"));
-            }
-        }
-        if self.chosen().is_some() && mode != UpdateMode::Off {
-            hints.push(hint("c", "Check for updates"));
-            if update_blocked(mode).is_none() {
-                hints.push(hint("u", "Update"));
-            }
-        }
-        let offered = matches!(
-            self.node_offer(),
-            NodeOffer::Offer | NodeOffer::Failed { .. }
-        );
-        if offered && !self.sending_node {
-            hints.push(hint("n", INSTALL_NODE));
-        }
-        hints.extend([sections_hint(ctx.glyphs), hint("Esc", "Home")]);
-        hints
-    }
-
-    fn key(&mut self, key: &Key, ctx: &mut Ctx) -> Flow {
-        if self.confirm.is_some() {
-            self.confirmed(key, ctx);
-            return Flow::Handled;
-        }
-        if self.choosing.is_some() {
-            self.chose(key, ctx);
-            return Flow::Handled;
-        }
-        if self.looked.take().is_some() {
-            return Flow::Handled;
-        }
-        let page = self.window(ctx).saturating_sub(1).max(1) as isize;
-        let choosable = self.choosable().is_some();
-        match key {
-            Key::Char('r') => {
-                self.found.clear();
-                self.reload(ctx);
-                self.read_where(
-                    |entry, versions| needs_line(entry, Some(versions)).is_some(),
-                    ctx,
-                );
-                self.reread_node(ctx);
-            }
-            Key::Char('n') => self.install_node(ctx),
-            Key::Char('c') => self.check(ctx),
-            Key::Char('u') => self.update(ctx),
-            Key::Char('i') => self.install(ctx),
-            Key::Char('f') if choosable => self.open_choose(),
-            Key::Char('w') if choosable => self.find(ctx),
-            Key::Char('x') if choosable => self.forget(ctx),
-            Key::Up => self.move_by(-1),
-            Key::Down => self.move_by(1),
-            Key::PageUp => self.move_by(-page),
-            Key::PageDown => self.move_by(page),
-            Key::Home => self.selected = 0,
-            Key::End => self.selected = self.entries.len().saturating_sub(1),
-            _ => return Flow::Ignored,
-        }
-        Flow::Handled
-    }
-
-    fn step(&mut self, forward: bool, ctx: &mut Ctx) -> Flow {
-        step(SettingsSection::Harnesses, forward, ctx)
-    }
-
-    fn arrive(&mut self, arrival: &Arrival, ctx: &mut Ctx) -> Flow {
-        let result = match settings_event(arrival) {
-            Some(SettingsEvent::Harnesses(result)) => result,
-            Some(SettingsEvent::HarnessVersions(id, result)) => {
-                self.arrive_versions(id, result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::HarnessUpdated(id, result)) => {
-                self.arrive_started(id, Job::Update, result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::HarnessInstalled(id, result)) => {
-                self.arrive_started(id, Job::Install, result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::HarnessFound(id, result)) => {
-                self.arrive_found(id, None, result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::HarnessChosen(id, path, result)) => {
-                self.arrive_found(id, Some(path), result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::AppSetup(AppSetupEvent::Status(result))) => {
-                self.arrive_setup(result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::AppSetup(AppSetupEvent::Installed(result))) => {
-                self.arrive_node(result, ctx);
-                return Flow::Handled;
-            }
-            Some(SettingsEvent::HarnessUpdateSettings(result)) => {
-                self.settings = match result {
-                    Ok(settings) => Load::Ready(*settings),
-                    Err(code) => Load::Failed(code.clone()),
-                };
-                self.open_versions(ctx);
-                return Flow::Handled;
-            }
-            _ => return Flow::Handled,
-        };
-        let asked = std::mem::take(&mut self.waiting);
-        match result {
-            Ok(entries) => {
-                self.entries = entries.clone();
-                self.versions
-                    .retain(|id, _| entries.iter().any(|entry| entry.id == *id));
-                self.load = Load::Ready(());
-                self.selected = self.selected.min(self.entries.len().saturating_sub(1));
-                let ready = self
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.status == HarnessStatus::Ready)
-                    .count();
-                ctx.store.harnesses = Load::Ready((ready, self.entries.len()));
-                self.open_versions(ctx);
-            }
-            Err(code) if self.entries.is_empty() => self.load = Load::Failed(code.clone()),
-            Err(code) if asked => {
-                ctx.say(Message::error("Could not check harnesses.", plain(code)))
-            }
-            Err(_) => {}
-        }
-        Flow::Handled
-    }
-
-    fn shown(&mut self, ctx: &mut Ctx) {
-        if matches!(self.load, Load::Idle) {
-            self.reload(ctx);
-        }
-        if matches!(self.settings, Load::Idle) {
-            self.settings = Load::Loading;
-            send(ctx, SettingsJob::HarnessUpdateSettings);
-        }
-        self.poll(ctx);
-        let needed = self.versions.values().any(node_needed);
-        let waiting = node_reads_again(needed, self.node.as_ref(), self.setup_busy);
-        if waiting && !self.setup_asked && self.node_polls < NODE_POLLS_MAX {
-            self.node_polls += 1;
-            self.read_setup(ctx);
-        }
-        assert!(self.node_polls <= NODE_POLLS_MAX);
-    }
-
-    fn draw(&mut self, frame: &mut Frame, area: Rect, ctx: &Ctx) -> Option<Position> {
-        let limit = (area.width as usize).saturating_sub(4).max(8);
-        let content = self.body(limit, ctx);
-        draw_page(frame, area, SettingsSection::Harnesses, content, None, ctx)
-    }
-
-    fn modal(&self, ctx: &Ctx) -> Option<(Modal, Vec<Hint>)> {
-        if let Some((id, field)) = &self.choosing {
-            return Some(self.choose_modal(id, field, ctx));
-        }
-        if let Some(id) = &self.looked {
-            return Some(self.looked_modal(id, ctx));
-        }
-        let Confirm { id, job, line } = self.confirm.as_ref()?;
-        let name = self.name_of(id);
-        let how = self.versions.get(id).map_or_else(String::new, |versions| {
-            format!("{} ", installed_with(&versions.method))
-        });
-        let (after, verb) = match job {
-            Job::Update => (
-                vec![format!(
-                    "{how}When it finishes, new agents use the new version with no restart. Agents that are running keep their version until they start again."
-                )],
-                "update",
-            ),
-            Job::Install => (
-                vec![
-                    "It never uses sudo and never runs a script from a website.".to_owned(),
-                    format!("When it finishes, new agents can use {name} with no engine restart."),
-                ],
-                "install",
-            ),
-        };
-        let room = usize::from(MODAL_WIDTH) - 4;
-        let title = match job {
-            Job::Update => format!("Update {name}?"),
-            Job::Install => format!("Install {name}?"),
-        };
-        let mut body = vec![Line::raw("CrazyAgent runs exactly this line:")];
-        body.extend(
-            wrap(&sanitize(line), room)
-                .into_iter()
-                .map(|part| styled(part, Role::Accent, &ctx.theme)),
-        );
-        body.push(Line::default());
-        for sentence in &after {
-            body.extend(wrap(sentence, room).into_iter().map(Line::raw));
-        }
-        body.push(Line::default());
-        body.extend(
-            wrap(
-                &format!("{title} y to {verb}, any other key to cancel."),
-                room,
-            )
-            .into_iter()
-            .map(Line::raw),
-        );
-        let label = match job {
-            Job::Update => "Update",
-            Job::Install => "Install",
-        };
-        Some((
-            Modal {
-                width: MODAL_WIDTH,
-                title,
-                body,
-                top: None,
-            },
-            vec![hint("y", label), hint("Any key", "Cancel")],
-        ))
-    }
-
-    fn busy(&self, _ctx: &Ctx) -> bool {
-        self.waiting
-            || !self.asking.is_empty()
-            || !self.running.is_empty()
-            || !self.finding.is_empty()
-            || self.sending_node
-    }
-
-    fn place(&self) -> Option<Place> {
-        Some(Place::Settings(SettingsSection::Harnesses))
-    }
-}
+mod screen;
+mod words;
 
 /// The plain sentence for a harness code, or for any other engine code the sentence the
 /// Settings pages use. Input: the code. Output: one sentence.
@@ -1739,15 +1366,13 @@ pub(super) fn plain_update(code: &str) -> &'static str {
     }
 }
 
-/// Why Update is not offered with these settings here, as an update code: updates are off,
-/// set to check only, or this is Windows, where the engine runs no updater (DEC-194: Update
-/// is hidden there and the engine's own refusal stays the guard). Input: the update mode.
-/// Output: the code, or none when Update is offered.
+/// Why Update is not offered with these settings, as an update code: updates are off or
+/// set to check only. Input: the update mode. Output: the code, or none when Update is
+/// offered.
 fn update_blocked(mode: UpdateMode) -> Option<&'static str> {
     match mode {
         UpdateMode::Off => Some("harness_update_off"),
         UpdateMode::CheckOnly => Some("harness_update_check_only"),
-        UpdateMode::CheckAndUpdate if !cfg!(unix) => Some(UNSUPPORTED_HERE),
         UpdateMode::CheckAndUpdate => None,
     }
 }
@@ -1756,25 +1381,4 @@ fn update_blocked(mode: UpdateMode) -> Option<&'static str> {
 mod tests;
 
 #[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    /// W1 (leader 01:25, DEC-194): Windows offers no Update in any update mode, so the key bar
-    /// shows no `u`, and a press says CrazyAgent can't update it on this computer.
-    #[test]
-    fn windows_offers_no_update_in_any_mode() {
-        assert_eq!(
-            update_blocked(UpdateMode::CheckAndUpdate),
-            Some(UNSUPPORTED_HERE)
-        );
-        assert_eq!(
-            update_blocked(UpdateMode::CheckOnly),
-            Some("harness_update_check_only")
-        );
-        assert_eq!(update_blocked(UpdateMode::Off), Some("harness_update_off"));
-        assert_eq!(
-            update_copy(UNSUPPORTED_HERE),
-            "CrazyAgent can't update it on this computer."
-        );
-    }
-}
+mod windows_tests;

@@ -6,11 +6,13 @@ use crate::harnesses::interactive::{InteractiveCommand, Transcript};
 use crate::harnesses::terminal_session::PaneRecord;
 use crate::project_setup::{HarnessSlot, StoredSetup, TeamPlan};
 use crate::protocol::{CredentialRef, ProjectId};
-use crate::sandbox::policy::AgentAccess;
 use crate::team::runtime::{TeamLimits, TeamRuntime};
 use crate::team::{AgentRole, AgentStatus};
-use crate::terminal::tmux::{SOCKET, Tmux, installed};
-use crate::terminal::{AgentId, FOLDER, Host};
+use crate::terminal::FOLDER;
+use crate::terminal::tmux::installed;
+use kernel_processes::terminal::tmux::{SOCKET, Tmux};
+use kernel_processes::terminal::{AgentId, Host};
+use kernel_sandbox::policy::AgentAccess;
 use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -164,7 +166,12 @@ impl Fixture {
     }
 
     fn host(&self) -> Arc<dyn Host> {
-        Arc::new(Tmux::open(Some(self.tmux.clone()), &self.base.join(FOLDER)))
+        Arc::new(Tmux::open(
+            Some(self.tmux.clone()),
+            &self.base.join(FOLDER),
+            kernel_sandbox::confinement(),
+            crate::terminal::tmux::tmux_hooks(),
+        ))
     }
 
     fn runtime(&self) -> TeamRuntime {
@@ -225,7 +232,12 @@ impl Fixture {
             transcript: Transcript::ClaudeSession { file },
         };
         let since = SystemTime::now();
-        let pane = host.spawn(&AgentId::team(id).unwrap(), &command).unwrap();
+        let pane = host
+            .spawn(
+                &AgentId::team(id).unwrap(),
+                &kernel_processes::terminal::PaneCommand::from(&command),
+            )
+            .unwrap();
         let record = PaneRecord {
             access: Some(AgentAccess::Sandboxed),
             toolchains: Some(Vec::new()),
@@ -267,7 +279,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::spawn_gate::status(
+        let _ = kernel_processes::spawn_gate::status(
             Command::new(&self.tmux)
                 .arg("-S")
                 .arg(self.base.join(FOLDER).join(SOCKET))
@@ -557,7 +569,12 @@ fn a_codex_agent_interrupted_mid_turn_names_its_own_rollout_file() {
             sessions: sessions.clone(),
         },
     };
-    let pane = host.spawn(&AgentId::team(sub).unwrap(), &command).unwrap();
+    let pane = host
+        .spawn(
+            &AgentId::team(sub).unwrap(),
+            &kernel_processes::terminal::PaneCommand::from(&command),
+        )
+        .unwrap();
     let record = PaneRecord::new(&command.transcript, &worktree, since, pane.pid, None).unwrap();
     fixture
         .connection
@@ -581,4 +598,31 @@ fn a_codex_agent_interrupted_mid_turn_names_its_own_rollout_file() {
         "neither the older rollout of the same folder nor another folder's rollout"
     );
     team.shutdown().unwrap();
+}
+
+/// A sub-agent stopped with no session record is captured with no working folder, even when
+/// its worktree column holds an absolute folder: the folder comes from the record alone, as
+/// the resume that reads it needs the record too.
+#[test]
+fn a_sub_agent_with_no_session_record_is_captured_with_no_folder() {
+    let fixture = Fixture::new();
+    let sub = fixture.agent(AgentRole::Sub, AgentStatus::Idle, 0);
+    fixture.running(sub, "Fix the login page");
+    fixture
+        .connection
+        .execute(
+            "UPDATE team_agents SET worktree=?2 WHERE id=?1",
+            params![sub, fixture.base.to_str().unwrap()],
+        )
+        .unwrap();
+    super::capture(&fixture.connection, Some(HEARTBEAT)).unwrap();
+    let stored: (Option<String>, Option<String>) = fixture
+        .connection
+        .query_row(
+            "SELECT record,cwd FROM recovery_runs WHERE agent=?1",
+            [sub],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (None, None));
 }

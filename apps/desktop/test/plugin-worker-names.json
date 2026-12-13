@@ -1,0 +1,200 @@
+{
+  "about": "Request paths and whether the app serves each as a plugin worker. Read by the Rust app_window row and the node host row; the two matchers must agree on every case.",
+  "cases": [
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12_-9.js",
+      "worker": true,
+      "why": "a built name"
+    },
+    {
+      "path": "/assets/probe.plugin-worker-DzKHmGy8.js",
+      "worker": true,
+      "why": "an upper-case hash, as Vite writes"
+    },
+    {
+      "path": "/assets/csp-probe.plugin-worker-BevorUTd.js",
+      "worker": true,
+      "why": "a dashed name"
+    },
+    {
+      "path": "/keys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "at the root"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js/",
+      "worker": true,
+      "why": "a trailing slash Tauri drops"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js//",
+      "worker": true,
+      "why": "two trailing slashes"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js/.",
+      "worker": true,
+      "why": "a trailing dot segment"
+    },
+    {
+      "path": "/assets/./keys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "a dot segment Windows skips"
+    },
+    {
+      "path": "/assets//keys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "an empty segment"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%2Ejs",
+      "worker": true,
+      "why": "%2E for the last dot"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%2ejs",
+      "worker": true,
+      "why": "lower-case %2e"
+    },
+    {
+      "path": "/assets/keys-help%2Eplugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "%2E inside the marker"
+    },
+    {
+      "path": "/assets/x%2Fkeys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "%2F splits a segment"
+    },
+    {
+      "path": "/assets/x%2fkeys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "lower-case %2f"
+    },
+    {
+      "path": "/assets/x%5Ckeys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "%5C splits a segment on Windows"
+    },
+    {
+      "path": "/assets/x\\keys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "a raw backslash"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12%3345.js",
+      "worker": true,
+      "why": "an escaped digit in the hash"
+    },
+    {
+      "path": "/assets/%6Beys-help.plugin-worker-AbC12345.js",
+      "worker": true,
+      "why": "an escaped letter in the name"
+    },
+    {
+      "path": "/index.html",
+      "worker": false,
+      "why": "the page"
+    },
+    {
+      "path": "/",
+      "worker": false,
+      "why": "the root"
+    },
+    {
+      "path": "",
+      "worker": false,
+      "why": "no path"
+    },
+    {
+      "path": "/assets/index-AbC12345.js",
+      "worker": false,
+      "why": "the app bundle"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC1234.js",
+      "worker": false,
+      "why": "a 7-character hash"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC1234%2Ejs",
+      "worker": false,
+      "why": "a 7-character hash behind %2E"
+    },
+    {
+      "path": "/assets/Keys-help.plugin-worker-AbC12345.js",
+      "worker": false,
+      "why": "an upper-case name"
+    },
+    {
+      "path": "/assets/%4Beys-help.plugin-worker-AbC12345.js",
+      "worker": false,
+      "why": "an escaped upper-case name"
+    },
+    {
+      "path": "/assets/.plugin-worker-AbC12345.js",
+      "worker": false,
+      "why": "an empty name"
+    },
+    {
+      "path": "/assets/keys.help.plugin-worker-AbC12345.js",
+      "worker": false,
+      "why": "a dot in the name"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.mjs",
+      "worker": false,
+      "why": "an .mjs file"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js.map",
+      "worker": false,
+      "why": "a source map"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js/x",
+      "worker": false,
+      "why": "a segment after the file"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js/..",
+      "worker": false,
+      "why": "a parent segment after the file"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%252Ejs",
+      "worker": false,
+      "why": "a double-encoded dot decodes once"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%ZZ.js",
+      "worker": false,
+      "why": "an escape that is not hex stays"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%2.js",
+      "worker": false,
+      "why": "a short escape stays"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js%00",
+      "worker": false,
+      "why": "a NUL after the name"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345%E0.js",
+      "worker": false,
+      "why": "bad UTF-8 becomes U+FFFD"
+    },
+    {
+      "path": "/assets/keys-help.plugin-worker-AbC12345.js?x",
+      "worker": false,
+      "why": "a query is never part of a path"
+    },
+    {
+      "path": "/src/plugins/keys-help.plugin-worker.ts",
+      "worker": false,
+      "why": "the dev source name"
+    }
+  ]
+}

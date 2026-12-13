@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::engine::owner::OwnerServer;
 use crate::landing::{AcceptOutcome, ChangeState};
 use crate::protocol::FRAME_BYTES_MAX;
-use crate::sandbox::policy::AgentAccess;
+use kernel_sandbox::policy::AgentAccess;
 use serde_json::json;
 use std::ffi::OsStr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -15,10 +15,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const HELD: Duration = Duration::from_secs(2);
 
 /// A real engine with its owner server running under a private temporary root.
-struct Case {
+pub(super) struct Case {
     root: tempfile::TempDir,
+    projects: tempfile::TempDir,
     engine: Arc<Engine>,
-    runtime: OwnerRuntimeHandle,
+    pub(super) runtime: OwnerRuntimeHandle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     server: Option<tokio::task::JoinHandle<Result<(), EngineError>>>,
 }
@@ -26,8 +27,9 @@ struct Case {
 impl Case {
     /// Opens the engine and binds its owner server in an `o00000000` generation folder,
     /// so the temporary root plays the engine root that holds `ide/`. Projects `alpha` and
-    /// `beta` are set up with folders under `projects/`.
-    async fn start() -> Self {
+    /// `beta` are set up with folders in a second temporary folder, outside the engine root
+    /// as the projects home keeps every project.
+    pub(super) async fn start() -> Self {
         let root = tempfile::Builder::new()
             .prefix("ca-ide-")
             .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
@@ -52,8 +54,12 @@ impl Case {
         );
         let db = rusqlite::Connection::open(root.path().join("engine.db")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let projects = tempfile::Builder::new()
+            .prefix("ca-ide-projects-")
+            .tempdir_in(std::fs::canonicalize("/tmp").unwrap())
+            .unwrap();
         for project in ["alpha", "beta"] {
-            let folder = root.path().join("projects").join(project);
+            let folder = projects.path().join(project);
             std::fs::create_dir_all(&folder).unwrap();
             crate::ide::workspace::tests::add_project(&db, project, &folder);
         }
@@ -64,6 +70,7 @@ impl Case {
         let server = tokio::spawn(server.run(stopped));
         Self {
             root,
+            projects,
             engine,
             runtime,
             stop: Some(stop),
@@ -72,7 +79,7 @@ impl Case {
     }
 
     /// The owner socket the IDE server is told to use, read from its launch environment.
-    fn socket(&self, capability: &Path) -> PathBuf {
+    pub(super) fn socket(&self, capability: &Path) -> PathBuf {
         let env = launch_env(&self.runtime, capability).unwrap();
         assert_eq!(env.len(), 2);
         assert_eq!(env[0].0.as_os_str(), OsStr::new(CAPABILITY_ENV));
@@ -82,7 +89,7 @@ impl Case {
     }
 
     /// Stops the owner server and the engine and waits for both.
-    async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         self.stop.take().unwrap().send(()).unwrap();
         self.server.take().unwrap().await.unwrap().unwrap();
         self.engine.close().await.unwrap();
@@ -91,11 +98,7 @@ impl Case {
 
 /// The 37-byte handshake: four magic bytes, a slot byte and a 32-byte token.
 pub(in crate::ide::bridge) fn packet(magic: &[u8; 4], slot: u8, token: &[u8; 32]) -> [u8; 37] {
-    let mut packet = [0; 37];
-    packet[..4].copy_from_slice(magic);
-    packet[4] = slot;
-    packet[5..].copy_from_slice(token);
-    packet
+    **crate::engine::secret_frame::owner_packet(magic, slot, token)
 }
 
 /// Decodes lowercase hexadecimal text.
@@ -115,7 +118,7 @@ fn token(path: &Path) -> [u8; 32] {
         text.bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     );
-    unhex(&text).try_into().unwrap()
+    unhex(&text).try_into().expect("a 32-byte fixture token")
 }
 
 /// Swaps a capability file's token for its session token, as the extension does first,
@@ -140,7 +143,7 @@ pub(in crate::ide::bridge) async fn session(socket: &Path, path: &Path) -> [u8; 
 }
 
 /// An IDE request body for one project and one call.
-fn request(project: &str, call: serde_json::Value) -> Vec<u8> {
+pub(super) fn request(project: &str, call: serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&json!({ "project": project, "call": call })).unwrap()
 }
 
@@ -165,7 +168,7 @@ async fn read_reply(stream: &mut Stream) -> Option<IdeReply> {
 
 /// Connects to the owner socket and sends one handshake and one request frame.
 async fn send(socket: &Path, packet: [u8; 37], body: &[u8]) -> Stream {
-    let mut stream = crate::ipc::owner_connect(socket).await.unwrap();
+    let mut stream = bus_gateway::endpoint::owner_connect(socket).await.unwrap();
     stream.write_all(&packet).await.unwrap();
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend(body);
@@ -275,7 +278,7 @@ async fn ide_capability_allows_only_ide_requests_for_its_project() {
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         written["folders"],
-        json!([{ "name": "Project", "path": case.root.path().join("projects").join("alpha") }])
+        json!([{ "name": "Project", "path": case.projects.path().join("alpha") }])
     );
     assert_eq!(
         std::fs::symlink_metadata(&file).unwrap().mode() & 0o7777,
@@ -591,9 +594,8 @@ fn ide_frames_match_the_extension_fixture() {
         "../../../../../apps/ide-extension/test/frames.json"
     ))
     .unwrap();
-    let token: [u8; 32] = unhex(fixture["token"].as_str().unwrap())
-        .try_into()
-        .unwrap();
+    let digits = fixture["token"].as_str().unwrap();
+    let token = owner_token_copy(&unhex(digits).try_into().expect("a 32-byte fixture token"));
     assert_eq!(
         hex(&packet(MAGIC, 0, &token)),
         fixture["handshake"].as_str().unwrap()
@@ -625,11 +627,10 @@ fn ide_frames_match_the_extension_fixture() {
         session["request"]["value"]
     );
     assert_eq!(encode_frame(&request).unwrap(), frame);
-    let token: [u8; 32] = unhex(session["token"].as_str().unwrap())
-        .try_into()
-        .unwrap();
+    let digits = session["token"].as_str().unwrap();
+    let token = owner_token_copy(&unhex(digits).try_into().expect("a 32-byte fixture token"));
     let reply = IdeReply::Ok {
-        data: json!({ "token": hex(&token) }),
+        data: json!({ "token": hex(&**token) }),
     };
     assert_eq!(
         encode_frame(&reply).unwrap(),
@@ -1284,7 +1285,7 @@ async fn a_write_past_its_bound_answers_its_unknown_outcome_over_the_connection(
         "the write still waits when its bound passes"
     );
     let held = held_writes(case.root.path());
-    let (client, server) = crate::spawn_gate::unix_pair_std().unwrap();
+    let (client, server) = kernel_processes::spawn_gate::unix_pair_std().unwrap();
     for end in [&client, &server] {
         end.set_nonblocking(true).unwrap();
     }
@@ -1292,7 +1293,7 @@ async fn a_write_past_its_bound_answers_its_unknown_outcome_over_the_connection(
     let server = Stream::from_std(server).unwrap();
     let serving = tokio::spawn(serve_within(
         server,
-        ide,
+        crate::engine::secret_frame::owner_packet_copy(&ide),
         case.runtime.clone(),
         Instant::now() + handshake,
         Duration::from_millis(300),
@@ -1402,7 +1403,7 @@ async fn the_ide_pushes_its_project_folder_through_the_engine_and_nothing_else()
         &["init", "-q", "--bare", "-b", "main", "remote.git"],
     );
     let daemon = Daemon::start(&served);
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     owner_repository(&folder, &daemon.url("remote.git"));
     std::fs::write(folder.join("notes.md"), "Planting notes.\n").unwrap();
     ok(&folder, &["add", "notes.md"]);
@@ -1441,7 +1442,7 @@ async fn the_ide_pushes_its_project_folder_through_the_engine_and_nothing_else()
         head
     );
 
-    let beta = case.root.path().join("projects").join("beta");
+    let beta = case.projects.path().join("beta");
     for (args, folder, code) in [
         (
             ["push", "origin", "main"].as_slice(),
@@ -1492,7 +1493,7 @@ async fn the_ide_carries_a_private_index_through_the_engine() {
         &["init", "-q", "--bare", "-b", "main", "remote.git"],
     );
     let daemon = Daemon::start(&served);
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     owner_repository(&folder, &daemon.url("remote.git"));
     let project = ProjectId::new("alpha").unwrap();
     let capability = issue(&case.runtime, &project).unwrap();
@@ -1529,7 +1530,7 @@ async fn the_ide_carries_a_private_index_through_the_engine() {
         "notes.md"
     );
 
-    let beta = case.root.path().join("projects").join("beta");
+    let beta = case.projects.path().join("beta");
     for (args, folder, code) in [
         (
             ["crazyagent-index", "../77"].as_slice(),
@@ -1568,14 +1569,14 @@ async fn ide_git_calls_past_their_cap_are_refused_while_the_others_run() {
     const REFUSED: Duration = Duration::from_secs(10);
     const { assert!(PROJECT_GIT_CALLS_MAX < GIT_CALLS_MAX) };
     let mut case = Case::start().await;
-    let listener = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let url = format!(
         "git://127.0.0.1:{}/slow.git",
         listener.local_addr().unwrap().port()
     );
     let (accepted, mut held) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        for stream in crate::spawn_gate::incoming_tcp_std(&listener).flatten() {
+        for stream in kernel_processes::spawn_gate::incoming_tcp_std(&listener).flatten() {
             if accepted.send(stream).is_err() {
                 return;
             }
@@ -1583,7 +1584,7 @@ async fn ide_git_calls_past_their_cap_are_refused_while_the_others_run() {
     });
     let mut ides = Vec::new();
     for name in ["alpha", "beta"] {
-        let folder = case.root.path().join("projects").join(name);
+        let folder = case.projects.path().join(name);
         ok(&folder, &["init", "-q", "-b", "main"]);
         ok(&folder, &["remote", "add", "slow", &url]);
         let capability = issue(&case.runtime, &ProjectId::new(name).unwrap()).unwrap();
@@ -1655,17 +1656,17 @@ async fn read_value(stream: &mut Stream) -> Option<serde_json::Value> {
 
 /// Sends one control frame on an open terminal connection.
 #[cfg(target_os = "macos")]
-async fn control(stream: &mut Stream, request: &crate::terminal::TerminalRequest) {
+pub(super) async fn control(stream: &mut Stream, request: &crate::terminal::TerminalRequest) {
     let body = serde_json::to_vec(request).unwrap();
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend(body);
     stream.write_all(&frame).await.unwrap();
 }
 
-/// Reads terminal output until it holds `wanted`, or with no `wanted` until the shell
-/// printed anything that is not blank, within 20 seconds. Returns everything read.
+/// Reads terminal output until it holds `wanted`, or with no `wanted` anything not blank,
+/// within 20 seconds, else fails with what the terminal showed. Returns everything read.
 #[cfg(target_os = "macos")]
-async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
+pub(super) async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
     let mut seen = Vec::new();
     let read = async {
         loop {
@@ -1683,15 +1684,15 @@ async fn output_until(stream: &mut Stream, wanted: Option<&str>) -> String {
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), read)
-        .await
-        .expect("the wanted output never came");
-    String::from_utf8_lossy(&seen).into_owned()
+    let waited = tokio::time::timeout(Duration::from_secs(20), read).await;
+    let shown = String::from_utf8_lossy(&seen).into_owned();
+    assert!(waited.is_ok(), "{wanted:?} never came: {shown:?}");
+    shown
 }
 
 /// Skips output frames until the terminal's final frame, within 20 seconds.
 #[cfg(target_os = "macos")]
-async fn closing(stream: &mut Stream) -> serde_json::Value {
+pub(super) async fn closing(stream: &mut Stream) -> serde_json::Value {
     let read = async {
         loop {
             let frame = read_value(stream).await.expect("no closing frame");
@@ -1707,8 +1708,8 @@ async fn closing(stream: &mut Stream) -> serde_json::Value {
 
 /// Opens a Sandboxed terminal and reads its `ok`. Returns the stream and the pane's name.
 #[cfg(target_os = "macos")]
-async fn open_terminal(socket: &Path, packet: [u8; 37], body: &[u8]) -> (Stream, AgentId) {
-    let mut stream = send(socket, packet, body).await;
+pub(super) async fn open_terminal(at: &Path, key: [u8; 37], body: &[u8]) -> (Stream, AgentId) {
+    let mut stream = send(at, key, body).await;
     let opened = read_value(&mut stream).await.unwrap();
     assert_eq!(opened["kind"], "ok", "{opened}");
     let name = AgentId::new(opened["data"]["terminal"].as_str().unwrap()).unwrap();
@@ -1726,10 +1727,10 @@ async fn sandboxed_terminal_runs_in_an_engine_pane_and_cannot_read_the_capabilit
     use crate::terminal::TerminalRequest;
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
-    let folder = case.root.path().join("projects").join("alpha");
+    let folder = case.projects.path().join("alpha");
     std::fs::write(folder.join("README.md"), "alpha readme\n").unwrap();
     let database = case.root.path().join("engine.db");
-    let listener = crate::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
+    let listener = kernel_processes::spawn_gate::bind_tcp_std("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let path = issue(&case.runtime, &alpha).unwrap();
     let socket = case.socket(&path);
@@ -1821,9 +1822,8 @@ async fn input_after_its_capability_was_revoked_never_reaches_the_terminal() {
     let mut case = Case::start().await;
     let alpha = ProjectId::new("alpha").unwrap();
     let marker = case
-        .root
+        .projects
         .path()
-        .join("projects")
         .join("alpha")
         .join("typed-after-revoke");
     let path = issue(&case.runtime, &alpha).unwrap();
@@ -1932,56 +1932,6 @@ async fn a_settings_file_that_cannot_be_read_stops_the_terminal() {
     case.stop().await;
 }
 
-/// A level above the project's is refused.
-#[test]
-fn a_terminal_above_the_projects_level_is_refused() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Sandboxed, AgentAccess::OwnBranch),
-        Err("ide_terminal_above_project")
-    );
-}
-
-/// The engine never starts a Full access terminal, even for a Full access project.
-#[test]
-fn an_engine_terminal_is_never_full_access() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Full, AgentAccess::Full),
-        Err("ide_terminal_level_refused")
-    );
-}
-
-/// A Full access project may still open a narrower terminal.
-#[test]
-fn a_full_access_project_can_open_a_narrower_terminal() {
-    assert_eq!(
-        terminal::terminal_level(AgentAccess::Full, AgentAccess::Sandboxed),
-        Ok(AgentAccess::Sandboxed)
-    );
-}
-
-/// The project's level picks the pane's words, not the terminal's: a Sandboxed terminal asked
-/// for in a Full access project is not told to raise access.
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn a_full_access_projects_narrower_terminal_is_prepared_without_raising_words() {
-    let mut case = Case::start().await;
-    let alpha = ProjectId::new("alpha").unwrap();
-    let db = rusqlite::Connection::open(case.root.path().join("engine.db")).unwrap();
-    let policy = crate::sandbox::policy::AgentPolicy {
-        access: AgentAccess::Full,
-        ..crate::sandbox::policy::AgentPolicy::default()
-    };
-    crate::sandbox::policy::save(&db, "alpha", &policy).unwrap();
-    drop(db);
-    let pane = terminal::prepare(case.root.path(), &alpha, AgentAccess::Sandboxed, None).unwrap();
-    assert!(
-        pane.argv.iter().any(|argument| argument == "This terminal can't stage or commit. Use Source Control, or a Full access terminal."),
-        "{:?}",
-        pane.argv
-    );
-    case.stop().await;
-}
-
 /// Where no sandbox is qualified for the Sandboxed terminal, the call is refused before
 /// any pane starts.
 #[cfg(target_os = "linux")]
@@ -2037,7 +1987,7 @@ fn revoking_every_capability_keeps_going_past_a_replaced_file() {
 #[test]
 #[ignore]
 fn an_ide_capability_write_cut_short_in_its_own_process() {
-    let Some(folder) = std::env::var_os(crate::spawn_gate::ROW_FOLDER) else {
+    let Some(folder) = std::env::var_os(kernel_processes::spawn_gate::ROW_FOLDER) else {
         return;
     };
     let written = write_capability(&Path::new(&folder).join("capability"), &[7; 32]);
@@ -2049,7 +1999,7 @@ fn an_ide_capability_write_cut_short_in_its_own_process() {
 #[test]
 fn an_ide_capability_write_cut_short_leaves_no_capability_file() {
     let folder = tempfile::tempdir().unwrap();
-    let status = crate::spawn_gate::row_alone(
+    let status = kernel_processes::spawn_gate::row_alone(
         "ide::bridge::tests::an_ide_capability_write_cut_short_in_its_own_process",
         "trap '' XFSZ; ulimit -f 0",
         folder.path(),
@@ -2066,7 +2016,7 @@ fn an_ide_capability_write_cut_short_leaves_no_capability_file() {
 /// the terminal shows, and any other sandbox failure keeps its own code.
 #[test]
 fn an_ide_terminal_whose_cargo_name_walk_ran_past_its_budget_stops_with_the_walk_code() {
-    use crate::sandbox::SandboxError;
+    use kernel_sandbox::error::SandboxError;
     let refused = |error| terminal::shell_refusal(error).0;
     let walked = std::io::Error::other(crate::team::cleanup::WALK_TOO_LONG);
     let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
@@ -2078,3 +2028,6 @@ fn an_ide_terminal_whose_cargo_name_walk_ran_past_its_budget_stops_with_the_walk
         "ide_terminal_unavailable"
     );
 }
+
+mod engine_place_tests;
+mod terminal_level_tests;

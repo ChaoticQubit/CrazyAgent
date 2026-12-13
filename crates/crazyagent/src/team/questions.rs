@@ -6,7 +6,7 @@ use super::{
 use crate::coord::{self, MessageKind, Party, QuestionFor, Receipt, Severity, Waiting};
 use crate::engine::EngineError;
 use crate::protocol::ProjectId;
-use crate::terminal::AgentId;
+use kernel_processes::terminal::AgentId;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -224,7 +224,7 @@ pub(super) fn answer(
     if !OPEN.contains(&receipt) {
         return Ok(rejected("coord_question_closed"));
     }
-    coord::reply(tx, Party::Owner, message, text.to_owned(), now)?;
+    crate::sdk_comms::reply_through(tx, Party::Owner, message, text.to_owned(), now)?;
     settle(tx, now)?;
     Ok(Outcome::Applied)
 }

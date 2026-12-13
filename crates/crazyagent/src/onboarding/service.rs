@@ -5,7 +5,6 @@ use super::graph::{self, GRAPHIFY_MISSING, GraphEnding};
 #[cfg(unix)]
 use super::main_graph;
 use super::{Step, bounded_reason, now_ms};
-use crate::projects_home::CRAZYAGENT_DIRECTORY;
 use crate::protocol::CredentialRef;
 use crate::research::accounts::AccountPick;
 #[cfg(unix)]
@@ -17,7 +16,8 @@ use crate::research::runner::{
     RUN_NAME_USED, ReadOnlyEnding, ReadOnlyRun, ResearchHarness, ResearchRunner, RunError,
     confined_unavailable,
 };
-use crate::sandbox::SandboxError;
+use kernel_common::names::CRAZYAGENT_DIRECTORY;
+use kernel_sandbox::error::SandboxError;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::cell::Cell;
 #[cfg(unix)]
@@ -602,13 +602,13 @@ fn graph_step(
         Ok(graphify) => graphify,
         Err(line) => return Step::failed(&line),
     };
-    let Some(listed) = crate::sandbox::hidden_paths::starting(
-        crate::sandbox::hidden_paths::RunKind::CodeGraph,
+    let Some(listed) = kernel_sandbox::hidden_paths::starting(
+        kernel_sandbox::hidden_paths::RunKind::CodeGraph,
         &claimed.project,
     ) else {
         return Step::failed("project hidden folders unreadable");
     };
-    let hidden = match crate::sandbox::hidden_paths::load(database, &claimed.project) {
+    let hidden = match crate::sandbox::access_store::hidden::load(database, &claimed.project) {
         Ok(hidden) => hidden,
         Err(_) => return Step::failed("project hidden folders unreadable"),
     };
@@ -619,15 +619,22 @@ fn graph_step(
     } else {
         None
     };
-    match graph::update(
+    let ending = graph::update(
         &graphify,
         &claimed.repo,
         work.runner.state(),
+        work.runner.engine(),
         &run_name(claimed, None),
         &hidden,
         work.limits.graph_time,
-        beat,
-    ) {
+        &crate::sandbox::access_store::hidden::hide_stops(
+            database,
+            &claimed.project,
+            Some(&listed),
+            beat,
+        ),
+    );
+    match ending {
         #[cfg(unix)]
         Ok(GraphEnding::Built) => {
             if let Some(tip) = tip {
@@ -642,7 +649,7 @@ fn graph_step(
         Ok(GraphEnding::Stopped) => Step::WAITING,
         Err(RunError::Uncertain(_)) => {
             std::mem::forget(listed);
-            Step::failed(crate::sandbox::warden::CLEANUP_UNCERTAIN)
+            Step::failed(kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN)
         }
         Err(error) => not_started(Kind::Graph, &error),
     }
@@ -703,14 +710,14 @@ fn refresh_step(
         let Some(tip) = main_tip(database, project, repo) else {
             continue;
         };
-        let Some(listed) = crate::sandbox::hidden_paths::starting(
-            crate::sandbox::hidden_paths::RunKind::CodeGraph,
+        let Some(listed) = kernel_sandbox::hidden_paths::starting(
+            kernel_sandbox::hidden_paths::RunKind::CodeGraph,
             project,
         ) else {
             refresh.failed.insert(project.clone(), Instant::now());
             return true;
         };
-        let Ok(hidden) = crate::sandbox::hidden_paths::load(database, project) else {
+        let Ok(hidden) = crate::sandbox::access_store::hidden::load(database, project) else {
             continue;
         };
         listed.hid(&hidden);
@@ -911,8 +918,10 @@ enum Refreshed {
 /// Rebuilds one project's main graph in place through the confined graph build and
 /// publishes it at `tip` with the folders it hid ([`publish_main`]), then removes the
 /// build's run folder and profile unless its processes may still run. The build stops as
-/// soon as an onboarding step waits or a project move holds the folder ([`gives_way`]), and
-/// a build a move holds by its end is not published. Takes the work, the worker's database,
+/// soon as an onboarding step waits or a project move holds the folder ([`gives_way`]), or a
+/// folder is saved hidden that it did not hide
+/// ([`crate::sandbox::access_store::hidden::hide_stops`]), and a build a move holds by its
+/// end is not published. Takes the work, the worker's database,
 /// the project, its run's hidden folders guard, kept when the build's processes may still
 /// run, its folder, the tip read before the build, its hidden folders and `halted`. Returns
 /// how the refresh ended.
@@ -922,7 +931,7 @@ fn refresh_build(
     work: &Work,
     database: &Connection,
     project: &str,
-    listed: crate::sandbox::hidden_paths::HiddenRun,
+    listed: kernel_sandbox::hidden_paths::HiddenRun,
     repo: &Path,
     tip: String,
     hidden: &[PathBuf],
@@ -936,10 +945,16 @@ fn refresh_build(
         &graphify,
         repo,
         work.runner.state(),
+        work.runner.engine(),
         &name,
         hidden,
         work.limits.graph_time,
-        &gives_way(database, repo, halted),
+        &crate::sandbox::access_store::hidden::hide_stops(
+            database,
+            project,
+            Some(&listed),
+            &gives_way(database, repo, halted),
+        ),
     );
     if matches!(ending, Err(RunError::Uncertain(_))) {
         std::mem::forget(listed);
@@ -1083,7 +1098,7 @@ fn mapping_step(
     beat: &dyn Fn() -> bool,
 ) -> (Step, Drafted) {
     let layout = claimed.repo.join(CRAZYAGENT_DIRECTORY);
-    let hidden = match crate::sandbox::hidden_paths::load(database, &claimed.project) {
+    let hidden = match crate::sandbox::access_store::hidden::load(database, &claimed.project) {
         Ok(hidden) => hidden,
         Err(_) => {
             return (
@@ -1158,7 +1173,7 @@ fn mapping_step(
             #[cfg(unix)]
             agent: "onboarding",
             #[cfg(unix)]
-            kind: Some(crate::sandbox::hidden_paths::RunKind::Onboarding),
+            kind: Some(kernel_sandbox::hidden_paths::RunKind::Onboarding),
             #[cfg(unix)]
             project: project.as_ref(),
             #[cfg(unix)]
@@ -1205,7 +1220,7 @@ fn mapping_step(
             Err(RunError::Account(_)) => return (Step::failed(NO_ACCOUNT), kept),
             Err(RunError::Uncertain(_)) => {
                 return (
-                    Step::failed(crate::sandbox::warden::CLEANUP_UNCERTAIN),
+                    Step::failed(kernel_sandbox::profile::warden::CLEANUP_UNCERTAIN),
                     kept,
                 );
             }
@@ -1352,7 +1367,7 @@ pub fn start_for_engine(
 ) -> Result<OnboardingService, String> {
     let runtime = runtime
         .canonicalize()
-        .map(crate::projects_home::one_spelling)
+        .map(kernel_sandbox::paths::one_spelling)
         .map_err(|error| format!("onboarding runtime: {error}"))?;
     let state = runtime.join("onboarding");
     let projects = runtime.join(crate::project_setup::PROJECTS_DIRECTORY);
@@ -1404,7 +1419,7 @@ pub fn start_for_engine(
 }
 
 /// The graphify an engine's graph step runs, looked up again on each step the way
-/// setup finds it ([`crate::tools::Places::engine`]): the app's folder and the owner's own
+/// setup finds it ([`kernel_processes::finding::Places::engine`]): the app's folder and the owner's own
 /// installs first, then `<engine root>/setup/bin`, where setup installs it, last. Input:
 /// the engine root. Output: the program, or the line the graph step fails with when none
 /// of them has one it can run.
@@ -1419,9 +1434,9 @@ pub(crate) fn engine_graphify(runtime: &Path) -> Result<PathBuf, String> {
 /// over (DEC-162), or where setup shows it when that line is longer than a step keeps,
 /// else that none is installed. Input: why graphify cannot run. Output: the line.
 #[cfg(unix)]
-pub(crate) fn graphify_failure(missing: &crate::tools::Missing) -> String {
+pub(crate) fn graphify_failure(missing: &kernel_processes::finding::Missing) -> String {
     match missing.reason {
-        crate::tools::Reason::Refused => {
+        kernel_processes::finding::Reason::Refused => {
             let line = missing.line();
             if line.len() <= super::REASON_BYTES_MAX {
                 line

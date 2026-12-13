@@ -11,13 +11,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+mod owner_support;
 
 const PROJECT: &str = "project-1";
 
 /// Runs git as the owner would, with no system or global config, an isolated home and a
 /// fixed identity. Takes the folder, the home and the arguments. Returns how it ended.
 fn git_output(folder: &Path, home: &Path, arguments: &[&str]) -> Output {
-    crazyagent::spawn_gate::output(
+    kernel_processes::spawn_gate::output(
         std::process::Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -69,7 +70,7 @@ struct Agent {
 /// One owner repository with the engine store beside it and a lead, team agent 1, in its
 /// own clone on `crazyagent/lead`, recorded as the engine records a team agent's worktree.
 struct Team {
-    _temp: tempfile::TempDir,
+    _temp: (owner_support::Owner, tempfile::TempDir),
     #[cfg(target_os = "macos")]
     root: PathBuf,
     project: PathBuf,
@@ -101,11 +102,10 @@ impl Team {
         fs::create_dir_all(project.join(".git/info")).unwrap();
         fs::write(project.join(".git/info/exclude"), ".crazyagent/\n").unwrap();
         fs::create_dir_all(project.join(".crazyagent/worktrees")).unwrap();
+        let owner = owner_support::owner_on(&root, &engine);
         let db = landing::open(&engine).unwrap();
         crazyagent::team::initialize(&db).unwrap();
         crazyagent::coord::ensure(&db).unwrap();
-        db.execute_batch("CREATE TABLE projects (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
-            .unwrap();
         db.execute(
             "INSERT INTO projects(id, body) VALUES (?1, '{}')",
             [PROJECT],
@@ -123,7 +123,7 @@ impl Team {
             branch,
         };
         let team = Self {
-            _temp: temp,
+            _temp: (owner, temp),
             #[cfg(target_os = "macos")]
             root,
             project,
@@ -310,7 +310,7 @@ impl Team {
     /// installed for it outside every writable root, as the engine installs a lead's.
     /// Returns the sandbox and the profile.
     #[cfg(target_os = "macos")]
-    fn lead_rights(&self) -> (crazyagent::sandbox::ProjectSandbox, PathBuf) {
+    fn lead_rights(&self) -> (kernel_sandbox::profile::ProjectSandbox, PathBuf) {
         let (home, tmp, profiles) = (
             self.root.join("lead/home"),
             self.root.join("lead/tmp"),
@@ -319,11 +319,12 @@ impl Team {
         for folder in [&home, &tmp, &profiles] {
             fs::create_dir_all(folder).unwrap();
         }
-        let sandbox = crazyagent::sandbox::ProjectSandbox::new(
+        let sandbox = kernel_sandbox::profile::ProjectSandbox::new(
+            &crazyagent::sandbox::PROFILE_HOOKS,
             &self.project,
             &home,
             &tmp,
-            crazyagent::sandbox::SandboxNetwork::Only(Vec::new()),
+            kernel_sandbox::net::SandboxNetwork::Only(Vec::new()),
         )
         .unwrap()
         .confine_to_clone(&self.lead.worktree)
@@ -718,25 +719,6 @@ fn an_unrelated_empty_file_on_the_lead_line_does_not_hold_a_worker_s_empty_file(
     assert_eq!(team.state(&lead_set).0, "accepted");
     assert_eq!(team.state(&worker_set), ("pending".to_owned(), None));
     assert!(team.owner_listed().contains(&worker_set));
-}
-
-/// While Lands is Lead, the owner's Changes list leaves out a lead's workers' sets, since
-/// the lead merges them; with Lands set to Owner it shows them (fix/hand-merged-set
-/// 8f98740a).
-#[test]
-fn owner_list_leaves_out_lead_workers() {
-    let team = Team::new();
-    let fix = team.worker(2, &team.lead, "fix");
-    team.commit(&fix, "fix.txt", "fixed\n", "Fix it");
-    let worker_set = team.turn_end(&fix);
-    team.commit(&team.lead, "lead.txt", "lead\n", "Lead work");
-    let lead_set = team.turn_end(&team.lead);
-    assert_eq!(team.owner_listed(), vec![lead_set.clone()]);
-    assert_eq!(landing::list(&team.db, &team.id).unwrap().len(), 2);
-    team.lands("owner");
-    let mut both = vec![lead_set, worker_set];
-    both.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    assert_eq!(team.owner_listed(), both);
 }
 
 /// A lead's discarded set discards its workers' pending sets while the lead merges them
@@ -1690,3 +1672,6 @@ fn a_land_the_owner_did_not_press_is_refused_while_a_worker_set_conflicts_or_upd
         assert_eq!(team.state(&worker_set).0, held);
     }
 }
+
+#[path = "sub_agent_landing/owner_list.rs"]
+mod owner_list;
