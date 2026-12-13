@@ -13,6 +13,7 @@ function workerScope(deletable = true) {
   };
   const navigatorProto = {};
   Object.defineProperty(navigatorProto, "storage", { get: () => storage, configurable: deletable });
+  Object.defineProperty(navigatorProto, "serviceWorker", { get: () => ({}), configurable: true });
   const proto = Object.fromEntries(REMOVED_GLOBALS.map((name) => [name, function standIn() {}]));
   const scope = Object.create(proto);
   scope.navigator = Object.create(navigatorProto);
@@ -25,7 +26,14 @@ test("lockdown leaves navigator.storage unreachable", () => {
   lockDown(scope);
   assert.equal("storage" in scope.navigator, false);
   assert.equal(scope.navigator.storage, undefined);
-  assert.deepEqual(REMOVED_NAVIGATOR, ["storage"]);
+  assert.deepEqual(REMOVED_NAVIGATOR, ["storage", "serviceWorker"]);
+});
+
+test("lockdown leaves navigator.serviceWorker unreachable", () => {
+  const scope = workerScope();
+  assert.equal(typeof scope.navigator.serviceWorker, "object");
+  lockDown(scope);
+  assert.equal("serviceWorker" in scope.navigator, false);
 });
 
 test("lockdown leaves the origin private file system's getDirectory unreachable", () => {
