@@ -66,6 +66,7 @@ pub(crate) const PLUGIN_KEYS: &str = "plugin-keys";
 /// account keys and app plugin keys.
 pub(crate) const KEY_FOLDERS: [&str; 2] = [ACCOUNT_KEYS, PLUGIN_KEYS];
 
+pub(crate) mod saved_key;
 #[cfg(windows)]
 mod windows_keys;
 #[cfg(windows)]
