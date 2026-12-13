@@ -1021,6 +1021,7 @@ name = "crazyagent-host"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
+ "crazyagent-installers",
  "crazyagent-kernel-common",
  "crazyagent-kernel-exec-cap",
  "crazyagent-kernel-plugin-host",

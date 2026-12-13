@@ -54,6 +54,33 @@ const LAUNCH_STATE: &str = "host-launch";
 /// The lock the host holds in each agent home during a launch.
 const LAUNCH_LOCK: &str = "host-launch.lock";
 
+/// The leaf of the setup folder in the state root, where the host keeps what its installs
+/// need.
+const SETUP_FOLDER: &str = "setup";
+
+/// The leaf of the npm global prefix the harness installs write, inside the setup folder.
+const HARNESSES_FOLDER: &str = "harnesses";
+
+/// The leaf of the pinned Node's folder inside the setup folder.
+#[cfg(unix)]
+const NODE_FOLDER: &str = "node";
+
+/// The leaf of the home folder an install child sees, inside the setup folder.
+#[cfg(unix)]
+const SETUP_HOME_FOLDER: &str = "home";
+
+/// The leaf of the empty npm user config file inside the setup folder.
+#[cfg(unix)]
+const USER_CONFIG: &str = "npmrc-user";
+
+/// The leaf of the empty npm global config file inside the setup folder.
+#[cfg(unix)]
+const GLOBAL_CONFIG: &str = "npmrc-global";
+
+/// The leaf of the file whose exclusive lock serializes the writers of the harness prefix.
+#[cfg(unix)]
+const PREFIX_LOCK: &str = "harnesses.lock";
+
 /// The leaf of the file in the state root whose exclusive lock one host holds for the whole
 /// life of its process, so a second host on that state root refuses to start.
 const INSTANCE_LOCK: &str = "host.lock";
@@ -172,6 +199,22 @@ impl HostLayout {
         &self.agents
     }
 
+    /// The folders and files the host's installs use, all inside the state root. They are
+    /// names only: no disk read. Output: the folders and files.
+    #[cfg(unix)]
+    pub(crate) fn setup(&self) -> SetupFolders {
+        let setup = self.state_root.join(SETUP_FOLDER);
+        SetupFolders {
+            node: setup.join(NODE_FOLDER),
+            prefix: setup.join(HARNESSES_FOLDER),
+            home: setup.join(SETUP_HOME_FOLDER),
+            user_config: setup.join(USER_CONFIG),
+            global_config: setup.join(GLOBAL_CONFIG),
+            prefix_lock: setup.join(PREFIX_LOCK),
+            setup,
+        }
+    }
+
     /// The retained 2.4.4 roots, at most [`RETAINED_MAX`]. Output: the roots.
     fn retained(&self) -> &[PathBuf] {
         assert!(self.retained.len() <= RETAINED_MAX);
@@ -281,6 +324,57 @@ impl HostLayout {
                 Err(_) => Err("host_lock_failed"),
             }
         }
+    }
+}
+
+/// Where the host's installs keep their folders and files, each inside the state root.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SetupFolders {
+    pub(crate) setup: PathBuf,
+    pub(crate) node: PathBuf,
+    pub(crate) prefix: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) user_config: PathBuf,
+    pub(crate) global_config: PathBuf,
+    pub(crate) prefix_lock: PathBuf,
+}
+
+#[cfg(unix)]
+impl SetupFolders {
+    /// Makes the setup folder, the prefix and the install home private and checks each, then
+    /// makes the two npm config files empty and private. A name that is a link, not a
+    /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
+    pub(crate) fn prepare(&self) -> Result<(), &'static str> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        const UNSAFE: &str = "install_setup_unsafe";
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        for folder in [&self.setup, &self.prefix, &self.home] {
+            match builder.create(folder) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(UNSAFE),
+            }
+            if !private_folder(folder).map_err(|_| UNSAFE)? {
+                return Err(UNSAFE);
+            }
+        }
+        for config in [&self.user_config, &self.global_config] {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(NOFOLLOW)
+                .open(config)
+                .map_err(|_| UNSAFE)?;
+            let found = file.metadata().map_err(|_| UNSAFE)?;
+            if !found.is_file() {
+                return Err(UNSAFE);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -396,6 +490,12 @@ impl Drop for LayoutScope {
         let previous = self.previous.take();
         OVERRIDE.with(|slot| *slot.borrow_mut() = previous);
     }
+}
+
+/// The layout the hooks see, for an install that reads it. Output: the layout, or none when
+/// no layout is recorded.
+pub(crate) fn installed_layout() -> Option<HostLayout> {
+    hook_layout()
 }
 
 /// The layout the hooks see: a row's override on this thread, else the recorded one.
@@ -846,7 +946,7 @@ pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     one_spelling: kernel_sandbox::paths::one_spelling,
     canonical: kernel_sandbox::paths::canonical,
     in_agent_tmp,
-    harness_prefix: |root| root.join("setup").join("harnesses"),
+    harness_prefix: |root| root.join(SETUP_FOLDER).join(HARNESSES_FOLDER),
     gate_root: || None,
     folder_probes: cfg!(not(test)),
 };
