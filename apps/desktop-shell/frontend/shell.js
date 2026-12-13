@@ -1,4 +1,4 @@
-import { checkInput, checkReply } from "./sdk/ui.js";
+import { checkInput, checkReply, PAGE_MAIN } from "./sdk/ui.js";
 
 const WORKER_FILE = "keys-help.worker.js";
 const PLUGIN_WALL_MS_MAX = 2000;
@@ -75,6 +75,8 @@ async function main() {
     keys: [],
     arrows: { left: "←", right: "→", up: "↑", down: "↓" },
     modifier,
+    page: PAGE_MAIN,
+    target: { kind: "none" },
   });
   draw(page, page.root, root);
 }
