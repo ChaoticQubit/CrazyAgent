@@ -1,9 +1,14 @@
 import { parseInline } from "./inline.js";
+import { invariant } from "./view-inputs.js";
 
 export { linkTargetHost, parseInline, pluginHref, safeHref, SHOWN_HOSTS_MAX } from "./inline.js";
 
 export const MARKDOWN_CHARS_MAX = 1024 * 1024;
 const TABLE_COLUMNS_MAX = 32;
+/** Cells, header included, all tables of one document may hold. A plain cell draws 2 view
+ * nodes and a one column row adds 1, so a full budget costs 24576 of the 45902 nodes a page
+ * draw leaves after its holds in view-rich.js, and still draws. */
+export const TABLE_CELLS_MAX = 8192;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)/u;
 const HEADING_OPEN = /^ {0,3}(#{1,6})(?=[ \t]|$)/u;
@@ -78,6 +83,7 @@ function startsBlock(line        , next                    )          {
 export function parseMarkdown(source        )          {
   const lines = source.slice(0, MARKDOWN_CHARS_MAX).replace(/\r\n?/gu, "\n").split("\n");
   const blocks          = [];
+  let cellsLeft = TABLE_CELLS_MAX;
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
@@ -110,16 +116,19 @@ export function parseMarkdown(source        )          {
       index += 1;
       continue;
     }
-    if (line.includes("|") && separator(lines[index + 1])) {
-      const header = cells(line).slice(0, TABLE_COLUMNS_MAX);
+    const header = line.includes("|") && separator(lines[index + 1]) ? cells(line).slice(0, TABLE_COLUMNS_MAX) : null;
+    if (header !== null && header.length <= cellsLeft) {
       const rows               = [];
+      cellsLeft -= header.length;
       index += 2;
-      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|") && header.length <= cellsLeft) {
         const row = cells(lines[index]).slice(0, header.length);
         while (row.length < header.length) row.push("");
         rows.push(row.map((cell) => parseInline(cell)));
+        cellsLeft -= header.length;
         index += 1;
       }
+      invariant(cellsLeft >= 0 && cellsLeft <= TABLE_CELLS_MAX, "a document's tables stay within the cell budget");
       blocks.push({ kind: "table", header: header.map((cell) => parseInline(cell)), rows });
       continue;
     }

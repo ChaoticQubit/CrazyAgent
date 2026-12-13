@@ -143,3 +143,35 @@ test("huge input stays bounded to MARKDOWN_CHARS_MAX characters", () => {
   const text = blocks.map((block) => block.kind === "paragraph" ? block.children.map((c) => c.text ?? "").join("") : "").join("");
   assert.ok(text.length <= md.MARKDOWN_CHARS_MAX + 100);
 });
+
+const WIDE_HEAD = `|${Array.from({ length: 32 }, (_, at) => ` c${at} |`).join("")}\n|${"---|".repeat(32)}`;
+const cellsOf = (blocks) => blocks.reduce((sum, block) => block.kind === "table" ? sum + block.header.length + block.rows.reduce((rows, row) => rows + row.length, 0) : sum, 0);
+
+test("a table keeps its header and pads short rows with empty cells", () => {
+  const [table] = md.parseMarkdown("| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 |");
+  assert.equal(table.header.length, 3);
+  assert.deepEqual(table.rows.map((row) => row.length), [3, 3]);
+  assert.deepEqual(table.rows[0][1], []);
+});
+
+test("a table that fills the whole cell budget is kept whole, and the next row ends it as text", () => {
+  const rowsFit = (md.TABLE_CELLS_MAX - 32) / 32;
+  const fit = md.parseMarkdown(`${WIDE_HEAD}\n${"|\n".repeat(rowsFit)}`);
+  assert.deepEqual(fit.map((block) => block.kind), ["table"]);
+  assert.equal(fit[0].rows.length, rowsFit);
+  assert.equal(cellsOf(fit), md.TABLE_CELLS_MAX);
+  const over = md.parseMarkdown(`${WIDE_HEAD}\n${"|\n".repeat(rowsFit)}| leftover |`);
+  assert.deepEqual(over.map((block) => block.kind), ["table", "paragraph"]);
+  assert.equal(over[0].rows.length, rowsFit);
+  assert.deepEqual(over[1].children, [{ kind: "text", text: "| leftover |" }]);
+});
+
+test("500k short rows under a 32 column header draw at most the cell budget and keep the rest as text", () => {
+  const source = `${WIDE_HEAD}\n${"|\n".repeat(1000)}| tailmark |\n${"|\n".repeat(600000)}`;
+  const started = performance.now();
+  const blocks = md.parseMarkdown(source);
+  const elapsed = performance.now() - started;
+  assert.ok(cellsOf(blocks) <= md.TABLE_CELLS_MAX);
+  assert.ok(blocks.slice(1).some((block) => block.kind === "paragraph" && JSON.stringify(block.children).includes("tailmark")));
+  assert.ok(elapsed < 2000, `parse took ${elapsed} ms`);
+});
