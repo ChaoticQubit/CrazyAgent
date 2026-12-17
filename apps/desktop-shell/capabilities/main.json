@@ -1,0 +1,7 @@
+{
+  "identifier": "main-window",
+  "description": "The shell window may read the host link's status and nothing else.",
+  "local": true,
+  "webviews": ["main"],
+  "permissions": ["allow-shell-status"]
+}
