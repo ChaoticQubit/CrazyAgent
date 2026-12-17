@@ -50,6 +50,8 @@ export {
 export const CAPABILITIES: readonly Capability[] = [
   context.BUNDLE,
   context.SAVE_SETTINGS,
+  context.REGISTER_SOURCE,
+  context.SEARCH,
   context_rows.TEXTS,
   context_rows.SETTINGS,
   context_rows.SAVE_SETTINGS,

@@ -66,6 +66,31 @@ impl context::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn register_source(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _spec: sdk::generated::context::SourceSpec,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn search(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _query: alloc::string::String,
+        _sources: alloc::vec::Vec<sdk::generated::context::Source>,
+        _budget: u32,
+    ) -> Result<alloc::vec::Vec<sdk::generated::context::Item>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -287,6 +312,64 @@ impl sdk::Host for Bound<'_, '_> {
                     .save_settings(&host, self.caller.plugin(), project, order)
             },
             context::check_save_settings_output,
+        )
+    }
+
+    /// Calls context.register_source (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_register_source(
+        &self,
+        spec: sdk::generated::context::SourceSpec,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &context::REGISTER_SOURCE,
+            spec,
+            context::check_register_source_input,
+            |provider, spec| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .register_source(&host, self.caller.plugin(), spec)
+            },
+            context::check_register_source_output,
+        )
+    }
+
+    /// Calls context.search (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_search(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+        sources: alloc::vec::Vec<sdk::generated::context::Source>,
+        budget: u32,
+    ) -> Result<alloc::vec::Vec<sdk::generated::context::Item>, Refusal> {
+        self.caller.serve(
+            &context::SEARCH,
+            (project, query, sources, budget),
+            |(project, query, sources, budget)| {
+                context::check_search_input(project, query, sources, budget)
+            },
+            |provider, (project, query, sources, budget)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.context.search(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    query,
+                    sources,
+                    budget,
+                )
+            },
+            |output| context::check_search_output(output),
         )
     }
 

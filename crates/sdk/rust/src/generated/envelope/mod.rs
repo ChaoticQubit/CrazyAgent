@@ -69,6 +69,22 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(context::SaveSettingsOutput::from),
             )
         }
+        "context.register_source" => {
+            let (p0,) =
+                crate::wire::call_input::<context::RegisterSourceInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_register_source(p0)
+                    .map(context::RegisterSourceOutput::from),
+            )
+        }
+        "context.search" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<context::SearchInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_search(p0, p1, p2, p3)
+                    .map(context::SearchOutput::from),
+            )
+        }
         "context_rows.texts" => {
             let (p0, p1) = crate::wire::call_input::<context_rows::TextsInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -402,6 +418,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
     match capability {
         "context.bundle" => Some(&super::context::BUNDLE),
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
+        "context.register_source" => Some(&super::context::REGISTER_SOURCE),
+        "context.search" => Some(&super::context::SEARCH),
         "context_rows.texts" => Some(&super::context_rows::TEXTS),
         "context_rows.settings" => Some(&super::context_rows::SETTINGS),
         "context_rows.save_settings" => Some(&super::context_rows::SAVE_SETTINGS),
