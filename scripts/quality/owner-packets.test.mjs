@@ -54,10 +54,10 @@ test("a hand-built packet fails in sources and integration tests, in every liter
     ]),
   );
   assert.deepEqual(problems, [
-    "crates/crazyagent/src/engine/owner/transport/watch.rs:1: build the owner packet with secret_frame::owner_packet",
-    "crates/crazyagent/tests/owner_client.rs:1: build the owner packet with secret_frame::owner_packet",
-    "crates/crazyagent/src/ide/bridge.rs:1: build the owner packet with secret_frame::owner_packet",
-    "crates/crazyagent/src/engine/owner/transport/ide.rs:1: build the owner packet with secret_frame::owner_packet",
+    "crates/crazyagent/src/engine/owner/transport/watch.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
+    "crates/crazyagent/tests/owner_client.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
+    "crates/crazyagent/src/ide/bridge.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
+    "crates/crazyagent/src/engine/owner/transport/ide.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
   ]);
 });
 
@@ -92,7 +92,7 @@ const NOT_TOKENS = [
 test("a plain owner token fails in every form the rule names", () => {
   assert.deepEqual(tokenLines(PLAIN_TOKENS), [1, 2, 3, 4, 5, 6, 7]);
   assert.deepEqual(check(new Map([["crates/crazyagent/tests/a.rs", "let mut token = [0; 32];"]])), [
-    "crates/crazyagent/tests/a.rs:1: hold the owner token in secret_frame::OwnerToken",
+    "crates/crazyagent/tests/a.rs:1: hold the owner token in bus_gateway::owner_client::packet::OwnerToken",
   ]);
 });
 
@@ -107,7 +107,22 @@ test("the helper file itself may lay out the packet", () => {
 
 test("a hand-built packet in the host's sources fails", () => {
   assert.deepEqual(check(new Map([["apps/host/src/owner_auth/hello.rs", HAND_BUILT]])), [
-    "apps/host/src/owner_auth/hello.rs:1: build the owner packet with secret_frame::owner_packet",
+    "apps/host/src/owner_auth/hello.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
+  ]);
+});
+
+test("a second packet layout under bus_gateway or the desktop shell fails", () => {
+  const problems = check(
+    new Map([
+      ["crates/kernel/bus_gateway/src/owner_client/other.rs", HAND_BUILT],
+      ["crates/kernel/bus_gateway/src/listener.rs", "let mut token = [0; 32];"],
+      ["apps/desktop-shell/src/session.rs", HAND_BUILT],
+    ]),
+  );
+  assert.deepEqual(problems, [
+    "crates/kernel/bus_gateway/src/owner_client/other.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
+    "crates/kernel/bus_gateway/src/listener.rs:1: hold the owner token in bus_gateway::owner_client::packet::OwnerToken",
+    "apps/desktop-shell/src/session.rs:1: build the owner packet with bus_gateway::owner_client::packet::owner_packet",
   ]);
 });
 
@@ -121,6 +136,19 @@ test("an owner token compared with == or != in the owner auth module fails", () 
   assert.deepEqual(problems, [
     "apps/host/src/owner_auth.rs:1: compare the owner token with subtle's ct_eq",
     "apps/host/src/owner_auth/key_root.rs:1: compare the owner token with subtle's ct_eq",
+  ]);
+});
+
+test("an owner token compared with == in the bus gateway owner client fails", () => {
+  const problems = check(
+    new Map([
+      ["crates/kernel/bus_gateway/src/owner_client/packet.rs", "if token == observed {"],
+      ["crates/kernel/bus_gateway/src/owner_client.rs", "if token == observed {"],
+    ]),
+  );
+  assert.deepEqual(problems, [
+    "crates/kernel/bus_gateway/src/owner_client/packet.rs:1: compare the owner token with subtle's ct_eq",
+    "crates/kernel/bus_gateway/src/owner_client.rs:1: compare the owner token with subtle's ct_eq",
   ]);
 });
 
