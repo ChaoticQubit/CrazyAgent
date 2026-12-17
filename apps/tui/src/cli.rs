@@ -1,5 +1,6 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -12,16 +13,14 @@ const USAGE: &str = "usage: crazyagent-tui\n";
 /// The exit code of a usage error, the plain form 2.4.4 uses for one.
 const USAGE_CODE: u8 = 2;
 
-/// How long the client waits for the host to answer before it reports a failure.
-const HOST_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The request the client sends until the host serves page requests.
-const PROBE: &[u8] = b"tui_probe";
+/// The request the client sends to learn the host answers: a `close` of a session that was
+/// never opened, which every host version answers with a frame.
+const PROBE: &[u8] = br#"{"op":"close","session":"probe"}"#;
 
 /// Where the client stands with the host.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Link {
-    /// The host answered with this many reply bytes.
+    /// The host answered with a reply frame of this many body bytes.
     Connected { reply_bytes: usize },
     /// The client could not reach or read the host, with the reason.
     Failed(String),
@@ -38,12 +37,34 @@ impl Link {
     }
 }
 
-/// Connects to the host whose state root is `state_root` and sends it the probe request.
+/// Connects to the host whose state root is `state_root` and sends it the probe request,
+/// the one `close` request.
 /// Input: the state root. Output: the link, connected with the reply length, or failed with
 /// the connector's refusal.
 pub async fn connect(state_root: &Path) -> Link {
+    connect_via(state_root, |endpoint, body, wait| async move {
+        listener::exchange(&endpoint, &body, wait).await
+    })
+    .await
+}
+
+/// [`connect`] with the exchange given, so a row can drive the wait without a real host. The
+/// exchange gets the endpoint, the probe and the whole [`listener::EXCHANGE_MS`] a client
+/// waits. Inputs: the state root and the exchange. Output: the link.
+pub async fn connect_via<E, F>(state_root: &Path, exchange: E) -> Link
+where
+    E: FnOnce(PathBuf, Vec<u8>, Duration) -> F,
+    F: Future<Output = std::io::Result<Vec<u8>>>,
+{
     let endpoint = listener::host_endpoint(state_root);
-    match listener::exchange(&endpoint, PROBE, HOST_TIMEOUT).await {
+    let wait = Duration::from_millis(listener::EXCHANGE_MS);
+    link_of(exchange(endpoint, PROBE.to_vec(), wait).await)
+}
+
+/// Judges one exchange. Input: its result. Output: connected only when the host sent a reply
+/// frame; failed with the exchange's refusal for anything else, an empty stream included.
+pub fn link_of(answer: std::io::Result<Vec<u8>>) -> Link {
+    match answer {
         Ok(reply) => Link::Connected {
             reply_bytes: reply.len(),
         },
