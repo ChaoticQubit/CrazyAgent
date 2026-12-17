@@ -899,6 +899,7 @@ dependencies = [
  "crazyagent-plugin-comms",
  "crazyagent-plugin-context",
  "crazyagent-plugin-harnesses",
+ "crazyagent-plugin-installers",
  "crazyagent-plugin-model-access",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
@@ -1029,6 +1030,7 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
  "crazyagent-plugin-context",
+ "crazyagent-plugin-installers",
  "crazyagent-plugin-model-access",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
@@ -1247,6 +1249,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-harnesses"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-installers"
 version = "2.4.4"
 dependencies = [
  "crazyagent-plugin-check",
