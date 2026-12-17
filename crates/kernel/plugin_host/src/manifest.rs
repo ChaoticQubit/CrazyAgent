@@ -61,8 +61,21 @@ pub const CODE_KIND: &str = "wasm";
 pub const UI_KIND: &str = "ui";
 /// The tier words a UI plugin may declare: it is always a t3 plugin.
 const UI_TIERS: [&str; 1] = ["t3"];
-/// Every permission a UI plugin may hold; none until a UI plugin needs one.
-pub const UI_PERMISSIONS: [&str; 0] = [];
+/// Every permission a UI plugin may hold. Reads the screens need: `projects.read`,
+/// `model.read`, `model.pick`, `context.read`, `workflow.read`, plus the kernel reads
+/// `sandbox.settings_read` and `service.read`. One write: `context.settings_write`, the
+/// context screen's save. No kernel-tier write and no `workflow.start` or
+/// `workflow.cancel` is listed; a permission not listed is refused.
+pub const UI_PERMISSIONS: [&str; 8] = [
+    "context.read",
+    "context.settings_write",
+    "model.pick",
+    "model.read",
+    "projects.read",
+    "sandbox.settings_read",
+    "service.read",
+    "workflow.read",
+];
 /// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.
 const CODE_KEYS: [&str; 2] = ["module", "files"];
 /// The most files one code plugin may list.
