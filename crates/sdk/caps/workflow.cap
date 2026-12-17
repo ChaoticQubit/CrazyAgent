@@ -8,6 +8,7 @@ capability workflow.start(project: text, workflow: text, input: bytes) -> u64
   tier: t3
   needs: workflow.start
   access: write
+  confirm: owner
   words: "Start a workflow on one of your projects"
   emits: WorkflowRunStarted { run: u64, project: text, workflow: text }
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
@@ -33,6 +34,7 @@ capability workflow.cancel(run: u64) -> unit
   tier: t3
   needs: workflow.cancel
   access: write
+  confirm: owner
   words: "Stop a workflow run"
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
 capability workflow.resume() -> u32

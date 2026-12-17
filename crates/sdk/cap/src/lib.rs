@@ -89,8 +89,8 @@ pub enum Access {
 }
 
 /// One capability: its dotted name, inputs, output (`None` for `unit`), tier, the permission
-/// a caller needs, whether a call reads or writes, the owner's plain words for it, and the
-/// events a call emits.
+/// a caller needs, whether a call reads or writes, whether a call needs the owner's
+/// one-use confirmation token, the owner's plain words for it, and the events a call emits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     pub name: String,
@@ -99,6 +99,7 @@ pub struct Capability {
     pub tier: Tier,
     pub needs: String,
     pub access: Access,
+    pub confirm: bool,
     pub words: String,
     pub emits: Vec<Event>,
 }

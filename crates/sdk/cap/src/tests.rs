@@ -60,6 +60,7 @@ fn settings_cap_parses_to_its_ast() {
                 tier: Tier::Kernel,
                 needs: "settings.write".to_owned(),
                 access: Access::Write,
+                confirm: false,
                 words: "Change what team agents do when the app quits".to_owned(),
                 emits: vec![Event {
                     kind: "AgentQuitSaved".to_owned(),
@@ -236,6 +237,40 @@ fn an_unknown_access_word_is_refused() {
     assert_eq!(
         refused("capability s.c() -> unit\n  tier: t1\n  needs: s.w\n  access: Read"),
         at("cap_unknown_access", 4, 11)
+    );
+}
+
+#[test]
+fn a_confirm_line_marks_a_capability_for_the_owner_token() {
+    let guarded = parse(
+        "capability s.c() -> unit\n  tier: t3\n  needs: s.w\n  access: write\n  confirm: owner\n  words: \"w\"",
+    )
+    .expect("parses");
+    assert!(guarded.capabilities[0].confirm);
+    let plain = parse(
+        "capability s.c() -> unit\n  tier: t3\n  needs: s.w\n  access: write\n  words: \"w\"",
+    )
+    .expect("parses");
+    assert!(!plain.capabilities[0].confirm);
+}
+
+#[test]
+fn an_unknown_confirm_word_is_refused() {
+    assert_eq!(
+        refused(
+            "capability s.c() -> unit\n  tier: t3\n  needs: s.w\n  access: write\n  confirm: yes\n  words: \"w\""
+        ),
+        at("cap_unknown_confirm", 5, 12)
+    );
+}
+
+#[test]
+fn a_read_capability_cannot_need_the_owner_token() {
+    assert_eq!(
+        refused(
+            "capability s.c() -> unit\n  tier: t3\n  needs: s.w\n  access: read\n  confirm: owner\n  words: \"w\""
+        ),
+        at("cap_confirm_read", 5, 3)
     );
 }
 

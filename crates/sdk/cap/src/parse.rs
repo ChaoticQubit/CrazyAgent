@@ -319,8 +319,9 @@ impl<'s> Parser<'s> {
     }
 
     /// Consumes a capability after `capability`: its dotted name, inputs, output, tier,
-    /// permission, access, the owner's words and events. Output: the capability, or the
-    /// first refusal, among them `cap_missing_access`, `cap_unknown_access` and
+    /// permission, access, the optional `confirm: owner` line, the owner's words and
+    /// events. Output: the capability, or the first refusal, among them `cap_missing_access`,
+    /// `cap_unknown_access`, `cap_confirm_read`, `cap_unknown_confirm` and
     /// `cap_missing_words`.
     fn capability(&mut self) -> Result<Capability, ParseError> {
         let name = self.declare(Shape::Dotted)?;
@@ -355,6 +356,19 @@ impl<'s> Parser<'s> {
             _ => return Err(access_token.refuse("cap_unknown_access")),
         };
         self.spots.accesses.push(Spot::of(&access_token));
+        let confirm = self.peek().kind == Kind::Word && self.peek().text == "confirm";
+        if confirm {
+            let line = self.peek();
+            if access == Access::Read {
+                return Err(line.refuse("cap_confirm_read"));
+            }
+            self.next();
+            self.expect(Kind::Colon)?;
+            let owner = self.expect(Kind::Word)?;
+            if owner.text != "owner" {
+                return Err(owner.refuse("cap_unknown_confirm"));
+            }
+        }
         self.keyword("words", "cap_missing_words")?;
         let words = self.expect(Kind::Text)?.text.to_owned();
         let mut emits: Vec<(Token<'s>, Event)> = Vec::new();
@@ -387,6 +401,7 @@ impl<'s> Parser<'s> {
             tier,
             needs,
             access,
+            confirm,
             words,
             emits: emits.into_iter().map(|(_, event)| event).collect(),
         })
