@@ -9,7 +9,7 @@ use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
-use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
+use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::prune;
 use crate::sdk_exec;
 use crate::serving::Serving;
@@ -111,10 +111,7 @@ fn stopped() -> String {
             Ok(listener) => listener,
             Err(error) => return format!("host_bind_failed {error}"),
         };
-        let root = match kernel_sandbox::paths::canonical(layout.state_root())
-            .map_err(|_| OwnerError("owner_root_requires_canonical_trusted_path".to_owned()))
-            .and_then(|path| KeyRoot::open(&path))
-        {
+        let root = match open_root(layout.state_root()) {
             Ok(root) => root,
             Err(error) => return error.0,
         };

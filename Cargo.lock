@@ -940,8 +940,10 @@ dependencies = [
 name = "crazyagent-bus-gateway"
 version = "2.4.4"
 dependencies = [
+ "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
  "crazyagent-kernel-security",
  "crazyagent-sdk",
  "crazyagent-win-sandbox",
