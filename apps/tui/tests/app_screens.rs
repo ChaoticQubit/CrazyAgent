@@ -10,7 +10,7 @@ use crazyagent_tui::app::{App, screen};
 use crazyagent_tui::glyphs::UNICODE;
 use crazyagent_tui::keys::Key;
 use crazyagent_tui::theme::{Appearance, Colors, Depth, Theme};
-use host_client::session::{Session, Timing};
+use host_client::session::{Phase, Session, Timing};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tokio::task::LocalSet;
@@ -57,7 +57,7 @@ async fn until(driver: &mut Driver, wanted: impl Fn(&str) -> bool) -> String {
             return shown;
         }
         assert!(started.elapsed() < Duration::from_secs(20), "{shown}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     }
 }
 
@@ -103,5 +103,35 @@ fn home_draws_the_placed_pages_and_settings_opens_from_the_links() {
         println!("{help}");
         driver.app.key(&Key::Esc, Instant::now());
         until(&mut driver, |shown| !shown.contains("Change section")).await;
+    });
+}
+
+#[test]
+fn the_host_runs_an_owner_capability_only_with_the_token_the_terminal_mints() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    host.serving();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let endpoint = bus_gateway::listener::host_endpoint(&state_root(&base));
+        let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+        let session = session.for_terminal();
+        let input = serde_json::json!({ "id": "1", "version": "1" });
+        let bare = session
+            .call("questions-ui", Phase::Act, "questions.dismiss", &input)
+            .await;
+        let needs =
+            |answer: &serde_json::Value| answer.to_string().contains("capability_needs_owner");
+        assert!(needs(&bare), "{bare}");
+        let with = session
+            .confirmed_call("questions-ui", "questions.dismiss", &input)
+            .await;
+        println!("{with}");
+        assert!(!needs(&with), "{with}");
+        assert!(!with.to_string().contains("confirm_refused"), "{with}");
+        assert_eq!(with["uncertain"], false);
     });
 }

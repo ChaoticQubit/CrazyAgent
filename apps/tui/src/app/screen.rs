@@ -2,11 +2,14 @@
 //! overlay over them. Every word that did not come from this crate is stripped of control
 //! characters before it reaches the terminal.
 
+use std::time::Instant;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
+use super::confirm::Prompt;
 use super::places::{LATER_AREA, LATER_TITLE};
 use super::route::Route;
 use super::view::FOCUS_MARK;
@@ -217,10 +220,45 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
         .collect()
 }
 
+/// The owner's prompt, alone on the screen so no page can imitate or cover it. The keys
+/// that answer it stay on the last line however long the input is.
+fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect, theme: &Theme) {
+    let width = area.width.max(PAGE_CELLS_MIN);
+    let mut lines = paragraphs("Confirm this change", Role::Heading, width, theme);
+    let asks = format!("{} asks to run {}", prompt.asker, prompt.capability);
+    lines.extend(paragraphs(&asks, Role::Warning, width, theme));
+    lines.push(Line::default());
+    for (name, value) in &prompt.fields {
+        let field = format!("{name}: {value}");
+        let parts = wrap(&field, usize::from(width));
+        lines.extend(parts.into_iter().map(Line::raw));
+    }
+    let room = usize::from(area.height).saturating_sub(2).max(1);
+    app.asks.scroll = app.asks.scroll.min(lines.len().saturating_sub(room));
+    let more = lines.len() > room;
+    let mut shown: Vec<Line<'static>> =
+        lines.into_iter().skip(app.asks.scroll).take(room).collect();
+    shown.resize(room, Line::default());
+    let rest = if more {
+        "  PgUp PgDn shows the rest."
+    } else {
+        ""
+    };
+    let keys = format!("y confirms. n or Esc cancels.{rest}");
+    shown.push(Line::default());
+    shown.push(styled(keys, Role::Accent, theme));
+    draw_lines(buffer, area, &shown);
+    app.prompt_drawn(Instant::now());
+}
+
 /// Draws the whole client. Inputs: the client, the buffer, its area, the theme and the
 /// glyphs. The client keeps the scroll that shows its focus.
 pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let width = area.width.max(PAGE_CELLS_MIN);
+    if let Some(prompt) = app.prompt() {
+        confirmation(app, &prompt, buffer, area, theme);
+        return;
+    }
     let mut head = head(app, width, theme);
     let head_focus = marked(&mut head, theme, glyphs);
     let mut body = body(app, width, theme, glyphs);

@@ -178,6 +178,13 @@ fn code_of(value: &Value) -> Lost {
 }
 
 /// The reply a plugin reads for a call that the bus did not complete.
+/// Whether a call's words may go on the wire.
+fn is_call(plugin: &str, capability: &str, input: &Value) -> bool {
+    is_plugin_name(plugin)
+        && (1..=CAPABILITY_BYTES_MAX).contains(&capability.len())
+        && input.is_object()
+}
+
 fn failed(code: &str) -> Value {
     json!({ "refused": { "kind": "failed", "code": code } })
 }
@@ -453,21 +460,64 @@ impl Session {
     /// Output: `reply`, the value the plugin's host call resolves to, and `uncertain`, true
     /// only for an `act` that was sent and got no reply frame.
     pub async fn call(&self, plugin: &str, phase: Phase, capability: &str, input: &Value) -> Value {
+        self.carry(plugin, phase, capability, input, None).await
+    }
+
+    /// One call the owner confirmed by an input this process took itself: mints the host's
+    /// token for this session, capability and input, then makes the call with it in the act
+    /// phase. Inputs: as [`Self::call`]. Output: as [`Self::call`]; a refused mint is the
+    /// reply and no call is made.
+    pub async fn confirmed_call(&self, plugin: &str, capability: &str, input: &Value) -> Value {
         let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
-        if !is_plugin_name(plugin)
-            || capability.is_empty()
-            || capability.len() > CAPABILITY_BYTES_MAX
-            || !input.is_object()
-        {
+        if !is_call(plugin, capability, input) {
+            return refused("sdk_input_invalid");
+        }
+        let named = Value::from(capability).to_string();
+        let text = Value::from(input.to_string()).to_string();
+        let minted = self
+            .on_session(plugin, Phase::Render, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"confirm","session":"{id}","capability":{named},"input":{text}}}"#
+                ))
+            })
+            .await;
+        let minted = match minted {
+            Ok(minted) => minted,
+            Err(lost) => return refused(lost.code()),
+        };
+        let token = minted["confirm"]
+            .as_str()
+            .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(token) = token else {
+            return refused(code_of(&minted["refused"]).code());
+        };
+        let token = Zeroizing::new(token.to_owned());
+        self.carry(plugin, Phase::Act, capability, input, Some(&token))
+            .await
+    }
+
+    async fn carry(
+        &self,
+        plugin: &str,
+        phase: Phase,
+        capability: &str,
+        input: &Value,
+        confirm: Option<&str>,
+    ) -> Value {
+        let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
+        if !is_call(plugin, capability, input) {
             return refused("sdk_input_invalid");
         }
         let capability = Value::from(capability).to_string();
+        let confirm = confirm.map_or(String::new(), |token| format!(r#","confirm":"{token}""#));
+        let confirm = Zeroizing::new(confirm);
         let input = Value::from(input.to_string()).to_string();
         let answered = self
             .on_session(plugin, phase, |id| {
                 Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input}}}"#,
-                    phase.word()
+                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input}{}}}"#,
+                    phase.word(),
+                    confirm.as_str()
                 ))
             })
             .await;

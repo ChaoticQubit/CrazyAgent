@@ -1,8 +1,9 @@
 //! The client with the host's answers played by the row: what the keys do to the placed
 //! pages.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use crazyagent_tui::app::confirm::CONFIRM_DWELL_MS;
 use crazyagent_tui::app::places::Places;
 use crazyagent_tui::app::route::Route;
 use crazyagent_tui::app::{App, Effect, Item, screen};
@@ -52,7 +53,7 @@ fn settle(app: &mut App) -> Vec<(Phase, String, Value)> {
                 made.push((phase, call.capability, call.input));
             }
         }
-        if !app.busy() {
+        if !app.busy() || app.prompt().is_some() {
             return made;
         }
     }
@@ -111,8 +112,8 @@ fn the_questions_tab_draws_the_waiting_question_as_a_full_page() {
     assert!(shown.contains("Questions"), "{shown}");
 }
 
-#[test]
-fn a_typed_answer_goes_to_the_host_from_the_act_phase() {
+/// Types an answer into the question's note and presses its Answer button.
+fn answering() -> App {
     let mut app = questions();
     let field = (0..200).find(|_| {
         app.key(&Key::Tab, Instant::now());
@@ -127,12 +128,76 @@ fn a_typed_answer_goes_to_the_host_from_the_act_phase() {
     focus_on(&mut app, "Answer");
     app.key(&Key::Enter, Instant::now());
     let made = settle(&mut app);
-    let (phase, _, input) = made
-        .iter()
-        .find(|(_, capability, _)| capability == "questions.answer")
-        .unwrap_or_else(|| panic!("no answer sent: {made:?}"));
-    assert_eq!(*phase, Phase::Act);
+    assert!(
+        made.iter()
+            .all(|(_, capability, _)| capability != "questions.answer"),
+        "an owner capability was called without the owner: {made:?}"
+    );
+    app
+}
+
+/// A time by which a drawn prompt takes its confirming key.
+fn seen() -> Instant {
+    Instant::now() + Duration::from_millis(CONFIRM_DWELL_MS + 1)
+}
+
+fn confirmed(app: &mut App) -> Option<(u64, u64, String, Value)> {
+    app.effects().into_iter().find_map(|effect| match effect {
+        Effect::Confirmed { page, call, .. } => Some((page, call.id, call.capability, call.input)),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_owner_capability_waits_behind_a_prompt_the_app_draws_alone() {
+    let mut app = answering();
+    let shown = text(&mut app, 90);
+    assert!(shown.contains("asks to run questions.answer"), "{shown}");
+    assert!(shown.contains("both"), "{shown}");
+    assert!(shown.contains("y confirms"), "{shown}");
+    assert!(!shown.contains("Which store?"), "{shown}");
+}
+
+#[test]
+fn only_a_y_typed_after_the_prompt_was_seen_confirms() {
+    let mut app = answering();
+    let before = Instant::now();
+    app.key(&Key::Char('y'), seen());
+    assert_eq!(confirmed(&mut app), None, "the prompt was never drawn");
+    text(&mut app, 90);
+    app.key(&Key::Char('y'), before);
+    app.key(&Key::Enter, seen());
+    app.key(&Key::Char('Y'), seen());
+    app.key(&Key::Paste("y".into()), seen());
+    assert_eq!(confirmed(&mut app), None);
+    app.key(&Key::Char('y'), seen());
+    let (page, call, capability, input) = confirmed(&mut app).expect("the call is confirmed");
+    assert_eq!(capability, "questions.answer");
     assert!(input.to_string().contains("both"), "{input}");
+    assert!(app.prompt().is_none());
+    app.reply(page, call, &json!({ "ok": "settled" }), false);
+    settle(&mut app);
+    let shown = text(&mut app, 90);
+    assert!(!shown.contains("stopped"), "{shown}");
+}
+
+#[test]
+fn a_cancelled_prompt_calls_nothing_and_a_slow_owner_stops_no_plugin() {
+    let mut app = answering();
+    text(&mut app, 90);
+    let later = Instant::now() + Duration::from_secs(10);
+    app.pump(later);
+    app.key(&Key::Esc, later);
+    app.pump(later);
+    let made = settle(&mut app);
+    assert!(
+        made.iter()
+            .all(|(_, capability, _)| capability != "questions.answer")
+    );
+    assert!(app.prompt().is_none());
+    let shown = text(&mut app, 90);
+    assert!(shown.contains("Which store?"), "{shown}");
+    assert!(!shown.contains("stopped"), "{shown}");
 }
 
 #[test]

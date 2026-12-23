@@ -1335,6 +1335,7 @@ dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-host",
  "crazyagent-host-client",
+ "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
  "crazyagent-kernel-security",
  "crazyagent-ui",

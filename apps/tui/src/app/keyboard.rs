@@ -206,11 +206,14 @@ impl App {
         }
     }
 
-    /// Takes one key press. Inputs: the key and the time.
+    /// Takes one key press. Inputs: the key and when it was typed.
     pub fn key(&mut self, key: &Key, now: Instant) {
         if matches!(key, Key::Ctrl('q' | 'c')) {
             self.effects.push(Effect::Quit);
             return;
+        }
+        if self.prompt().is_some() {
+            return self.confirm_key(key, now);
         }
         match key {
             Key::Tab | Key::Down => return self.step(1),

@@ -18,6 +18,7 @@ test-support = []
 [dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
 crazyagent-host-client = { path = "../../crates/host_client" }
+crazyagent-kernel-plugin-host = { path = "../../crates/kernel/plugin_host" }
 crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-ui = { path = "../../crates/sdk/ui" }

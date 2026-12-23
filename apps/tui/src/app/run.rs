@@ -110,6 +110,16 @@ impl Driver {
                     let _ = done.send(Done::Call { page, call, answer }).await;
                 });
             }
+            Effect::Confirmed { page, plugin, call } => {
+                let done = self.done.clone();
+                tokio::task::spawn_local(async move {
+                    let answer = session
+                        .confirmed_call(&plugin, &call.capability, &call.input)
+                        .await;
+                    let call = call.id;
+                    let _ = done.send(Done::Call { page, call, answer }).await;
+                });
+            }
             Effect::Close { plugin, release } => {
                 tokio::task::spawn_local(async move { session.close(&plugin, release).await });
             }
@@ -119,12 +129,13 @@ impl Driver {
     }
 }
 
-/// Reads terminal events on a thread of their own until the client stops listening.
-fn keyboard() -> mpsc::Receiver<Event> {
+/// Reads terminal events on a thread of their own until the client stops listening, each
+/// with the time it was typed.
+fn keyboard() -> mpsc::Receiver<(Instant, Event)> {
     let (send, receive) = mpsc::channel(EVENTS_MAX);
     std::thread::spawn(move || {
         while let Ok(event) = event::read() {
-            if send.blocking_send(event).is_err() {
+            if send.blocking_send((Instant::now(), event)).is_err() {
                 return;
             }
         }
@@ -152,9 +163,9 @@ async fn serve(
         tokio::select! {
             _ = tick.tick() => {}
             event = events.recv() => {
-                let Some(event) = event else { return Ok(()) };
+                let Some((typed, event)) = event else { return Ok(()) };
                 if let Some(key) = key_of(event) {
-                    driver.app.key(&key, Instant::now());
+                    driver.app.key(&key, typed);
                 }
             }
         }

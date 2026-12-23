@@ -2,6 +2,7 @@
 //! and the effects asked of the host. It does no input or output of its own; the loop in
 //! [`run`] carries its effects and draws it through [`screen`].
 
+pub mod confirm;
 mod keyboard;
 pub mod places;
 pub mod route;
@@ -34,6 +35,13 @@ pub enum Effect {
         page: u64,
         plugin: String,
         phase: Phase,
+        call: HostCall,
+    },
+    /// Mint the owner's token for this call, make it, and hand [`App::reply`] what came
+    /// back. Asked for only after the owner's key press.
+    Confirmed {
+        page: u64,
+        plugin: String,
         call: HostCall,
     },
     /// The plugin's session stops; `release` when no page of it is shown any more.
@@ -75,7 +83,7 @@ pub(crate) struct Instance {
     pub(crate) target: Option<String>,
     pub(crate) slot: String,
     pub(crate) label: String,
-    js: Option<JsPlugin>,
+    pub(crate) js: Option<JsPlugin>,
     pub(crate) shown: CheckedPage,
     pub(crate) values: Values,
     kinds: Vec<String>,
@@ -101,6 +109,7 @@ pub struct App {
     arrows: Arrows,
     keys: Vec<KeyHint>,
     effects: Vec<Effect>,
+    pub(crate) asks: confirm::Asks,
     next: u64,
 }
 
@@ -140,6 +149,7 @@ impl App {
             arrows,
             keys: hints(),
             effects: Vec::new(),
+            asks: confirm::Asks::default(),
             next: 0,
         };
         app.go(Route::Home, now);
@@ -222,6 +232,9 @@ impl App {
             }
         }
         self.pages = kept;
+        let pages = &self.pages;
+        self.asks
+            .keep(|serial| pages.iter().any(|page| page.serial == serial));
     }
 
     fn open(&mut self, place: &Place, target: Option<String>, now: Instant) -> Instance {
@@ -312,6 +325,9 @@ impl App {
     }
 
     fn pump_page(&mut self, page: &mut Instance, now: Instant, stopped: &mut Vec<String>) {
+        if self.asks.holds(page.serial) {
+            return;
+        }
         let (Some(js), Some(phase)) = (page.js.as_mut(), page.running) else {
             return;
         };
@@ -319,6 +335,10 @@ impl App {
             Pump::Idle | Pump::Pending => {}
             Pump::Calls(calls) => {
                 for call in calls {
+                    if phase == Phase::Act && confirm::needs_owner(&call.capability) {
+                        self.asks.push(page.serial, &page.plugin, &page.label, call);
+                        continue;
+                    }
                     self.effects.push(Effect::Call {
                         page: page.serial,
                         plugin: page.plugin.clone(),
