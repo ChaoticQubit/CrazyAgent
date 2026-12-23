@@ -77,11 +77,20 @@ const WORDS: Readonly<Record<string, string>> = {
   context_item_id: "Use a name of at most 57 bytes with no slash.",
   context_items_full: "This project has as many context items as it can hold.",
   project_unknown: "This project is not in your projects folder.",
+  project_folder_missing: "This project's folder is gone.",
+  process_import_outside: "It links to a file outside the project.",
+  process_import_unsafe: "It is not a plain file of yours.",
+  process_import_unreadable: "It could not be read.",
 };
 
 /** What a page says for a refused call. Inputs: what was tried and the refusal. Output: the
  * words. */
 export function failure(tried: string, refusal: Refusal): string {
   const code = "code" in refusal ? refusal.code : refusal.kind;
-  return `${tried} ${WORDS[code] ?? `The app answered ${code}.`}`;
+  return `${tried} ${words(code)}`;
+}
+
+/** What a page says for a code. Input: the code. Output: the words. */
+export function words(code: string): string {
+  return WORDS[code] ?? `The app answered ${code}.`;
 }

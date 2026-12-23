@@ -15,8 +15,11 @@ use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
 use serde::{Deserialize, Serialize};
 
+mod files;
 #[cfg(test)]
 mod tests;
+
+pub use self::files::{NAME_REFUSED, PROJECT_FILES};
 
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
@@ -257,6 +260,15 @@ pub struct PolicyCaps<'r> {
 }
 
 impl project_policy::Provide for PolicyCaps<'_> {
+    fn instruction_file(
+        &self,
+        _: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<project_policy::InstructionFile, Refusal> {
+        files::read(&project_folder(self.storage, self.state, &project)?, &name)
+    }
+
     fn get(
         &self,
         _: &'static str,

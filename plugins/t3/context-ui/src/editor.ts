@@ -4,6 +4,15 @@ import { button, el, row, stack, text } from "../../../../crates/sdk/ts/src/page
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { bytes, failure, parts, shown, TEXT_BYTES_MAX } from "./text.ts";
 
+/** A text offered to the editor: its dialog's words, and whether it goes after the editor's
+ * text or replaces it. */
+export type Preview = {
+  readonly title: string;
+  readonly about: string;
+  readonly text: string;
+  readonly append: boolean;
+};
+
 /** What the editor of one scope holds between draws. `draft` is the owner's text once an
  * action has taken it, `drawn` what the fields last started from, and `turn` renames the
  * fields so a new text replaces what was typed. */
@@ -16,7 +25,7 @@ type Editor = {
   stale: boolean;
   note: string;
   failed: string;
-  preview: string | null;
+  preview: Preview | null;
 };
 
 const fresh = (project: string | null): Editor => ({
@@ -86,10 +95,10 @@ export async function editor(host: Host, project: string | null, extra: (ids: re
   tree.push(row(app, ...(held.stale ? [] : [button("Discard edits", "discard")]), ...extra(ids)));
   if (held.preview !== null) {
     tree.push(el(
-      { kind: "dialog", title: "CrazyAgent default process" },
-      text("It replaces the editor's text; nothing is saved until you click Save.", "muted"),
-      ...read(held.preview),
-      row(button("Cancel", "cancel"), button("Put in the editor", "use")),
+      { kind: "dialog", title: held.preview.title },
+      text(held.preview.about, "muted"),
+      ...read(held.preview.text),
+      row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
     ));
   }
   return stack(...tree);
@@ -111,11 +120,19 @@ async function save(host: Host, inputs: Readonly<Record<string, string>>): Promi
   replace(value);
 }
 
-/** Puts a text at the end of the editor's, after a blank line. Inputs: the fields an action
- * sent and the text. Output: none. */
-export function append(inputs: Readonly<Record<string, string>>, added: string): void {
-  const before = typed(inputs).replace(/\n+$/u, "");
-  replace(before === "" ? added : `${before}\n\n${added}`);
+/** Keeps what the owner typed and offers a seed, or says why there is none. Inputs: the
+ * fields the action sent, the seed or null, and the failure or "". Output: none. */
+export function offer(inputs: Readonly<Record<string, string>>, preview: Preview | null, failed: string): void {
+  held.draft = typed(inputs);
+  held.preview = preview;
+  held.failed = failed;
+}
+
+/** Takes the offered text into the editor, after its text and a blank line when it appends. */
+function take(inputs: Readonly<Record<string, string>>, preview: Preview): void {
+  const before = preview.append ? typed(inputs).replace(/\n+$/u, "") : "";
+  replace(before === "" ? preview.text : `${before}\n\n${preview.text}`);
+  held.preview = null;
 }
 
 /** Runs an editor action: save, reload, discard, clear, default, use or cancel. Inputs: the host, the
@@ -130,11 +147,15 @@ export async function edit(host: Host, id: string, inputs: Readonly<Record<strin
   } else if (id === "clear") replace("");
   else if (id === "default") {
     const found = await defaultProcess(host);
-    held.draft = typed(inputs);
-    if (found.ok) held.preview = found.value.join("");
-    else held.failed = failure("Couldn't read the default process.", found.refusal);
-  } else if (id === "use" && held.preview !== null) {
-    replace(held.preview);
-    held.preview = null;
-  } else if (id === "cancel") held.preview = null;
+    if (!found.ok) offer(inputs, null, failure("Couldn't read the default process.", found.refusal));
+    else {
+      offer(inputs, {
+        title: "CrazyAgent default process",
+        about: "It replaces the editor's text; nothing is saved until you click Save.",
+        text: found.value.join(""),
+        append: false,
+      }, "");
+    }
+  } else if (id === "use" && held.preview !== null) take(inputs, held.preview);
+  else if (id === "cancel") held.preview = null;
 }

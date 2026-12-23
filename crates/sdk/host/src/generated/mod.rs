@@ -2510,6 +2510,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.instruction_file (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_instruction_file(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
+        self.caller.call(
+            &project_policy::INSTRUCTION_FILE,
+            (project, name),
+            |(project, name)| project_policy::check_instruction_file_input(project, name),
+            |(project, name)| {
+                self.providers
+                    .project_policy
+                    .instruction_file(self.caller.plugin(), project, name)
+            },
+            project_policy::check_instruction_file_output,
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

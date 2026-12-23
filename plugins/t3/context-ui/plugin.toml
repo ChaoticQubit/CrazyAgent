@@ -2,6 +2,6 @@ plugin = "context-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["context.edit", "context.read"]
+permissions = ["context.edit", "context.read", "project_policy.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

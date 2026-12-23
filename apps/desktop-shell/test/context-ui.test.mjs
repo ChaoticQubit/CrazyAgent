@@ -124,3 +124,31 @@ test("a refused text read offers to try again", async () => {
   assert.ok(texts(page).includes("Couldn't load the instructions. The app answered down."));
   assert.deepEqual(actions(page), ["retry"]);
 });
+
+test("Import previews the project's files and adds them after the typed text", async () => {
+  const found = {
+    "CLAUDE.md": { found: true, chunks: ["use tabs"], refused: null },
+    "AGENTS.md": { found: true, chunks: [], refused: "process_import_outside" },
+  };
+  const plugin = await loadPlugin("context-ui", {
+    "context.process_text": saved("mine"),
+    "project_policy.instruction_file": ({ name }) => ok(found[name] ?? { found: false, chunks: [], refused: null }),
+  });
+  await plugin.render(process);
+  await plugin.act("from-files", { "text-0-0": "typed" });
+  const asked = (await plugin.render(process)).page;
+  assert.equal(nodes(asked, "dialog")[0].title, "Instructions from your project's files");
+  assert.ok(texts(asked).includes("AGENTS.md: It links to a file outside the project."));
+  await plugin.act("use", values(asked));
+  assert.deepEqual(Object.values(values((await plugin.render(process)).page)), ["typed\n\n### Imported from CLAUDE.md\n\nuse tabs"]);
+});
+
+test("Import says when the project has no instruction file", async () => {
+  const plugin = await loadPlugin("context-ui", {
+    "context.process_text": saved(""),
+    "project_policy.instruction_file": ok({ found: false, chunks: [], refused: null }),
+  });
+  await plugin.render(process);
+  await plugin.act("from-files", { "text-0-0": "" });
+  assert.ok(texts((await plugin.render(process)).page).includes("No instruction files found in this project."));
+});

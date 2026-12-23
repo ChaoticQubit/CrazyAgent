@@ -141,6 +141,7 @@ export const CAPABILITIES: readonly Capability[] = [
   process.INSTALL,
   project_policy.GET,
   project_policy.SAVE,
+  project_policy.INSTRUCTION_FILE,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,

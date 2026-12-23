@@ -343,3 +343,40 @@ fn a_save_refuses_a_hidden_folder_the_launch_would_refuse() {
         );
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn an_instruction_file_is_read_only_from_inside_the_project() {
+    let folders = folders();
+    let project = &folders.project;
+    let outside = folders.root.join("outside.md");
+    fs::write(&outside, "not yours").unwrap();
+    fs::write(project.join("CLAUDE.md"), "rules\n").unwrap();
+    std::os::unix::fs::symlink(&outside, project.join("AGENTS.md")).unwrap();
+    fs::create_dir_all(project.join(".claude")).unwrap();
+    fs::write(project.join(".claude/CLAUDE.md"), [0xff, 0xfe]).unwrap();
+    with_policies(&folders, |policies, _| {
+        let read = |name: &str| {
+            policies.instruction_file("context-ui", PROJECT.to_owned(), name.to_owned())
+        };
+        let own = read("CLAUDE.md").unwrap();
+        assert_eq!((own.found, own.chunks.concat().as_str()), (true, "rules\n"));
+        let linked = read("AGENTS.md").unwrap();
+        assert_eq!(linked.refused.as_deref(), Some("process_import_outside"));
+        assert!(linked.chunks.is_empty());
+        let binary = read(".claude/CLAUDE.md").unwrap();
+        assert_eq!(binary.refused.as_deref(), Some("process_text_invalid"));
+        assert!(!read("CLAUDE.local.md").unwrap().found);
+        fs::write(project.join("CLAUDE.local.md"), "a".repeat(65_537)).unwrap();
+        let large = read("CLAUDE.local.md").unwrap();
+        assert_eq!(large.refused.as_deref(), Some("process_text_too_large"));
+        for name in ["../outside.md", "secret", "/etc/hosts"] {
+            assert_eq!(
+                read(name).err(),
+                Some(Refusal::Rejected {
+                    code: super::NAME_REFUSED.to_owned()
+                })
+            );
+        }
+    });
+}

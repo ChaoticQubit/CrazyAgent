@@ -1022,11 +1022,17 @@ interface project-policy-types {
     hidden-paths: list<string>,
     version: u64,
   }
+
+  record instruction-file {
+    found: bool,
+    chunks: list<string>,
+    refused: option<string>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{stored-policy};
+  use project-policy-types.{instruction-file as project-policy-instruction-file, stored-policy};
 
   get: func(project: string) -> result<stored-policy, refusal>;
 
@@ -1037,6 +1043,11 @@ interface project-policy {
     hidden-paths: list<string>,
     version: u64,
   ) -> result<u64, refusal>;
+
+  instruction-file: func(
+    project: string,
+    name: string,
+  ) -> result<project-policy-instruction-file, refusal>;
 }
 
 interface project-rows-types {

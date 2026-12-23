@@ -449,13 +449,21 @@ const WORDS                                   = {
   context_item_id: "Use a name of at most 57 bytes with no slash.",
   context_items_full: "This project has as many context items as it can hold.",
   project_unknown: "This project is not in your projects folder.",
+  project_folder_missing: "This project's folder is gone.",
+  process_import_outside: "It links to a file outside the project.",
+  process_import_unsafe: "It is not a plain file of yours.",
+  process_import_unreadable: "It could not be read.",
 };
 
 function failure(tried        , refusal         )         {
   const code = "code" in refusal ? refusal.code : refusal.kind;
-  return `${tried} ${WORDS[code] ?? `The app answered ${code}.`}`;
+  return `${tried} ${words(code)}`;
 }
-return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, parts, failure };
+
+function words(code        )         {
+  return WORDS[code] ?? `The app answered ${code}.`;
+}
+return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, parts, failure, words };
 })();
 
 const __m4 = (() => {
@@ -653,10 +661,10 @@ async function editor(host      , project               , extra                 
   tree.push(row(app, ...(held.stale ? [] : [button("Discard edits", "discard")]), ...extra(ids)));
   if (held.preview !== null) {
     tree.push(el(
-      { kind: "dialog", title: "CrazyAgent default process" },
-      text("It replaces the editor's text; nothing is saved until you click Save.", "muted"),
-      ...read(held.preview),
-      row(button("Cancel", "cancel"), button("Put in the editor", "use")),
+      { kind: "dialog", title: held.preview.title },
+      text(held.preview.about, "muted"),
+      ...read(held.preview.text),
+      row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
     ));
   }
   return stack(...tree);
@@ -678,9 +686,16 @@ async function save(host      , inputs                                  )       
   replace(value);
 }
 
-function append(inputs                                  , added        )       {
-  const before = typed(inputs).replace(/\n+$/u, "");
-  replace(before === "" ? added : `${before}\n\n${added}`);
+function offer(inputs                                  , preview                , failed        )       {
+  held.draft = typed(inputs);
+  held.preview = preview;
+  held.failed = failed;
+}
+
+function take(inputs                                  , preview         )       {
+  const before = preview.append ? typed(inputs).replace(/\n+$/u, "") : "";
+  replace(before === "" ? preview.text : `${before}\n\n${preview.text}`);
+  held.preview = null;
 }
 
 async function edit(host      , id        , inputs                                  )                {
@@ -693,22 +708,137 @@ async function edit(host      , id        , inputs                              
   } else if (id === "clear") replace("");
   else if (id === "default") {
     const found = await defaultProcess(host);
-    held.draft = typed(inputs);
-    if (found.ok) held.preview = found.value.join("");
-    else held.failed = failure("Couldn't read the default process.", found.refusal);
-  } else if (id === "use" && held.preview !== null) {
-    replace(held.preview);
-    held.preview = null;
-  } else if (id === "cancel") held.preview = null;
+    if (!found.ok) offer(inputs, null, failure("Couldn't read the default process.", found.refusal));
+    else {
+      offer(inputs, {
+        title: "CrazyAgent default process",
+        about: "It replaces the editor's text; nothing is saved until you click Save.",
+        text: found.value.join(""),
+        append: false,
+      }, "");
+    }
+  } else if (id === "use" && held.preview !== null) take(inputs, held.preview);
+  else if (id === "cancel") held.preview = null;
 }
-return { editor, append, edit };
+return { editor, offer, edit };
 })();
 
-const { el, heading, reply, stack, text } = __m0;
+const __m6 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
+})();
+
+const __m7 = (() => {
+const { instructionFile } = __m6;
+const { offer } = __m5;
+const { failure, words } = __m3;
+const FILES = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "CLAUDE.local.md"];
+
+async function importFiles(host      , project        , inputs                                  )                {
+  const found           = [];
+  const left           = [];
+  for (const name of FILES) {
+    const read = await instructionFile(host, project, name);
+    if (!read.ok) return offer(inputs, null, failure("Couldn't read your project's files.", read.refusal));
+    if (!read.value.found) continue;
+    const refused = read.value.refused;
+    const body = read.value.chunks.join("").trim();
+    if (refused !== null) left.push(`${name}: ${words(refused)}`);
+    else if (body !== "") found.push(`### Imported from ${name}\n\n${body}`);
+  }
+  if (found.length === 0) {
+    return offer(inputs, null, left.length === 0 ? "No instruction files found in this project." : left.join(" "));
+  }
+  offer(inputs, {
+    title: "Instructions from your project's files",
+    about: "They go after the editor's text. The files stay where they are and nothing is saved until you click Save.",
+    text: found.join("\n\n"),
+    append: true,
+  }, left.join(" "));
+}
+return { importFiles };
+})();
+
+const { button, el, heading, reply, stack, text } = __m0;
 const { act: contextAct, context } = __m4;
 const { edit, editor } = __m5;
+const { importFiles } = __m7;
 
 let page = "";
+let project = "";
 
 async function drawn(host      , input             )                {
   if (input.page === "settings") {
@@ -720,7 +850,9 @@ async function drawn(host      , input             )                {
   }
   if (input.target.kind !== "project") return el({ kind: "empty", text: "Open a project to see this." });
   if (input.page === "context") return context(host, input.target.id);
-  return stack(heading("Instructions"), await editor(host, input.target.id));
+  project = input.target.id;
+  const seeds = (ids                   ) => [button("Import from your project's files", "from-files", ids)];
+  return stack(heading("Instructions"), await editor(host, project, seeds));
 }
 
 async function render(host      , input             )                       {
@@ -731,6 +863,7 @@ async function render(host      , input             )                       {
 async function act(host      , action                                                                             )                {
   const inputs = action.inputs ?? {};
   if (page === "context") await contextAct(host, action.id, inputs);
+  else if (action.id === "from-files") await importFiles(host, project, inputs);
   else await edit(host, action.id, inputs);
 }
 
