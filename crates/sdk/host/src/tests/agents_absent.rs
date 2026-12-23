@@ -92,4 +92,32 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         )
         .map(drop),
     );
+    let harness = String::new;
+    seen(
+        sdk::generated::agents::Provide::sign_in(none.agents, "plugin", harness(), 1, false)
+            .map(drop),
+    );
+    seen(
+        sdk::generated::agents::Provide::sign_in_status(none.agents, "plugin", harness(), 1)
+            .map(drop),
+    );
+    seen(sdk::generated::agents::Provide::sign_in_code(
+        none.agents,
+        "plugin",
+        harness(),
+        1,
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::sign_in_cancel(
+        none.agents,
+        "plugin",
+        harness(),
+        1,
+    ));
+    seen(sdk::generated::agents::Provide::sign_out(
+        none.agents,
+        "plugin",
+        harness(),
+        1,
+    ));
 }

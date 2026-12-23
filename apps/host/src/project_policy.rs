@@ -65,6 +65,20 @@ pub struct LaunchPaths {
 }
 
 impl LaunchPaths {
+    /// Tells whether any folder is kept from the project's agents. Output: the answer.
+    pub(crate) fn hides(&self) -> bool {
+        !self.hidden.is_empty()
+    }
+
+    /// Test helper: paths that keep the agents out of one folder. Input: the folder.
+    #[cfg(test)]
+    pub(crate) fn hiding(folder: &str) -> Self {
+        Self {
+            reads: Vec::new(),
+            hidden: vec![folder.to_owned()],
+        }
+    }
+
     /// Puts the folders into a sandbox. A read folder that no longer passes its checks is
     /// left out. A hidden folder that is gone, sits outside the project, holds tracked
     /// files or cannot be hidden refuses the launch. Hidden folders are added last, so no

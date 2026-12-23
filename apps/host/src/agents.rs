@@ -3,13 +3,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues};
-use kernel_processes::exec::{Owner, RunId, Runs, WRITE_BYTES_MAX};
+use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -17,21 +17,27 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings,
-    LeftoverList,
+    LeftoverList, SignIn,
 };
 
 use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
+mod account_home;
+mod codex;
 mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
 mod records;
+mod sign_in;
+pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
+mod usage;
 
+use account_home::{Credential, Handoff, sign_in_home};
 use git::Git;
 use records::{Record, Records, State};
 
@@ -55,6 +61,20 @@ const EMPTY_TREES: [&str; 2] = [
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
 const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
+
+/// The endpoints Codex's model traffic goes to with its own sign-in: ChatGPT and the OpenAI
+/// API.
+const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
+
+/// How the host talks to a live harness: Claude Code takes stream-json lines, Codex holds an
+/// app-server conversation.
+enum Driver {
+    Claude,
+    Codex(codex::Session),
+    /// The harness's own screen on a pseudo-terminal, which only the owner reads and
+    /// types into.
+    Terminal,
+}
 
 /// The number of the next run this process makes, for its folder and profile names.
 pub(crate) static SEQ: AtomicU64 = AtomicU64::new(1 << 32);
@@ -94,6 +114,11 @@ pub trait Accounts: Send + Sync {
 struct Live {
     account: Option<u64>,
     run: RunId,
+    driver: Driver,
+    /// Records the run's usage until it ends.
+    usage: Option<usage::Follower>,
+    /// The copy of the account's sign-in in the agent's home, removed when the run ends.
+    credential: Option<Credential>,
     leaves: Leaves,
     _installed: InstalledSandbox,
 }
@@ -103,6 +128,8 @@ struct Held {
     records: Records,
     live: HashMap<String, Live>,
     owners: u64,
+    sign_ins: sign_in::SignIns,
+    shells: terminal::Shells,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -111,7 +138,7 @@ struct Held {
 pub struct AgentCaps {
     layout: HostLayout,
     exec: ExecCaps,
-    runs: Runs,
+    runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Box<dyn Accounts>,
     held: Mutex<Held>,
@@ -130,13 +157,15 @@ impl AgentCaps {
         Ok(Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
-            runs: Runs::default(),
+            runs: Arc::default(),
             projects,
             accounts,
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
                 owners: 0,
+                sign_ins: sign_in::SignIns::default(),
+                shells: terminal::Shells::new(),
             }),
         })
     }
@@ -202,11 +231,14 @@ impl AgentCaps {
     }
 
     /// Starts the harness of an agent in its sandbox and sends it its task.
-    fn launch(&self, held: &mut Held, record: &Record, picked: &Picked) -> Result<(), Refusal> {
+    fn launch(
+        &self,
+        held: &mut Held,
+        record: &Record,
+        picked: &Picked,
+        screen: Option<Size>,
+    ) -> Result<(), Refusal> {
         let spec = known_harness(&record.harness).map_err(rejected)?;
-        if spec.id != "claude-code" {
-            return Err(rejected("agents_harness_unserved"));
-        }
         if held
             .live
             .values()
@@ -230,13 +262,39 @@ impl AgentCaps {
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
-        match self.spawn(record, picked, start, &leaves) {
-            Ok((run, installed)) => {
+        match self.spawn(record, picked, start, &leaves, screen) {
+            Ok((run, driver, credential, installed)) => {
+                let codex = record.harness == "codex";
+                let followed = (codex || screen.is_none()).then(|| {
+                    usage::Follower::start(usage::Source {
+                        state_root: self.layout.state_root().to_path_buf(),
+                        runs: Arc::clone(&self.runs),
+                        owner,
+                        run,
+                        account: picked.id,
+                        project: record.project.clone(),
+                        agent: record.id.clone(),
+                        model: picked.model.clone(),
+                        rollouts: codex.then(|| leaves.home.clone()),
+                    })
+                });
+                let usage = match followed.transpose() {
+                    Ok(usage) => usage,
+                    Err(code) => {
+                        let _ = self.runs.stop(owner, run);
+                        drop(credential);
+                        torn_down(&leaves.folder, &leaves.profile);
+                        return Err(failed(code));
+                    }
+                };
                 held.live.insert(
                     record.id.clone(),
                     Live {
                         account: Some(picked.id),
                         run,
+                        driver,
+                        credential,
+                        usage,
                         leaves,
                         _installed: installed,
                     },
@@ -256,7 +314,8 @@ impl AgentCaps {
         picked: &Picked,
         start: Vec<String>,
         leaves: &Leaves,
-    ) -> Result<(RunId, InstalledSandbox), Refusal> {
+        screen: Option<Size>,
+    ) -> Result<(RunId, Driver, Option<Credential>, InstalledSandbox), Refusal> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -284,8 +343,12 @@ impl AgentCaps {
             },
         })
         .map_err(rejected)?;
-        let (account, endpoint) = claude_account(&picked.account, picked.model.as_deref());
-        let remote = SandboxRemote::for_endpoint(endpoint.unwrap_or(CLAUDE_ENDPOINT))
+        let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
+        let (harness, endpoints) = harness_of(codex, &picked.account, picked.model.as_deref());
+        let remotes = endpoints
+            .into_iter()
+            .map(SandboxRemote::for_endpoint)
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| rejected("agents_endpoint_refused"))?;
         let (program, words) = built.argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
@@ -294,7 +357,7 @@ impl AgentCaps {
             &worktree,
             &leaves.home,
             &leaves.folder.join("tmp"),
-            SandboxNetwork::Only(vec![remote]),
+            SandboxNetwork::Only(remotes),
             &leaves.profile,
             Some(Path::new(program)),
             &self.projects.launch_paths(&record.project)?,
@@ -303,27 +366,130 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed("agents_sandbox_refused")
         })?;
-        let mut command = Command::new(program);
-        command.args(words).current_dir(&worktree);
+        let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
+        let mut command = match screen {
+            Some(_) => {
+                let mut command = terminal::shimmed(program);
+                command.args(terminal::interactive(codex, words));
+                command
+            }
+            None => {
+                let mut command = Command::new(program);
+                command.args(words);
+                command
+            }
+        };
+        command.current_dir(&worktree);
+        if screen.is_some() && !codex {
+            let first_run = terminal::claude_first_run(&text(&worktree)?);
+            std::fs::write(leaves.home.join(".claude.json"), first_run)
+                .map_err(|_| failed("agents_home_unwritten"))?;
+        }
         let values = HarnessValues {
-            harness: Harness::Claude(account),
+            harness,
             tools: true,
             identity_name: &identity.name,
             identity_email: &identity.email,
         };
         let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
             .map_err(failed)?;
-        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
-        if let Err(code) = self.say(leaves.owner, run, &record.task) {
-            let _ = self.runs.stop(leaves.owner, run);
-            return Err(failed(code));
+        if let Some(size) = screen {
+            let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
+                .map_err(failed)?;
+            return Ok((run, Driver::Terminal, credential, installed));
         }
-        Ok((run, installed))
+        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
+        match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
+            Ok(driver) => Ok((run, driver, credential, installed)),
+            Err(code) => {
+                let _ = self.runs.stop(leaves.owner, run);
+                Err(failed(code))
+            }
+        }
     }
 
-    /// Writes one user message to a harness in its stream-json shape.
+    /// The copy of the account's sign-in a subscription run gets in its own home; a keyed
+    /// account needs none. Inputs: the record, the account, whether it is Codex and the
+    /// agent's home. Output: the copy, or the refusal of the sign-in.
+    fn signed_in(
+        &self,
+        record: &Record,
+        picked: &Picked,
+        codex: bool,
+        agent_home: &Path,
+        owner: Owner,
+    ) -> Result<Option<Credential>, Refusal> {
+        if picked.account != Account::Subscription {
+            return Ok(None);
+        }
+        let source = sign_in_home(self.layout.state_root(), &record.harness, picked.id);
+        let handoff = Handoff {
+            source: &source,
+            agent_home,
+            agents: self.layout.agents(),
+            codex,
+        };
+        match Credential::hand(&handoff) {
+            Err(account_home::EXPIRED) => {
+                let (_, cli) = self.cli(&record.harness, picked.id)?;
+                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
+                Credential::hand(&handoff)
+            }
+            handed => handed,
+        }
+        .map(Some)
+        .map_err(failed)
+    }
+
+    /// Replaces a lapsing sign-in copy of a live agent with the account's as it stands.
+    fn renewed(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        let record = Self::record(held, id)?;
+        held.owners += 1;
+        let owner = Owner(held.owners);
+        let Some(credential) = held
+            .live
+            .get_mut(id)
+            .and_then(|live| live.credential.as_mut())
+            .filter(|credential| credential.lapsing())
+        else {
+            return Ok(());
+        };
+        let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
+        let codex = record.harness == "codex";
+        match credential.replace(&source, codex) {
+            Err(account_home::EXPIRED) => {
+                let (_, cli) = self.cli(&record.harness, record.account)?;
+                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
+                credential.replace(&source, codex)
+            }
+            replaced => replaced,
+        }
+        .map_err(failed)
+    }
+
+    /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
+    /// the worktree and the task. Output: the driver, or the refusal code.
+    fn drive(
+        &self,
+        codex: bool,
+        owner: Owner,
+        run: RunId,
+        worktree: String,
+        task: &str,
+    ) -> Result<Driver, &'static str> {
+        if codex {
+            let runs = Arc::clone(&self.runs);
+            return codex::Session::start(runs, owner, run, worktree, task.to_owned())
+                .map(Driver::Codex);
+        }
+        self.say(owner, run, task)?;
+        Ok(Driver::Claude)
+    }
+
+    /// Writes one user message to Claude Code in its stream-json shape.
     fn say(&self, owner: Owner, run: RunId, text: &str) -> Result<(), &'static str> {
-        self.line(
+        write_line(
+            &self.runs,
             owner,
             run,
             &serde_json::json!({
@@ -331,21 +497,6 @@ impl AgentCaps {
                 "message": { "role": "user", "content": text },
             }),
         )
-    }
-
-    /// Writes one JSON line to a harness.
-    fn line(
-        &self,
-        owner: Owner,
-        run: RunId,
-        value: &serde_json::Value,
-    ) -> Result<(), &'static str> {
-        let mut line = value.to_string().into_bytes();
-        line.push(b'\n');
-        for chunk in line.chunks(WRITE_BYTES_MAX) {
-            self.runs.write(owner, run, chunk)?;
-        }
-        Ok(())
     }
 
     /// A record as the caller sees it.
@@ -385,6 +536,9 @@ impl AgentCaps {
             )
             .collect();
         for (id, state) in ended {
+            if let Some(live) = held.live.get_mut(&id) {
+                live.credential = None;
+            }
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);
             }
@@ -399,7 +553,14 @@ impl AgentCaps {
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.reap(held)?;
         if let Some(live) = held.live.remove(id) {
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
+            drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
             if let Some(account) = live.account {
                 self.accounts.release(account);
@@ -439,7 +600,7 @@ impl agents::Provide for AgentCaps {
             .accounts
             .pick(spec.id, &project, &task)
             .map_err(failed)?;
-        let started = self.started(&mut held, project, root, harness, task, &picked);
+        let started = self.started(&mut held, project, root, harness, task, &picked, None);
         if started.is_err() {
             self.accounts.release(picked.id);
         }
@@ -466,6 +627,9 @@ impl agents::Provide for AgentCaps {
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
+        if matches!(live.driver, Driver::Terminal) {
+            return Err(rejected("agents_terminal_only"));
+        }
         let read = self
             .runs
             .read(live.leaves.owner, live.run, from)
@@ -482,12 +646,21 @@ impl agents::Provide for AgentCaps {
         if text.trim().is_empty() || text.len() > TASK_BYTES_MAX || text.contains('\0') {
             return Err(rejected("agents_message_invalid"));
         }
-        let held = self.held();
+        let mut held = self.held();
+        if !held.live.contains_key(&id) {
+            return Err(rejected("agents_not_running"));
+        }
+        self.renewed(&mut held, &id)?;
         let live = held
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
-        self.say(live.leaves.owner, live.run, &text).map_err(failed)
+        match &live.driver {
+            Driver::Claude => self.say(live.leaves.owner, live.run, &text),
+            Driver::Codex(session) => session.say(&text),
+            Driver::Terminal => return Err(rejected("agents_terminal_only")),
+        }
+        .map_err(failed)
     }
 
     fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -500,16 +673,23 @@ impl agents::Provide for AgentCaps {
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
-        let request = SEQ.fetch_add(1, Ordering::Relaxed);
-        self.line(
-            live.leaves.owner,
-            live.run,
-            &serde_json::json!({
-                "type": "control_request",
-                "request_id": format!("interrupt-{request}"),
-                "request": { "subtype": "interrupt" },
-            }),
-        )
+        match &live.driver {
+            Driver::Claude => {
+                let request = SEQ.fetch_add(1, Ordering::Relaxed);
+                write_line(
+                    &self.runs,
+                    live.leaves.owner,
+                    live.run,
+                    &serde_json::json!({
+                        "type": "control_request",
+                        "request_id": format!("interrupt-{request}"),
+                        "request": { "subtype": "interrupt" },
+                    }),
+                )
+            }
+            Driver::Codex(session) => session.interrupt(),
+            Driver::Terminal => return Err(rejected("agents_terminal_only")),
+        }
         .map_err(failed)
     }
 
@@ -519,6 +699,9 @@ impl agents::Provide for AgentCaps {
         if matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_already_closed"));
         }
+        if record.task == terminal::SESSION_TASK {
+            return Err(rejected("agents_terminal_only"));
+        }
         self.halt(&mut held, &id)?;
         let picked = self
             .accounts
@@ -526,7 +709,7 @@ impl agents::Provide for AgentCaps {
             .map_err(failed)?;
         let mut record = Self::record(&held, &id)?;
         record.account = picked.id;
-        if let Err(refusal) = self.launch(&mut held, &record, &picked) {
+        if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }
@@ -607,6 +790,48 @@ impl agents::Provide for AgentCaps {
         self.remove_copy(&record).map_err(failed)
     }
 
+    fn sign_in(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<SignIn, Refusal> {
+        self.sign_in_started(&harness, account, device_code)
+    }
+
+    fn sign_in_status(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<SignIn, Refusal> {
+        self.sign_in_read(&harness, account)
+    }
+
+    fn sign_in_code(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+        code: String,
+    ) -> Result<(), Refusal> {
+        self.sign_in_coded(&harness, account, &code)
+    }
+
+    fn sign_in_cancel(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        self.sign_in_cancelled(&harness, account)
+    }
+
+    fn sign_out(&self, _: &'static str, harness: String, account: u64) -> Result<(), Refusal> {
+        self.signed_out(&harness, account)
+    }
+
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
         Ok(Self::cleanup_settings(&self.held()))
     }
@@ -642,6 +867,7 @@ impl AgentCaps {
         harness: String,
         task: String,
         picked: &Picked,
+        screen: Option<Size>,
     ) -> Result<Agent, Refusal> {
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
@@ -667,7 +893,7 @@ impl AgentCaps {
         Self::put(held, record.clone())?;
         self.checkout(&record, &Self::worktree(&record))
             .map_err(failed)?;
-        self.launch(held, &record, picked)?;
+        self.launch(held, &record, picked, screen)?;
         record.state = State::Running;
         Self::put(held, record.clone())?;
         Ok(Self::view(&record))
@@ -677,8 +903,20 @@ impl AgentCaps {
 impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
+        held.sign_ins = sign_in::SignIns::default();
+        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(owner, run);
+        }
         for (_, live) in held.live.drain() {
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            if let Some(usage) = live.usage {
+                usage.collect();
+                usage.finish();
+            }
+            drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }
     }
@@ -693,30 +931,58 @@ fn now_ms() -> u64 {
         })
 }
 
-/// The kernel's account of a launch's account and the address it reaches, if it names one.
-fn claude_account<'a>(
+/// Writes one JSON line to a harness.
+fn write_line(
+    runs: &Runs,
+    owner: Owner,
+    run: RunId,
+    value: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    for chunk in line.chunks(WRITE_BYTES_MAX) {
+        runs.write(owner, run, chunk)?;
+    }
+    Ok(())
+}
+
+/// The kernel's harness of a launch and the addresses it may reach. Inputs: whether it is
+/// Codex, the account and the model. Output: the harness and the endpoints.
+fn harness_of<'a>(
+    codex: bool,
     account: &'a Account,
     model: Option<&'a str>,
-) -> (ClaudeAccount<'a>, Option<&'a str>) {
-    match account {
-        Account::Subscription => (ClaudeAccount::Subscription, None),
-        Account::Keyed { base_url, .. } => (
-            ClaudeAccount::Keyed {
-                key_file: true,
-                base_url: base_url.as_deref(),
-                model,
-            },
-            base_url.as_deref(),
-        ),
-        Account::Endpoint { base_url, key_file } => (
-            ClaudeAccount::Keyed {
-                key_file: key_file.is_some(),
-                base_url: Some(base_url),
-                model,
-            },
-            Some(base_url),
-        ),
+) -> (Harness<'a>, Vec<&'a str>) {
+    let endpoint = match account {
+        Account::Subscription => None,
+        Account::Keyed { base_url, .. } => base_url.as_deref(),
+        Account::Endpoint { base_url, .. } => Some(base_url.as_str()),
+    };
+    if codex {
+        let endpoints = match (endpoint, account) {
+            (Some(endpoint), _) => vec![endpoint],
+            (None, Account::Subscription) => CODEX_ENDPOINTS.to_vec(),
+            (None, _) => vec![CODEX_ENDPOINTS[1]],
+        };
+        return (Harness::Codex, endpoints);
     }
+    let claude = match account {
+        Account::Subscription => ClaudeAccount::Subscription,
+        Account::Keyed { .. } => ClaudeAccount::Keyed {
+            key_file: true,
+            base_url: endpoint,
+            model,
+        },
+        Account::Endpoint { key_file, .. } => ClaudeAccount::Keyed {
+            key_file: key_file.is_some(),
+            base_url: endpoint,
+            model,
+        },
+    };
+    (
+        Harness::Claude(claude),
+        vec![endpoint.unwrap_or(CLAUDE_ENDPOINT)],
+    )
 }
 
 fn rejected(code: &str) -> Refusal {
