@@ -62,7 +62,14 @@ fn host_mod_rs_equals_capgen_output() {
 }
 
 /// The stems the prod binding serves through a plugin, not through a kernel provider.
-const SERVED: [&str; 5] = ["context", "installer", "model", "projects", "workflow"];
+const SERVED: [&str; 6] = [
+    "app_settings",
+    "context",
+    "installer",
+    "model",
+    "projects",
+    "workflow",
+];
 
 /// The none base implements every kernel namespace's provider for `Unprovided`, one method
 /// per capability, each answering the provider-absent refusal, and `Providers::NONE` names
