@@ -37,6 +37,7 @@ use crate::switches::HostSwitches;
 mod account_home;
 mod codex;
 mod sign_in;
+mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";

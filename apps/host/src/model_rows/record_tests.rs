@@ -252,7 +252,7 @@ fn a_codex_rollout_counts_each_call_once_and_reads_both_windows() {
     feed(&db, NOW, &rollout);
     assert_eq!(
         table(&db, 0),
-        [("gpt-5-codex".to_owned(), 120, 16, 80, 0, 0)]
+        [("gpt-5-codex".to_owned(), 120, 16, 80, 0, 320_000)]
     );
     let held = limits(&db);
     assert_eq!(held.five_hour, window(12.5, at * 1000));
@@ -272,5 +272,5 @@ fn a_codex_usage_record_replaces_the_token_counts_after_it() {
                 "info": {"total_token_usage": {"total_tokens": 12}, "last_token_usage": usage}}}),
         ],
     );
-    assert_eq!(table(&db, 0), [("gpt-5".to_owned(), 10, 2, 0, 0, 0)]);
+    assert_eq!(table(&db, 0), [("gpt-5".to_owned(), 10, 2, 0, 0, 32_500)]);
 }

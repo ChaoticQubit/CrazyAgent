@@ -34,6 +34,7 @@ mod records;
 mod sign_in;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use account_home::{Credential, Handoff, sign_in_home};
 use git::Git;
@@ -110,6 +111,8 @@ struct Live {
     account: Option<u64>,
     run: RunId,
     driver: Driver,
+    /// Records the run's usage until it ends.
+    usage: usage::Follower,
     /// The copy of the account's sign-in in the agent's home, removed when the run ends.
     credential: Option<Credential>,
     leaves: Leaves,
@@ -249,6 +252,26 @@ impl AgentCaps {
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves) {
             Ok((run, driver, credential, installed)) => {
+                let followed = usage::Follower::start(usage::Source {
+                    state_root: self.layout.state_root().to_path_buf(),
+                    runs: Arc::clone(&self.runs),
+                    owner,
+                    run,
+                    account: picked.id,
+                    project: record.project.clone(),
+                    agent: record.id.clone(),
+                    model: picked.model.clone(),
+                    rollouts: (record.harness == "codex").then(|| leaves.home.clone()),
+                });
+                let usage = match followed {
+                    Ok(usage) => usage,
+                    Err(code) => {
+                        let _ = self.runs.stop(owner, run);
+                        drop(credential);
+                        torn_down(&leaves.folder, &leaves.profile);
+                        return Err(failed(code));
+                    }
+                };
                 held.live.insert(
                     record.id.clone(),
                     Live {
@@ -256,6 +279,7 @@ impl AgentCaps {
                         run,
                         driver,
                         credential,
+                        usage,
                         leaves,
                         _installed: installed,
                     },
@@ -492,7 +516,9 @@ impl AgentCaps {
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.reap(held)?;
         if let Some(live) = held.live.remove(id) {
+            live.usage.collect();
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            live.usage.collect();
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
             if let Some(account) = live.account {
@@ -829,7 +855,10 @@ impl Drop for AgentCaps {
         let mut held = self.held();
         held.sign_ins = sign_in::SignIns::default();
         for (_, live) in held.live.drain() {
+            live.usage.collect();
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            live.usage.collect();
+            live.usage.finish();
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }

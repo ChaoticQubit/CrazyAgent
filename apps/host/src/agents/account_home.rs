@@ -184,7 +184,7 @@ fn source_record(source: &Path, codex: bool) -> Result<Zeroizing<Vec<u8>>, &'sta
 fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc_nofollow())
+        .custom_flags(no_follow())
         .open(path)
         .map_err(|_| MISSING)?;
     let stat = file.metadata().map_err(|_| UNREADABLE)?;
@@ -201,7 +201,8 @@ fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     Ok(bytes)
 }
 
-fn libc_nofollow() -> i32 {
+/// The open flag that refuses a link as the last part of a path.
+pub(super) fn no_follow() -> i32 {
     i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).expect("a flag fits an int")
 }
 
