@@ -123,6 +123,7 @@ pub trait Accounts: Send + Sync {
 
 /// A harness that has started: its run and everything that lives as long as it.
 struct Spawned {
+    access: AgentAccess,
     run: RunId,
     driver: Driver,
     credential: Option<Credential>,
@@ -142,6 +143,8 @@ struct Live {
     credential: Option<Credential>,
     leaves: Leaves,
     _installed: InstalledSandbox,
+    /// The access level the run started with.
+    access: AgentAccess,
     /// Carries the run's traffic and closes with it.
     _proxy: Option<ModelProxy>,
 }
@@ -297,6 +300,7 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy,
+                access,
             }) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
@@ -331,6 +335,7 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
+                        access,
                         _proxy: proxy,
                     },
                 );
@@ -386,12 +391,15 @@ impl AgentCaps {
             return Err(failed("agent_access_lowered"));
         }
         let choice = paths.policy().network;
-        let reach = reach::reach(
-            choice,
-            i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
-            &endpoints,
-        )
-        .map_err(failed)?;
+        let reach = match access {
+            AgentAccess::Full => reach::unbounded(),
+            AgentAccess::Sandboxed | AgentAccess::OwnBranch => reach::reach(
+                choice,
+                i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
+                &endpoints,
+            )
+            .map_err(failed)?,
+        };
         let (program, words) = built.argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
             &self.layout,
@@ -441,14 +449,18 @@ impl AgentCaps {
                 direct_loopback: reach.direct,
             }),
         };
-        let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
-            .map_err(failed)?;
+        let wrap = match installed.is_unconfined() {
+            true => kernel_exec_cap::full_access_harness,
+            false => kernel_exec_cap::confined_harness,
+        };
+        let confined = wrap(&installed, &worktree, &command, &values).map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
+                access,
                 run,
                 driver,
                 credential,
@@ -459,6 +471,7 @@ impl AgentCaps {
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
+                access,
                 run,
                 driver,
                 credential,
@@ -993,6 +1006,41 @@ struct Asked {
 }
 
 impl AgentCaps {
+    /// Stops every running agent and project shell that started with more access than its
+    /// project now allows, or whose project's saved access no longer launches. A process a
+    /// Full access agent started outside its terminal is not reached.
+    pub(crate) fn enforce_access(&self) {
+        let mut held = self.held();
+        let over = |project: &str, started: AgentAccess| match self.projects.launch_paths(project) {
+            Ok(paths) => started.wider_than(paths.policy().access),
+            Err(_) => true,
+        };
+        let agents: Vec<String> = held
+            .live
+            .iter()
+            .filter(|(id, live)| {
+                Self::record(&held, id).is_ok_and(|record| over(&record.project, live.access))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in agents {
+            if let Err(refusal) = self.halt(&mut held, &id) {
+                eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+            }
+        }
+        let shells: Vec<String> = held
+            .shells
+            .iter()
+            .filter(|(_, shell)| over(&shell.project, shell.access))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in shells {
+            if let Some(shell) = held.shells.remove(&id) {
+                let _ = self.runs.stop(shell.run.0, shell.run.1);
+            }
+        }
+    }
+
     /// The rest of a start once an account is picked: record, worktree, harness.
     fn started(
         &self,

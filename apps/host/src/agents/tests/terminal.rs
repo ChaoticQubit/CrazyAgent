@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
@@ -241,6 +242,59 @@ fn a_project_shell_cannot_read_a_hidden_folder_and_reaches_only_its_proxy() {
     let all = shown(&case, &id, "done-2");
     assert!(!all.contains("hidden-value"), "{all}");
     assert!(all.contains("proxy=http://127.0.0.1:"), "{all}");
+    case.caps.terminal(Action::Close { id }).expect("closed");
+}
+
+struct Unbounded(PathBuf);
+
+impl Projects for Unbounded {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::under(AgentPolicy {
+            access: AgentAccess::Full,
+            ..AgentPolicy::default()
+        }))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_full_access_shell_and_session_start_on_a_terminal_with_no_sandbox() {
+    let mut case = Case::new();
+    let root = case.caps.projects.root("p1").expect("the project");
+    let outside = root.parent().expect("a folder").join("outside.txt");
+    std::fs::write(&outside, "seen-outside").expect("a file");
+    case.caps.projects = Box::new(Unbounded(root));
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, shell);
+    let line = format!(
+        "cat '{}'; echo \"proxy=$HTTPS_PROXY.\"; echo done-$((1+1))\r",
+        outside.display()
+    );
+    typed(&case, &id, &line);
+    let all = shown(&case, &id, "done-2");
+    assert!(all.contains("seen-outside"), "{all}");
+    assert!(all.contains("proxy=."), "{all}");
+    case.caps.terminal(Action::Close { id }).expect("closed");
+    case.fake("claude", SCREEN);
+    let session = Action::Session {
+        project: "p1".into(),
+        harness: "claude-code".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, session);
+    let start = shown(&case, &id, "ready");
+    assert!(start.contains("on a terminal"), "{start}");
+    typed(&case, &id, "hello\r");
+    shown(&case, &id, "got hello");
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 

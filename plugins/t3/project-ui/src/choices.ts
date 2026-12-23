@@ -10,7 +10,7 @@ type Level = { readonly value: string; readonly label: string; readonly means: s
 const LEVELS: readonly Level[] = [
   { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
   { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
-  { value: "full", label: "Full access", means: "" },
+  { value: "full", label: "Full access", means: "Full access: Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops." },
 ];
 const NETWORKS: readonly Level[] = [
   { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
@@ -68,6 +68,8 @@ export async function choicesSection(host: Host, project: string): Promise<Tree>
     segmented("network", "Network", NETWORKS, read.value.network),
     ...NETWORKS.map((each) => text(each.means, "muted")),
     text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
+    text("Full access runs agents without a sandbox, so the network choice and the folders below do not apply to it.", "muted"),
+    text("Lowering the level stops agents running above it; they restart at the new level. It does not reach processes a Full access agent started outside its terminal.", "muted"),
     text("Toolchains agents may use", "muted"),
     ...read.value.toolchains.map((row) =>
       el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
