@@ -42,6 +42,16 @@ async fn host_call(
     Ok(session.call(&plugin, phase, &capability, &input).await)
 }
 
+/// Answers the owner's sheet for one held call, as [`Session::settle`].
+#[tauri::command]
+async fn owner_answer(
+    session: tauri::State<'_, Session>,
+    ticket: u64,
+    approve: bool,
+) -> Result<Value, String> {
+    Ok(session.settle(ticket, approve).await)
+}
+
 /// Ends a plugin's waiting calls and, with `release`, its session.
 #[tauri::command]
 async fn session_close(
@@ -115,7 +125,8 @@ fn main() {
             shell_status,
             host_call,
             session_close,
-            session_feed
+            session_feed,
+            owner_answer
         ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());

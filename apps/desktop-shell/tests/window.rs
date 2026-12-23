@@ -3,11 +3,12 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 4] = [
+const PERMISSIONS_ALLOWED: [&str; 5] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
     "allow-session-feed",
+    "allow-owner-answer",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -340,10 +341,12 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "route.js"
             || name == "keys.js"
             || name == "settings.js"
+            || name == "ask.js"
         {
             &[]
         } else if name == "frame.js" {
             &[
+                "./ask.js",
                 "./go.js",
                 "./keys.js",
                 "./mount.js",
@@ -391,7 +394,13 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
 #[test]
 fn only_the_session_script_calls_a_host_command() {
     for (name, text) in frontend_scripts() {
-        for command in ["host_call", "session_close", "session_feed", "shell_status"] {
+        for command in [
+            "host_call",
+            "owner_answer",
+            "session_close",
+            "session_feed",
+            "shell_status",
+        ] {
             let invoked = text.contains(&format!("invoke(\"{command}\""));
             assert_eq!(invoked, name == "session.js", "{name} {command}");
         }

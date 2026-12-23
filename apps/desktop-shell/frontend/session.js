@@ -5,7 +5,8 @@ const UNREACHED = Object.freeze({
 
 /** The page's one way to the shell's session, which holds the capability and every session id.
  * Input: Tauri's invoke. Output: status for the link, answer for one plugin host call, close
- * for a plugin's waiting calls and, on release, its session, and pull for the event feed. */
+ * for a plugin's waiting calls and, on release, its session, pull for the event feed and settle
+ * for the owner's answer to one held call. */
 export function createSession(invoke) {
   return Object.freeze({
     status: () => invoke("shell_status"),
@@ -14,6 +15,7 @@ export function createSession(invoke) {
     }).catch(() => UNREACHED),
     close: (plugin, release) => invoke("session_close", { plugin, release }).catch(() => undefined),
     pull: (watches) => invoke("session_feed", { watches }),
+    settle: (ticket, approve) => invoke("owner_answer", { ticket, approve }).catch(() => UNREACHED),
   });
 }
 

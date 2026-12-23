@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
+mod owner;
+
 /// The most sessions held at once, the host's own session table size.
 pub const SESSIONS_MAX: usize = 32;
 
@@ -147,6 +149,7 @@ pub struct Session {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     permits: Semaphore,
     timing: Timing,
+    asks: Mutex<owner::Asks>,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -176,6 +179,36 @@ fn code_of(value: &Value) -> Lost {
 /// The reply a plugin reads for a call that the bus did not complete.
 fn failed(code: &str) -> Value {
     json!({ "refused": { "kind": "failed", "code": code } })
+}
+
+/// The page's answer for a reply the host sent. Input: the reply. Output: `reply` and
+/// `uncertain`.
+fn answer_of_value(mut value: Value) -> Value {
+    let reply = if let Some(output) = value.get_mut("output") {
+        json!({ "ok": output.take() })
+    } else if value["refusal"].is_object() {
+        json!({ "refused": value["refusal"].take() })
+    } else {
+        failed(code_of(&value["refused"]).code())
+    };
+    json!({ "reply": reply, "uncertain": false })
+}
+
+/// The page's answer for a call that got no reply, uncertain only for an `act` that was sent.
+fn answer_of_lost(phase: Phase, lost: &Lost) -> Value {
+    let uncertain = phase == Phase::Act && matches!(lost, Lost::NoFrame(_));
+    json!({ "reply": failed(lost.code()), "uncertain": uncertain })
+}
+
+/// The page's answer for one sent `act`. Input: the reply bytes or why none came.
+fn answer_of(sent: Result<Zeroizing<Vec<u8>>, Lost>) -> Value {
+    let value = sent.and_then(|bytes| {
+        serde_json::from_slice(&bytes).map_err(|_| Lost::Refused("host_reply_malformed".to_owned()))
+    });
+    match value {
+        Ok(value) => answer_of_value(value),
+        Err(lost) => answer_of_lost(Phase::Act, &lost),
+    }
 }
 
 /// The one field a handshake reply must carry: 64 hex digits under `key`, borrowed from the
@@ -225,6 +258,7 @@ impl Session {
             slots: Mutex::new(HashMap::new()),
             permits: Semaphore::new(EXCHANGES_MAX),
             timing,
+            asks: Mutex::default(),
         }
     }
 
@@ -419,11 +453,8 @@ impl Session {
             let body = request(&id);
             let sent = match phase {
                 Phase::Render => self.read(body.as_bytes(), Some(&call)).await,
-                Phase::Act => self.send(body.as_bytes(), Some(&call)).await,
+                Phase::Act => self.act_once(&body, &call).await,
             };
-            if phase == Phase::Act && matches!(sent, Err(Lost::NoFrame(_))) {
-                self.set(State::HostSilent);
-            }
             let value: Value = serde_json::from_slice(&sent?)
                 .map_err(|_| Lost::Refused("host_reply_malformed".to_owned()))?;
             if value["refused"] != "session_unknown" || reopened {
@@ -435,6 +466,16 @@ impl Session {
                 *held = None;
             }
         }
+    }
+
+    /// Sends one `act` request once. A missing reply frame marks the host silent. Inputs: the
+    /// body and the call's wait. Output: the reply bytes.
+    async fn act_once(&self, body: &str, call: &Waiting) -> Result<Zeroizing<Vec<u8>>, Lost> {
+        let sent = self.send(body.as_bytes(), Some(call)).await;
+        if matches!(sent, Err(Lost::NoFrame(_))) {
+            self.set(State::HostSilent);
+        }
+        sent
     }
 
     /// Runs one capability as a plugin. `input` is the call's input object.
@@ -450,32 +491,47 @@ impl Session {
         {
             return refused("sdk_input_invalid");
         }
-        let capability = Value::from(capability).to_string();
-        let input = Value::from(input.to_string()).to_string();
+        let text = input.to_string();
+        let quoted = (
+            Value::from(capability).to_string(),
+            Value::from(text.as_str()).to_string(),
+        );
+        let Ok(slot) = self.slot(plugin) else {
+            return refused("sdk_input_invalid");
+        };
+        let generation = slot.generation.load(Ordering::SeqCst);
+        let used = Mutex::new(Zeroizing::new(String::new()));
         let answered = self
             .on_session(plugin, phase, |id| {
+                *lock(&used) = Zeroizing::new(id.to_owned());
                 Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input}}}"#,
-                    phase.word()
+                    r#"{{"op":"call","session":"{id}","capability":{},"phase":"{}","input":{}}}"#,
+                    quoted.0,
+                    phase.word(),
+                    quoted.1
                 ))
             })
             .await;
-        let reply = match answered {
-            Ok(mut value) => {
-                if let Some(output) = value.get_mut("output") {
-                    json!({ "ok": output.take() })
-                } else if value["refusal"].is_object() {
-                    json!({ "refused": value["refusal"].take() })
-                } else {
-                    failed(code_of(&value["refused"]).code())
-                }
+        let ask = match (&answered, phase) {
+            (Ok(value), Phase::Act) => {
+                let sent = owner::Sent {
+                    plugin: plugin.to_owned(),
+                    slot,
+                    generation,
+                    session: std::mem::take(&mut *lock(&used)),
+                };
+                self.ask_of(sent, capability, &text, value)
             }
-            Err(lost) => {
-                let uncertain = phase == Phase::Act && matches!(lost, Lost::NoFrame(_));
-                return json!({ "reply": failed(lost.code()), "uncertain": uncertain });
-            }
+            _ => None,
         };
-        json!({ "reply": reply, "uncertain": false })
+        let mut answer = match answered {
+            Ok(value) => answer_of_value(value),
+            Err(lost) => answer_of_lost(phase, &lost),
+        };
+        if let Some(ask) = ask {
+            answer["ask"] = ask;
+        }
+        answer
     }
 
     /// Ends a plugin's calls that are still waiting to be sent. With `release`, also closes its
@@ -494,6 +550,7 @@ impl Session {
             slot.generation.fetch_add(1, Ordering::SeqCst);
             slot
         };
+        lock(&self.asks).forget(plugin);
         if !release {
             return;
         }

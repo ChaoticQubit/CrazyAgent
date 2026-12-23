@@ -2,7 +2,13 @@ use std::path::Path;
 
 const PLUGINS_DIR: &str = "../../plugins/t3";
 const BUNDLES_OUT: &str = "frontend/plugins";
-const COMMANDS: [&str; 4] = ["shell_status", "host_call", "session_close", "session_feed"];
+const COMMANDS: [&str; 5] = [
+    "shell_status",
+    "host_call",
+    "session_close",
+    "session_feed",
+    "owner_answer",
+];
 
 /// Whether a folder name is a bundle name: 1 to 64 of a-z, 0-9 and `-`, the names the plugin
 /// worker accepts.

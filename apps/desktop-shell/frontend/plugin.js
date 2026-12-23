@@ -244,10 +244,20 @@ class Running {
     call.hostCalls += 1;
     invariant(call.hostCalls <= HOST_CALLS_PER_CALL_MAX, "host calls stay within budget");
     if (!this.opening.answer) return this.reply(message.id, OFFLINE);
-    this.opening.answer(call.render ? "render" : "act", message).then((answer) => {
+    this.opening.answer(call.render ? "render" : "act", message, () => this.hold(call)).then((answer) => {
       if (answer.uncertain) this.opening.uncertain?.();
       if (!this.done && this.call === call) this.reply(message.id, answer.reply);
     });
+  }
+
+  /** Stops the wall clock of a call while the owner is asked, since the owner's time is not
+   * the plugin's. Input: the running call. Output: the function that arms a fresh cap. */
+  hold(call) {
+    if (this.call === call) this.opening.timers.clear(call.timer);
+    return () => {
+      if (this.done || this.call !== call) return;
+      call.timer = this.opening.timers.set(() => this.stop({ kind: "time" }), PLUGIN_WALL_MS_MAX);
+    };
   }
 
   reply(id, reply) {
