@@ -87,6 +87,7 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
         let reads = Arc::new(AtomicUsize::new(0));
         let typed = Arc::new(AtomicUsize::new(0));
         let (seen_reads, seen_typed) = (Arc::clone(&reads), Arc::clone(&typed));
+        let (resized, mut heard) = mpsc::unbounded_channel();
         let stub = Stub::start(terminal(move |request| match did(request) {
             "input" => {
                 seen_typed.fetch_add(1, Ordering::SeqCst);
@@ -102,7 +103,10 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
                 false,
                 "null",
             )),
-            _ => Reply::Say(DONE),
+            _ => {
+                let _ = resized.send(());
+                Reply::Say(DONE)
+            }
         }))
         .await;
         let mut run = Run::start(&stub, false);
@@ -116,7 +120,7 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
             .send(Wire::Resize { cols: 90, rows: 30 })
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        heard.recv().await.expect("the resize arrived");
         run.finish().await;
         let inputs = actions(&stub, "input");
         assert_eq!(inputs.len(), 1);
@@ -152,7 +156,6 @@ fn a_lost_input_is_not_typed_again_and_the_loss_is_told() {
             "{fed:?}"
         );
         run.wire.send(Wire::Input(b"y".to_vec())).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
         run.finish().await;
         assert_eq!(actions(&stub, "input").len(), 1);
     });
@@ -175,7 +178,6 @@ fn an_ended_program_is_told_once_and_read_no_more() {
             ),
             "{ended:?}"
         );
-        tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(run.fed.try_recv().is_err());
         run.finish().await;
         assert_eq!(actions(&stub, "read").len(), 1);
@@ -222,17 +224,21 @@ fn a_full_input_queue_is_waited_for() {
     block_on(async {
         let tries = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&tries);
+        let (typed, mut heard) = mpsc::unbounded_channel();
         let stub = Stub::start(terminal(move |request| match did(request) {
             "input" if seen.fetch_add(1, Ordering::SeqCst) < 2 => {
                 Reply::Say(r#"{"refused":"exec_input_full"}"#)
             }
-            "input" => Reply::Say(DONE),
+            "input" => {
+                let _ = typed.send(());
+                Reply::Say(DONE)
+            }
             _ => Reply::Text(output("", 0, false, "null")),
         }))
         .await;
         let run = Run::start(&stub, false);
         run.wire.send(Wire::Input(b"z".to_vec())).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        heard.recv().await.expect("the input was taken");
         run.finish().await;
         assert_eq!(tries.load(Ordering::SeqCst), 3);
     });
