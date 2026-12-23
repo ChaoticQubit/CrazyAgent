@@ -22,6 +22,14 @@ interface agents-types {
     manual,
   }
 
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
   record agent {
     id: string,
     project: string,
@@ -71,6 +79,14 @@ interface agents-types {
     ended: bool,
     dropped: u64,
   }
+
+  record sign-in {
+    state: sign-in-state,
+    url: string,
+    code: string,
+    wants-code: bool,
+    error: string,
+  }
 }
 
 interface agents {
@@ -84,6 +100,7 @@ interface agents {
     change-list,
     cleanup-settings,
     leftover-list,
+    sign-in as agents-sign-in,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -127,6 +144,60 @@ interface agents {
   leftovers: func(project: string) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+
+  sign-in: func(
+    harness: string,
+    account: u64,
+    device-code: bool,
+  ) -> result<agents-sign-in, refusal>;
+
+  sign-in-status: func(harness: string, account: u64) -> result<agents-sign-in, refusal>;
+
+  sign-in-code: func(harness: string, account: u64, code: string) -> result<_, refusal>;
+
+  sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
+
+  sign-out: func(harness: string, account: u64) -> result<_, refusal>;
+}
+
+interface app-settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  enum update-channel {
+    stable,
+    dev,
+  }
+
+  record quit-choice {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record found-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
+}
+
+interface app-settings {
+  use sdk-types.{refusal};
+  use app-settings-types.{found-update, quit-choice, update-channel};
+
+  save-quit: func(settings: quit-choice) -> result<_, refusal>;
+
+  check-update: func() -> result<option<found-update>, refusal>;
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
 }
 
 interface context-types {
@@ -1244,11 +1315,17 @@ interface project-policy-types {
     hidden-paths: list<string>,
     version: u64,
   }
+
+  record instruction-file {
+    found: bool,
+    chunks: list<string>,
+    refused: option<string>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{stored-policy};
+  use project-policy-types.{instruction-file as project-policy-instruction-file, stored-policy};
 
   get: func(project: string) -> result<stored-policy, refusal>;
 
@@ -1259,6 +1336,11 @@ interface project-policy {
     hidden-paths: list<string>,
     version: u64,
   ) -> result<u64, refusal>;
+
+  instruction-file: func(
+    project: string,
+    name: string,
+  ) -> result<project-policy-instruction-file, refusal>;
 }
 
 interface project-rows-types {
@@ -1378,6 +1460,14 @@ interface projects-types {
     tabs: list<overview-tab>,
     refresh: refresh-settings,
   }
+
+  record roadmap {
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
 }
 
 interface projects {
@@ -1394,6 +1484,7 @@ interface projects {
     project-view,
     projects-home-moved,
     refresh-settings,
+    roadmap as projects-roadmap,
     setup-fields,
   };
 
@@ -1416,6 +1507,18 @@ interface projects {
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 
   move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  roadmap: func(project: string) -> result<projects-roadmap, refusal>;
+
+  roadmap-accept: func(
+    project: string,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  roadmap-reject: func(project: string) -> result<_, refusal>;
+
+  overview-refresh: func(project: string) -> result<_, refusal>;
 
   overview: func(project: string) -> result<projects-overview, refusal>;
 
@@ -1893,6 +1996,7 @@ interface workflow-graphs {
 
 world plugin {
   import agents;
+  import app-settings;
   import context;
   import context-rows;
   import editor;

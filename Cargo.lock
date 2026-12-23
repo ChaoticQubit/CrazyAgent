@@ -895,6 +895,7 @@ dependencies = [
  "crazyagent-linux-supervisor",
  "crazyagent-macos-fs",
  "crazyagent-plugin-agent-quit",
+ "crazyagent-plugin-app-settings",
  "crazyagent-plugin-check",
  "crazyagent-plugin-comms",
  "crazyagent-plugin-context",
@@ -1035,6 +1036,7 @@ dependencies = [
 name = "crazyagent-host"
 version = "2.4.4"
 dependencies = [
+ "base64 0.22.1",
  "crazyagent-bus-gateway",
  "crazyagent-installers",
  "crazyagent-kernel-common",
@@ -1045,6 +1047,7 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
  "crazyagent-landing",
+ "crazyagent-plugin-app-settings",
  "crazyagent-plugin-context",
  "crazyagent-plugin-harnesses",
  "crazyagent-plugin-installers",
@@ -1248,6 +1251,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-agent-quit"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-app-settings"
 version = "2.4.4"
 dependencies = [
  "crazyagent-plugin-check",

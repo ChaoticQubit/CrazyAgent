@@ -64,7 +64,8 @@ pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 6] = [
+const OUTSIDE_THE_STORE: [&str; 7] = [
+    "app_settings.check_update",
     "agents.",
     "exec.",
     "model.check",
@@ -107,7 +108,7 @@ pub struct Dispatch {
     security: Security,
     exec: Option<ExecCaps>,
     #[cfg(unix)]
-    agents: Option<AgentCaps>,
+    agents: Option<Arc<AgentCaps>>,
     moving: Mutex<Option<Moving>>,
 }
 
@@ -149,9 +150,9 @@ impl Dispatch {
     /// The dispatcher serving `agents` from the process's one provider, which holds the
     /// running agents. Without it `agents` answers its absent refusal.
     #[cfg(unix)]
-    pub(crate) fn with_agents(self, agents: AgentCaps) -> Self {
+    pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
         Self {
-            agents: Some(agents),
+            agents: Some(agents.into()),
             ..self
         }
     }
@@ -261,6 +262,17 @@ impl Dispatch {
         }
     }
 
+    /// Serves one action of the owner's terminals. Input: the action. Output: the reply.
+    pub(super) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
+        #[cfg(unix)]
+        return crate::agents::terminal::serve(self.agents.as_deref(), action);
+        #[cfg(not(unix))]
+        {
+            let _ = action;
+            refused("terminal_unserved")
+        }
+    }
+
     /// Runs a call that may not write. Inputs: as [`Self::call`]. Output: the reply.
     fn read(&self, plugin: &'static str, capability: &str, input: &[u8], turn: &Turn) -> Vec<u8> {
         let Ok(mut db) = store::reader(&self.state_root) else {
@@ -343,6 +355,7 @@ impl Dispatch {
         let context_rows = ContextRows(&storage);
         let policy = PolicyCaps {
             storage: &storage,
+            state: log.tx(),
             state_root: &self.state_root,
         };
         let programs = installed_layout().map(HostPrograms::new);
@@ -350,7 +363,7 @@ impl Dispatch {
         let agents = self
             .agents
             .as_ref()
-            .map_or(Providers::NONE.agents, |agents| agents);
+            .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
         let providers = Providers {

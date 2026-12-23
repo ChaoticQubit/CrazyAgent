@@ -237,6 +237,7 @@ pub fn remove(host: &dyn sdk::Host, project: String) -> Result<bool, Refusal> {
         return Err(rejected("projects_id_invalid"));
     }
     crate::overview::forget(host, &project)?;
+    crate::plan::forget(host, &project)?;
     storage::remove(host, format!("{SETUP}{project}"))?;
     storage::remove(host, format!("{HEAD}{project}"))
 }

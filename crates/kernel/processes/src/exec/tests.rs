@@ -808,3 +808,47 @@ fn child_process() {
         other => panic!("unknown exec child mode {other}"),
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_run_is_its_childs_controlling_terminal_and_takes_a_new_size() {
+    use std::time::{Duration, Instant};
+
+    let runs = Runs::default();
+    let owner = Owner(1);
+    let shell = std::path::Path::new("/bin/sh");
+    let [perl, rest @ ..] = TERMINAL_SHIM;
+    let launcher = std::path::Path::new(perl);
+    let mut command = std::process::Command::new(perl);
+    command.args(rest).arg(shell);
+    command.env_clear().env("PATH", "/usr/bin:/bin").args([
+        "-c",
+        "trap 'echo resized' WINCH; test -t 0 && stty size </dev/tty; read -r line; stty size; echo got $line",
+    ]);
+    let size = Size { rows: 24, cols: 80 };
+    let id = runs
+        .start_terminal(owner, &mut command, launcher, true, size)
+        .expect("started");
+    let seen = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let out = runs.read(owner, id, 0).expect("read");
+            let all = String::from_utf8_lossy(&out.data).into_owned();
+            if all.contains(text) {
+                return all;
+            }
+            assert!(Instant::now() < deadline, "no {text:?} in {all:?}");
+            std::thread::yield_now();
+        }
+    };
+    seen("24 80");
+    assert_eq!(runs.resize(owner, id, 0, 80), Err(SIZE_INVALID));
+    assert_eq!(runs.resize(owner, id, 24, SIZE_MAX + 1), Err(SIZE_INVALID));
+    assert_eq!(runs.resize(Owner(2), id, 30, 90), Err(RUN_UNKNOWN));
+    runs.resize(owner, id, 30, 90).expect("resized");
+    seen("resized");
+    runs.write(owner, id, b"hello\r").expect("written");
+    let all = seen("got hello");
+    assert!(all.contains("30 90"), "{all:?}");
+    runs.stop(owner, id).expect("stopped");
+}

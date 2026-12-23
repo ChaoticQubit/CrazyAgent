@@ -9,6 +9,7 @@ use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
+use kernel_storage::StorageError;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]
@@ -21,11 +22,15 @@ use crate::layout::{self, HostLayout};
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
+use crate::sdk_install::drain;
+use crate::sdk_install::programs::HostPrograms;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
+#[cfg(unix)]
+use crate::workflow_agents;
 
 mod background;
 pub(crate) mod dispatch;
@@ -195,12 +200,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .with_exec(exec_provider(layout));
         #[cfg(unix)]
-        let dispatch = match agent_provider(layout) {
-            Ok(agents) => dispatch.with_agents(agents),
-            Err(error) => {
-                eprintln!("host_agents_unavailable {error}");
-                dispatch
-            }
+        let agents = agent_provider(layout)
+            .map(Arc::new)
+            .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
+            .ok();
+        #[cfg(unix)]
+        let dispatch = match &agents {
+            Some(agents) => dispatch.with_agents(Arc::clone(agents)),
+            None => dispatch,
         };
         let (asked, stop_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
@@ -233,10 +240,20 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             resumed,
             Arc::clone(&running),
         ));
+        let jobs = match drain_job(layout, &running) {
+            Ok(job) => jobs.with(job),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_install_unavailable {}", error.0);
+            }
+        };
         let ticking = tokio::spawn({
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
         });
+        #[cfg(unix)]
+        let working =
+            agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
@@ -252,6 +269,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let served = until(Some(stopped_by_owner), until(parent, serve)).await;
         running.stop();
         let _ = ticking.await;
+        #[cfg(unix)]
+        if let Some(working) = working {
+            let _ = working.await;
+        }
         unlink(&root, &created);
         match served {
             None => STOPPED_BY_OWNER.to_owned(),
@@ -321,6 +342,22 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
         Box::new(HostProjects(state_root.clone())),
         Box::new(HostAccounts(state_root)),
     )
+}
+
+/// The tick's job that installs what the installer queue holds, over a writer of its own.
+/// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
+/// the error opening the store.
+fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
+    let writer = store::open(layout.state_root())?;
+    let switches = HostSwitches::load(&writer);
+    Ok(drain::job(
+        Arc::new(Mutex::new(writer)),
+        layout.state_root().to_path_buf(),
+        gateway::bundled_grants(),
+        switches,
+        Arc::clone(serving),
+        HostPrograms::new(layout.clone()),
+    ))
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier

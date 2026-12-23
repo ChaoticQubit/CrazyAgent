@@ -24,11 +24,12 @@ pub const FILE_BYTES_MAX: usize = 65_536;
 pub const WORKFLOW_PLUGIN: &str = "workflow";
 
 /// The bundled graphs, each as its name and its file.
-pub const BUNDLED: [(&str, &str); 4] = [
+pub const BUNDLED: [(&str, &str); 5] = [
     ("team", include_str!("workflow_graphs/team.toml")),
     ("fix", include_str!("workflow_graphs/fix.toml")),
     ("research", include_str!("workflow_graphs/research.toml")),
     ("planning", include_str!("workflow_graphs/planning.toml")),
+    ("overview", include_str!("workflow_graphs/overview.toml")),
 ];
 
 /// The edge end name that stands for the start of a run.
@@ -57,7 +58,7 @@ pub fn read_graph(text: &str) -> Result<Vec<u8>, &'static str> {
 /// One bundled graph with the SHA-256 of its encoding, all read once per host run.
 /// Input: its name. Output: the encoded graph and its hash, or none for another name.
 fn bundled(name: &str) -> Option<&'static (Vec<u8>, [u8; 32])> {
-    static GRAPHS: OnceLock<[(Vec<u8>, [u8; 32]); 4]> = OnceLock::new();
+    static GRAPHS: OnceLock<[(Vec<u8>, [u8; 32]); BUNDLED.len()]> = OnceLock::new();
     let at = BUNDLED.iter().position(|(known, _)| *known == name)?;
     let graphs = GRAPHS.get_or_init(|| {
         BUNDLED.map(|(_, text)| {

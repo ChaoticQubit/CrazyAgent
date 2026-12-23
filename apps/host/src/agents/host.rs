@@ -1,23 +1,18 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::order;
 use crazyagent_plugin_model_access::serve::{first, strategy};
-use kernel_storage::fs_home::home;
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
-use sdk::generated::storage::Provide as _;
 
 use super::{Accounts, Picked, Projects};
 use crate::model_rows::ModelRows;
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
-
-/// The plugin whose records name the owner's projects.
-const PROJECTS: &str = "projects";
 
 /// The plugin whose records hold the model accounts.
 const MODELS: &str = "model-access";
@@ -39,15 +34,7 @@ impl Projects for HostProjects {
         crazyagent_plugin_context::project_id(project).ok()?;
         reading(&self.0, |tx| {
             let log = HostLog::reading(tx);
-            let bytes = StorageCaps::new(&log, 0)
-                .get(PROJECTS, crazyagent_plugin_projects::head_key(project))
-                .ok()??;
-            let name = crazyagent_plugin_projects::head_name(project, &bytes).ok()?;
-            let mut parts = Path::new(&name).components();
-            let plain =
-                matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
-            let home = home::home(tx).ok()??;
-            plain.then(|| home.join(name))
+            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), tx, project).ok()
         })?
     }
 

@@ -86,7 +86,8 @@ struct Lenient {
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
 /// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
-/// acts on a folder or name the owner chose. `version` answers the host's version, build and
+/// acts on a folder or name the owner chose; `terminal` is the owner's own use of a
+/// terminal, which no capability reaches. `version` answers the host's version, build and
 /// running agents with no session, and `stop` ends the host for the owner, so an app can
 /// replace a host of another build.
 #[derive(Deserialize)]
@@ -140,6 +141,10 @@ enum Request<'a> {
         session: &'a str,
         picking: Picking,
         value: String,
+    },
+    Terminal {
+        session: &'a str,
+        action: serde_json::Value,
     },
 }
 
@@ -370,6 +375,15 @@ impl Requests {
                 }
                 eprintln!("host_owner_pick plugin={plugin} picking={picking:?}");
                 self.dispatch.pick(picking, &value)
+            }
+            Request::Terminal { session, action } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                if self.sessions.touch(&id, now).is_none() {
+                    return refused(session::SESSION_UNKNOWN);
+                }
+                self.dispatch.terminal(action)
             }
             Request::Confirm {
                 session,

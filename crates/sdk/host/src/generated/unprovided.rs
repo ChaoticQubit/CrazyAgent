@@ -161,6 +161,53 @@ impl agents::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn sign_in(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _device_code: bool,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_status(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_code(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _code: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_cancel(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_out(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {
@@ -597,6 +644,15 @@ impl project_policy::Provide for Unprovided {
         _hidden_paths: alloc::vec::Vec<alloc::string::String>,
         _version: u64,
     ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+
+    fn instruction_file(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
         Err(unprovided())
     }
 }

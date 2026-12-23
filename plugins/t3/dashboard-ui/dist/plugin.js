@@ -233,6 +233,30 @@ function decodeOverview(value      )           {
   };
 }
 
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -341,6 +365,60 @@ function moveHome(host      , target          )                                 
   return call(host, MOVE_HOME, { target }, (value) => value                     );
 }
 
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
 const OVERVIEW             = {
   name: "projects.overview",
   tier: "t1",
@@ -430,7 +508,7 @@ function saveRefresh(
 )                        {
   return call(host, SAVE_REFRESH, { project, settings }, () => null);
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
 })();
 
 const __m3 = (() => {
@@ -860,6 +938,65 @@ return { readCounts, needsList };
 })();
 
 const __m6 = (() => {
+const { call } = __m1;
+const LIST             = {
+  name: "harness.list",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function list(host      )                                         {
+  return call(host, LIST, {}, (value) => value                         );
+}
+
+const VERSIONS             = {
+  name: "harness.versions",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function versions(host      , id        )                                   {
+  return call(host, VERSIONS, { id }, (value) => value                   );
+}
+
+const FIND             = {
+  name: "harness.find",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function find(host      , id        )                                {
+  return call(host, FIND, { id }, (value) => value                );
+}
+
+const CHOOSE_PATH             = {
+  name: "harness.choose_path",
+  tier: "t3",
+  needs: "harness.write",
+};
+
+function choosePath(
+  host      ,
+  id        ,
+  path               ,
+)                                {
+  return call(host, CHOOSE_PATH, { id, path }, (value) => value                );
+}
+
+const HARNESS_EVENT_KINDS = ["HarnessPathChosen"]         ;
+
+function decodeHarnessEvent(kind        , body      )                      {
+  switch (kind) {
+    case "HarnessPathChosen":
+      return { kind: "HarnessPathChosen", body: body                      };
+    default:
+      return null;
+  }
+}
+return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+})();
+
+const __m7 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeAccount(value         )       {
   return {
@@ -1449,15 +1586,74 @@ function setReset(
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
 })();
 
-const __m7 = (() => {
-const { accounts, pools } = __m6;
+const __m8 = (() => {
+const { call } = __m1;
+const STATUS             = {
+  name: "setup.status",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function status(host      )                                   {
+  return call(host, STATUS, {}, (value) => value                   );
+}
+
+const RUN             = {
+  name: "setup.run",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function run(host      , id        )                        {
+  return call(host, RUN, { id }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
+
+function decodeSetupEvent(kind        , body      )                    {
+  switch (kind) {
+    case "SetupQueued":
+      return { kind: "SetupQueued", body: body                };
+    default:
+      return null;
+  }
+}
+return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
+})();
+
+const __m9 = (() => {
+const { list } = __m6;
+const { accounts, pools } = __m7;
+const { status } = __m8;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
+
+async function firstAccounts(host      )                                     {
+  const found            = [];
+  let after                       = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last                      = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
 
 async function readSetup(host      )                 {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  return { accounts: owned.ok ? owned.value.items : null, pools: grouped.ok ? grouped.value.pools.length : null };
+  const listed = await list(host);
+  const tools = await status(host);
+  return {
+    accounts: owned,
+    pools: grouped.ok ? grouped.value.pools.length : null,
+    harnesses: listed.ok ? listed.value : null,
+    tools: tools.ok ? tools.value : null,
+  };
 }
 
 function accountBody(owned                    )         {
@@ -1477,25 +1673,41 @@ function step(title        , done         , body        , action        , id    
   );
 }
 
+function harnessBody(listed                       )         {
+  const ready = listed.filter((one) => one.path !== null).length;
+  return `${ready} of ${listed.length} harnesses ready on this computer.`;
+}
+
+function toolBody(tools                 )         {
+  const missing = tools.filter((one) => one.installable && one.path === null).map((one) => one.id);
+  return missing.length === 0 ? "The tools agents need are installed." : clean(`Missing: ${missing.join(", ")}.`);
+}
+
 function setupPanel(setup       , linked         )         {
   if (setup.accounts === null || setup.pools === null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
-  if (accountsDone && poolsDone) return [];
+  const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
+  if (accountsDone && poolsDone && toolsDone !== false) return [];
+  const steps                                  = [
+    { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
+    { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
+    ...(setup.harnesses === null ? [] : [{ done: false, card: step("Check your harnesses", false, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
+  ];
   return [stack(
     heading("Get set up"),
-    text(`${Number(accountsDone) + Number(poolsDone)} of 2 done`, "muted"),
-    step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts"),
-    step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools"),
+    text(`${steps.filter((one) => one.done).length} of ${steps.length} done`, "muted"),
+    ...steps.map((one) => one.card),
   )];
 }
-return { readSetup, setupPanel };
+return { firstAccounts, readSetup, setupPanel };
 })();
 
 const { reply, stack } = __m0;
 const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
-const { readSetup, setupPanel } = __m7;
+const { readSetup, setupPanel } = __m9;
 
 let expanded = false;
 

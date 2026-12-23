@@ -1,19 +1,53 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
 
-export type Setup = { readonly accounts: readonly Account[] | null; readonly pools: number | null };
+export type Setup = {
+  readonly accounts: readonly Account[] | null;
+  readonly pools: number | null;
+  readonly harnesses: readonly HarnessRow[] | null;
+  readonly tools: readonly Tool[] | null;
+};
 
-/** What setup needs to know: the first page of accounts and how many pools there are, each
- * null when its read is refused. Input: the bound host. Output: the reads. */
+/** Up to 64 accounts, each read at the host's page size. Input: the bound host. Output: the
+ * accounts, or null when a read is refused. */
+export async function firstAccounts(host: Host): Promise<readonly Account[] | null> {
+  const found: Account[] = [];
+  let after: Account["id"] | null = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last: Account | undefined = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
+
+/** What setup needs to know: the first accounts, how many pools there are, the
+ * harnesses and the tools, each null when its read is refused. Input: the bound host. Output:
+ * the reads. */
 export async function readSetup(host: Host): Promise<Setup> {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  return { accounts: owned.ok ? owned.value.items : null, pools: grouped.ok ? grouped.value.pools.length : null };
+  const listed = await list(host);
+  const tools = await status(host);
+  return {
+    accounts: owned,
+    pools: grouped.ok ? grouped.value.pools.length : null,
+    harnesses: listed.ok ? listed.value : null,
+    tools: tools.ok ? tools.value : null,
+  };
 }
 
 function accountBody(owned: readonly Account[]): string {
@@ -33,18 +67,37 @@ function step(title: string, done: boolean, body: string, action: string, id: st
   );
 }
 
-/** The Get set up panel, shown until an account is ready and a pool exists, and hidden while
- * either read is refused. The account step has no button when a row above already opens
- * Accounts. Inputs: the reads and whether one does. Output: the panel or nothing. */
+function harnessBody(listed: readonly HarnessRow[]): string {
+  const ready = listed.filter((one) => one.path !== null).length;
+  return `${ready} of ${listed.length} harnesses ready on this computer.`;
+}
+
+function toolBody(tools: readonly Tool[]): string {
+  const missing = tools.filter((one) => one.installable && one.path === null).map((one) => one.id);
+  return missing.length === 0 ? "The tools agents need are installed." : clean(`Missing: ${missing.join(", ")}.`);
+}
+
+/** The Get set up panel, shown until an account is ready, a pool exists and no tool the app
+ * installs is missing, and hidden while the account or pool read is refused. Harnesses never
+ * keep it up, and a refused harness or tool read hides only that step. The account step has no
+ * button when a row above already opens Accounts. One step opens Settings, Harnesses: tools
+ * while one is missing, else harnesses. Inputs: the reads and whether a row above does.
+ * Output: the panel or nothing. */
 export function setupPanel(setup: Setup, linked: boolean): Tree[] {
   if (setup.accounts === null || setup.pools === null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
-  if (accountsDone && poolsDone) return [];
+  const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
+  if (accountsDone && poolsDone && toolsDone !== false) return [];
+  const steps: { done: boolean; card: Tree }[] = [
+    { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
+    { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
+    ...(setup.harnesses === null ? [] : [{ done: false, card: step("Check your harnesses", false, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
+  ];
   return [stack(
     heading("Get set up"),
-    text(`${Number(accountsDone) + Number(poolsDone)} of 2 done`, "muted"),
-    step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts"),
-    step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools"),
+    text(`${steps.filter((one) => one.done).length} of ${steps.length} done`, "muted"),
+    ...steps.map((one) => one.card),
   )];
 }

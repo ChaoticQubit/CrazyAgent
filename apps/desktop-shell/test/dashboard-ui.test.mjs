@@ -11,6 +11,8 @@ const reads = (extra = {}) => ({
   "projects.list": ok({ items: [], more: false }),
   "projects.home": ok({ set: true, readable: true }),
   "projects.found": ok({ folders: [], more: false, readable: true }),
+  "harness.list": ok([{ id: "codex", name: "Codex", path: null, version: null, chosen: false }]),
+  "setup.status": ok([{ id: "uv", path: "/bin/uv", version: null, installable: true }]),
   ...extra,
 });
 const drawn = async (plugin) => (await plugin.render(HOME)).page;
@@ -44,12 +46,24 @@ test("setup steps show until an account is ready and a pool exists", async () =>
     "model.pools": ok({ pools: [] }),
   }));
   const shown = await drawn(plugin);
-  for (const words of ["Get set up", "0 of 2 done", "Add an account", "Create a pool", "2 openai accounts named Work aren't signed in."]) {
+  for (const words of ["Get set up", "1 of 4 done", "0 of 1 harnesses ready on this computer.", "Add an account", "Create a pool", "2 openai accounts named Work aren't signed in."]) {
     assert.ok(texts(shown).includes(words), words);
   }
   assert.ok(actions(shown).includes("go:settings:pools"));
   const done = await loadPlugin("dashboard-ui", reads());
   assert.ok(!texts(await drawn(done)).includes("Get set up"));
+});
+
+test("a missing tool keeps the panel up and a refused tool read hides only that step", async () => {
+  const missing = await loadPlugin("dashboard-ui", reads({
+    "setup.status": ok([{ id: "node", path: null, version: null, installable: true }]),
+  }));
+  const shown = await drawn(missing);
+  assert.ok(texts(shown).includes("Missing: node."));
+  assert.ok(actions(shown).includes("go:settings:harnesses"));
+  const unread = await loadPlugin("dashboard-ui", reads({ "model.pools": ok({ pools: [] }), "setup.status": refused() }));
+  const seen = texts(await drawn(unread));
+  assert.ok(seen.includes("Create a pool") && seen.includes("1 of 3 done") && !seen.includes("Install tools"));
 });
 
 test("found folders skip projects, keep their order and Add project adopts one", async () => {
@@ -90,4 +104,16 @@ test("no saved folder, refused reads and a refused adopt each say so or hide", a
   await drawn(gone);
   await gone.act("adopt:0");
   assert.ok(texts(await drawn(gone)).includes("That folder is no longer in your projects folder."));
+});
+
+test("setup counts 40 accounts by paging within the host's page limit", async () => {
+  const all = Array.from({ length: 40 }, (_, at) => account(at + 1, `A${at + 1}`, true));
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "model.accounts": ({ after, limit }) => {
+      const from = after === null ? 0 : all.findIndex((item) => item.id === String(after)) + 1;
+      return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
+    },
+    "model.pools": ok({ pools: [] }),
+  }));
+  assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
 });

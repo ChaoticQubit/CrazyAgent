@@ -48,3 +48,10 @@ test("the sidebar page lists each project as a link", async () => {
   const { page } = await plugin.render({ page: "nav" });
   assert.deepEqual(actions(page), ["go:project:overview:p1", "go:project:overview:p2"]);
 });
+
+test("the sidebar pages through 64 projects within the host's page limit", async () => {
+  const plugin = await loadPlugin("projects-ui", served(projects(65)));
+  const { page } = await plugin.render({ page: "nav" });
+  assert.equal(actions(page).length, 64);
+  assert.ok(texts(page).includes("More projects are on Home"));
+});

@@ -264,7 +264,9 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     let head_focus = marked(&mut head, theme, glyphs);
     let mut body = body(app, width, theme, glyphs);
     let focus = marked(&mut body, theme, glyphs);
-    let room = usize::from(area.height).saturating_sub(head.len() + 1).max(1);
+    let room = usize::from(area.height)
+        .saturating_sub(head.len() + 1)
+        .max(1);
     if app.follow {
         match focus {
             Some(line) if line < app.scroll => app.scroll = line.saturating_sub(1),

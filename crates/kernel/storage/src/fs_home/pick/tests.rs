@@ -158,7 +158,10 @@ fn each_pick_id_is_drawn_and_not_counted() {
         .mint(OTHER, PickKind::HomeTarget, EXCHANGE, target())
         .unwrap();
     assert_ne!(first.id(), second.id());
-    assert!(first.id() > u64::from(u16::MAX), "an id is no small counter");
+    assert!(
+        first.id() > u64::from(u16::MAX),
+        "an id is no small counter"
+    );
     assert_eq!(
         picks.take(OTHER, second.id(), PickKind::HomeTarget, EXCHANGE),
         Ok(target())
