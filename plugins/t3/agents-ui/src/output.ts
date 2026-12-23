@@ -1,6 +1,5 @@
 import type { Host, Wire } from "../../../../crates/sdk/ts/src/core.ts";
 import { output } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
-import { plainText } from "../../../../crates/sdk/ts/src/plain.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
@@ -85,8 +84,10 @@ export async function follow(host: Host, id: string, held: Transcript): Promise<
   }
 }
 
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}]/gu;
+
 const drawn = (value: string): string => {
-  const plain = plainText(value);
+  const plain = value.replace(UNDRAWABLE, " ");
   const points = [...plain];
   return points.length > ENTRY_CHARS_MAX ? `${points.slice(0, ENTRY_CHARS_MAX - 1).join("")}…` : plain;
 };

@@ -43,7 +43,7 @@ test("Show output reads the run once from where it stopped and draws what the ag
   await draw(plugin);
   await plugin.act("show:ag-1");
   const page = await draw(plugin);
-  for (const want of ["Reading the code\ufffd", "Used Read", "Done."]) {
+  for (const want of ["Reading the code ", "Used Read", "Done."]) {
     assert.ok(texts(page).includes(want), `${want} in ${JSON.stringify(texts(page))}`);
   }
   await draw(plugin);
