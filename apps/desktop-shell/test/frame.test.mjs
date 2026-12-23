@@ -81,7 +81,7 @@ test("a route change keeps shared pages, swaps the rest and ends a plugin nothin
     { route: "home", plugin: "alpha" },
     { route: "project/overview", plugin: "beta", page: "ov" },
     { slot: "tabs", route: "project/overview", plugin: "beta", page: "ov", label: "Overview" },
-    { slot: "tabs", route: "project/ghost", plugin: "beta", page: "gh", label: "Ghost" },
+    { slot: "tabs", route: "project/metrics", plugin: "beta", page: "gh", label: "Ghost" },
   );
   const { root, workers, location, target } = setup({ places, hash: "#/home" });
   const navPage = withClass(root, "frame-nav-pages")[0].childNodes[0];

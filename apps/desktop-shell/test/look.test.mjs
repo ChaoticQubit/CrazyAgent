@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const css = readFileSync(new URL("../frontend/page.css", import.meta.url), "utf8");
+
+const tokens = (block) => Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6});/gu)]
+  .map(([, name, value]) => [name, value]));
+const body = (from) => css.slice(css.indexOf("{", css.indexOf(from)) + 1, css.indexOf("}", css.indexOf(from)));
+const light = tokens(body(":root {"));
+const themes = {
+  light,
+  dark: { ...light, ...tokens(body(':root[data-theme="dark"]')) },
+  system: { ...light, ...tokens(body(':root:not([data-theme="light"])')) },
+};
+
+const luminance = (hex) => [1, 3, 5]
+  .map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+  .map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4))
+  .reduce((sum, part, at) => sum + part * [0.2126, 0.7152, 0.0722][at], 0);
+const ratio = (one, other) => {
+  const [high, low] = [luminance(one), luminance(other)].sort((left, right) => right - left);
+  return (high + 0.05) / (low + 0.05);
+};
+
+const SURFACES = ["bg", "surface", "surface-2"];
+const TEXT = [
+  ...["text", "text-2", "text-3"].flatMap((ink) => SURFACES.map((under) => [ink, under])),
+  ["text", "surface-3"], ["text-2", "surface-3"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
+  ...["ok", "warn", "danger", "running"].flatMap((tone) => [[tone, "bg"], [tone, "surface"], [tone, `${tone}-soft`]]),
+];
+const EDGES = SURFACES.slice(0, 2).flatMap((under) => [["border-input", under], ["focus", under]]);
+
+for (const [name, theme] of Object.entries(themes)) {
+  test(`${name}: text is at 4.5:1 and control edges and focus at 3:1`, () => {
+    for (const [pairs, least] of [[TEXT, 4.5], [EDGES, 3]]) {
+      for (const [ink, under] of pairs) {
+        const got = ratio(theme[ink], theme[under]);
+        assert.ok(got >= least, `${ink} on ${under} is ${got.toFixed(2)}, under ${least}`);
+      }
+    }
+  });
+}
+
+test("every motion either takes its time from a duration token or waits for no preference", () => {
+  const reduced = body("@media (prefers-reduced-motion: reduce)");
+  assert.match(css, /--dur-fast: 0ms;\s*--dur-base: 0ms;/u, reduced);
+  for (const line of css.split("\n")) {
+    if (line.includes("prefers-reduced-motion: no-preference")) continue;
+    assert.doesNotMatch(line, /[;{]\s*animation:/u, line);
+    for (const [, value] of line.matchAll(/[;{]\s*transition:([^;}]+)/gu)) {
+      for (const part of value.split(/,(?![^(]*\))/u)) assert.match(part, /var\(--dur-(fast|base)\)/u, line);
+    }
+  }
+});
+
+test("a button in a column, a card or a dialog keeps its own width, and forms stay readable", () => {
+  assert.match(css, /\.ui-column > \.btn, \.frame-view > \.btn \{ align-self: flex-start; \}/u);
+  assert.match(css, /\.ui-card > \.btn,[^{]*\.dialog-body > \.btn \{ justify-self: start; \}/u);
+  assert.match(css, /\.ui-form \{[^}]*max-width: 560px;/u);
+  assert.match(css, /\.frame-main :is\(\.ui-card,[^{]*\{ max-width: 760px; \}/u);
+  assert.doesNotMatch(css, /\.frame-main > \* \{[^}]*max-width/u, "tables, charts and diffs keep the page width");
+});

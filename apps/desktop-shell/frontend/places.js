@@ -7,6 +7,13 @@ const PLUGIN = /^[a-z0-9-]{1,64}$/u;
 const ROUTE = /^(\*|home|metrics|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
 const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
 
+/** The order of a project's tabs, the only place it is set: Overview first, Settings last. A
+ * tab row whose tab is not named here is refused. */
+export const PROJECT_TAB_ORDER = Object.freeze([
+  "overview", "conversation", "agents", "changes", "ide", "questions", "context", "process",
+  "terminals", "metrics", "settings",
+]);
+
 /** Throws when a placement belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
   if (!condition) throw new Error(`places invariant: ${message}`);
@@ -20,6 +27,8 @@ function checkRow(row) {
   invariant(SLOTS.includes(row.slot), `${row.slot} is a slot`);
   invariant(row.slot !== "tabs" || /^(project|settings)\//u.test(row.route), "a tab row names a project or settings tab");
   invariant(typeof row.plugin === "string" && PLUGIN.test(row.plugin), `${row.plugin} is a bundle name`);
+  const [family, segment] = row.route.split("/");
+  invariant(row.slot !== "tabs" || family !== "project" || PROJECT_TAB_ORDER.includes(segment), `${segment} has a tab order`);
   for (const text of [row.page, row.label]) {
     invariant(typeof text === "string" && text.length > 0 && text.length <= TEXT_MAX, "page and label are short text");
   }

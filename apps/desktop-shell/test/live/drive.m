@@ -86,6 +86,10 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
             [png writeToFile:text atomically:YES];
             answer(folder, stem, png ? text : nil, error);
         }];
+    } else if ([file.pathExtension isEqualToString:@"size"]) {
+        NSArray<NSString *> *size = [text componentsSeparatedByString:@" "];
+        [web.window setContentSize:NSMakeSize(size[0].doubleValue, size[1].doubleValue)];
+        answer(folder, stem, nil, nil);
     } else if ([file.pathExtension isEqualToString:@"mouse"]) {
         mouse(web, text);
         answer(folder, stem, text, nil);
@@ -113,7 +117,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
