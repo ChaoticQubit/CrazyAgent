@@ -159,6 +159,9 @@ fn main() {
             let (sidecar, link) = host_version::settle(start(), dialog::stop_agents, start);
             let host = Arc::new(Mutex::new(sidecar));
             app.manage(Updates::over(app.handle().clone()));
+            if matches!(link, link::Link::Failed(_)) {
+                updates::offer_without_host(app.handle().clone());
+            }
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());

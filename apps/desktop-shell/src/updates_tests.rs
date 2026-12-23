@@ -157,3 +157,21 @@ fn the_confirmed_version_is_downloaded_and_installed() {
     assert_eq!(std::fs::read(fixture.program()).unwrap(), b"new app");
     assert_eq!(tracker.progress()["stage"], "installing");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn without_a_host_a_newer_release_installs_only_on_the_owners_yes() {
+    let fixture = fixture();
+    fixture.release("0.2.0");
+    let before = contents(fixture.folder.path());
+    let offered = |yes: bool| {
+        tauri::async_runtime::block_on(rescue(fixture.app.handle(), &fixture.source(), |version| {
+            assert_eq!(version, "0.2.0");
+            yes
+        }))
+    };
+    assert_eq!(offered(false), Ok(false));
+    assert_eq!(contents(fixture.folder.path()), before);
+    assert_eq!(offered(true), Ok(true));
+    assert_eq!(std::fs::read(fixture.program()).unwrap(), b"new app");
+}

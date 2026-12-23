@@ -96,7 +96,7 @@ pub const PROGRESS: Capability = Capability {
 pub const INSTALL: Capability = Capability {
     name: "update.install",
     tier: Tier::Kernel,
-    needs: "update.write",
+    needs: "update.apply",
     access: Access::Write,
     emits: &[],
 };
@@ -105,7 +105,7 @@ pub const INSTALL: Capability = Capability {
 pub const RESTART: Capability = Capability {
     name: "update.restart",
     tier: Tier::Kernel,
-    needs: "update.write",
+    needs: "update.apply",
     access: Access::Write,
     emits: &[],
 };
@@ -114,7 +114,7 @@ pub const RESTART: Capability = Capability {
 pub const LINK_CLI: Capability = Capability {
     name: "update.link_cli",
     tier: Tier::Kernel,
-    needs: "update.write",
+    needs: "update.apply",
     access: Access::Write,
     emits: &[],
 };

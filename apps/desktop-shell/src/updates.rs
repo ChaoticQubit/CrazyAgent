@@ -157,6 +157,42 @@ pub async fn carry_out<R: Runtime>(
         .map_err(|_| "update_install_failed")?
 }
 
+/// Offers a newer release when the app has no background service to ask through, so a build
+/// whose service will not start can still be fixed. Only an explicit yes installs it.
+///
+/// Inputs: the app, where releases come from and the owner's answer for a version. Output:
+/// whether an update was installed, or the code of [`carry_out`].
+pub async fn rescue<R: Runtime>(
+    app: &AppHandle<R>,
+    source: &release::Source,
+    agree: impl FnOnce(&str) -> bool,
+) -> Result<bool, &'static str> {
+    let Some(update) = release::find(app, source).await? else {
+        return Ok(false);
+    };
+    if !agree(&update.version) {
+        return Ok(false);
+    }
+    carry_out(app, source, &update.version, &Tracker::default()).await?;
+    Ok(true)
+}
+
+/// Runs [`rescue`] in the background against the saved channel, asking in the OS's own
+/// dialog, and restarts into what it installed.
+pub fn offer_without_host<R: Runtime>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let outcome = match published() {
+            Ok(source) => rescue(&app, &source, dialog::install).await,
+            Err(code) => Err(code),
+        };
+        match outcome {
+            Ok(true) => app.request_restart(),
+            Ok(false) => {}
+            Err(code) => eprintln!("update_offer_failed {code}"),
+        }
+    });
+}
+
 /// The released feed of the channel saved in the host's state root. Output: the source,
 /// `update_no_data_root`, `update_channel_invalid` or `update_key_missing`.
 fn published() -> Result<release::Source, &'static str> {

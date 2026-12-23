@@ -960,13 +960,13 @@ pub const PERMISSIONS: [Permission; 175] = [
     Permission {
         name: "update.install",
         tier: Tier::Kernel,
-        needs: "update.write",
+        needs: "update.apply",
         emits: &[],
     },
     Permission {
         name: "update.link_cli",
         tier: Tier::Kernel,
-        needs: "update.write",
+        needs: "update.apply",
         emits: &[],
     },
     Permission {
@@ -978,7 +978,7 @@ pub const PERMISSIONS: [Permission; 175] = [
     Permission {
         name: "update.restart",
         tier: Tier::Kernel,
-        needs: "update.write",
+        needs: "update.apply",
         emits: &[],
     },
     Permission {
