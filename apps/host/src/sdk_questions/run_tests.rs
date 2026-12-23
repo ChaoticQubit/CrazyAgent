@@ -114,10 +114,7 @@ pub(super) fn flow<T>(
         let grants =
             Grants::from_table(&BUNDLED_GRANTS, &PERMISSIONS).expect("the bundled grants build");
         let refusals = HostRefusals::new();
-        let gateway = as_owner(
-            Gateway::new(&grants, &refusals, &AllOn).with_emits(&sink),
-            capability.name,
-        );
+        let gateway = Gateway::new(&grants, &refusals, &AllOn).with_emits(&sink);
         let runs = Runs {
             grants: &grants,
             switches: &AllOn,
