@@ -9,6 +9,7 @@ mod repeats;
 mod sections;
 mod served;
 mod settings;
+mod sources;
 
 pub use self::bundle::{
     BUDGET_OVER, GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, bundle, given,
@@ -21,3 +22,7 @@ pub use self::repeats::{
 pub use self::sections::{changed_block, changed_sections};
 pub use self::served::{CONTEXT, Context};
 pub use self::settings::{BUDGET, BUDGET_FIXED, save, settings};
+pub use self::sources::{
+    NAME_BYTES_MAX, RECORD_INVALID, SOURCE_NAME, SOURCE_RESERVED, SOURCE_WEIGHT, item_key,
+    item_value, register_source, search, spec_key, spec_value,
+};
