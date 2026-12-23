@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
+mod poll_support;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -567,4 +571,85 @@ fn the_service_form_ends_without_a_restart_for_another_root_or_a_running_host() 
     assert_eq!(elsewhere.status.code(), Some(0), "{elsewhere:?}");
     let problem = String::from_utf8(elsewhere.stderr).unwrap();
     assert!(problem.contains("host_service_root_mismatch"), "{problem}");
+}
+
+/// Runs one installer capability against the host's store as the installer plugin, in one
+/// committed write. Inputs: the state root, the capability and the call. Output: its answer.
+#[cfg(unix)]
+fn as_installers<T>(
+    root: &Path,
+    capability: &'static sdk::Capability,
+    call: impl FnOnce(&dyn sdk::Host) -> Result<T, sdk::Refusal>,
+) -> T {
+    let mut db = rusqlite::Connection::open(root.join(ENGINE_DATABASE)).unwrap();
+    db.busy_timeout(WAIT).unwrap();
+    let switches = host::switches::HostSwitches::load(&db);
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let serving = std::sync::Arc::new(host::serving::Serving::new());
+    let answer = {
+        let log = host::serving::writing(&tx, &serving);
+        let storage = host::sdk_storage::StorageCaps::new(&log, 1);
+        let providers = sdk_host::Providers {
+            storage: &storage,
+            ..sdk_host::Providers::NONE
+        };
+        let emits = host::sdk_emit::HostEmits::bundled(&log, 1);
+        bus_gateway::Gateway::new(
+            host::gateway::bundled_grants(),
+            host::gateway::host_refusals(),
+            &switches,
+        )
+        .with_emits(&emits)
+        .bind_for("installers", capability, |caller| {
+            call(&sdk_host::Bound::new(caller, &providers))
+        })
+        .unwrap()
+    };
+    tx.commit().unwrap();
+    answer
+}
+
+/// An install queued while no host runs is taken by the next host's tick and run through
+/// the npm of the setup folder.
+#[cfg(unix)]
+#[test]
+fn a_queued_install_is_run_by_the_hosts_tick() {
+    use crazyagent_plugin_installers::INSTALLER;
+    use sdk::generated::installer::{self, Serve as _};
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut first = Host::start(&base);
+    first.serving();
+    drop(first);
+
+    let bin = root.join("setup/node/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for folder in [root.join("setup"), root.join("setup/node"), bin.clone()] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(bin.join("npm"), "#!/bin/sh\necho fake npm \"$@\"\n").unwrap();
+    fs::set_permissions(bin.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    as_installers(&root, &installer::INSTALL_MANY, |host| {
+        INSTALLER.install_many(host, "host", vec!["codex".to_owned()])
+    });
+
+    let mut second = Host::start(&base);
+    second.serving();
+    let mut ended = None;
+    let ran = poll_support::poll_until(std::time::Instant::now() + WAIT, || {
+        ended = as_installers(&root, &installer::LAST, |host| {
+            INSTALLER.last(host, "host", "codex".to_owned())
+        });
+        ended.is_some()
+    });
+    assert!(ran, "the queue never ran");
+    let ended = ended.unwrap();
+    let output = String::from_utf8_lossy(&ended.output).into_owned();
+    assert!(ended.ok, "{:?} {output}", ended.code);
+    assert!(output.contains("fake npm install"), "{output}");
+    assert!(output.contains("--ignore-scripts"), "{output}");
 }
