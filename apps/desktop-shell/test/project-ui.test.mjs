@@ -160,3 +160,15 @@ test("a refused remove keeps the page and says why", async () => {
   assert.ok(shown.includes("The project wasn't removed (confirm_refused)."));
   assert.ok(shown.includes("Couldn't load agent access. (offline)"));
 });
+
+test("the project name is found past the first page of the host's page limit", async () => {
+  const all = Array.from({ length: 40 }, (_, at) => ({ id: `n${at}`, name: `Name ${at}`, repository_count: 1 }));
+  all[39] = { id: "p1", name: "Alpha", repository_count: 1 };
+  const plugin = await open({
+    "projects.list": ({ after, limit }) => {
+      const from = after === null ? 0 : all.findIndex((item) => item.id === after) + 1;
+      return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
+    },
+  });
+  assert.ok(texts((await plugin.render(AT)).page).includes("Alpha"));
+});

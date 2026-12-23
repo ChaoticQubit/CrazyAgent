@@ -96,6 +96,7 @@ test("an act just after the draw that follows the page's own act is dropped, and
   draw();
   go();
   assert.equal(actsOf(alpha).length, 1);
+  draw();
   await env.timers.fire(ACT_DWELL_MS);
   go();
   assert.equal(actsOf(alpha).length, 2);

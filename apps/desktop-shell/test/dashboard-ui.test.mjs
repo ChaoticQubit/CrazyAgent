@@ -114,3 +114,15 @@ test("while the first-run steps show, Get set up does not", async () => {
   const skipped = await loadPlugin("dashboard-ui", reads({ ...fresh, "setup.skipped": ok(["harnesses", "accounts"]) }));
   assert.ok(texts(await drawn(skipped)).includes("Get set up"));
 });
+
+test("setup counts 40 accounts by paging within the host's page limit", async () => {
+  const all = Array.from({ length: 40 }, (_, at) => account(at + 1, `A${at + 1}`, true));
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "model.accounts": ({ after, limit }) => {
+      const from = after === null ? 0 : all.findIndex((item) => item.id === String(after)) + 1;
+      return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
+    },
+    "model.pools": ok({ pools: [] }),
+  }));
+  assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
+});

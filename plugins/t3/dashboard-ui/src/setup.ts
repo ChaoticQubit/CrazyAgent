@@ -7,9 +7,7 @@ import { skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.t
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { firstRun } from "../../first-run-ui/src/steps.ts";
-
-const ACCOUNTS_PAGE = 64;
+import { firstAccounts, firstRun } from "../../first-run-ui/src/steps.ts";
 
 export type Setup = {
   readonly accounts: readonly Account[] | null;
@@ -19,17 +17,17 @@ export type Setup = {
   readonly skipped: readonly string[];
 };
 
-/** What setup needs to know: the first page of accounts, how many pools there are, the
- * harnesses and the tools, each null when its read is refused. Input: the bound host. Output:
- * the reads. */
+/** What setup needs to know: the first accounts, how many pools there are, the harnesses, the
+ * tools and the skipped first-run steps, each read null or empty when refused. Input: the bound
+ * host. Output: the reads. */
 export async function readSetup(host: Host): Promise<Setup> {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
   const left = await skipped(host);
   return {
-    accounts: owned.ok ? owned.value.items : null,
+    accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,

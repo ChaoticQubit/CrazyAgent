@@ -1,13 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
-import { accounts } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
-import { firstRun } from "./steps.ts";
+import { firstAccounts, firstRun } from "./steps.ts";
 import type { StepId } from "./steps.ts";
 
 const KINDS = [
@@ -18,8 +17,6 @@ const KINDS = [
   "setup.SetupSkipped",
   "model.ModelChanged",
 ];
-
-const ACCOUNTS_PAGE = 64;
 
 const STEPS: readonly { id: StepId; label: string; title: string; intro: string }[] = [
   {
@@ -43,13 +40,13 @@ let note = "";
  * the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
   const listed = await list(host);
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const tools = await status(host);
   const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
   const { done, current: at } = firstRun(
     listed.value,
-    owned.ok ? owned.value.items : null,
+    owned,
     tools.ok ? tools.value : null,
     left.ok ? left.value : [],
   );

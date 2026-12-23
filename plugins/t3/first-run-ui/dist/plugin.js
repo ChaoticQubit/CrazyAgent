@@ -208,6 +208,429 @@ return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, HA
 })();
 
 const __m2 = (() => {
+const { call } = __m0;
+const STATUS             = {
+  name: "setup.status",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function status(host      )                                   {
+  return call(host, STATUS, {}, (value) => value                   );
+}
+
+const RUN             = {
+  name: "setup.run",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function run(host      , id        )                        {
+  return call(host, RUN, { id }, () => null);
+}
+
+const SKIPPED             = {
+  name: "setup.skipped",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function skipped(host      )                                     {
+  return call(host, SKIPPED, {}, (value) => value                     );
+}
+
+const SKIP             = {
+  name: "setup.skip",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function skip(host      , step        )                        {
+  return call(host, SKIP, { step }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued", "SetupSkipped"]         ;
+
+function decodeSetupEvent(kind        , body      )                    {
+  switch (kind) {
+    case "SetupQueued":
+      return { kind: "SetupQueued", body: body                };
+    case "SetupSkipped":
+      return { kind: "SetupSkipped", body: body                 };
+    default:
+      return null;
+  }
+}
+return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
+})();
+
+const __m3 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m4 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeEnded(value       )       {
+  return {
+    id: value.id,
+    ok: value.ok,
+    code: value.code,
+    output: encodeBytes(value.output),
+    ended_ms: encodeU64(value.ended_ms),
+  };
+}
+
+function decodeEnded(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_ended");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    ok: record.ok           ,
+    code: record.code                 ,
+    output: decodeBytes(record.output),
+    ended_ms: decodeU64(record.ended_ms),
+  };
+}
+
+const SETTINGS             = {
+  name: "installer.settings",
+  tier: "t2",
+  needs: "installer.read",
+};
+
+function settings(host      )                                  {
+  return call(host, SETTINGS, {}, (value) => value                  );
+}
+
+const SAVE_SETTINGS             = {
+  name: "installer.save_settings",
+  tier: "t3",
+  needs: "installer.settings_write",
+};
+
+function saveSettings(host      , settings                )                        {
+  return call(host, SAVE_SETTINGS, { settings }, () => null);
+}
+
+const INSTALL             = {
+  name: "installer.install",
+  tier: "t3",
+  needs: "installer.write",
+};
+
+function install(host      , id        )                        {
+  return call(host, INSTALL, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "installer.update",
+  tier: "t3",
+  needs: "installer.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const INSTALL_MANY             = {
+  name: "installer.install_many",
+  tier: "t3",
+  needs: "installer.write",
+};
+
+function installMany(host      , ids                   )                        {
+  return call(host, INSTALL_MANY, { ids }, () => null);
+}
+
+const QUEUED             = {
+  name: "installer.queued",
+  tier: "t2",
+  needs: "installer.read",
+};
+
+function queued(host      )                                     {
+  return call(host, QUEUED, {}, (value) => value                     );
+}
+
+const LAST             = {
+  name: "installer.last",
+  tier: "t2",
+  needs: "installer.read",
+};
+
+function last(host      , id        )                                {
+  return call(host, LAST, { id }, (value) => value === null ? null : decodeEnded(value));
+}
+
+const TAKE             = {
+  name: "installer.take",
+  tier: "t2",
+  needs: "installer.drain",
+};
+
+function take(host      )                                  {
+  return call(host, TAKE, {}, (value) => value                  );
+}
+
+const RUN             = {
+  name: "installer.run",
+  tier: "t2",
+  needs: "installer.drain",
+};
+
+function run(host      )                         {
+  return call(host, RUN, {}, decodeEnded);
+}
+
+const FINISH             = {
+  name: "installer.finish",
+  tier: "t2",
+  needs: "installer.drain",
+};
+
+function finish(host      , ended       )                        {
+  return call(host, FINISH, { ended: encodeEnded(ended) }, () => null);
+}
+
+function decodeHarnessInstallEnded(value      )                      {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_harness_install_ended");
+  }
+  const record = value                                    ;
+  return {
+    ended: decodeEnded(record.ended),
+  };
+}
+
+function decodeHarnessUpdateEnded(value      )                     {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_harness_update_ended");
+  }
+  const record = value                                    ;
+  return {
+    ended: decodeEnded(record.ended),
+  };
+}
+
+const INSTALLER_EVENT_KINDS = [
+  "HarnessUpdateSettingsSaved",
+  "HarnessQueued",
+  "HarnessInstallEnded",
+  "HarnessUpdateEnded",
+]         ;
+
+function decodeInstallerEvent(kind        , body      )                        {
+  switch (kind) {
+    case "HarnessUpdateSettingsSaved":
+      return { kind: "HarnessUpdateSettingsSaved", body: body                               };
+    case "HarnessQueued":
+      return { kind: "HarnessQueued", body: body                  };
+    case "HarnessInstallEnded":
+      return { kind: "HarnessInstallEnded", body: decodeHarnessInstallEnded(body) };
+    case "HarnessUpdateEnded":
+      return { kind: "HarnessUpdateEnded", body: decodeHarnessUpdateEnded(body) };
+    default:
+      return null;
+  }
+}
+return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettings, INSTALL, install, UPDATE, update, INSTALL_MANY, installMany, QUEUED, queued, LAST, last, TAKE, take, RUN, run, FINISH, finish, decodeHarnessInstallEnded, decodeHarnessUpdateEnded, INSTALLER_EVENT_KINDS, decodeInstallerEvent };
+})();
+
+const __m5 = (() => {
+const { last } = __m4;
+const { clean, text } = __m3;
+const OUTPUT_SHOWN = 240;
+
+const WORDS                              = new Map([
+  ["installer_queued", "An install of this one is already waiting or running."],
+  ["installer_install_off", "Install from the app is off in settings."],
+  ["installer_update_off", "Updates are set to Check only or Off."],
+  ["installer_unavailable", "CrazyAgent can't install this one on this computer."],
+  ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
+  ["setup_no_installer", "Install this one yourself."],
+]);
+
+const started = new Map                       ();
+
+function codeWords(code        )         {
+  return WORDS.get(code) ?? clean(`The request didn't finish (${code}).`);
+}
+
+function refusalWords(refusal         )         {
+  return codeWords("code" in refusal ? refusal.code : refusal.kind);
+}
+
+async function marker(host      , ids                   )                      {
+  const before                                       = [];
+  for (const id of ids) {
+    const ended = await last(host, id);
+    before.push([id, ended.ok ? ended.value?.ended_ms ?? null : null]);
+  }
+  return () => before.forEach(([id, at]) => started.set(id, at));
+}
+
+async function job(host      , id        , queued                   )               {
+  const read = await last(host, id);
+  const ended = read.ok ? read.value : null;
+  if (queued.includes(id)) return { state: "waiting", ended };
+  if (!started.has(id)) return { state: "idle", ended };
+  if (started.get(id) === (ended?.ended_ms ?? null)) return { state: "installing", ended };
+  started.delete(id);
+  return { state: "idle", ended };
+}
+
+function jobLines(found     )         {
+  if (found.state === "waiting") return [text("Waiting to install.", "muted")];
+  if (found.state === "installing") return [text("Installing now.", "muted")];
+  const ended = found.ended;
+  if (ended === null) return [];
+  if (ended.ok) return [text("The last install finished.", "success")];
+  const output = new TextDecoder().decode(ended.output).trim();
+  return [
+    text(codeWords(ended.code ?? "install_failed"), "danger"),
+    ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),
+  ];
+}
+return { codeWords, refusalWords, marker, job, jobLines };
+})();
+
+const __m6 = (() => {
+const { queued } = __m4;
+const { run, status } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m3;
+const { job, jobLines, marker, refusalWords } = __m5;
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["git", "git"]]);
+const STATUS_ONLY = "git";
+
+const toolName = (id        )         => NAMES.get(id) ?? clean(id);
+
+async function card(host      , one      , waiting                          )                {
+  const found = one.id === STATUS_ONLY ? null : await job(host, one.id, waiting ?? []);
+  const present = one.path !== null;
+  const offer = !present && one.installable && one.id !== STATUS_ONLY && waiting !== null && found?.state === "idle";
+  return el(
+    { kind: "card", action: null },
+    row(heading(toolName(one.id)), el({
+      kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
+    })),
+    ...(present
+      ? [
+        text(one.version === null ? "Version unknown." : clean(`Version ${one.version}.`)),
+        text(clean(`Found at ${one.path}`), "muted"),
+      ]
+      : []),
+    ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
+    ...(found === null ? [] : jobLines(found)),
+    ...(offer ? [button(`Install ${toolName(one.id)}`, `tool:${one.id}`)] : []),
+  );
+}
+
+async function toolSection(host      )                {
+  const read = await status(host);
+  if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
+  const waiting = await queued(host);
+  const cards         = [];
+  for (const one of read.value.filter((tool) => actionable(tool.id))) {
+    cards.push(await card(host, one, waiting.ok ? waiting.value : null));
+  }
+  return stack(heading("Tools"), ...cards);
+}
+
+async function installTool(host      , id        )                  {
+  const keep = await marker(host, [id]);
+  const done = await run(host, id);
+  if (!done.ok) return refusalWords(done.refusal);
+  keep();
+  return "";
+}
+return { toolName, toolSection, installTool };
+})();
+
+const __m7 = (() => {
+const { install, installMany, queued, settings } = __m4;
+const { actionable, button, clean, el, heading, row, text } = __m3;
+const { job, jobLines, marker, refusalWords } = __m5;
+async function harnessStep(host      , listed                       )                  {
+  const rules = await settings(host);
+  const waiting = await queued(host);
+  const offered = rules.ok && waiting.ok && rules.value.install === "on";
+  const picks           = [];
+  const cards         = [];
+  for (const one of listed.filter((each) => actionable(each.id))) {
+    const present = one.path !== null;
+    const found = await job(host, one.id, waiting.ok ? waiting.value : []);
+    const offer = offered && !present && found.state === "idle";
+    const failed = found.ended !== null && !found.ended.ok;
+    if (offer && !failed) picks.push(one.id);
+    cards.push(el(
+      { kind: "card", action: null },
+      row(heading(clean(one.name)), el({
+        kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
+      })),
+      ...(present ? [] : jobLines(found)),
+      ...(offer && failed ? [button(`Try again: ${clean(one.name)}`, `install:${one.id}`)] : []),
+      ...(offer && !failed ? [el({ kind: "switch", id: `pick-${one.id}`, label: `Install ${clean(one.name)}`, on: true })] : []),
+    ));
+  }
+  return [
+    ...cards,
+    ...(offered ? [] : [text("Installing from the app isn't available. Install them yourself, then choose Check again.", "muted")]),
+    ...(picks.length === 0 ? [] : [button("Install picked harnesses", "install-picked", picks.map((id) => `pick-${id}`))]),
+  ];
+}
+
+async function installHarnesses(host      , id        , inputs                                     )                  {
+  const picked = id === "install-picked"
+    ? Object.keys(inputs).filter((key) => key.startsWith("pick-") && inputs[key] === "true").map((key) => key.slice("pick-".length))
+    : [id.slice("install:".length)];
+  if (picked.length === 0) return "Pick a harness to install.";
+  const keep = await marker(host, picked);
+  const done = picked.length === 1 ? await install(host, picked[0] ) : await installMany(host, picked);
+  if (!done.ok) return refusalWords(done.refusal);
+  keep();
+  return "";
+}
+return { harnessStep, installHarnesses };
+})();
+
+const __m8 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeAccount(value         )       {
   return {
@@ -808,437 +1231,32 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m3 = (() => {
-const { call } = __m0;
-const STATUS             = {
-  name: "setup.status",
-  tier: "t2",
-  needs: "setup.read",
-};
-
-function status(host      )                                   {
-  return call(host, STATUS, {}, (value) => value                   );
-}
-
-const RUN             = {
-  name: "setup.run",
-  tier: "t3",
-  needs: "setup.write",
-};
-
-function run(host      , id        )                        {
-  return call(host, RUN, { id }, () => null);
-}
-
-const SKIPPED             = {
-  name: "setup.skipped",
-  tier: "t2",
-  needs: "setup.read",
-};
-
-function skipped(host      )                                     {
-  return call(host, SKIPPED, {}, (value) => value                     );
-}
-
-const SKIP             = {
-  name: "setup.skip",
-  tier: "t3",
-  needs: "setup.write",
-};
-
-function skip(host      , step        )                        {
-  return call(host, SKIP, { step }, () => null);
-}
-
-const SETUP_EVENT_KINDS = ["SetupQueued", "SetupSkipped"]         ;
-
-function decodeSetupEvent(kind        , body      )                    {
-  switch (kind) {
-    case "SetupQueued":
-      return { kind: "SetupQueued", body: body                };
-    case "SetupSkipped":
-      return { kind: "SetupSkipped", body: body                 };
-    default:
-      return null;
-  }
-}
-return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
-})();
-
-const __m4 = (() => {
-const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
-const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
-const TEXT_MAX = 256;
-
-function el(component           , ...kids                 )       {
-  return { component, kids };
-}
-
-const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
-const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
-const heading = (text        )       => el({ kind: "heading", text });
-const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (label        , id        , inputs                    = [])       =>
-  el({ kind: "button", label, action: { id, inputs } });
-
-function clean(value        )         {
-  const drawn = value.replace(UNDRAWABLE, " ");
-  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
-}
-
-function actionable(value        )          {
-  return ACTION_PART.test(value);
-}
-
-function reply(root      , kinds                    = [])              {
-  const nodes         = [];
-  const place = (tree      )         => {
-    const at = nodes.length;
-    nodes.push({ component: tree.component });
-    const children = tree.kids.map(place);
-    if (children.length > 0) nodes[at] = { component: tree.component, children };
-    return at;
-  };
-  return { page: { root: place(root), nodes }, kinds };
-}
-return { el, stack, row, heading, text, button, clean, actionable, reply };
-})();
-
-const __m5 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
-function encodeEnded(value       )       {
-  return {
-    id: value.id,
-    ok: value.ok,
-    code: value.code,
-    output: encodeBytes(value.output),
-    ended_ms: encodeU64(value.ended_ms),
-  };
-}
-
-function decodeEnded(value      )        {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_ended");
-  }
-  const record = value                                    ;
-  return {
-    id: record.id          ,
-    ok: record.ok           ,
-    code: record.code                 ,
-    output: decodeBytes(record.output),
-    ended_ms: decodeU64(record.ended_ms),
-  };
-}
-
-const SETTINGS             = {
-  name: "installer.settings",
-  tier: "t2",
-  needs: "installer.read",
-};
-
-function settings(host      )                                  {
-  return call(host, SETTINGS, {}, (value) => value                  );
-}
-
-const SAVE_SETTINGS             = {
-  name: "installer.save_settings",
-  tier: "t3",
-  needs: "installer.settings_write",
-};
-
-function saveSettings(host      , settings                )                        {
-  return call(host, SAVE_SETTINGS, { settings }, () => null);
-}
-
-const INSTALL             = {
-  name: "installer.install",
-  tier: "t3",
-  needs: "installer.write",
-};
-
-function install(host      , id        )                        {
-  return call(host, INSTALL, { id }, () => null);
-}
-
-const UPDATE             = {
-  name: "installer.update",
-  tier: "t3",
-  needs: "installer.write",
-};
-
-function update(host      , id        )                        {
-  return call(host, UPDATE, { id }, () => null);
-}
-
-const INSTALL_MANY             = {
-  name: "installer.install_many",
-  tier: "t3",
-  needs: "installer.write",
-};
-
-function installMany(host      , ids                   )                        {
-  return call(host, INSTALL_MANY, { ids }, () => null);
-}
-
-const QUEUED             = {
-  name: "installer.queued",
-  tier: "t2",
-  needs: "installer.read",
-};
-
-function queued(host      )                                     {
-  return call(host, QUEUED, {}, (value) => value                     );
-}
-
-const LAST             = {
-  name: "installer.last",
-  tier: "t2",
-  needs: "installer.read",
-};
-
-function last(host      , id        )                                {
-  return call(host, LAST, { id }, (value) => value === null ? null : decodeEnded(value));
-}
-
-const TAKE             = {
-  name: "installer.take",
-  tier: "t2",
-  needs: "installer.drain",
-};
-
-function take(host      )                                  {
-  return call(host, TAKE, {}, (value) => value                  );
-}
-
-const RUN             = {
-  name: "installer.run",
-  tier: "t2",
-  needs: "installer.drain",
-};
-
-function run(host      )                         {
-  return call(host, RUN, {}, decodeEnded);
-}
-
-const FINISH             = {
-  name: "installer.finish",
-  tier: "t2",
-  needs: "installer.drain",
-};
-
-function finish(host      , ended       )                        {
-  return call(host, FINISH, { ended: encodeEnded(ended) }, () => null);
-}
-
-function decodeHarnessInstallEnded(value      )                      {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_harness_install_ended");
-  }
-  const record = value                                    ;
-  return {
-    ended: decodeEnded(record.ended),
-  };
-}
-
-function decodeHarnessUpdateEnded(value      )                     {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_harness_update_ended");
-  }
-  const record = value                                    ;
-  return {
-    ended: decodeEnded(record.ended),
-  };
-}
-
-const INSTALLER_EVENT_KINDS = [
-  "HarnessUpdateSettingsSaved",
-  "HarnessQueued",
-  "HarnessInstallEnded",
-  "HarnessUpdateEnded",
-]         ;
-
-function decodeInstallerEvent(kind        , body      )                        {
-  switch (kind) {
-    case "HarnessUpdateSettingsSaved":
-      return { kind: "HarnessUpdateSettingsSaved", body: body                               };
-    case "HarnessQueued":
-      return { kind: "HarnessQueued", body: body                  };
-    case "HarnessInstallEnded":
-      return { kind: "HarnessInstallEnded", body: decodeHarnessInstallEnded(body) };
-    case "HarnessUpdateEnded":
-      return { kind: "HarnessUpdateEnded", body: decodeHarnessUpdateEnded(body) };
-    default:
-      return null;
-  }
-}
-return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettings, INSTALL, install, UPDATE, update, INSTALL_MANY, installMany, QUEUED, queued, LAST, last, TAKE, take, RUN, run, FINISH, finish, decodeHarnessInstallEnded, decodeHarnessUpdateEnded, INSTALLER_EVENT_KINDS, decodeInstallerEvent };
-})();
-
-const __m6 = (() => {
-const { last } = __m5;
-const { clean, text } = __m4;
-const OUTPUT_SHOWN = 240;
-
-const WORDS                              = new Map([
-  ["installer_queued", "An install of this one is already waiting or running."],
-  ["installer_install_off", "Install from the app is off in settings."],
-  ["installer_update_off", "Updates are set to Check only or Off."],
-  ["installer_unavailable", "CrazyAgent can't install this one on this computer."],
-  ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
-  ["setup_no_installer", "Install this one yourself."],
-]);
-
-const started = new Map                       ();
-
-function codeWords(code        )         {
-  return WORDS.get(code) ?? clean(`The request didn't finish (${code}).`);
-}
-
-function refusalWords(refusal         )         {
-  return codeWords("code" in refusal ? refusal.code : refusal.kind);
-}
-
-async function marker(host      , ids                   )                      {
-  const before                                       = [];
-  for (const id of ids) {
-    const ended = await last(host, id);
-    before.push([id, ended.ok ? ended.value?.ended_ms ?? null : null]);
-  }
-  return () => before.forEach(([id, at]) => started.set(id, at));
-}
-
-async function job(host      , id        , queued                   )               {
-  const read = await last(host, id);
-  const ended = read.ok ? read.value : null;
-  if (queued.includes(id)) return { state: "waiting", ended };
-  if (!started.has(id)) return { state: "idle", ended };
-  if (started.get(id) === (ended?.ended_ms ?? null)) return { state: "installing", ended };
-  started.delete(id);
-  return { state: "idle", ended };
-}
-
-function jobLines(found     )         {
-  if (found.state === "waiting") return [text("Waiting to install.", "muted")];
-  if (found.state === "installing") return [text("Installing now.", "muted")];
-  const ended = found.ended;
-  if (ended === null) return [];
-  if (ended.ok) return [text("The last install finished.", "success")];
-  const output = new TextDecoder().decode(ended.output).trim();
-  return [
-    text(codeWords(ended.code ?? "install_failed"), "danger"),
-    ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),
-  ];
-}
-return { codeWords, refusalWords, marker, job, jobLines };
-})();
-
-const __m7 = (() => {
-const { queued } = __m5;
-const { run, status } = __m3;
-const { actionable, button, clean, el, heading, row, stack, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["git", "git"]]);
-const STATUS_ONLY = "git";
-
-const toolName = (id        )         => NAMES.get(id) ?? clean(id);
-
-async function card(host      , one      , waiting                          )                {
-  const found = one.id === STATUS_ONLY ? null : await job(host, one.id, waiting ?? []);
-  const present = one.path !== null;
-  const offer = !present && one.installable && one.id !== STATUS_ONLY && waiting !== null && found?.state === "idle";
-  return el(
-    { kind: "card", action: null },
-    row(heading(toolName(one.id)), el({
-      kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
-    })),
-    ...(present
-      ? [
-        text(one.version === null ? "Version unknown." : clean(`Version ${one.version}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-      ]
-      : []),
-    ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
-    ...(found === null ? [] : jobLines(found)),
-    ...(offer ? [button(`Install ${toolName(one.id)}`, `tool:${one.id}`)] : []),
-  );
-}
-
-async function toolSection(host      )                {
-  const read = await status(host);
-  if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
-  const waiting = await queued(host);
-  const cards         = [];
-  for (const one of read.value.filter((tool) => actionable(tool.id))) {
-    cards.push(await card(host, one, waiting.ok ? waiting.value : null));
-  }
-  return stack(heading("Tools"), ...cards);
-}
-
-async function installTool(host      , id        )                  {
-  const keep = await marker(host, [id]);
-  const done = await run(host, id);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
-}
-return { toolName, toolSection, installTool };
-})();
-
-const __m8 = (() => {
-const { install, installMany, queued, settings } = __m5;
-const { actionable, button, clean, el, heading, row, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
-async function harnessStep(host      , listed                       )                  {
-  const rules = await settings(host);
-  const waiting = await queued(host);
-  const offered = rules.ok && waiting.ok && rules.value.install === "on";
-  const picks           = [];
-  const cards         = [];
-  for (const one of listed.filter((each) => actionable(each.id))) {
-    const present = one.path !== null;
-    const found = await job(host, one.id, waiting.ok ? waiting.value : []);
-    const offer = offered && !present && found.state === "idle";
-    const failed = found.ended !== null && !found.ended.ok;
-    if (offer && !failed) picks.push(one.id);
-    cards.push(el(
-      { kind: "card", action: null },
-      row(heading(clean(one.name)), el({
-        kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
-      })),
-      ...(present ? [] : jobLines(found)),
-      ...(offer && failed ? [button(`Try again: ${clean(one.name)}`, `install:${one.id}`)] : []),
-      ...(offer && !failed ? [el({ kind: "switch", id: `pick-${one.id}`, label: `Install ${clean(one.name)}`, on: true })] : []),
-    ));
-  }
-  return [
-    ...cards,
-    ...(offered ? [] : [text("Installing from the app isn't available. Install them yourself, then choose Check again.", "muted")]),
-    ...(picks.length === 0 ? [] : [button("Install picked harnesses", "install-picked", picks.map((id) => `pick-${id}`))]),
-  ];
-}
-
-async function installHarnesses(host      , id        , inputs                                     )                  {
-  const picked = id === "install-picked"
-    ? Object.keys(inputs).filter((key) => key.startsWith("pick-") && inputs[key] === "true").map((key) => key.slice("pick-".length))
-    : [id.slice("install:".length)];
-  if (picked.length === 0) return "Pick a harness to install.";
-  const keep = await marker(host, picked);
-  const done = picked.length === 1 ? await install(host, picked[0] ) : await installMany(host, picked);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
-}
-return { harnessStep, installHarnesses };
-})();
-
 const __m9 = (() => {
+const { accounts } = __m8;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
+
+async function firstAccounts(host      )                                     {
+  const found            = [];
+  let after                       = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last                      = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
+
 function firstRun(
   harnesses                              ,
-  accounts                           ,
+  owned                           ,
   tools                        ,
   skipped                   ,
 )           {
-  const signedIn = accounts === null ? null : accounts.some((account) => account.signed_in);
+  const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
     harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
@@ -1249,16 +1267,15 @@ function firstRun(
   const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
   return { done, current: current ?? null };
 }
-return { firstRun };
+return { firstAccounts, firstRun };
 })();
 
 const { list } = __m1;
-const { accounts } = __m2;
-const { skip, skipped, status } = __m3;
-const { button, clean, heading, reply, row, stack, text } = __m4;
-const { installTool, toolSection } = __m7;
-const { harnessStep, installHarnesses } = __m8;
-const { firstRun } = __m9;
+const { skip, skipped, status } = __m2;
+const { button, clean, heading, reply, row, stack, text } = __m3;
+const { installTool, toolSection } = __m6;
+const { harnessStep, installHarnesses } = __m7;
+const { firstAccounts, firstRun } = __m9;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -1268,8 +1285,6 @@ const KINDS = [
   "setup.SetupSkipped",
   "model.ModelChanged",
 ];
-
-const ACCOUNTS_PAGE = 64;
 
 const STEPS                                                                         = [
   {
@@ -1290,13 +1305,13 @@ let note = "";
 
 async function render(host      , _input             )                       {
   const listed = await list(host);
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const tools = await status(host);
   const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
   const { done, current: at } = firstRun(
     listed.value,
-    owned.ok ? owned.value.items : null,
+    owned,
     tools.ok ? tools.value : null,
     left.ok ? left.value : [],
   );
