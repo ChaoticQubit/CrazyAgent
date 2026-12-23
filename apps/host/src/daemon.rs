@@ -3,24 +3,35 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
+use kernel_storage::StorageError;
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
+use crate::agents::AgentCaps;
+#[cfg(unix)]
+use crate::agents::host::{HostAccounts, HostProjects};
 use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
+#[cfg(unix)]
+use crate::sdk_install::drain;
+#[cfg(unix)]
+use crate::sdk_install::programs::HostPrograms;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
+#[cfg(unix)]
+use crate::workflow_agents;
 
 pub(crate) mod dispatch;
 mod requests;
@@ -173,6 +184,16 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             Arc::clone(&running),
         )
         .with_exec(exec_provider(layout));
+        #[cfg(unix)]
+        let agents = agent_provider(layout)
+            .map(Arc::new)
+            .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
+            .ok();
+        #[cfg(unix)]
+        let dispatch = match &agents {
+            Some(agents) => dispatch.with_agents(Arc::clone(agents)),
+            None => dispatch,
+        };
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
             Ok(parent) => parent,
@@ -187,10 +208,21 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             resumed,
             Arc::clone(&running),
         ));
+        #[cfg(unix)]
+        let jobs = match drain_job(layout, &running) {
+            Ok(job) => jobs.with(job),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_install_unavailable {}", error.0);
+            }
+        };
         let ticking = tokio::spawn({
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
         });
+        #[cfg(unix)]
+        let working =
+            agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         serving(&endpoint);
         let serve = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
@@ -203,6 +235,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
         let served = until(parent, serve).await;
         running.stop();
         let _ = ticking.await;
+        #[cfg(unix)]
+        if let Some(working) = working {
+            let _ = working.await;
+        }
         unlink(&root, &created);
         match served {
             None => "host_stdin_closed".to_owned(),
@@ -255,6 +291,39 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     ExecCaps::new(layout.clone(), places)
+}
+
+/// The process's `agents` provider over the recorded layout: projects and accounts from the
+/// host's own store, programs found as `exec` finds them. Output: it, or the error reading
+/// its records.
+#[cfg(unix)]
+fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
+    let places =
+        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    let state_root = layout.state_root().to_path_buf();
+    AgentCaps::new(
+        layout.clone(),
+        places,
+        Box::new(HostProjects(state_root.clone())),
+        Box::new(HostAccounts(state_root)),
+    )
+}
+
+/// The tick's job that installs what the installer queue holds, over a writer of its own.
+/// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
+/// the error opening the store.
+#[cfg(unix)]
+fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
+    let writer = store::open(layout.state_root())?;
+    let switches = HostSwitches::load(&writer);
+    Ok(drain::job(
+        Arc::new(Mutex::new(writer)),
+        layout.state_root().to_path_buf(),
+        gateway::bundled_grants(),
+        switches,
+        Arc::clone(serving),
+        HostPrograms::new(layout.clone()),
+    ))
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier

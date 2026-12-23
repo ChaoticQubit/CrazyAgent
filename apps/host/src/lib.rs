@@ -88,7 +88,6 @@ pub mod switches;
 pub mod tick;
 /// One agent run for each workflow step that waits on one.
 #[cfg(unix)]
-#[cfg_attr(not(test), expect(dead_code))]
 mod workflow_agents;
 /// The workflows the app ships with, as the workflow runtime loads them.
 pub mod workflow_graphs;

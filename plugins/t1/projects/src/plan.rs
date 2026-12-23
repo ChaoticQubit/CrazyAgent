@@ -8,7 +8,7 @@ use sdk::generated::projects::{RefreshWhen, Roadmap};
 use sdk::generated::storage;
 
 use crate::edit::registered;
-use crate::overview::{self, ROADMAP_SLOT, TAB_BYTES_MAX};
+use crate::overview::{self, ROADMAP_SLOT};
 use crate::page::{record_invalid, rejected};
 
 /// The key prefix of a project's research reports; the project id, `/` and the research
@@ -61,7 +61,6 @@ pub fn roadmap_reject(host: &dyn sdk::Host, project: String) -> Result<(), Refus
 /// Keeps a planner's roadmap as the roadmap's proposal. Output: nothing,
 /// `overview_tab_invalid`, `projects_unknown` or the bus refusal.
 pub fn roadmap_propose(host: &dyn sdk::Host, project: &str, text: String) -> Result<(), Refusal> {
-    assert!(TAB_BYTES_MAX >= REPORT_BYTES_MAX);
     overview::propose(host, project, ROADMAP_SLOT, text)
 }
 

@@ -1,49 +1,122 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bus_gateway::AllOn;
 use crazyagent_plugin_workflow::{Delta, Value, encode_delta, serve};
+use kernel_processes::finding::Places;
+use kernel_storage::fs_home::home;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::agents::{AgentOutput, Provide as _};
-use sdk::generated::workflow;
+use sdk::generated::projects::{self, OverviewTabId};
+use sdk::generated::storage::Provide as _;
+use sdk::generated::{model_store, workflow};
 
 use super::bindings::{Binding, Bindings, End};
-use super::{Agents, BINDINGS_FOLDER, Runner, Store};
-use crate::agents::tests::Case;
+use super::{Agents, BINDINGS_FOLDER, Runner, Store, spawn};
+use crate::agents::AgentCaps;
+use crate::agents::host::{HostAccounts, HostProjects};
+use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::model_rows::ModelRows;
 use crate::poll_support::poll_until;
-use crate::serving::Serving;
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
 use crate::store;
 
-const WAIT: Duration = Duration::from_secs(60);
+const WAIT: Duration = Duration::from_secs(120);
 
-/// A harness program that answers its task with one result line and waits to be stopped.
-const ANSWERS: &str = "#!/bin/sh\n\
-    read -r task\n\
-    printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n\
-    while read -r line; do :; done\n";
+const PROJECT: &str = "demo-1";
+
+/// A harness program that answers each role's task with a reply of its shape and waits to
+/// be stopped.
+const ANSWERS: &str = r#"#!/bin/sh
+read -r task
+case "$task" in
+*"research agent"*) reply='market facts' ;;
+*"Overview tabs"*) reply='~~~quick-info\nAn app.\n~~~' ;;
+*"planning agent"*) reply='# Roadmap\n## V1\nship\n# Release process\ntags' ;;
+esac
+printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"$reply\"}"
+while read -r line; do :; done
+"#;
 
 /// A harness program that dies before it answers.
 const DIES: &str = "#!/bin/sh\nread -r task\nexit 1\n";
 
+/// A host store holding one project with an account, and a lock the runner writes through.
 struct Rig {
-    root: tempfile::TempDir,
+    root: PathBuf,
     db: Mutex<Connection>,
     serving: Arc<Serving>,
+    _temp: tempfile::TempDir,
+}
+
+/// Writes the project's head record, the projects folder and an account for it.
+fn seed(root: &Path, projects: &Path) {
+    let mut db = store::open(root).expect("the store");
+    let tx = db.transaction().expect("a write");
+    home::set_home(&tx, projects).expect("the projects folder");
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        let mut head = vec![1, 6];
+        head.extend_from_slice(PROJECT.as_bytes());
+        head.extend_from_slice(&4u16.to_le_bytes());
+        head.extend_from_slice(b"demo");
+        head.extend_from_slice(&0u16.to_le_bytes());
+        let key = crazyagent_plugin_projects::head_key(PROJECT);
+        storage.put("projects", key, head).expect("the project");
+        let rows = ModelRows::new(&tx, 1);
+        let account = model_store::Provide::insert(
+            &rows,
+            "model-access",
+            model_store::NewAccount {
+                provider: "claude".into(),
+                method: "subscription".into(),
+                name: "Mine".into(),
+                url: None,
+                model: String::new(),
+                keyed: false,
+                signed_in: true,
+            },
+        )
+        .expect("the account");
+        let pool = model_store::PoolRow {
+            id: "main".into(),
+            name: "Main".into(),
+            members: vec![account],
+            projects: vec![PROJECT.into()],
+            strategy: None,
+            fallback_allowed: false,
+        };
+        model_store::Provide::save_pool(&rows, "model-access", pool).expect("the pool");
+    }
+    tx.commit().expect("committed");
 }
 
 impl Rig {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let db = Mutex::new(store::open(root.path()).unwrap());
+    fn over(temp: tempfile::TempDir, root: PathBuf, projects: &Path) -> Self {
+        seed(&root, projects);
+        let db = Mutex::new(store::open(&root).unwrap());
         Self {
             root,
             db,
             serving: Arc::new(Serving::new()),
+            _temp: temp,
         }
+    }
+
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = kernel_sandbox::paths::canonical(temp.path()).unwrap();
+        Self::over(temp, root.clone(), &root)
     }
 
     fn store(&self) -> Store<'_> {
@@ -64,7 +137,7 @@ impl Rig {
         self.store()
             .write(&workflow::START, |host| {
                 let input = encode_delta(&Delta { sets });
-                serve::start(host, "p1".to_owned(), name.to_owned(), input)
+                serve::start(host, PROJECT.to_owned(), name.to_owned(), input)
             })
             .expect("the run starts")
     }
@@ -80,7 +153,7 @@ impl Rig {
     fn held(&self) -> Vec<String> {
         self.store()
             .write(&workflow::RESUME, |host| {
-                crazyagent_plugin_workflow::recovery::recovery_banner(host, "p1")
+                crazyagent_plugin_workflow::recovery::recovery_banner(host, PROJECT)
             })
             .expect("the banner")
             .runs
@@ -89,12 +162,29 @@ impl Rig {
             .collect()
     }
 
+    /// The saved and proposed texts: each overview tab's proposal, then the roadmap's.
+    fn proposals(&self) -> (Vec<(OverviewTabId, String)>, Option<String>) {
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        self.store()
+            .projects(&projects::OVERVIEW_SAVE, |host| {
+                let overview = crazyagent_plugin_projects::overview(host, PROJECT.into())?;
+                let tabs = overview
+                    .tabs
+                    .into_iter()
+                    .filter_map(|tab| Some((tab.tab, text(tab.proposal?))))
+                    .collect();
+                let roadmap = crazyagent_plugin_projects::roadmap(host, PROJECT.into())?;
+                Ok((tabs, roadmap.proposal.map(text)))
+            })
+            .expect("the proposals")
+    }
+
     fn runner(&self, agents: Arc<dyn Agents>) -> Runner {
-        Runner::open(self.root.path(), agents).expect("a runner")
+        Runner::open(&self.root, agents).expect("a runner")
     }
 
     fn bindings(&self) -> Bindings {
-        Bindings::open(&self.root.path().join(BINDINGS_FOLDER)).expect("bindings")
+        Bindings::open(&self.root.join(BINDINGS_FOLDER)).expect("bindings")
     }
 
     fn until(&self, runner: &mut Runner, done: impl Fn(&Self) -> bool) {
@@ -103,6 +193,76 @@ impl Rig {
             done(self)
         });
         assert!(reached, "the run did not get there");
+    }
+}
+
+/// The host's own agents provider over a prepared layout, a git project and a fake harness.
+struct Host {
+    rig: Rig,
+    layout: HostLayout,
+    places: Places,
+    _scope: LayoutScope,
+}
+
+impl Host {
+    fn new(harness: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = kernel_sandbox::paths::canonical(temp.path()).unwrap();
+        let [home, data, projects] = ["home", "data", "projects"].map(|name| base.join(name));
+        let bin = home.join(".local/bin");
+        let project = projects.join("demo");
+        for folder in [&data, &bin, &project] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(bin.join("claude"), harness).unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Owner"],
+            &["config", "user.email", "owner@example.invalid"],
+            &["commit", "-qm", "first", "--allow-empty"],
+        ] {
+            let done = Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status();
+            assert!(done.unwrap().success());
+        }
+        let env: Vec<(&str, OsString)> = vec![
+            ("HOME", home.clone().into_os_string()),
+            ("LOCALAPPDATA", data.into_os_string()),
+        ];
+        let layout = HostLayout::from_env(|name| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+        })
+        .expect("the fixture layout resolves");
+        layout.prepare().expect("prepared");
+        let scope = LayoutScope::enter(&layout);
+        let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
+        let places = Places::new(folders, Some(home), host_finding_seed(&layout));
+        let root = layout.state_root().to_path_buf();
+        Self {
+            rig: Rig::over(temp, root, &projects),
+            layout,
+            places,
+            _scope: scope,
+        }
+    }
+
+    /// The provider as a host that just started builds it.
+    fn agents(&self) -> Arc<AgentCaps> {
+        let root = self.layout.state_root().to_path_buf();
+        Arc::new(
+            AgentCaps::new(
+                self.layout.clone(),
+                self.places.clone(),
+                Box::new(HostProjects(root.clone())),
+                Box::new(HostAccounts(root)),
+            )
+            .expect("the provider"),
+        )
     }
 }
 
@@ -154,53 +314,53 @@ impl Agents for Fake {
     }
 }
 
-fn case(harness: &str) -> Case {
-    let case = Case::new();
-    let program = case
-        .project
-        .parent()
-        .unwrap()
-        .join("home/.local/bin/claude");
-    fs::write(program, harness).expect("the fake harness");
-    case
-}
-
 #[test]
-fn each_waiting_step_gets_one_agent_and_its_end_finishes_the_run() {
-    let case = case(ANSWERS);
-    let rig = Rig::new();
-    rig.start("research", &["market_research", "design_research"]);
-    let caps = Arc::new(case.restarted());
-    let mut runner = rig.runner(caps.clone());
+fn research_and_planning_end_in_overview_and_roadmap_proposals() {
+    let host = Host::new(ANSWERS);
+    let rig = &host.rig;
+    let agents = host.agents();
+    let mut runner = rig.runner(agents.clone());
+    rig.start("research", &["market_research", "competitor_research"]);
+    rig.until(&mut runner, |rig| {
+        !rig.proposals().0.is_empty() && rig.live() == 0
+    });
+    rig.start("planning", &[]);
     rig.until(&mut runner, |rig| rig.live() == 0);
-    let agents = caps.list("t", "p1".to_owned()).expect("agents").items;
-    assert_eq!(agents.len(), 2);
+    let (tabs, roadmap) = rig.proposals();
+    assert_eq!(tabs, [(OverviewTabId::QuickInfo, "An app.\n".to_owned())]);
+    assert_eq!(
+        roadmap.as_deref(),
+        Some("# Roadmap\n\n## V1\nship\n\n# Release process\n\ntags\n")
+    );
+    assert!(rig.held().is_empty());
+    let listed = agents.list("t", PROJECT.to_owned()).expect("agents").items;
+    assert_eq!(listed.len(), 4);
     assert!(
-        agents.iter().all(|agent| agent.state == "discarded"),
-        "{agents:?}"
+        listed.iter().all(|agent| agent.state == "discarded"),
+        "{listed:?}"
     );
     assert_eq!(rig.bindings().all().count(), 0);
 }
 
 #[test]
 fn an_agent_that_dies_fails_the_step_and_recovery_holds_the_run() {
-    let case = case(DIES);
-    let rig = Rig::new();
+    let host = Host::new(DIES);
+    let rig = &host.rig;
     rig.start("planning", &[]);
-    let mut runner = rig.runner(Arc::new(case.restarted()));
+    let mut runner = rig.runner(host.agents());
     rig.until(&mut runner, |rig| !rig.held().is_empty());
     assert_eq!(rig.held(), ["planner"]);
 }
 
 #[test]
 fn an_agent_lost_with_the_host_fails_the_step() {
-    let case = case(ANSWERS);
-    let rig = Rig::new();
+    let host = Host::new(ANSWERS);
+    let rig = &host.rig;
     rig.start("planning", &[]);
-    rig.runner(Arc::new(case.restarted()))
+    rig.runner(host.agents())
         .pass(&rig.store())
         .expect("a pass");
-    let mut runner = rig.runner(Arc::new(case.restarted()));
+    let mut runner = rig.runner(host.agents());
     runner.pass(&rig.store()).expect("a pass");
     assert_eq!(rig.held(), ["planner"]);
 }
@@ -209,7 +369,7 @@ fn an_agent_lost_with_the_host_fails_the_step() {
 fn a_launch_holds_no_write_lock_and_a_full_house_waits() {
     let rig = Rig::new();
     let fake = Arc::new(Fake::default());
-    *fake.store.lock().unwrap() = Some(rig.root.path().to_path_buf());
+    *fake.store.lock().unwrap() = Some(rig.root.clone());
     fake.busy.store(true, Ordering::SeqCst);
     rig.start("planning", &[]);
     let mut runner = rig.runner(fake.clone());
@@ -234,7 +394,7 @@ fn a_claim_without_an_agent_fails_the_step_after_a_restart() {
             step: 0,
             item: None,
             block: "planner".to_owned(),
-            project: "p1".to_owned(),
+            project: PROJECT.to_owned(),
             role: "planner".to_owned(),
             item_text: None,
             agent: None,
@@ -252,7 +412,9 @@ fn an_end_saved_before_a_restart_finishes_the_step_once() {
     let run = rig.start("planning", &[]);
     rig.runner(fake.clone()).pass(&rig.store()).expect("a pass");
     let mut saved = rig.bindings().all().next().cloned().expect("a binding");
-    saved.end = Some(End::Replied("ok".to_owned()));
+    saved.end = Some(End::Replied(
+        "# Roadmap\nV1\n# Release process\ntags".to_owned(),
+    ));
     rig.bindings().put(saved).unwrap();
     let mut restarted = rig.runner(fake.clone());
     restarted.pass(&rig.store()).expect("a pass");
@@ -260,4 +422,24 @@ fn an_end_saved_before_a_restart_finishes_the_step_once() {
     assert_eq!((rig.live(), run), (0, run));
     assert_eq!(fake.started.load(Ordering::SeqCst), 1);
     assert_eq!(fake.ended.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_spawned_runner_works_until_the_host_stops() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    rig.start("planning", &[]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let working = {
+        let _inside = runtime.enter();
+        spawn(&rig.root, fake.clone(), &rig.serving).expect("the runner")
+    };
+    let started = poll_until(Instant::now() + WAIT, || {
+        fake.started.load(Ordering::SeqCst) == 1
+    });
+    rig.serving.stop();
+    runtime.block_on(working).expect("the runner stops");
+    assert!(started, "no agent started");
 }

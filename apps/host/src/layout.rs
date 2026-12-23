@@ -67,6 +67,9 @@ const HARNESSES_FOLDER: &str = "harnesses";
 #[cfg(unix)]
 const NODE_FOLDER: &str = "node";
 
+/// The leaf under the setup folder of the pinned uv.
+const UV_FOLDER: &str = "uv";
+
 /// The leaf of the home folder an install child sees, inside the setup folder.
 #[cfg(unix)]
 const SETUP_HOME_FOLDER: &str = "home";
@@ -92,6 +95,15 @@ const INSTANCE_LOCK: &str = "host.lock";
 #[cfg(unix)]
 const NOFOLLOW: i32 = {
     let flag = rustix::fs::OFlags::NOFOLLOW.bits();
+    assert!(flag <= i32::MAX as u32, "the flag fits an i32");
+    flag as i32
+};
+
+/// The `O_NONBLOCK` flag in the form `OpenOptionsExt::custom_flags` takes, so an open of a
+/// FIFO returns instead of waiting for a peer.
+#[cfg(unix)]
+const NONBLOCK: i32 = {
+    let flag = rustix::fs::OFlags::NONBLOCK.bits();
     assert!(flag <= i32::MAX as u32, "the flag fits an i32");
     flag as i32
 };
@@ -208,6 +220,7 @@ impl HostLayout {
         let setup = self.state_root.join(SETUP_FOLDER);
         SetupFolders {
             node: setup.join(NODE_FOLDER),
+            uv: setup.join(UV_FOLDER),
             prefix: setup.join(HARNESSES_FOLDER),
             home: setup.join(SETUP_HOME_FOLDER),
             user_config: setup.join(USER_CONFIG),
@@ -335,6 +348,8 @@ impl HostLayout {
 pub(crate) struct SetupFolders {
     pub(crate) setup: PathBuf,
     pub(crate) node: PathBuf,
+    /// The folder of the pinned uv.
+    pub(crate) uv: PathBuf,
     pub(crate) prefix: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) user_config: PathBuf,
@@ -348,7 +363,7 @@ impl SetupFolders {
     /// makes the two npm config files empty and private. A name that is a link, not a
     /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         const UNSAFE: &str = "install_setup_unsafe";
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
@@ -366,15 +381,16 @@ impl SetupFolders {
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(false)
                 .mode(0o600)
-                .custom_flags(NOFOLLOW)
+                .custom_flags(NOFOLLOW | NONBLOCK)
                 .open(config)
                 .map_err(|_| UNSAFE)?;
             let found = file.metadata().map_err(|_| UNSAFE)?;
-            if !found.is_file() {
+            if !found.is_file() || found.nlink() != 1 {
                 return Err(UNSAFE);
             }
+            file.set_len(0).map_err(|_| UNSAFE)?;
         }
         Ok(())
     }

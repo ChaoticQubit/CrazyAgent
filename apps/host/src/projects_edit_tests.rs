@@ -467,7 +467,7 @@ fn a_report_asks_for_the_overview_and_goes_with_the_project() {
         crazyagent_plugin_projects::report_save(host, &id, "market_research", "found".to_owned())
     })
     .unwrap();
-    assert_eq!(wanted(), [id.clone()]);
+    assert_eq!(wanted(), std::slice::from_ref(&id));
     assert_eq!(report().as_deref(), Some("found"));
     let bad = case.call(PLUGIN, |host| {
         crazyagent_plugin_projects::report_save(host, &id, "../x", "found".to_owned())

@@ -5,15 +5,21 @@ use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use bus_gateway::Switches;
-use crazyagent_plugin_workflow::{AgentStep, Caller, Delta, agent_steps, encode_delta, serve};
+use crazyagent_plugin_workflow::{
+    AgentStep, Caller, Delta, agent_steps, encode_delta, running_runs, serve,
+};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::agents::{self, AgentOutput};
+use sdk::generated::projects;
 use sdk::generated::workflow::{self, Outcome};
 
 use crate::serving::Serving;
+use crate::store;
+use crate::switches::HostSwitches;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 use crate::workflow_host;
 
@@ -24,6 +30,7 @@ mod role_tests;
 mod roles;
 #[cfg(test)]
 mod tests;
+mod texts;
 
 use bindings::{Binding, Bindings, End, Key};
 use reading::{Reading, failed};
@@ -36,6 +43,13 @@ const HARNESS: &str = "claude-code";
 
 /// The refusal that means no agent can start now but one can later.
 const BUSY: &str = "agents_running_full";
+
+/// How long the runner waits between passes.
+const EVERY: Duration = Duration::from_secs(1);
+
+/// The workflow that writes a project's overview, and the ones whose live run it waits for.
+const OVERVIEW: &str = "overview";
+const BEFORE_OVERVIEW: [&str; 2] = ["research", OVERVIEW];
 
 /// The most reads of one agent's output in one pass.
 const READS_MAX: usize = 32;
@@ -92,6 +106,43 @@ impl Store<'_> {
     }
 }
 
+/// Runs the runner on a blocking thread until the host stops. Inputs: the state folder,
+/// the host's agents provider and the serving flag. Output: the thread's handle, or none
+/// when the store or the bindings cannot be opened, which is printed.
+pub(crate) fn spawn(
+    state_root: &Path,
+    agents: Arc<dyn Agents>,
+    serving: &Arc<Serving>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let opened = store::open(state_root)
+        .map_err(|error| error.0)
+        .and_then(|db| {
+            let runner = Runner::open(state_root, agents).map_err(|error| error.to_string())?;
+            Ok((db, runner))
+        });
+    let (db, mut runner) = opened
+        .inspect_err(|error| eprintln!("host_workflow_runner_unavailable {error}"))
+        .ok()?;
+    let serving = Arc::clone(serving);
+    let switches = HostSwitches::load(&db);
+    let db = Mutex::new(db);
+    Some(tokio::task::spawn_blocking(move || {
+        loop {
+            let store = Store {
+                db: &db,
+                switches: &switches,
+                serving: &serving,
+            };
+            if let Err(refusal) = runner.pass(&store) {
+                eprintln!("host_workflow_runner_failed {refusal:?}");
+            }
+            if !serving.wait(EVERY) {
+                return;
+            }
+        }
+    }))
+}
+
 /// The agents of the live workflow runs.
 pub(crate) struct Runner {
     agents: Arc<dyn Agents>,
@@ -123,6 +174,7 @@ impl Runner {
         if !store.switches.is_on(WORKFLOW_PLUGIN) {
             return Ok(());
         }
+        self.refresh(store)?;
         let steps = store.write(&workflow::RESUME, |host| agent_steps(host))?;
         let waiting: BTreeSet<Key> = steps
             .iter()
@@ -146,11 +198,46 @@ impl Runner {
         Ok(())
     }
 
+    /// Starts the overview run of each project that wants one and has neither research
+    /// nor an overview being written.
+    fn refresh(&mut self, store: &Store<'_>) -> Result<(), Refusal> {
+        if !store.switches.is_on(texts::PROJECTS_PLUGIN) {
+            return Ok(());
+        }
+        let wanted = store.projects(&projects::OVERVIEW_SAVE, |host| {
+            crazyagent_plugin_projects::refreshes_wanted(host)
+        })?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let running = store.write(&workflow::RESUME, |host| running_runs(host))?;
+        for project in wanted {
+            let waits = running.iter().any(|(of, workflow)| {
+                *of == project && BEFORE_OVERVIEW.contains(&workflow.as_str())
+            });
+            if waits {
+                continue;
+            }
+            let started = store.write(&workflow::START, |host| {
+                let input = encode_delta(&Delta { sets: Vec::new() });
+                serve::start(host, project.clone(), OVERVIEW.to_owned(), input)
+            });
+            match started {
+                Ok(_) => store.projects(&projects::OVERVIEW_SAVE, |host| {
+                    crazyagent_plugin_projects::refresh_started(host, &project)
+                })?,
+                Err(refusal) => eprintln!("workflow_overview_not_started {refusal:?}"),
+            }
+        }
+        Ok(())
+    }
+
     fn launch(&mut self, store: &Store<'_>, step: &AgentStep) -> Result<(), Refusal> {
         let mut binding = Binding::claim(step);
         self.keep(binding.clone())?;
-        let task = task(step);
-        match self.agents.begin(&step.project, task) {
+        let started =
+            texts::task(store, step).and_then(|task| self.agents.begin(&step.project, task));
+        match started {
             Ok(agent) => {
                 binding.agent = Some(agent);
                 self.keep(binding)
@@ -203,7 +290,7 @@ impl Runner {
     /// this again after a restart changes nothing.
     fn finish(&mut self, store: &Store<'_>, binding: &Binding) -> Result<(), Refusal> {
         let outcome = match binding.end.as_ref().expect("only an ended run finishes") {
-            End::Replied(_) => Outcome::Done,
+            End::Replied(reply) => texts::keep(store, binding, reply)?,
             End::Failed(code) => {
                 eprintln!("workflow_agent_failed run={} {code}", binding.run);
                 Outcome::Failed
@@ -249,12 +336,4 @@ fn unwritten(error: io::Error) -> Refusal {
     Refusal::Failed {
         code: "workflow_binding_write_failed".to_owned(),
     }
-}
-
-/// What the agent of a step is asked to do.
-fn task(step: &AgentStep) -> String {
-    format!(
-        "You are the {} of the {} workflow.",
-        step.role, step.workflow
-    )
 }

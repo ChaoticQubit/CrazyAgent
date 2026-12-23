@@ -48,6 +48,22 @@ pub(crate) fn write<T>(
     capability: &'static Capability,
     request: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
+    write_as(WORKFLOW_PLUGIN, db, switches, serving, capability, request)
+}
+
+/// [`write`] as another plugin serving a capability of its own.
+///
+/// # Errors
+///
+/// As [`write`].
+pub(crate) fn write_as<T>(
+    plugin: &'static str,
+    db: &mut Connection,
+    switches: &dyn Switches,
+    serving: &Arc<Serving>,
+    capability: &'static Capability,
+    request: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| match error.sqlite_error_code() {
@@ -76,7 +92,7 @@ pub(crate) fn write<T>(
             workflow_graphs: &Graphs,
             ..Providers::NONE
         };
-        let result = gateway.bind_for(WORKFLOW_PLUGIN, capability, |caller| {
+        let result = gateway.bind_for(plugin, capability, |caller| {
             request(&Bound::new(caller, &providers))
         });
         log.healthy().map_err(|_| failed(STORE_FAILED))?;

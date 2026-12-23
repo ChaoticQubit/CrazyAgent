@@ -1,0 +1,12 @@
+type Program { path: text, version: option<text> }
+type Pin { version: text, target: text, sha256: text }
+capability programs.find(program: text) -> list<Program>
+  tier: kernel
+  needs: programs.find
+  access: read
+  words: "See where the agent tools are installed on this computer"
+capability programs.pin(program: text) -> option<Pin>
+  tier: kernel
+  needs: programs.find
+  access: read
+  words: "See which tool versions the app installs"

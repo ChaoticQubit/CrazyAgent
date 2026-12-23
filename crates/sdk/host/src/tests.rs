@@ -1,7 +1,6 @@
 use std::cell::{Cell, RefCell};
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
-use sdk::generated::message_rows;
 use sdk::net;
 use sdk::secrets::{self, Secret};
 use sdk::settings::{self, LeftRunning, OnQuit, Provide, QuitSettings};
@@ -60,324 +59,10 @@ impl Refusals for RecordingRefusals {
     }
 }
 
-/// The context rows provider of rows that never reach it.
-struct UnusedContextRows;
+mod unused;
 
-/// The one `UnusedContextRows` the rows pass.
-const UNUSED_CONTEXT_ROWS: UnusedContextRows = UnusedContextRows;
-
-impl sdk::generated::context_rows::Provide for UnusedContextRows {
-    fn texts(
-        &self,
-        caller: &'static str,
-        _: alloc::string::String,
-        _: Option<u64>,
-    ) -> Result<sdk::generated::context_rows::Texts, Refusal> {
-        panic!("the context rows provider was reached by {caller}");
-    }
-
-    fn settings(
-        &self,
-        caller: &'static str,
-        _: alloc::string::String,
-    ) -> Result<sdk::generated::context_rows::StoredOrder, Refusal> {
-        panic!("the context rows provider was reached by {caller}");
-    }
-
-    fn save_settings(
-        &self,
-        caller: &'static str,
-        _: alloc::string::String,
-        _: sdk::generated::context_rows::Order,
-        _: Option<u64>,
-    ) -> Result<(), Refusal> {
-        panic!("the context rows provider was reached by {caller}");
-    }
-}
-
-/// The editor provider of rows that never reach it.
-struct UnusedEditor;
-
-/// The one `UnusedEditor` the rows pass.
-const UNUSED_EDITOR: UnusedEditor = UnusedEditor;
-
-impl sdk::generated::editor::Provide for UnusedEditor {
-    fn spawn(
-        &self,
-        caller: &'static str,
-        _: sdk::generated::editor::EditorLaunch,
-    ) -> Result<u32, Refusal> {
-        panic!("the editor provider was reached by {caller}");
-    }
-}
-
-/// The process provider of rows that never reach it.
-struct UnusedProcess;
-
-/// The one `UnusedProcess` the rows pass.
-const UNUSED_PROCESS: UnusedProcess = UnusedProcess;
-
-impl sdk::process::Provide for UnusedProcess {
-    fn install(
-        &self,
-        caller: &'static str,
-        _: sdk::process::InstallRecipe,
-    ) -> Result<sdk::process::InstallResult, Refusal> {
-        panic!("the process provider was reached by {caller}");
-    }
-}
-
-/// The projects home watch provider of rows that never reach it.
-struct UnusedFs;
-
-/// The one `UnusedFs` the rows pass.
-const UNUSED_FS: UnusedFs = UnusedFs;
-
-impl sdk::generated::fs::Provide for UnusedFs {
-    fn watch_home(
-        &self,
-        caller: &'static str,
-        _: Option<String>,
-        _: u16,
-    ) -> Result<sdk::generated::fs::HomeFolders, Refusal> {
-        panic!("the fs provider was reached by {caller}");
-    }
-
-    fn move_project(
-        &self,
-        caller: &'static str,
-        _: String,
-        _: String,
-    ) -> Result<sdk::generated::fs::Moved, Refusal> {
-        panic!("the fs provider was reached by {caller}");
-    }
-
-    fn move_home(
-        &self,
-        caller: &'static str,
-        _: sdk::generated::fs::Pick,
-    ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
-        panic!("the fs provider was reached by {caller}");
-    }
-}
-
-/// The model rows provider of rows that never reach it.
-struct UnusedModelRows;
-
-/// The one `UnusedModelRows` the rows pass.
-const UNUSED_MODEL_ROWS: UnusedModelRows = UnusedModelRows;
-
-impl sdk::generated::model_rows::Provide for UnusedModelRows {
-    fn accounts(
-        &self,
-        caller: &'static str,
-        _: Option<u64>,
-        _: u16,
-    ) -> Result<sdk::generated::model_rows::AccountRowPage, Refusal> {
-        panic!("the model rows provider was reached by {caller}");
-    }
-
-    fn choice(
-        &self,
-        caller: &'static str,
-        _: String,
-        _: Option<String>,
-    ) -> Result<sdk::generated::model_rows::ChoiceRows, Refusal> {
-        panic!("the model rows provider was reached by {caller}");
-    }
-
-    fn usage(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u64,
-    ) -> Result<sdk::generated::model_rows::UsageSums, Refusal> {
-        panic!("the model rows provider was reached by {caller}");
-    }
-}
-
-/// The projects read provider of rows that never reach it.
-struct UnusedProjectRows;
-
-/// The one `UnusedProjectRows` the rows pass.
-const UNUSED_PROJECT_ROWS: UnusedProjectRows = UnusedProjectRows;
-
-impl sdk::generated::project_rows::Provide for UnusedProjectRows {
-    fn page(
-        &self,
-        caller: &'static str,
-        _: Option<String>,
-        _: u16,
-    ) -> Result<sdk::generated::project_rows::RowsPage, Refusal> {
-        panic!("the projects read provider was reached by {caller}");
-    }
-}
-
-/// The message store provider of every host row, none of which reaches it.
-pub(crate) struct NoMessageRows;
-
-impl message_rows::Provide for NoMessageRows {
-    fn send(
-        &self,
-        caller: &'static str,
-        _: message_rows::NewMessage,
-        _: u64,
-    ) -> Result<u64, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn reply(
-        &self,
-        caller: &'static str,
-        _: message_rows::Party,
-        _: u64,
-        _: String,
-        _: u64,
-    ) -> Result<u64, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn withdraw(&self, caller: &'static str, _: u64, _: u64) -> Result<bool, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn pending(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u16,
-    ) -> Result<Vec<message_rows::Message>, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn unread(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u16,
-    ) -> Result<Vec<message_rows::Message>, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn unseen(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u64,
-        _: u16,
-    ) -> Result<Vec<message_rows::Message>, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn outbox(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u16,
-    ) -> Result<Vec<message_rows::Message>, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn mark(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: message_rows::Receipt,
-        _: u64,
-    ) -> Result<(), Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn message(&self, caller: &'static str, _: u64) -> Result<message_rows::Message, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn requeue_dead(&self, caller: &'static str, _: u64, _: u64) -> Result<u32, Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn delivered_into(&self, caller: &'static str, _: Vec<u64>, _: String) -> Result<(), Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-
-    fn requeue_aborted(
-        &self,
-        caller: &'static str,
-        _: u64,
-        _: u64,
-        _: String,
-        _: u64,
-    ) -> Result<(), Refusal> {
-        panic!("the message store provider was reached by {caller}");
-    }
-}
-
-/// The sandbox provider of rows that never reach it.
-struct UnusedSandbox;
-
-/// The one `UnusedSandbox` the rows pass.
-const UNUSED_SANDBOX: UnusedSandbox = UnusedSandbox;
-
-impl sdk::generated::sandbox::Provide for UnusedSandbox {
-    fn save_settings(
-        &self,
-        caller: &'static str,
-        _: sdk::generated::sandbox::SandboxSettings,
-        _: u64,
-    ) -> Result<(), Refusal> {
-        panic!("the sandbox provider was reached by {caller}");
-    }
-
-    fn settings(
-        &self,
-        caller: &'static str,
-    ) -> Result<sdk::generated::sandbox::StoredSandboxSettings, Refusal> {
-        panic!("the sandbox provider was reached by {caller}");
-    }
-}
-
-/// The secrets provider of rows that never reach it.
-struct UnusedSecrets;
-
-/// The one `UnusedSecrets` the rows pass.
-const UNUSED_SECRETS: UnusedSecrets = UnusedSecrets;
-
-impl secrets::Provide for UnusedSecrets {
-    fn put_from_owner(&self, caller: &'static str, _: String) -> Result<Secret, Refusal> {
-        panic!("the secrets provider was reached by {caller}");
-    }
-
-    fn find(&self, caller: &'static str, _: String) -> Result<Option<Secret>, Refusal> {
-        panic!("the secrets provider was reached by {caller}");
-    }
-
-    fn forget(&self, caller: &'static str, _: Secret) -> Result<(), Refusal> {
-        panic!("the secrets provider was reached by {caller}");
-    }
-}
-
-/// The secrets provider fake: counts calls and keeps each caller, answering handle 7.
-#[derive(Default)]
-struct CountingSecrets {
-    callers: RefCell<Vec<(&'static str, &'static str)>>,
-}
-
-impl secrets::Provide for CountingSecrets {
-    fn put_from_owner(&self, caller: &'static str, _: String) -> Result<Secret, Refusal> {
-        self.callers.borrow_mut().push(("put_from_owner", caller));
-        Ok(Secret::from_kernel(7))
-    }
-
-    fn find(&self, caller: &'static str, _: String) -> Result<Option<Secret>, Refusal> {
-        self.callers.borrow_mut().push(("find", caller));
-        Ok(Some(Secret::from_kernel(7)))
-    }
-
-    fn forget(&self, caller: &'static str, _: Secret) -> Result<(), Refusal> {
-        self.callers.borrow_mut().push(("forget", caller));
-        Ok(())
-    }
-}
+pub(crate) use unused::NoMessageRows;
+use unused::*;
 
 /// The settings every row saves.
 fn quit() -> QuitSettings {
@@ -462,6 +147,7 @@ fn a_granted_call_reaches_the_provider_once() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -503,6 +189,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -550,6 +237,7 @@ fn an_unknown_plugin_is_refused() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -600,6 +288,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -640,6 +329,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -680,6 +370,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -725,6 +416,7 @@ fn each_secrets_call_needs_its_own_grant() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -770,6 +462,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -818,6 +511,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -968,6 +662,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -1021,6 +716,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -1215,6 +911,8 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
+    seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
+    seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::exec::Provide::start(
             none.exec,
@@ -1568,5 +1266,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 95);
+    assert_eq!(kernel, 97);
 }

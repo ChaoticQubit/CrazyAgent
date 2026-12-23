@@ -26,6 +26,28 @@ pub struct AgentStep {
 /// run order, a codec refusal, `workflow_resume_pages`, or the bus refusal.
 pub fn agent_steps(host: &dyn sdk::Host) -> Result<Vec<AgentStep>, Refusal> {
     let mut steps = Vec::new();
+    walk(host, |run, graph, head| {
+        waited(graph, run, head, &mut steps)
+    })?;
+    Ok(steps)
+}
+
+/// The project and workflow of every run that is neither paused nor ended. Input: the host
+/// bound to the workflow plugin. Output: them in run order, or [`agent_steps`]'s refusals.
+pub fn running_runs(host: &dyn sdk::Host) -> Result<Vec<(String, String)>, Refusal> {
+    let mut runs = Vec::new();
+    walk(host, |_, _, head| {
+        runs.push((head.project.clone(), head.workflow.clone()));
+        Ok(())
+    })?;
+    Ok(runs)
+}
+
+/// Visits each run that is neither paused nor ended and whose graph is unchanged.
+fn walk(
+    host: &dyn sdk::Host,
+    mut visit: impl FnMut(u64, &Graph, &Head) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let mut after: Option<String> = None;
     for _ in 0..KEY_PAGES_MAX {
         let page = storage::keys(host, after.clone())?;
@@ -44,10 +66,10 @@ pub fn agent_steps(host: &dyn sdk::Host) -> Result<Vec<AgentStep>, Refusal> {
                 continue;
             }
             let head = decode_head(&loaded.graph, &bytes).map_err(failed)?;
-            waited(&loaded.graph, run, &head, &mut steps)?;
+            visit(run, &loaded.graph, &head)?;
         }
         if !page.more {
-            return Ok(steps);
+            return Ok(());
         }
         after = page.keys.last().cloned();
     }
