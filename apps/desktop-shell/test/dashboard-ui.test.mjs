@@ -11,6 +11,8 @@ const reads = (extra = {}) => ({
   "projects.list": ok({ items: [], more: false }),
   "projects.home": ok({ set: true, readable: true }),
   "projects.found": ok({ folders: [], more: false, readable: true }),
+  "harness.list": ok([{ id: "codex", name: "Codex", path: null, version: null, chosen: false }]),
+  "setup.status": ok([{ id: "uv", path: "/bin/uv", version: null, installable: true }]),
   ...extra,
 });
 const drawn = async (plugin) => (await plugin.render(HOME)).page;
@@ -44,12 +46,24 @@ test("setup steps show until an account is ready and a pool exists", async () =>
     "model.pools": ok({ pools: [] }),
   }));
   const shown = await drawn(plugin);
-  for (const words of ["Get set up", "0 of 2 done", "Add an account", "Create a pool", "2 openai accounts named Work aren't signed in."]) {
+  for (const words of ["Get set up", "1 of 4 done", "0 of 1 harnesses ready on this computer.", "Add an account", "Create a pool", "2 openai accounts named Work aren't signed in."]) {
     assert.ok(texts(shown).includes(words), words);
   }
   assert.ok(actions(shown).includes("go:settings:pools"));
   const done = await loadPlugin("dashboard-ui", reads());
   assert.ok(!texts(await drawn(done)).includes("Get set up"));
+});
+
+test("a missing tool keeps the panel up and a refused tool read hides only that step", async () => {
+  const missing = await loadPlugin("dashboard-ui", reads({
+    "setup.status": ok([{ id: "node", path: null, version: null, installable: true }]),
+  }));
+  const shown = await drawn(missing);
+  assert.ok(texts(shown).includes("Missing: node."));
+  assert.ok(actions(shown).includes("go:settings:harnesses"));
+  const unread = await loadPlugin("dashboard-ui", reads({ "model.pools": ok({ pools: [] }), "setup.status": refused() }));
+  const seen = texts(await drawn(unread));
+  assert.ok(seen.includes("Create a pool") && seen.includes("1 of 3 done") && !seen.includes("Install tools"));
 });
 
 test("found folders skip projects, keep their order and Add project adopts one", async () => {

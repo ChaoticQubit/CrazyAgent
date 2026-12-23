@@ -1,0 +1,15 @@
+plugin = "installers-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = [
+  "harness.read",
+  "harness.write",
+  "installer.read",
+  "installer.settings_write",
+  "installer.write",
+  "setup.read",
+  "setup.write",
+]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]
