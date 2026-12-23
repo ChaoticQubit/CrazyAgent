@@ -19,8 +19,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::AppHandle;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 /// The macOS halves of the host: the AppKit view, its place, focus and drawing hand-off.
@@ -117,11 +117,13 @@ pub enum Ending {
 /// What a view is told about its program.
 #[derive(Debug)]
 pub enum Fed {
-    /// Output, after `dropped` bytes the bounded buffer no longer held.
+    /// Output, after `dropped` bytes the bounded buffer no longer held. `quiet` output was
+    /// printed before this view, so its queries are not answered again.
     Output {
         view: u64,
         bytes: Vec<u8>,
         dropped: u64,
+        quiet: bool,
     },
     /// The program no longer answers; the view keeps what it shows and types nothing more.
     Ended { view: u64, ending: Ending },
@@ -360,6 +362,60 @@ pub fn open(
     Ok(opened)
 }
 
+/// Opens one view above a window's webview, from any thread. Inputs: the window and the
+/// checked open. Output: the view and its grid.
+///
+/// # Errors
+///
+/// A plain code; `native_terminal_unsupported` on a system with no native view.
+pub async fn open_over(
+    window: &tauri::WebviewWindow,
+    opening: Open,
+) -> Result<Opened, &'static str> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let app = window.app_handle().clone();
+        window
+            .with_webview(move |webview| {
+                let _ = sender.send(open_here(&app, &webview, opening));
+            })
+            .map_err(|_| "native_terminal_webview_missing")?;
+        receiver.await.map_err(|_| "native_terminal_main_busy")?
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (window, opening);
+        Err("native_terminal_unsupported")
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_here(
+    app: &AppHandle,
+    webview: &tauri::webview::PlatformWebview,
+    opening: Open,
+) -> Result<Opened, &'static str> {
+    let mtm = platform::main().ok_or("native_terminal_main_busy")?;
+    open(app, mtm, webview.inner(), opening)
+}
+
+#[cfg(windows)]
+fn open_here(
+    app: &AppHandle,
+    webview: &tauri::webview::PlatformWebview,
+    opening: Open,
+) -> Result<Opened, &'static str> {
+    let mtm = platform::main().ok_or("native_terminal_main_busy")?;
+    let mut container = ::windows::Win32::Foundation::HWND::default();
+    unsafe { webview.controller().ParentWindow(&mut container) }
+        .map_err(|_| "native_terminal_webview_missing")?;
+    if container.is_invalid() {
+        return Err("native_terminal_webview_missing");
+    }
+    open(app, mtm, container.0 as isize, opening)
+}
+
 /// Applies one page call to a view the calling window opened; on the main thread. A
 /// close of a view that is gone is fine. Inputs: the window label, the view id and the
 /// call. Output: ok, or a plain code.
@@ -504,6 +560,7 @@ impl Native {
                 view,
                 bytes,
                 dropped,
+                quiet,
             } => {
                 assert!(bytes.len() <= OUTPUT_BYTES_MAX);
                 let Some(entry) = self.table.get_mut(view) else {
@@ -514,7 +571,7 @@ impl Native {
                 }
                 entry.pane.on_output(&bytes);
                 let replies = entry.pane.take_replies();
-                if !replies.is_empty() {
+                if !replies.is_empty() && !quiet {
                     self.send(view, Wire::Input(replies));
                 }
                 self.tell(view);

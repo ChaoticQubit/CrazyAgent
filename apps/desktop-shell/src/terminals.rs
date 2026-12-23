@@ -1,0 +1,381 @@
+//! The owner's live terminals: each is opened through the host's `terminal` request and drawn
+//! by the native renderer over the web view. Terminal bytes pass between the two here and
+//! reach neither a plugin nor the page.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use native_terminal::host::{Ending, Fed, OUTPUT_BYTES_MAX, Wire};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use zeroize::Zeroizing;
+
+use crate::session::{Lost, Phase, Session};
+
+/// The name the shell's terminal requests take their host session under.
+pub const SESSION_PLUGIN: &str = "native-terminal";
+
+/// The most typed bytes one request carries; hex doubles them inside one request frame.
+const INPUT_CHUNK_BYTES: usize = 16 * 1024;
+
+/// How long output is waited for between two reads while a terminal is busy. The host never
+/// holds a read open, so this gap is part of the time from a key to the screen.
+const BUSY_GAP: Duration = Duration::from_millis(4);
+
+/// The longest gap between two reads of a quiet terminal.
+const QUIET_GAP: Duration = Duration::from_millis(100);
+
+/// How long after the last typing or output a terminal counts as busy.
+const BUSY_FOR: Duration = Duration::from_millis(500);
+
+/// How often and how long typing waits for a program that is not reading.
+const FULL_RETRIES: u32 = 500;
+const FULL_WAIT: Duration = Duration::from_millis(10);
+
+/// The most bytes of an id, a project or a harness name, and of a terminal's title.
+const NAME_BYTES_MAX: usize = 128;
+const TITLE_BYTES_MAX: usize = 256;
+
+/// The most terminals the shell keeps at once.
+pub const TERMINALS_MAX: usize = 16;
+
+/// What the page asks to see in a terminal.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Target {
+    /// A harness session in the worktree of an agent that is not running.
+    Agent { id: String },
+    /// A new agent of a harness in a project, as an interactive session.
+    Session { project: String, harness: String },
+    /// A login shell confined to a project.
+    Shell { project: String },
+    /// A terminal that is already open, seen again.
+    Open { terminal: String },
+}
+
+/// Whether a text the page sent is a plain name: 1 to `most` bytes with no control character.
+fn plain(text: &str, most: usize) -> bool {
+    !text.is_empty() && text.len() <= most && !text.chars().any(char::is_control)
+}
+
+impl Target {
+    /// The host's opening action for a grid, none for a terminal that is already open.
+    ///
+    /// # Errors
+    ///
+    /// `terminal_target_invalid` for a name that is not plain.
+    pub fn action(&self, rows: u16, cols: u16) -> Result<Option<Value>, &'static str> {
+        let checked = |text: &str| plain(text, NAME_BYTES_MAX);
+        let (valid, action) = match self {
+            Self::Agent { id } => (
+                checked(id),
+                Some(json!({ "do": "agent", "id": id, "rows": rows, "cols": cols })),
+            ),
+            Self::Session { project, harness } => (
+                checked(project) && checked(harness),
+                Some(json!({
+                    "do": "session", "project": project, "harness": harness,
+                    "rows": rows, "cols": cols,
+                })),
+            ),
+            Self::Shell { project } => (
+                checked(project),
+                Some(json!({ "do": "shell", "project": project, "rows": rows, "cols": cols })),
+            ),
+            Self::Open { terminal } => (checked(terminal), None),
+        };
+        if valid {
+            Ok(action)
+        } else {
+            Err("terminal_target_invalid")
+        }
+    }
+}
+
+/// A title as it is kept and said: control characters removed, cut to its bound.
+pub fn title_of(text: &str) -> String {
+    let mut title = String::new();
+    for character in text.chars().filter(|c| !c.is_control()) {
+        if title.len() + character.len_utf8() > TITLE_BYTES_MAX {
+            break;
+        }
+        title.push(character);
+    }
+    if title.is_empty() {
+        title.push_str("Terminal");
+    }
+    title
+}
+
+/// One open terminal of the shell: its host id, its title and the view that shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub terminal: String,
+    pub title: String,
+    pub view: Option<u64>,
+}
+
+/// The terminals the shell opened, in the order of their host ids. The host lists none, so
+/// this is what the page switches between.
+#[derive(Default)]
+pub struct Terminals {
+    open: Mutex<BTreeMap<String, Listed>>,
+}
+
+impl Terminals {
+    fn held(&self) -> MutexGuard<'_, BTreeMap<String, Listed>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether one more terminal may be opened.
+    pub fn full(&self) -> bool {
+        self.held().len() >= TERMINALS_MAX
+    }
+
+    /// Keeps a terminal the host opened.
+    pub fn keep(&self, terminal: &str, title: String) {
+        let listed = Listed {
+            terminal: terminal.to_owned(),
+            title,
+            view: None,
+        };
+        self.held().insert(terminal.to_owned(), listed);
+    }
+
+    /// Records the view that shows a terminal. Output: the view it had, or
+    /// `terminal_unknown` for a terminal the shell did not open.
+    ///
+    /// # Errors
+    ///
+    /// `terminal_unknown`.
+    pub fn shown(&self, terminal: &str, view: u64) -> Result<Option<u64>, &'static str> {
+        let mut held = self.held();
+        let listed = held.get_mut(terminal).ok_or("terminal_unknown")?;
+        Ok(listed.view.replace(view))
+    }
+
+    /// Forgets that a view shows its terminal, which stays open.
+    pub fn view_gone(&self, view: u64) {
+        for listed in self.held().values_mut() {
+            if listed.view == Some(view) {
+                listed.view = None;
+            }
+        }
+    }
+
+    /// Takes a terminal out. Output: what was kept of it.
+    pub fn take(&self, terminal: &str) -> Option<Listed> {
+        self.held().remove(terminal)
+    }
+
+    /// Every open terminal.
+    pub fn list(&self) -> Vec<Listed> {
+        self.held().values().cloned().collect()
+    }
+}
+
+/// Sends one terminal action. An action that types, opens or ends goes out exactly once; a
+/// read or a resize may be repeated after a loss.
+async fn ask(session: &Session, phase: Phase, action: &Value) -> Result<Value, Lost> {
+    let action = Zeroizing::new(action.to_string());
+    session
+        .on_session(SESSION_PLUGIN, phase, |id| {
+            Zeroizing::new(format!(
+                r#"{{"op":"terminal","session":"{id}","action":{}}}"#,
+                action.as_str()
+            ))
+        })
+        .await
+}
+
+/// The host's fixed refusal code in a reply, cut to the shape a code has.
+fn refusal(reply: &Value) -> Option<String> {
+    let code = reply.get("refused")?;
+    let shaped = code.as_str().filter(|code| {
+        plain(code, NAME_BYTES_MAX)
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    });
+    Some(shaped.unwrap_or("host_reply_malformed").to_owned())
+}
+
+/// Opens a terminal in the host.
+///
+/// # Errors
+///
+/// The host's refusal code, or the reason it could not be asked.
+pub async fn open_host(session: &Session, action: &Value) -> Result<String, String> {
+    let reply = ask(session, Phase::Act, action)
+        .await
+        .map_err(|lost| lost.code().to_owned())?;
+    if let Some(code) = refusal(&reply) {
+        return Err(code);
+    }
+    reply["terminal"]
+        .as_str()
+        .filter(|id| plain(id, NAME_BYTES_MAX))
+        .map(str::to_owned)
+        .ok_or_else(|| "host_reply_malformed".to_owned())
+}
+
+/// Ends what runs in a terminal. A terminal the host no longer knows is closed already.
+pub async fn close_host(session: &Session, terminal: &str) {
+    let _ = ask(
+        session,
+        Phase::Act,
+        &json!({ "do": "close", "id": terminal }),
+    )
+    .await;
+}
+
+/// The bytes of a hex text of at most `OUTPUT_BYTES_MAX` bytes.
+fn bytes_of(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || hex.len() > 2 * OUTPUT_BYTES_MAX || !hex.is_ascii() {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
+        .collect()
+}
+
+/// One read of a terminal's output.
+struct Output {
+    data: Vec<u8>,
+    next: u64,
+    dropped: u64,
+    ended: bool,
+    exit_code: Option<i32>,
+}
+
+async fn read(session: &Session, terminal: &str, from: u64) -> Result<Output, Ending> {
+    let action = json!({ "do": "read", "id": terminal, "from": from });
+    let reply = ask(session, Phase::Render, &action)
+        .await
+        .map_err(|_| Ending::Lost)?;
+    if let Some(code) = refusal(&reply) {
+        return Err(Ending::Refused(code));
+    }
+    let output = &reply["output"];
+    let parsed = (|| {
+        Some(Output {
+            data: bytes_of(output["data_hex"].as_str()?)?,
+            next: output["next"].as_u64().filter(|next| *next >= from)?,
+            dropped: output["dropped"].as_u64()?,
+            ended: output["ended"].as_bool()?,
+            exit_code: output["exit_code"]
+                .as_i64()
+                .and_then(|code| i32::try_from(code).ok()),
+        })
+    })();
+    parsed.ok_or_else(|| Ending::Refused("host_reply_malformed".to_owned()))
+}
+
+/// Types bytes, waiting while the program's input queue is full. A refused chunk was not
+/// typed; a lost one may have been, so it is never sent again.
+async fn type_bytes(session: &Session, terminal: &str, bytes: &[u8]) -> Result<(), Ending> {
+    for chunk in bytes.chunks(INPUT_CHUNK_BYTES) {
+        let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
+        let action = json!({ "do": "input", "id": terminal, "data_hex": hex });
+        let mut tries = 0;
+        loop {
+            let reply = ask(session, Phase::Act, &action)
+                .await
+                .map_err(|_| Ending::Lost)?;
+            match refusal(&reply) {
+                None => break,
+                Some(code) if code == "exec_input_full" && tries < FULL_RETRIES => {
+                    tries += 1;
+                    tokio::time::sleep(FULL_WAIT).await;
+                }
+                Some(code) if code == "exec_run_ended" => return Ok(()),
+                Some(code) => return Err(Ending::Refused(code)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves one view's terminal both ways until the view is gone: what its wire asks goes to the
+/// host, and the host's output goes to `tell`. `replayed` says the terminal was open before,
+/// so queries in what it already printed are not answered again. A program that ended or a
+/// host that was lost is told once, and nothing is read after it.
+pub async fn pump<F, T>(
+    session: &Session,
+    terminal: &str,
+    view: u64,
+    replayed: bool,
+    mut wire: mpsc::Receiver<Wire>,
+    mut tell: F,
+) where
+    F: FnMut(Fed) -> T,
+    T: Future<Output = ()>,
+{
+    let mut from = 0;
+    let mut quiet = replayed;
+    let mut gap = Duration::ZERO;
+    let mut busy = Instant::now();
+    let mut over = false;
+    loop {
+        let step = tokio::select! {
+            biased;
+            asked = wire.recv() => match asked {
+                None => return,
+                Some(Wire::Input(bytes)) if !over => {
+                    busy = Instant::now();
+                    gap = Duration::from_millis(1);
+                    type_bytes(session, terminal, &bytes).await
+                }
+                Some(Wire::Resize { cols, rows }) if !over => {
+                    let action =
+                        json!({ "do": "resize", "id": terminal, "rows": rows, "cols": cols });
+                    ask(session, Phase::Render, &action)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| Ending::Lost)
+                }
+                Some(_) => Ok(()),
+            },
+            () = tokio::time::sleep(gap), if !over => match read(session, terminal, from).await {
+                Ok(output) => {
+                    let said = !output.data.is_empty() || output.dropped > 0;
+                    let full = output.data.len() == OUTPUT_BYTES_MAX;
+                    from = output.next;
+                    if said {
+                        busy = Instant::now();
+                        let fed = Fed::Output {
+                            view,
+                            bytes: output.data,
+                            dropped: output.dropped,
+                            quiet,
+                        };
+                        tell(fed).await;
+                    }
+                    quiet &= full;
+                    gap = match () {
+                        () if full => Duration::ZERO,
+                        () if said || busy.elapsed() < BUSY_FOR => BUSY_GAP,
+                        () => (gap.max(BUSY_GAP) * 2).min(QUIET_GAP),
+                    };
+                    match output.ended {
+                        true => Err(Ending::Exited(output.exit_code)),
+                        false => Ok(()),
+                    }
+                }
+                Err(ending) => Err(ending),
+            },
+        };
+        if let Err(ending) = step {
+            over = true;
+            tell(Fed::Ended { view, ending }).await;
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "terminals_tests.rs"]
+mod tests;

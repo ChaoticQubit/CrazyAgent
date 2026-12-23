@@ -1,6 +1,8 @@
 mod feed;
 mod link;
 mod session;
+mod terminal_commands;
+mod terminals;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -115,14 +117,25 @@ fn main() {
             shell_status,
             host_call,
             session_close,
-            session_feed
+            session_feed,
+            terminal_commands::terminal_open,
+            terminal_commands::terminal_place,
+            terminal_commands::terminal_ask,
+            terminal_commands::terminal_close,
+            terminal_commands::terminal_list
         ])
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                native_terminal::host::window_gone(webview.app_handle(), webview.label());
+            }
+        })
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());
             let host = Arc::new(Mutex::new(sidecar));
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
+            app.manage(Arc::new(terminals::Terminals::default()));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)

@@ -1016,6 +1016,8 @@ name = "crazyagent-desktop-shell"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
+ "crazyagent-native-terminal",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
