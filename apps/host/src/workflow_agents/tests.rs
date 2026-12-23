@@ -97,8 +97,27 @@ fn seed(root: &Path, projects: &Path) {
             fallback_allowed: false,
         };
         model_store::Provide::save_pool(&rows, "model-access", pool).expect("the pool");
+        sign_in(root, account);
     }
     tx.commit().expect("committed");
+}
+
+/// Gives one Claude account a sign-in record that stays usable.
+fn sign_in(root: &Path, account: u64) {
+    let home = root
+        .join("sign-ins")
+        .join("claude-code")
+        .join(account.to_string());
+    fs::create_dir_all(&home).expect("a sign-in home");
+    let record = serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "access-value",
+            "expiresAt": u64::MAX / 2,
+            "refreshToken": "refresh-never-copied",
+            "scopes": ["user:inference"]
+        }
+    });
+    fs::write(home.join(".credentials.json"), record.to_string()).expect("a record");
 }
 
 impl Rig {
@@ -261,7 +280,7 @@ impl Host {
                 self.layout.clone(),
                 self.places.clone(),
                 Box::new(HostProjects(root.clone())),
-                Box::new(HostAccounts(root)),
+                Box::new(HostAccounts(root, Box::new(crate::agents::tests::NoKeys))),
             )
             .expect("the provider"),
         )

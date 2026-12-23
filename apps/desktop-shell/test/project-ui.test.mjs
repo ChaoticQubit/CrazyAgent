@@ -87,7 +87,8 @@ test("a proposal is accepted or rejected with the versions that were shown", asy
 
 const SETTINGS = { page: "settings", target: { kind: "project", id: "p1" } };
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
-const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, ...fixtures });
+const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [] });
+const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES, ...fixtures });
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
 const fieldId = (page, prefix) => page.nodes.map((node) => node.component.id).find((id) => id?.startsWith(prefix));
 
@@ -161,6 +162,45 @@ test("a refused remove keeps the page and says why", async () => {
   const shown = texts((await plugin.render(SETTINGS)).page);
   assert.ok(shown.includes("The project wasn't removed (confirm_refused)."));
   assert.ok(shown.includes("Couldn't load agent access. (offline)"));
+});
+
+const choicesOf = (extra = {}) => ok({
+  access: "own_branch", network: "open",
+  levels: [
+    { id: "sandboxed", unavailable: "" }, { id: "own_branch", unavailable: "" },
+    { id: "full", unavailable: "Full access isn't available in this version." },
+  ],
+  toolchains: [
+    { id: "rust", label: "Rust", used: true, installed: true, allowed: true },
+    { id: "node", label: "Node.js", used: false, installed: true, allowed: false },
+  ],
+  ...extra,
+});
+
+test("settings shows the saved level, network and toolchains and never offers full access", async () => {
+  const plugin = await settings({ "project_policy.choices": choicesOf() });
+  const { desktop } = await plugin.renderBoth(SETTINGS);
+  const segments = desktop.page.nodes.map((node) => node.component).filter((component) => component.id === "access" || component.id === "network");
+  assert.deepEqual(segments.map((each) => each.choices.map((choice) => choice.value)), [["sandboxed", "own_branch"], ["open", "https", "none"]]);
+  assert.deepEqual(segments.map((each) => each.selected), [1, 0]);
+  assert.ok(texts(desktop.page).includes("Full access isn't available in this version."));
+  assert.ok(actions(desktop.page).includes("access-save"));
+});
+
+test("saving access keeps the folders and records only the toolchains the owner changed", async () => {
+  const plugin = await settings({
+    "project_policy.get": ok({ policy: '{"access":"sandboxed","toolchains":[{"toolchain":"python","allowed":true}],"ide_git_hooks":true}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" }),
+    "project_policy.choices": choicesOf({ access: "sandboxed" }),
+    "project_policy.save": ok("4"),
+  });
+  await plugin.render(SETTINGS);
+  await plugin.act("access-save", { access: "own_branch", network: "none", "toolchain-rust": "false", "toolchain-node": "false" });
+  const [saved] = sent(plugin, "project_policy.save");
+  assert.deepEqual(JSON.parse(saved.policy), {
+    access: "own_branch", network: "none", ide_git_hooks: true,
+    toolchains: [{ toolchain: "python", allowed: true }, { toolchain: "rust", allowed: false }],
+  });
+  assert.deepEqual([saved.read_paths, saved.version], [["/srv/docs"], "3"]);
 });
 
 test("the project name is found past the first page of the host's page limit", async () => {

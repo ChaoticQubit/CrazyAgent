@@ -135,6 +135,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
     marked.sort_unstable();
     let reviewed = [
         "agent_desk.commit_owner_files",
+        "agent_desk.create_repository",
         "agent_desk.discard",
         "agent_desk.remove",
         "agent_desk.remove_leftover",

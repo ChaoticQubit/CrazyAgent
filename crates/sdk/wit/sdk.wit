@@ -65,6 +65,14 @@ interface agent-desk-types {
     items: list<string>,
   }
 
+  record repository {
+    state: string,
+    files: u32,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  }
+
   record cleanup-settings {
     mode: cleanup-mode,
     days: u16,
@@ -116,6 +124,7 @@ interface agent-desk {
     cleanup-settings,
     diff as agent-desk-diff,
     leftover-list,
+    repository as agent-desk-repository,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -147,6 +156,15 @@ interface agent-desk {
   update: func(id: string) -> result<_, refusal>;
 
   branches: func(project: string) -> result<branch-list, refusal>;
+
+  repository: func(project: string) -> result<agent-desk-repository, refusal>;
+
+  create-repository: func(
+    project: string,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  ) -> result<accepted, refusal>;
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 
@@ -266,6 +284,14 @@ interface agents-types {
     wants-code: bool,
     error: string,
   }
+
+  record repository {
+    state: string,
+    files: u32,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  }
 }
 
 interface agents {
@@ -280,6 +306,7 @@ interface agents {
     cleanup-settings,
     diff as agents-diff,
     leftover-list,
+    repository as agents-repository,
     sign-in as agents-sign-in,
   };
 
@@ -312,6 +339,15 @@ interface agents {
   update: func(id: string) -> result<_, refusal>;
 
   branches: func(project: string) -> result<branch-list, refusal>;
+
+  repository: func(project: string) -> result<agents-repository, refusal>;
+
+  create-repository: func(
+    project: string,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  ) -> result<accepted, refusal>;
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 
@@ -1536,6 +1572,26 @@ interface project-policy-types {
     version: u64,
   }
 
+  record toolchain-row {
+    id: string,
+    label: string,
+    used: bool,
+    installed: bool,
+    allowed: bool,
+  }
+
+  record level-row {
+    id: string,
+    unavailable: string,
+  }
+
+  record policy-choices {
+    access: string,
+    network: string,
+    levels: list<level-row>,
+    toolchains: list<toolchain-row>,
+  }
+
   record instruction-file {
     found: bool,
     chunks: list<string>,
@@ -1545,7 +1601,13 @@ interface project-policy-types {
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{instruction-file as project-policy-instruction-file, stored-policy};
+  use project-policy-types.{
+    instruction-file as project-policy-instruction-file,
+    policy-choices,
+    stored-policy,
+  };
+
+  choices: func(project: string) -> result<policy-choices, refusal>;
 
   get: func(project: string) -> result<stored-policy, refusal>;
 

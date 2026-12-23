@@ -120,6 +120,25 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn repository(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Repository, Refusal> {
+        Err(unprovided())
+    }
+
+    fn create_repository(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _commit: alloc::vec::Vec<alloc::string::String>,
+        _left_out: alloc::vec::Vec<alloc::string::String>,
+        _digest: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        Err(unprovided())
+    }
+
     fn commit_owner_files(
         &self,
         _caller: &'static str,
@@ -644,6 +663,14 @@ impl programs::Provide for Unprovided {
 }
 
 impl project_policy::Provide for Unprovided {
+    fn choices(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::PolicyChoices, Refusal> {
+        Err(unprovided())
+    }
+
     fn get(
         &self,
         _caller: &'static str,
