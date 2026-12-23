@@ -12,6 +12,7 @@ const set = (extra = {}) => ({
   files: [file(), file({ path: "src/shop.ts", status: "added" }), file({ path: "old.txt", status: "deleted" })],
   restorable_until: null, problem: null, ...extra,
 });
+const SENTENCES = JSON.parse(readFileSync(new URL("./fixtures/sentences.json", import.meta.url), "utf8"));
 
 test("a comment targets the change set whose agent worktree holds the file, for every open state", () => {
   for (const state of ["pending", "conflict", "updating"]) {
@@ -49,13 +50,10 @@ test("a comment on the agent side of a diff, the recorded head's text, goes to t
 });
 
 test("every IDE write the engine could not confirm in time reads as a check-first sentence, never a plain retry", () => {
-  const bridge = readFileSync(new URL("../../../crates/crazyagent/src/ide/bridge.rs", import.meta.url), "utf8");
-  const codes = [...new Set(bridge.match(/"ide_[a-z_]+_outcome_unknown"/g).map((quoted) => quoted.slice(1, -1)))].sort();
   const source = readFileSync(new URL("../src/scm-model.ts", import.meta.url), "utf8");
   const table = source.match(/const UNCONFIRMED: Record<string, string> = \{\n([\s\S]*?)\n\};/)?.[1] ?? "";
-  const sentences = [...table.matchAll(/^ {2}([a-z_]+): "/gm)].map((match) => match[1]).sort();
+  const codes = [...table.matchAll(/^ {2}([a-z_]+): "/gm)].map((match) => match[1]).sort();
   assert.ok(codes.includes("ide_git_outcome_unknown") && codes.length >= 6, codes.join(" "));
-  assert.deepEqual(sentences, codes, "every outcome-unknown code the bridge answers has one sentence, and no sentence names a code it never answers");
   for (const code of codes) {
     const sentence = model.unconfirmed(code);
     assert.match(sentence, /^CrazyAgent couldn't confirm /, code);
@@ -67,10 +65,8 @@ test("every IDE write the engine could not confirm in time reads as a check-firs
 });
 
 test("a refused comment reads as the desktop's sentence for the team codes, and as Changes words otherwise", () => {
-  const desktop = readFileSync(new URL("../../desktop/src/api-projects.ts", import.meta.url), "utf8");
-  const sentences = Object.fromEntries([...desktop.matchAll(/^ {2}([a-z_]+): "([^"]+)",$/gm)].map((match) => [match[1], match[2]]));
-  for (const code of ["team_conversation_full", "team_message_invalid", "project_setup_missing", "team_agent_not_found"]) {
-    assert.equal(model.commentRefusal(code), sentences[code], code);
+  for (const [code, sentence] of Object.entries(SENTENCES.team)) {
+    assert.equal(model.commentRefusal(code), sentence, code);
   }
   assert.equal(model.commentRefusal("changes_closed"), "These changes were already accepted or discarded, so the agent can't act on this comment.");
   assert.equal(model.commentRefusal("changes_not_found"), model.refusal("changes_not_found"));
@@ -80,11 +76,10 @@ test("a refused comment reads as the desktop's sentence for the team codes, and 
   }
 });
 
-test("a sent comment names its agent as one plain line, and the byte bound matches the engine's", () => {
+test("a sent comment names its agent as one plain line, and the byte bound is pinned", () => {
   assert.equal(model.commentSent("Ada (@builder)"), "Sent to Ada (@builder) with its file and line.");
   assert.equal(model.commentSent("Ada\u202e\nx"), "Sent to Ada\ufffd\ufffdx with its file and line.");
-  const bridge = readFileSync(new URL("../../../crates/crazyagent/src/ide/bridge.rs", import.meta.url), "utf8");
-  assert.equal(Number(bridge.match(/const COMMENT_BYTES_MAX: usize = (\d+);/)[1]), model.COMMENT_BYTES_MAX);
+  assert.equal(model.COMMENT_BYTES_MAX, 2048);
   assert.equal(model.commentTooLong("x".repeat(model.COMMENT_BYTES_MAX)), false);
   assert.equal(model.commentTooLong("x".repeat(model.COMMENT_BYTES_MAX + 1)), true);
   assert.equal(model.commentTooLong("\u00e9".repeat(model.COMMENT_BYTES_MAX / 2)), false);

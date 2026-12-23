@@ -10,9 +10,9 @@ use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::settings::SAVE_QUIT;
 
-/// The one `CallRefused` body a refused agent-quit save logs: ids only, no settings value.
+/// The one `CallRefused` body a refused agents save logs: ids only, no settings value.
 const BODY: &[u8] =
-    br#"{"plugin":"agent-quit","capability":"settings.save_quit","needs":"settings.write"}"#;
+    br#"{"plugin":"agents","capability":"settings.save_quit","needs":"settings.write"}"#;
 
 /// The time the rows' writer stamps its events with.
 const AT: u64 = 1_700_000_000_000;
@@ -65,13 +65,13 @@ fn writer(fence: FenceCheck) -> Writer<'static> {
     }
 }
 
-/// Queues one first refusal of the agent-quit save in a sink, as the gateway reports it.
+/// Queues one first refusal of the agents save in a sink, as the gateway reports it.
 /// Input: the sink. Output: none.
 fn refuse(sink: &HostRefusals) {
     refuse_as(sink, BUNDLED_GRANTS[0].plugin);
 }
 
-/// Queues one first refusal of the agent-quit save by a plugin id, as the gateway reports
+/// Queues one first refusal of the agents save by a plugin id, as the gateway reports
 /// it. Inputs: the sink and the plugin id. Output: none.
 fn refuse_as(sink: &HostRefusals, plugin: &'static str) {
     let refusal = Refusal::NotGranted {

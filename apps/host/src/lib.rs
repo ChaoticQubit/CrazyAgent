@@ -35,7 +35,7 @@ pub mod model_rows;
 /// admits an owner client by them.
 pub mod owner_auth;
 #[cfg(test)]
-#[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
+#[path = "../../../crates/test_support/poll_support/mod.rs"]
 mod poll_support;
 /// The `project_policy.*` provider and the folders a launch takes from a saved policy.
 pub mod project_policy;

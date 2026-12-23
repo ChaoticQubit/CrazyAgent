@@ -298,7 +298,7 @@ fn a_workspace_alias_turning_test_support_on_in_a_member_is_caught() {
 /// Only the engine crate's dev-dependencies turn on this crate's `test-support` feature, so
 /// its test helpers never reach a release build. Input: every Cargo.toml in the workspace.
 #[test]
-fn test_support_is_enabled_only_by_crazyagent_dev_dependencies() {
+fn test_support_is_enabled_by_no_manifest() {
     let root = workspace_root();
     let top = root.join("Cargo.toml");
     let workspace: toml::Table = toml::from_str(&text_of(&top))
@@ -334,7 +334,7 @@ fn test_support_is_enabled_only_by_crazyagent_dev_dependencies() {
             enabling.push(format!("{place} {table}"));
         }
     }
-    assert_eq!(enabling, ["crates/crazyagent/Cargo.toml dev-dependencies"]);
+    assert_eq!(enabling, Vec::<String>::new());
 }
 
 /// The stub hooks are named only in the kernel's own sources, so no crate outside it can

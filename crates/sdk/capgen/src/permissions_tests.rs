@@ -117,7 +117,7 @@ fn the_permission_table_lists_every_capability() {
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));
     assert!(flat.contains(
-        "plugin:\"agent-quit\",tier:Tier::T2,permissions:&[\"settings.write\"],essential:true,"
+        "plugin:\"app-settings\",tier:Tier::T2,permissions:&[\"settings.write\",\"update.write\"],essential:true,"
     ));
 }
 
@@ -265,7 +265,7 @@ fn a_manifest_refusal_names_its_file_and_line() {
 }
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
-/// generated table carries each file's mark: exactly `agent-quit`, `agents`, `comms`,
+/// generated table carries each file's mark: exactly `agents`, `app-settings`, `comms`,
 /// `context`, `harnesses`, `installers`, `model-access`, `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
@@ -278,7 +278,6 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
     assert_eq!(
         essential,
         [
-            "agent-quit",
             "agents",
             "app-settings",
             "comms",
@@ -691,13 +690,13 @@ fn every_bundled_served_stem_has_one_field_from_its_provider_crate() {
     assert_eq!(flat.matches(":&crazyagent_plugin_").count(), stems);
 }
 
-/// Every bundled plugin that serves a stem is the engine's dependency under its own crate
+/// Every bundled plugin that serves a stem is the host's dependency under its own crate
 /// name, by one inline line pointing at its plugin folder with no `package =` rename, so
 /// the ident the wiring names resolves to that folder's code and no other crate.
 #[test]
-fn every_engine_plugin_dependency_points_at_its_provider_folder() {
+fn every_host_plugin_dependency_points_at_its_provider_folder() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
-    let engine = fs::read_to_string(repo("crates/crazyagent/Cargo.toml")).expect("reads");
+    let host = fs::read_to_string(repo("apps/host/Cargo.toml")).expect("reads");
     let mut providers = 0;
     for grant in BUNDLED_GRANTS
         .iter()
@@ -709,7 +708,7 @@ fn every_engine_plugin_dependency_points_at_its_provider_folder() {
             "{name} = {{ path = \"../../plugins/{tier}/{}\" }}",
             grant.plugin
         );
-        let named: Vec<&str> = engine
+        let named: Vec<&str> = host
             .lines()
             .map(str::trim)
             .filter(|line| line.contains(&name))

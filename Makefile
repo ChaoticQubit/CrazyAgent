@@ -1,13 +1,7 @@
-.PHONY: help fmt fmt-check lint test test-rust-selected engine-bins test-node test-bun build check desktop-dist test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script no-engine-check test-no-engine-script engine-freeze-check test-engine-freeze-script capgen capgen-check test-capgen-coverage-script
+.PHONY: help fmt fmt-check lint test helper-bins test-node test-bun build check test-price-script caps-check test-caps-script sleeps-check test-sleeps-script engine-guard-check test-engine-guard-script owner-packets-check test-owner-packets-script no-engine-check test-no-engine-script capgen capgen-check test-capgen-coverage-script
 
 NODE_TESTS := $(filter-out $(NODE_TESTS_EXCLUDE),$(shell find apps crates scripts \( -name node_modules -o -name target -o -name dist \) -prune -o \( -name '*.test.mjs' -o -name '*.test.cjs' \) -type f -print | LC_ALL=C sort))
 BUN_TESTS := $(filter-out $(BUN_TESTS_EXCLUDE),$(shell find scripts -name '*.test.ts' -type f -print | LC_ALL=C sort))
-ENGINE_TESTS := $(filter-out $(ENGINE_TESTS_EXCLUDE),$(basename $(notdir $(wildcard crates/crazyagent/tests/*.rs))))
-ROWS = $(foreach test,$(1),$(if $(findstring ::,$(test)),$(test),$(if $(findstring /,$(test)),$(notdir $(test)))))
-MODEL_SERVER_ROW := every_model_server_scenario_matches_its_2_4_2_capture
-ENGINE_ROWS_EXCLUDE := $(call ROWS,$(ENGINE_TESTS_EXCLUDE)) $(MODEL_SERVER_ROW)
-DESKTOP_TESTS := $(filter-out $(DESKTOP_TESTS_EXCLUDE),$(basename $(notdir $(wildcard apps/desktop/src-tauri/tests/*.rs))))
-DESKTOP_ROWS_EXCLUDE := $(call ROWS,$(DESKTOP_TESTS_EXCLUDE))
 BUN ?= $(shell command -v bun)
 RCLI_SDK ?= $(CURDIR)/.local-state/tools/rcli-source
 
@@ -16,10 +10,8 @@ SDK := crates/sdk
 
 DEBUG_DIR := $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)/debug
 
-test test-rust-selected: export CRAZYAGENT_TEST_NATIVE_AUTH_HOST = $(DEBUG_DIR)/crazyagent
-
 help:
-	@printf '%s\n' 'make check      Format check, lint, test, build, test again' 'make test       Run the real Rust, Node and Bun test suites' 'make test-rust-selected  Run the engine and desktop unit tests and test targets minus ENGINE_TESTS_EXCLUDE and DESKTOP_TESTS_EXCLUDE (targets, module::rows and target/rows)' 'make test-node  Run every first-party node:test file' 'make test-bun   Run the rcli host bun:test files' 'make build      Build the Rust workspace offline' 'make desktop-dist  Build the desktop frontend the desktop crate embeds' 'make fmt        Format Rust source' 'make lint       Check Rust warnings'
+	@printf '%s\n' 'make check      Format check, lint, test, build, test again' 'make test       Run the real Rust, Node and Bun test suites' 'make test-node  Run every first-party node:test file' 'make test-bun   Run the rcli host bun:test files' 'make build      Build the Rust workspace offline' 'make fmt        Format Rust source' 'make lint       Check Rust warnings'
 
 fmt:
 	cargo fmt --all
@@ -27,26 +19,18 @@ fmt:
 fmt-check:
 	cargo fmt --all -- --check
 
-lint: desktop-dist
+lint:
 	cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 
-test: desktop-dist engine-bins
-	cargo test --workspace --locked --offline -- --exact --skip $(MODEL_SERVER_ROW)
+test: helper-bins
+	cargo test --workspace --locked --offline
 	$(MAKE) test-node
 	$(MAKE) test-bun
 
-engine-bins:
-	cargo build -p crazyagent --bin crazyagent --bin crazyagent-landlock --locked --offline
+helper-bins:
+	cargo build -p crazyagent-kernel-sandbox --bin crazyagent-landlock --locked --offline
 	mkdir -p $(DEBUG_DIR)/deps
 	install -m 0755 $(DEBUG_DIR)/crazyagent-landlock $(DEBUG_DIR)/deps/crazyagent-landlock
-
-test-rust-selected: desktop-dist engine-bins
-	cargo build -p crazyagent-desktop --bin crazyagent-desktop --locked --offline
-	status=0; \
-	cargo test -p crazyagent --locked --offline --no-fail-fast --lib --bins $(foreach test,$(ENGINE_TESTS),--test $(test))$(if $(ENGINE_ROWS_EXCLUDE), -- --exact $(foreach row,$(ENGINE_ROWS_EXCLUDE),--skip $(row))) || status=$$?; \
-	cargo test -p crazyagent-desktop --locked --offline --no-fail-fast --lib --bins $(foreach test,$(DESKTOP_TESTS),--test $(test))$(if $(DESKTOP_ROWS_EXCLUDE), -- --exact $(foreach row,$(DESKTOP_ROWS_EXCLUDE),--skip $(row))) || status=$$?; \
-	cargo test -p crazyagent-linux-supervisor --locked --offline --no-fail-fast || status=$$?; \
-	exit $$status
 
 test-price-script:
 	python3 -B -I scripts/usage/test_refresh_prices.py
@@ -84,12 +68,6 @@ no-engine-check:
 test-no-engine-script:
 	node --test scripts/quality/no-engine.test.mjs
 
-engine-freeze-check:
-	node scripts/quality/engine-freeze.mjs
-
-test-engine-freeze-script:
-	node --test scripts/quality/engine-freeze.test.mjs
-
 capgen:
 	$(CAPGEN) --write $(SDK)/caps $(SDK)/rust/src/generated
 	$(CAPGEN) --write-ts $(SDK)/caps $(SDK)/ts/src/generated
@@ -126,11 +104,8 @@ test-bun:
 	@test -d "$(CURDIR)/.local-state/tools/rcli-source/node_modules" || { echo 'test-bun: unavailable: .local-state/tools/rcli-source is not the pinned Backboard-R-CLI checkout with installed node_modules' >&2; exit 2; }
 	"$(BUN)" test $(BUN_TEST_ARGS) $(BUN_TESTS)
 
-build: desktop-dist
+build:
 	cargo build --workspace --locked --offline
-
-desktop-dist:
-	npm --prefix apps/desktop run build
 
 check:
 	$(MAKE) fmt-check

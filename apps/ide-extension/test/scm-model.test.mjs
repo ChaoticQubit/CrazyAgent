@@ -12,6 +12,7 @@ const set = (extra = {}) => ({
   head: "b".repeat(40), message: "Name the shop for gardens\n", worktree: "/work/agents/builder", files: [file()],
   restorable_until: null, problem: null, ...extra,
 });
+const SENTENCES = JSON.parse(readFileSync(new URL("./fixtures/sentences.json", import.meta.url), "utf8"));
 
 test("a pending change set is one Source Control group named for its agent and title, with Accept and Discard", () => {
   const [group, ...rest] = model.scmGroups([set()], NOW);
@@ -139,15 +140,11 @@ test("an Accept, Discard or Restore answer reads as the desktop's own sentence",
   assert.equal(model.acceptedNote({ kind: "landed", commit: "1234567890abcdef1234567890abcdef12345678", branch: "main" }), "Accepted as 1234567 on main.");
   assert.equal(model.acceptedNote({ kind: "conflict", files: ["a", "b", "c", "d", "e", "f", "g"] }), "These files also changed on your branch: a, b, c, d, e and 2 more. Ask the agent to update, or discard.");
   assert.equal(model.refusal("made_up_code"), "Something went wrong. Try again. (made_up_code)");
-  const desktop = readFileSync(new URL("../../desktop/src/api-changes.ts", import.meta.url), "utf8");
-  const sentences = Object.fromEntries([...desktop.matchAll(/^ {2}(changes_[a-z_]+): "([^"]+)",$/gm)].map((match) => [match[1], match[2]]));
-  assert.ok(Object.keys(sentences).length >= 20, "the desktop sentences were read");
+  const sentences = SENTENCES.changes;
   for (const code of model.REFUSAL_CODES) {
     assert.equal(model.refusal(code, false), sentences[code], code);
   }
-  const mac = desktop.match(/^const GIT_OLD_MAC = "([^"]+)";$/mu);
-  assert.ok(mac, "the desktop's Mac words for an old Git were read");
-  assert.equal(model.refusal("changes_git_old", true), mac[1]);
+  assert.equal(model.refusal("changes_git_old", true), SENTENCES.gitOldMac);
   assert.equal(model.refusal("changes_git_unsupported", true), sentences.changes_git_unsupported);
   for (const code of ["changes_stale", "changes_owner_dirty", "changes_restore_expired", "changes_owner_identity_missing", "changes_not_found"]) {
     assert.ok(model.REFUSAL_CODES.includes(code), code);
@@ -173,6 +170,4 @@ test("an agent IDE settings file opens as the engine's read-only copy, never the
   assert.deepEqual([shown["shop.code-workspace"].open, shown["shop.code-workspace"].config], ["none", null]);
   assert.equal(model.CONFIG_SCHEME, "crazyagent-config");
   assert.deepEqual(model.parseBasePath(shown[".vscode/settings.json"].config), { id: ID, path: ".vscode/settings.json" });
-  const desktop = readFileSync(new URL("../../desktop/src/screens/changes/model.ts", import.meta.url), "utf8");
-  assert.ok(desktop.includes(`  ${model.IDE_CONFIG}: "IDE settings: changes how the IDE behaves in this project",`));
 });
