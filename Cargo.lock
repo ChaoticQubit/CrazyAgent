@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-bus-gateway"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
@@ -960,14 +960,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-cap"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
 ]
 
 [[package]]
 name = "crazyagent-capgen"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-cap",
  "crazyagent-kernel-plugin-host",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-desktop"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-desktop-shell"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-bus-gateway",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-host"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-bus-gateway",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-host-client"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-installers"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-processes",
  "tempfile",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-common"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "rusqlite",
  "sha2 0.10.9",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-cwd-hold"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-processes",
  "rustix 1.1.5",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-exec-cap"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-cwd-hold",
  "crazyagent-kernel-processes",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-plugin-host"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
  "crazyagent-kernel-security",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-processes"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-kernel-common",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-sandbox"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
  "crazyagent-kernel-processes",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-security"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
  "crazyagent-kernel-processes",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-kernel-storage"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crazyagent-kernel-common",
@@ -1230,14 +1230,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-landing"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
 ]
 
 [[package]]
 name = "crazyagent-linux-supervisor"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "libc",
  "rustix 1.1.5",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-macos-fs"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-agent-quit"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-agents"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-app-settings"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-check"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-plugin-host",
  "proc-macro2",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-comms"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-context"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-harnesses"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-installers"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-model-access"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-projects"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-workflow"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",
  "crazyagent-sdk",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-sdk"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-sdk-host"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-tui"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-host",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-ui"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-win-sandbox"
-version = "2.4.4"
+version = "2.5.0"
 dependencies = [
  "crazyagent-kernel-common",
  "tempfile",

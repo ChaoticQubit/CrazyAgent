@@ -285,7 +285,7 @@ fn ascii_folds_has_one_home() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let needle = ["const ASCII", "_FOLDS"].concat();
     let mut homes = Vec::new();
-    let mut folders = vec![root.join("crates"), root.join("apps/desktop/src-tauri")];
+    let mut folders = vec![root.join("crates"), root.join("apps")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(&folder).unwrap() {
             let path = entry.unwrap().path();

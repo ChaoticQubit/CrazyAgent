@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { TARGETS, cliArchiveName, collectDesktop, needsLoader, packageCli, sidecars, signFile, stageSidecars, verifySignature } from "./assets.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TAURI = join(REPO, "apps/desktop/node_modules/@tauri-apps/cli/tauri.js");
+const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
 const VERSION = "0.2.0-dev.202610251607";
 
 const SCRATCH = new Set();
@@ -61,11 +61,11 @@ async function executable(path, text) {
   await chmod(path, 0o755);
 }
 
-test("each target ships the engine, the rcli host and its own helpers, and macOS and Linux their own tmux (DEC-157)", () => {
-  assert.deepEqual(sidecars("aarch64-apple-darwin"), ["crazyagent", "crazyagent-rcli", "crazyagent-runner", "crazyagent-tmux"]);
-  assert.deepEqual(sidecars("x86_64-apple-darwin"), ["crazyagent", "crazyagent-rcli", "crazyagent-runner", "crazyagent-tmux"]);
-  assert.deepEqual(sidecars("x86_64-unknown-linux-gnu"), ["crazyagent", "crazyagent-rcli", "crazyagent-runner", "crazyagent-tmux", "crazyagent-landlock"]);
-  assert.deepEqual(sidecars("x86_64-pc-windows-msvc"), ["crazyagent", "crazyagent-rcli", "crazyagent-runner", "crazyagent-win-boundary"]);
+test("each target ships the host, the terminal app, the rcli host and its own helpers, and macOS and Linux their own tmux (DEC-157)", () => {
+  assert.deepEqual(sidecars("aarch64-apple-darwin"), ["crazyagent-host", "crazyagent-tui", "crazyagent-rcli", "crazyagent-tmux"]);
+  assert.deepEqual(sidecars("x86_64-apple-darwin"), ["crazyagent-host", "crazyagent-tui", "crazyagent-rcli", "crazyagent-tmux"]);
+  assert.deepEqual(sidecars("x86_64-unknown-linux-gnu"), ["crazyagent-host", "crazyagent-tui", "crazyagent-rcli", "crazyagent-tmux", "crazyagent-landlock"]);
+  assert.deepEqual(sidecars("x86_64-pc-windows-msvc"), ["crazyagent-host", "crazyagent-tui", "crazyagent-rcli", "crazyagent-win-boundary"]);
   assert.throws(() => sidecars("aarch64-unknown-linux-gnu"), /release_target_rejected/);
   assert.equal(cliArchiveName(VERSION, "x86_64-unknown-linux-gnu"), `crazyagent-${VERSION}-x86_64-unknown-linux-gnu.tar.gz`);
   assert.equal(cliArchiveName(VERSION, "x86_64-pc-windows-msvc"), `crazyagent-${VERSION}-x86_64-pc-windows-msvc.zip`);
@@ -91,7 +91,7 @@ test("staging names sidecars with the target triple and writes the release confi
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent.exe", "crazyagent-runner.exe", "crazyagent-win-boundary.exe"]) await executable(join(cargo, name), name);
+    for (const name of ["crazyagent-host.exe", "crazyagent-tui.exe", "crazyagent-win-boundary.exe"]) await executable(join(cargo, name), name);
     await executable(join(root, "crazyagent-rcli.exe"), "rcli");
     const target = "x86_64-pc-windows-msvc";
     const { staged, config } = await stageSidecars({ target, cargoDir: cargo, rcli: join(root, "crazyagent-rcli.exe"), tauriDir: tauri });
@@ -114,7 +114,7 @@ test("staging takes the bundled tmux from its own build, never from Cargo, and r
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent", "crazyagent-runner", "crazyagent-tmux"]) await executable(join(cargo, name), `cargo-${name}`);
+    for (const name of ["crazyagent-host", "crazyagent-tui", "crazyagent-tmux"]) await executable(join(cargo, name), `cargo-${name}`);
     await executable(join(root, "crazyagent-rcli"), "rcli");
     await executable(join(root, "built-tmux"), "tmux");
     const target = "aarch64-apple-darwin";
@@ -172,7 +172,7 @@ test("staging refuses a Linux helper that needs the dynamic loader, so no shippe
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent", "crazyagent-runner"]) await executable(join(cargo, name), name);
+    for (const name of ["crazyagent-host", "crazyagent-tui"]) await executable(join(cargo, name), name);
     await executable(join(root, "crazyagent-rcli"), "rcli");
     await executable(join(root, "built-tmux"), "tmux");
     const target = "x86_64-unknown-linux-gnu";

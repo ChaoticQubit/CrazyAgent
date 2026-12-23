@@ -10,7 +10,7 @@ import { TARGETS, cliArchiveName, desktopLayout, signFile } from "./assets.mjs";
 import { writeManifests } from "./manifest.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TAURI = join(REPO, "apps/desktop/node_modules/@tauri-apps/cli/tauri.js");
+const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
 const MANIFEST = join(REPO, "scripts/release/manifest.mjs");
 const VERSION = "0.2.0-dev.202610251607";
 const COMMIT = "5254fb1d0c1e7a1b2c3d4e5f60718293a4b5c6d7";
