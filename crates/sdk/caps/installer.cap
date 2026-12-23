@@ -1,0 +1,17 @@
+events "Follow the harness update settings as they change"
+enum UpdateMode { check_and_update, check_only, off }
+enum CheckWhen { on_button, on_open }
+enum OnlineLookup { on, off }
+enum InstallFromApp { on, off }
+type UpdateSettings { mode: UpdateMode, when: CheckWhen, online: OnlineLookup, install: InstallFromApp }
+capability installer.settings() -> UpdateSettings
+  tier: t2
+  needs: installer.read
+  access: read
+  words: "Read how the app installs and updates agent harnesses"
+capability installer.save_settings(settings: UpdateSettings) -> unit
+  tier: t3
+  needs: installer.settings_write
+  access: write
+  words: "Change how the app installs and updates agent harnesses"
+  emits: HarnessUpdateSettingsSaved { settings: UpdateSettings }

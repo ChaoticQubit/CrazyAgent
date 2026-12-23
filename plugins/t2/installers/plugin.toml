@@ -1,0 +1,7 @@
+plugin = "installers"
+tier = "t2"
+kind = "installer"
+version = 1
+permissions = ["storage.read", "storage.write"]
+essential = true
+capabilities = ["installer"]
