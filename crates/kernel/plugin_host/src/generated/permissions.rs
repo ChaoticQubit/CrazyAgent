@@ -1881,6 +1881,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
             "service.read",
             "service.write",
             "settings.read",
+            "update.apply",
             "update.read",
         ],
         essential: false,

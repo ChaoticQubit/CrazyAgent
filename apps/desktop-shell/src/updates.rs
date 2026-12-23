@@ -124,8 +124,8 @@ impl Tracker {
         json!({
             "stage": state.stage.word(),
             "version": state.version,
-            "downloaded": state.downloaded,
-            "total": state.total,
+            "downloaded": state.downloaded.to_string(),
+            "total": state.total.map(|total| total.to_string()),
             "failure": state.failure,
         })
     }
