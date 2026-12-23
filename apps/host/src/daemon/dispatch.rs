@@ -30,8 +30,8 @@ use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
-use crate::sdk_install::InstallCaps;
 use crate::sdk_install::programs::HostPrograms;
+use crate::sdk_install::{Counted, InstallCaps, Installs};
 use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_service::{OsManager, ServiceCaps, host_service};
@@ -50,6 +50,7 @@ use security::Security;
 
 mod owner_pick;
 mod paste;
+mod running;
 mod security;
 
 #[cfg(test)]
@@ -110,6 +111,7 @@ pub struct Dispatch {
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
     moving: Mutex<Option<Moving>>,
+    installs: Arc<Installs>,
 }
 
 impl Dispatch {
@@ -128,6 +130,7 @@ impl Dispatch {
             #[cfg(unix)]
             agents: None,
             moving: Mutex::new(None),
+            installs: Arc::default(),
             security,
             state_root,
             grants,
@@ -155,29 +158,6 @@ impl Dispatch {
             agents: Some(agents.into()),
             ..self
         }
-    }
-
-    /// How many agents run now, none where the host serves no agents.
-    pub(crate) fn running_agents(&self) -> usize {
-        #[cfg(unix)]
-        if let Some(agents) = &self.agents {
-            return agents.running().unwrap_or(usize::MAX);
-        }
-        0
-    }
-
-    /// Stops the agents for the host to stop, as [`AgentCaps::close`].
-    ///
-    /// # Errors
-    ///
-    /// As [`AgentCaps::close`].
-    pub(crate) fn close_agents(&self, stop_running: bool) -> Result<(), Refusal> {
-        #[cfg(unix)]
-        if let Some(agents) = &self.agents {
-            return agents.close(stop_running);
-        }
-        let _ = stop_running;
-        Ok(())
     }
 
     /// Runs one capability call as a plugin and answers the wire's JSON. In the render
@@ -383,7 +363,7 @@ impl Dispatch {
             secrets: &asking,
             net: &net,
             exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
-            process: &InstallCaps::HOST,
+            process: &Counted(InstallCaps::HOST, &self.installs),
             programs: match &programs {
                 Some(programs) => programs,
                 None => Providers::NONE.programs,

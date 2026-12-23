@@ -226,6 +226,7 @@ fn the_drain_job_on_an_empty_queue_reports_nothing() {
         HostSwitches::load(&rig.writer.lock().expect("the writer")),
         Arc::clone(&rig.serving),
         HostPrograms::new(layout),
+        Arc::default(),
     );
     let tick = Tick::new(prune_job(
         store::open(rig.root.path()).expect("a prune writer"),
