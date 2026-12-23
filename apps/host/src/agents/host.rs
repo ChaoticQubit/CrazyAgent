@@ -53,8 +53,23 @@ impl Projects for HostProjects {
 /// The providers whose saved key a harness can run on.
 const KEYED: [(&str, &[&str]); 2] = [
     ("claude-code", &["claude", "anthropic_api"]),
-    ("codex", &["chatgpt", "openai_api"]),
+    (
+        "codex",
+        &["chatgpt", "openai_api", "openrouter", "openai_compatible"],
+    ),
 ];
+
+/// The account of an address that needs no key. Input: the address. Output: the account, or
+/// the refusal of an address no agent may reach.
+fn keyless(url: Option<&str>) -> Result<Account, &'static str> {
+    const REFUSED: &str = "agents_endpoint_refused";
+    let url = url.ok_or(REFUSED)?.trim_end_matches('/');
+    kernel_security::net::target(url, kernel_security::net::Query::Refused).map_err(|_| REFUSED)?;
+    Ok(Account::Endpoint {
+        base_url: url.to_owned(),
+        key_file: None,
+    })
+}
 
 /// The owner's model accounts as the host's store holds them, and their saved keys.
 pub(crate) struct HostAccounts(pub(crate) PathBuf, pub(crate) Box<dyn Keys>);
@@ -118,6 +133,8 @@ impl Accounts for HostAccounts {
                 (account, Some(key))
             } else if stored.method == "subscription" {
                 (Account::Subscription, None)
+            } else if stored.method == "url" && harness == "codex" {
+                (keyless(stored.url.as_deref())?, None)
             } else {
                 return Err("agents_account_key_unserved");
             };

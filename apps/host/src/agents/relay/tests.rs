@@ -975,3 +975,31 @@ fn a_redirect_of_the_provider_is_not_followed() {
     assert_eq!(status, 302);
     assert_eq!(provider.seen().len(), 1);
 }
+
+/// Restarting agents many times over must never use up the relay's ports: a relay that
+/// served a request leaves its port in the system's closing wait.
+#[test]
+fn relays_that_served_requests_leave_their_ports_usable() {
+    let provider = Provider::start(|_, stream| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    });
+    let base = format!("{}/v1", provider.origin());
+    for round in 0..2 * kernel_sandbox::ports::RELAY_PORTS.len() {
+        let relay = Relay::start(&base, Arc::new(key()))
+            .unwrap_or_else(|code| panic!("round {round}: {code}"));
+        let auth = format!("x-api-key: {}", relay.token());
+        let (status, _, _) = send(relay.port(), &post("/v1/messages", &auth, "{}"));
+        assert_eq!(status, 200, "round {round}");
+    }
+}
+
+#[test]
+fn a_port_something_listens_on_is_never_shared() {
+    for address in ["127.0.0.1:0", "0.0.0.0:0"] {
+        let held = TcpListener::bind(address).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let asked = SocketAddr::from(([127, 0, 0, 1], port));
+        let refused = super::closing_bound(asked).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse, "{address}");
+    }
+}

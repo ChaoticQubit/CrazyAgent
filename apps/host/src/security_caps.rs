@@ -407,6 +407,19 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn save_full_access(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+        _: Vec<String>,
+        _: Vec<String>,
+        _: u64,
+    ) -> Result<u64, Refusal> {
+        Err(absent())
+    }
+
     fn save(
         &self,
         _: &'static str,

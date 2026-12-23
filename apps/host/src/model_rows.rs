@@ -128,7 +128,10 @@ fn fits(harness: &str, provider: &str, method: &str) -> bool {
     let native = method == "subscription";
     match harness {
         "claude-code" => matches!(provider, "claude" | "anthropic_api"),
-        "codex" => matches!(provider, "chatgpt" | "openai_api"),
+        "codex" => matches!(
+            provider,
+            "chatgpt" | "openai_api" | "openrouter" | "openai_compatible" | "local"
+        ),
         "gemini-cli" => provider == "gemini",
         "rcli" => !native && provider != "gemini",
         _ => false,

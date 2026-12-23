@@ -1,5 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { adopt, home, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -46,7 +47,7 @@ const EMPTY: Draft = { name: "", about: "", tech: "", platforms: [], research: [
 type Flow =
   | { readonly step: "closed" }
   | { readonly step: "form"; readonly draft: Draft; readonly made: string | null; readonly note: string }
-  | { readonly step: "created"; readonly id: string; readonly name: string };
+  | { readonly step: "created"; readonly id: string; readonly name: string; readonly note: string };
 
 let flow: Flow = { step: "closed" };
 
@@ -73,6 +74,8 @@ export async function createPage(host: Host): Promise<Tree> {
   if (flow.step === "created") {
     return stack(
       heading(clean(`Created ${flow.name}`)),
+      ...(flow.note === "" ? [] : [el({ kind: "notice", text: flow.note, tone: "warning" })]),
+      ...await gitStep(host, flow.id, "new:git"),
       await runsSection(host, flow.id),
       row(
         ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
@@ -149,7 +152,7 @@ async function create(host: Host, draft: Draft, made: string | null): Promise<Fl
   if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
   const saved = await saveSetup(host, added.value.id, fields(draft));
   if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
-  return { step: "created", id: added.value.id, name: added.value.name };
+  return { step: "created", id: added.value.id, name: added.value.name, note: "" };
 }
 
 /** Opens, closes or submits New project. A submit makes the folder through the frame's own
@@ -160,5 +163,8 @@ export async function createAct(host: Host, id: string, inputs: Readonly<Record<
   if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
-  else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
+  else if (id === "new:git" && flow.step === "created") {
+    const refusal = await makeCommit(host, flow.id);
+    flow = { ...flow, note: refusal === null ? "" : problem("Couldn't make the first commit.", refusal) };
+  } else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
 }

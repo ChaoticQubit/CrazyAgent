@@ -90,7 +90,7 @@ pub(super) type Shells = std::collections::BTreeMap<String, Shell>;
 /// it.
 pub(super) struct Shell {
     pub(super) project: String,
-    pub(super) access: AgentAccess,
+    pub(super) began: super::Began,
     pub(super) run: (Owner, RunId),
     _proxy: Option<ModelProxy>,
 }
@@ -421,7 +421,13 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let reach = reach::reach(choice, run, &[]).map_err(failed)?;
+        let began = super::Began::under(paths.policy(), &root);
+        let reach = match access {
+            AgentAccess::Full => reach::unbounded(),
+            AgentAccess::Sandboxed | AgentAccess::OwnBranch => {
+                reach::reach(choice, run, &[]).map_err(failed)?
+            }
+        };
         let mut command =
             project_shell(&self.layout, project, &root, &shell, &paths, reach.network).map_err(
                 |error| {
@@ -441,7 +447,7 @@ impl AgentCaps {
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
         let shell = Shell {
             project: project.to_owned(),
-            access,
+            began,
             run: (owner, run),
             _proxy: reach.proxy,
         };

@@ -84,6 +84,11 @@ pub type Restricted = Result<crate::profile::ProjectSandbox, crate::error::Sandb
 /// or Full access, which only the IDE server's own shell runs.
 #[cfg(target_os = "macos")]
 pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Command, SandboxError> {
+    if launch.level == AgentAccess::Full {
+        return Err(crate::error::invalid(
+            "a Full access terminal runs in the IDE server",
+        ));
+    }
     let network = crate::policy::ide_network(launch.level, launch.network);
     built(hooks, launch, network, |sandbox, homes| {
         let tools = crate::toolchains::Toolchains::detect(launch.folder, homes);
@@ -99,6 +104,7 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
 /// network choice and extra folders are not read. Inputs: the hooks, the launch, the
 /// network and the restriction. Output: the command, or the refusal [`command`] gives.
 #[cfg(target_os = "macos")]
+/// A launch whose level is Full access starts with no Seatbelt profile.
 pub fn command_reaching(
     hooks: &'static ProfileHooks,
     launch: &Launch<'_>,
@@ -124,9 +130,6 @@ fn built(
     use crate::profile::seatbelt::borrowed;
     use crate::toolchains;
     use crate::toolchains::ToolHomes;
-    if launch.level == AgentAccess::Full {
-        return Err(invalid("a Full access terminal runs in the IDE server"));
-    }
     if kernel_common::names::validate_identity(launch.project).is_err() {
         return Err(invalid("the project id is not a folder name"));
     }
@@ -160,7 +163,10 @@ fn built(
     let sandbox = restrict(sandbox, &homes)?.guard_engine(launch.root)?;
     still_made_here(&home, &home_folder)?;
     let profile = place.join("shell.sb");
-    sandbox.install(&profile)?;
+    let confined = launch.level != AgentAccess::Full;
+    if confined {
+        sandbox.install(&profile)?;
+    }
     let base = sandbox.base_env(true);
     let terminal = TERMINAL_VARIABLES.iter().map(|name| {
         let value = launch
@@ -177,17 +183,25 @@ fn built(
     } else {
         launch.arguments
     };
-    let mut command = Command::new(SANDBOX_EXEC);
+    let mut command = if confined {
+        let mut command = Command::new(SANDBOX_EXEC);
+        command.arg("-f").arg(&profile).arg(launch.shell);
+        command
+    } else {
+        Command::new(launch.shell)
+    };
     command
-        .arg("-f")
-        .arg(&profile)
-        .arg(launch.shell)
         .args(arguments)
         .env_clear()
         .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(&cwd);
-    assert_eq!(command.get_program(), SANDBOX_EXEC);
-    assert_eq!(command.get_args().nth(2), Some(launch.shell.as_os_str()));
+    match confined {
+        true => {
+            assert_eq!(command.get_program(), SANDBOX_EXEC);
+            assert_eq!(command.get_args().nth(2), Some(launch.shell.as_os_str()));
+        }
+        false => assert_eq!(command.get_program(), launch.shell.as_os_str()),
+    }
     assert!(command.get_envs().all(|(name, value)| {
         value.is_some_and(|value| agent_variable_allowed(name, value))
             && !name.to_string_lossy().starts_with("CRAZYAGENT_")
