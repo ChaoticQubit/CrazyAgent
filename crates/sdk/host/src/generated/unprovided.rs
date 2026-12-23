@@ -1,7 +1,7 @@
 use sdk::Refusal;
 use sdk::generated::{
     context_rows, editor, events, exec, fs, landing, message_rows, model_rows, net, process,
-    project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    programs, project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -305,6 +305,16 @@ impl process::Provide for Unprovided {
     }
 }
 
+impl programs::Provide for Unprovided {
+    fn find(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::programs::Program>, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl project_rows::Provide for Unprovided {
     fn page(
         &self,
@@ -456,6 +466,7 @@ impl Providers<'static> {
         model_rows: &Unprovided,
         net: &Unprovided,
         process: &Unprovided,
+        programs: &Unprovided,
         project_rows: &Unprovided,
         sandbox: &Unprovided,
         secrets: &Unprovided,

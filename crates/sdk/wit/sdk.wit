@@ -249,6 +249,46 @@ interface fs {
   move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
+interface harness-types {
+  record harness-row {
+    id: string,
+    name: string,
+    path: option<string>,
+    version: option<string>,
+    chosen: bool,
+  }
+
+  record harness-found {
+    id: string,
+    candidates: list<string>,
+    path: option<string>,
+    chosen: bool,
+  }
+
+  record harness-versions {
+    id: string,
+    installed: option<string>,
+    latest: option<string>,
+  }
+
+  record harness-path-chosen {
+    id: string,
+  }
+}
+
+interface harness {
+  use sdk-types.{refusal};
+  use harness-types.{harness-found, harness-row, harness-versions};
+
+  %list: func() -> result<list<harness-row>, refusal>;
+
+  versions: func(id: string) -> result<harness-versions, refusal>;
+
+  find: func(id: string) -> result<harness-found, refusal>;
+
+  choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
+}
+
 interface installer-types {
   enum update-mode {
     check-and-update,
@@ -717,6 +757,20 @@ interface process {
   install: func(recipe: install-recipe) -> result<install-result, refusal>;
 }
 
+interface programs-types {
+  record program {
+    path: string,
+    version: option<string>,
+  }
+}
+
+interface programs {
+  use sdk-types.{refusal};
+  use programs-types.{program};
+
+  find: func(program: string) -> result<list<program>, refusal>;
+}
+
 interface project-rows-types {
   record project-row {
     id: string,
@@ -1007,6 +1061,7 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import harness;
   import installer;
   import landing;
   import message-rows;
@@ -1014,6 +1069,7 @@ world plugin {
   import model-rows;
   import net;
   import process;
+  import programs;
   import project-rows;
   import projects;
   import sandbox;

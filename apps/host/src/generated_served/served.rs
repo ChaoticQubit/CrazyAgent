@@ -3,6 +3,7 @@
 pub fn served() -> sdk_host::generated::Served<'static> {
     sdk_host::generated::Served {
         context: &crazyagent_plugin_context::CONTEXT,
+        harness: &crazyagent_plugin_harnesses::HARNESS,
         installer: &crazyagent_plugin_installers::INSTALLER,
         model: &crazyagent_plugin_model_access::MODEL,
         projects: &crazyagent_plugin_projects::PROJECTS,

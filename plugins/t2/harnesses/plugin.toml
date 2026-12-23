@@ -2,5 +2,6 @@ plugin = "harnesses"
 tier = "t2"
 kind = "harness"
 version = 1
-permissions = []
+permissions = ["programs.find", "storage.read", "storage.write"]
 essential = true
+capabilities = ["harness"]

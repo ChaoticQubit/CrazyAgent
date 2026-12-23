@@ -1,0 +1,6 @@
+type Program { path: text, version: option<text> }
+capability programs.find(program: text) -> list<Program>
+  tier: kernel
+  needs: programs.find
+  access: read
+  words: "See where the agent tools are installed on this computer"

@@ -1,7 +1,7 @@
 use super::{
-    context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings, storage,
-    update, workflow, workflow_graphs,
+    context, context_rows, editor, events, exec, fs, harness, installer, landing, message_rows,
+    model, model_rows, net, process, programs, project_rows, projects, sandbox, secrets, service,
+    settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -98,6 +98,36 @@ pub trait Host {
 
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
+    /// Calls harness.list (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_list(&self) -> Result<alloc::vec::Vec<harness::HarnessRow>, Refusal>;
+
+    /// Emits a batch of harness.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn harness_emit_batch(&self, events: &[harness::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls harness.versions (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_versions(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<harness::HarnessVersions, Refusal>;
+
+    /// Calls harness.find (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_find(&self, id: alloc::string::String) -> Result<harness::HarnessFound, Refusal>;
+
+    /// Calls harness.choose_path (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_choose_path(
+        &self,
+        id: alloc::string::String,
+        path: core::option::Option<alloc::string::String>,
+    ) -> Result<harness::HarnessFound, Refusal>;
+
+    /// Emits HarnessPathChosen (harness.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn harness_emit_harness_path_chosen(
+        &self,
+        body: &harness::HarnessPathChosen,
+    ) -> Result<(), Refusal>;
 
     /// Calls installer.settings (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn installer_settings(&self) -> Result<installer::UpdateSettings, Refusal>;
@@ -300,6 +330,12 @@ pub trait Host {
         &self,
         recipe: process::InstallRecipe,
     ) -> Result<process::InstallResult, Refusal>;
+
+    /// Calls programs.find (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_find(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<programs::Program>, Refusal>;
 
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

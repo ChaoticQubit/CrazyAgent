@@ -6,6 +6,7 @@ import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
+import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
 import * as message_rows from "./message_rows.ts";
@@ -13,6 +14,7 @@ import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
+import * as programs from "./programs.ts";
 import * as project_rows from "./project_rows.ts";
 import * as projects from "./projects.ts";
 import * as sandbox from "./sandbox.ts";
@@ -31,6 +33,7 @@ export {
   events,
   exec,
   fs,
+  harness,
   installer,
   landing,
   message_rows,
@@ -38,6 +41,7 @@ export {
   model_rows,
   net,
   process,
+  programs,
   project_rows,
   projects,
   sandbox,
@@ -69,6 +73,10 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
+  harness.LIST,
+  harness.VERSIONS,
+  harness.FIND,
+  harness.CHOOSE_PATH,
   installer.SETTINGS,
   installer.SAVE_SETTINGS,
   installer.INSTALL,
@@ -100,6 +108,7 @@ export const CAPABILITIES: readonly Capability[] = [
   model_rows.USAGE,
   net.REQUEST,
   process.INSTALL,
+  programs.FIND,
   project_rows.PAGE,
   projects.LIST,
   sandbox.SAVE_SETTINGS,

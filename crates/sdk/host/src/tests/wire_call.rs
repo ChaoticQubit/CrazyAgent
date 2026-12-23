@@ -47,6 +47,7 @@ fn settings_only(settings: &CountingProvider) -> Providers<'_> {
         model_rows: &UNUSED_MODEL_ROWS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
