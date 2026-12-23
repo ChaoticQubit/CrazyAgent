@@ -26,7 +26,7 @@ const INPUT_CHUNK_BYTES: usize = 16 * 1024;
 const BUSY_GAP: Duration = Duration::from_millis(4);
 
 /// The longest gap between two reads of a quiet terminal.
-const QUIET_GAP: Duration = Duration::from_millis(100);
+const QUIET_GAP: Duration = Duration::from_millis(33);
 
 /// How long after the last typing or output a terminal counts as busy.
 const BUSY_FOR: Duration = Duration::from_millis(500);
