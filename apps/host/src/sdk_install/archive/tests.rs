@@ -189,3 +189,58 @@ fn the_vendor_sources_name_the_pinned_version_and_platform() {
             .starts_with("https://github.com/astral-sh/uv/releases/download/0.13.5/")
     );
 }
+
+#[test]
+fn the_hosts_own_pins_have_the_vendors_download() {
+    for (tool, url, inside) in [
+        (
+            installers::Installer::Node,
+            "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz",
+            "node-v26.13.1-darwin-arm64",
+        ),
+        (
+            installers::Installer::Uv,
+            "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-aarch64-apple-darwin.tar.gz",
+            "uv-aarch64-apple-darwin/uv",
+        ),
+    ] {
+        let recipe = installers::recipe(
+            tool,
+            kernel_processes::install::Verb::Install,
+            "aarch64-apple-darwin",
+        )
+        .expect("a pin");
+        let from = source(&recipe).expect("a source");
+        assert_eq!((from.url.as_str(), from.inside.as_str()), (url, inside));
+    }
+}
+
+/// The vendor's Node tree ships `bin/npm` as a relative link into `lib/node_modules`; the
+/// npm runner accepts that layout, and a link out of the tree is refused before placement.
+#[test]
+fn the_installed_node_tree_gives_the_npm_runner_its_npm() {
+    let case = Case::new();
+    let tree = case.base.join("n/node-top");
+    let npm = tree.join("lib/node_modules/npm/bin/npm-cli.js");
+    fs::create_dir_all(npm.parent().expect("a parent")).expect("the npm folder");
+    fs::write(&npm, b"#!/usr/bin/env node\n").expect("npm");
+    fs::create_dir_all(tree.join("bin")).expect("bin");
+    symlink(
+        "../lib/node_modules/npm/bin/npm-cli.js",
+        tree.join("bin/npm"),
+    )
+    .expect("a link");
+    let (mut from, sha256) = case.archive("n", "node-top/bin/node", "v26.13.1");
+    from.inside = "node-top".to_owned();
+    install(&case.setup, &node(&sha256), &from).expect("installed");
+    let found = super::super::pinned::pinned_npm(&case.setup).expect("npm");
+    assert_eq!(found, case.setup.node.join("bin/npm"));
+
+    symlink("/bin/sh", tree.join("bin/out")).expect("a link out");
+    let (mut from, sha256) = case.archive("n", "node-top/bin/node", "v26.13.1");
+    from.inside = "node-top".to_owned();
+    assert_eq!(
+        install(&case.setup, &node(&sha256), &from).map(|_| ()),
+        Err(UNPACK_FAILED)
+    );
+}

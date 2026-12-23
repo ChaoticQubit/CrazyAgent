@@ -156,9 +156,38 @@ fn staged(
         if !found.is_dir() {
             return Err(UNPACK_FAILED);
         }
+        contained(&kept)?;
         check(&kept.join("bin").join("node"), version, env, staging)?;
         swap(&kept, &setup.node, &staging.join("old"))
     }
+}
+
+/// Refuses an unpacked tree that holds anything but folders, plain files and links that
+/// resolve inside it. Input: the tree's top folder. Output: nothing, or
+/// `install_unpack_failed`.
+fn contained(top: &Path) -> Result<(), &'static str> {
+    let real = fs::canonicalize(top).map_err(|_| UNPACK_FAILED)?;
+    let mut pending = vec![real.clone()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder).map_err(|_| UNPACK_FAILED)? {
+            let path = entry.map_err(|_| UNPACK_FAILED)?.path();
+            let kind = fs::symlink_metadata(&path)
+                .map_err(|_| UNPACK_FAILED)?
+                .file_type();
+            let inside = if kind.is_dir() {
+                pending.push(path);
+                true
+            } else if kind.is_symlink() {
+                fs::canonicalize(&path).is_ok_and(|to| to.starts_with(&real))
+            } else {
+                kind.is_file()
+            };
+            if !inside {
+                return Err(UNPACK_FAILED);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks that a program is a plain file that runs and names the pinned version.

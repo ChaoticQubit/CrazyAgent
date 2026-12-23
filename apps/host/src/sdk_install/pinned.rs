@@ -117,7 +117,7 @@ fn pinned_cli(
 /// directory and the path resolves to a file inside it. Input: the setup folders. Output: the npm path, or
 /// `install_node_missing`.
 #[cfg(unix)]
-fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> {
+pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> {
     let folder = fs::symlink_metadata(&setup.node).map_err(|_| NODE_MISSING)?;
     if !folder.file_type().is_dir() {
         return Err(NODE_MISSING);
