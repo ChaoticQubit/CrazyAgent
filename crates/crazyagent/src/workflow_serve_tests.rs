@@ -602,21 +602,11 @@ fn status_reads_the_run_and_status_of_an_unknown_run_is_refused() {
 }
 
 #[test]
-fn start_and_cancel_are_unserved_through_the_served_table() {
+fn cancel_is_unserved_through_the_served_table() {
     let mut db = store();
-    let started = request(&mut db, &workflow::START, |host| {
-        crazyagent_plugin_workflow::WORKFLOW.start(
-            host,
-            PLUGIN,
-            PROJECT.to_owned(),
-            "team".to_owned(),
-            nothing(),
-        )
-    });
     let unserved = Refusal::Failed {
         code: "capability_unserved".to_owned(),
     };
-    assert_eq!(started, Err(unserved.clone()));
     let cancelled = request(&mut db, &workflow::CANCEL, |host| {
         crazyagent_plugin_workflow::WORKFLOW.cancel(host, PLUGIN, 1)
     });
