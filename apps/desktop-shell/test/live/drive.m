@@ -5,7 +5,8 @@
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels, `.key` typed text, `.close`. Each answers in `.out`. */
+ * "x y" in page pixels, `.key` typed text, `.views` the windows and
+ * their native views, `.close`. Each answers in `.out`. */
 
 static void replace(Class type, SEL name, IMP with) {
     Method method = class_getInstanceMethod(type, name);
@@ -70,6 +71,26 @@ static void key(WKWebView *web, NSString *text) {
     }
 }
 
+static void describe(NSView *view, NSMutableArray *into, NSView *root) {
+    NSRect box = [view convertRect:view.bounds toView:root];
+    CGFloat top = root.isFlipped ? box.origin.y : root.bounds.size.height - NSMaxY(box);
+    [into addObject:@{@"class": NSStringFromClass(view.class), @"x": @(box.origin.x), @"y": @(top),
+        @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor)}];
+    if ([view isKindOfClass:WKWebView.class]) return;
+    for (NSView *child in view.subviews) describe(child, into, root);
+}
+
+static NSArray *windows(void) {
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSWindow *window in NSApp.windows) {
+        NSMutableArray *views = [NSMutableArray array];
+        if (window.contentView) describe(window.contentView, views, window.contentView);
+        [found addObject:@{@"class": NSStringFromClass(window.class), @"visible": @(window.isVisible),
+            @"alpha": @(window.alphaValue), @"views": views}];
+    }
+    return found;
+}
+
 static void run(NSString *folder, NSString *file, WKWebView *web) {
     NSString *path = [folder stringByAppendingPathComponent:file];
     NSString *stem = file.stringByDeletingPathExtension;
@@ -86,6 +107,8 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
             [png writeToFile:text atomically:YES];
             answer(folder, stem, png ? text : nil, error);
         }];
+    } else if ([file.pathExtension isEqualToString:@"views"]) {
+        answer(folder, stem, windows(), nil);
     } else if ([file.pathExtension isEqualToString:@"size"]) {
         NSArray<NSString *> *size = [text componentsSeparatedByString:@" "];
         [web.window setContentSize:NSMakeSize(size[0].doubleValue, size[1].doubleValue)];
@@ -117,7 +140,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
