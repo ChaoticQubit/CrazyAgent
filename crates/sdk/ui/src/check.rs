@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    ARROW_CHARS_MAX, Action, CheckedPage, CheckedReply, Choice, Column, Component, DEPTH_MAX,
-    DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ID_BYTES_MAX, ITEMS_MAX, KeyHint,
-    KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, PageId, REPLY_BYTES_MAX, RenderInput,
-    RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow,
-    UiRefusal, WIDTH_CELLS_MAX,
+    ARROW_CHARS_MAX, Action, CHART_SERIES_MAX, ChartBar, CheckedPage, CheckedReply, Choice, Column,
+    Component, DEPTH_MAX, DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ID_BYTES_MAX,
+    ITEMS_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, PageId, REPLY_BYTES_MAX,
+    RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX,
+    TableRow, UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -181,6 +181,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         }
         Component::Table { columns, rows } => check_table(columns, rows, at),
         Component::Kv { rows } => check_kv(rows, at),
+        Component::Chart {
+            title,
+            series,
+            bars,
+        } => check_chart(title, series, bars, at),
         Component::Form { id, label, submit } => {
             check_id(id, at)?;
             check_text(label, at)?;
@@ -254,6 +259,36 @@ fn check_diff(path: &str, lines: &[DiffLine], at: u16) -> Result<(), UiRefusal> 
         return Err(refuse("ui_text_too_long", Some(at)));
     }
     assert!(lines.len() <= DIFF_LINES_MAX && bytes <= DIFF_BYTES_MAX);
+    Ok(())
+}
+
+/// Checks a chart. Inputs: its title, series, bars and node index. Output: nothing, or a text
+/// refusal, `ui_no_columns` for no series, `ui_too_many_items` past [`CHART_SERIES_MAX`] series
+/// or [`ITEMS_MAX`] bars, or `ui_table_cells` for a bar without one value and text per series.
+fn check_chart(
+    title: &str,
+    series: &[String],
+    bars: &[ChartBar],
+    at: u16,
+) -> Result<(), UiRefusal> {
+    assert!(usize::from(at) < NODES_MAX);
+    check_text(title, at)?;
+    if series.is_empty() {
+        return Err(refuse("ui_no_columns", Some(at)));
+    }
+    if series.len() > CHART_SERIES_MAX || bars.len() > ITEMS_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
+    series.iter().try_for_each(|name| check_text(name, at))?;
+    for bar in bars {
+        if bar.values.len() != series.len() || bar.texts.len() != series.len() {
+            return Err(refuse("ui_table_cells", Some(at)));
+        }
+        check_text(&bar.label, at)?;
+        bar.texts
+            .iter()
+            .try_for_each(|value| check_text(value, at))?;
+    }
     Ok(())
 }
 

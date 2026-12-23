@@ -41,6 +41,8 @@ pub const SPLIT_RATIO_MIN: u8 = 10;
 pub const SPLIT_RATIO_MAX: u8 = 90;
 /// The most columns one grid may set its children in.
 pub const GRID_COLUMNS_MAX: u8 = 4;
+/// The most series one chart may stack.
+pub const CHART_SERIES_MAX: usize = 3;
 /// The most UTF-8 bytes one Markdown document may hold.
 pub const MARKDOWN_BYTES_MAX: usize = 1_048_576;
 /// The most lines one diff may hold.
@@ -217,6 +219,16 @@ pub struct KvRow {
     pub key: String,
     pub value: String,
     pub tone: Tone,
+}
+
+/// One bar of a chart: its axis label, one height per series, stacked, and each height's
+/// words as the owner reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartBar {
+    pub label: String,
+    pub values: Vec<u32>,
+    pub texts: Vec<String>,
 }
 
 /// The kind of one diff line: a hunk header, an unchanged line, an added or removed line, or
@@ -404,6 +416,11 @@ pub enum Component {
         tone: Tone,
         text: String,
         time: Option<String>,
+    },
+    Chart {
+        title: String,
+        series: Vec<String>,
+        bars: Vec<ChartBar>,
     },
     OwnerConfirmation {},
 }

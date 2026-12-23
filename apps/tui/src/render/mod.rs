@@ -1,6 +1,6 @@
 use ::ui::{
-    CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, DiffKind, DiffLine, Direction,
-    GRID_COLUMNS_MAX, KeyHint, KvRow, Page, TableRow, Tone, WIDTH_CELLS_MAX,
+    ChartBar, CheckedPage, Column, Component, DEPTH_MAX, DESKTOP_ONLY_LINE, DiffKind, DiffLine,
+    Direction, GRID_COLUMNS_MAX, KeyHint, KvRow, Page, TableRow, Tone, WIDTH_CELLS_MAX,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -165,6 +165,11 @@ fn leaf_lines(
         } => key_list(title, rows, *key_width, theme, glyphs),
         Component::Table { columns, rows } => table(columns, rows, budget, theme, glyphs),
         Component::Kv { rows } => kv(rows, budget, theme, glyphs),
+        Component::Chart {
+            title,
+            series,
+            bars,
+        } => chart(title, series, bars, budget, theme, glyphs),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
         Component::Message {
@@ -524,6 +529,35 @@ fn grid(
         }));
     }
     assert!(out.iter().all(|line| line.width() <= budget));
+    out
+}
+
+/// A chart as the terminal shows it: its title over a table with one row per bar, the bar's
+/// label and then each series' text. Inputs: the title, series, bars, cells, theme and glyphs.
+/// Output: the lines.
+fn chart(
+    title: &str,
+    series: &[String],
+    bars: &[ChartBar],
+    budget: usize,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Vec<Line<'static>> {
+    let columns: Vec<Column> = std::iter::once(String::new())
+        .chain(series.iter().cloned())
+        .map(|label| Column { label, width: None })
+        .collect();
+    let rows: Vec<TableRow> = bars
+        .iter()
+        .map(|bar| TableRow {
+            cells: std::iter::once(bar.label.clone())
+                .chain(bar.texts.iter().cloned())
+                .collect(),
+            action: None,
+        })
+        .collect();
+    let mut out = vec![styled(one_line(title), Role::Heading, theme)];
+    out.extend(table(&columns, &rows, budget, theme, glyphs));
     out
 }
 

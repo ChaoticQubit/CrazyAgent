@@ -1,3 +1,4 @@
+import { chart } from "./view-chart.js";
 import {
   button, field, form, h, invariant, pressable, rowParts, segmented, select, tabs, toggle,
 } from "./view-inputs.js";
@@ -9,7 +10,7 @@ export const DRAWN_KINDS = Object.freeze([
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message", "icon",
+  "diff", "message", "icon", "chart",
 ]);
 
 const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "circle-check", danger: "circle-alert" });
@@ -170,6 +171,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "message": return message(key, component, textClass(component.tone));
     case "key_list": return keyList(key, component);
     case "table": return table(key, component);
+    case "chart": return chart(key, component);
     case "kv": return kv(key, component);
     case "desktop_only":
       return h("section", key, "empty-state not-ready compact", {
