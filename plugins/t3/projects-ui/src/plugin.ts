@@ -3,6 +3,7 @@ import { list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { createAct, createPage, creating } from "./create.ts";
 
 const CARDS_PER_PAGE = 32;
 const NAV_ROWS = 64;
@@ -48,17 +49,19 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
+  const create = button("New project", "new:open");
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
-      text("Create a project and agents start the research you pick.", "muted"),
+      text("Create a project, or add a folder from your projects folder.", "muted"),
+      create,
     );
   }
   const last = page.cards.at(-1)?.id;
   const pager: Tree[] = [];
   if (after !== null) pager.push(button("First projects", "first"));
   if (page.more && last !== undefined && actionable(last)) pager.push(button("More projects", `more:${last}`));
-  return stack(heading("Projects"), el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
+  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
 }
 
 async function nav(host: Host): Promise<Tree> {
@@ -78,12 +81,14 @@ async function nav(host: Host): Promise<Tree> {
 /** Draws the sidebar's project list for the page "nav", else Home's project cards. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  return reply(input.page === "nav" ? await nav(host) : await grid(host));
+  if (input.page === "nav") return reply(await nav(host));
+  return reply(creating() ? await createPage(host) : await grid(host));
 }
 
-/** Turns the pages of the cards; "retry" changes nothing and the redraw reads again. Inputs:
- * the bound host and the action. Output: none. */
-export async function act(_host: Host, action: { readonly id: string }): Promise<void> {
-  if (action.id === "first") after = null;
+/** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
+ * reads again. Inputs: the bound host and the action. Output: none. */
+export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
+  if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  else if (action.id === "first") after = null;
   else if (action.id.startsWith("more:")) after = action.id.slice("more:".length);
 }

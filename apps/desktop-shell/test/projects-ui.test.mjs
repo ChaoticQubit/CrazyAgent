@@ -15,7 +15,7 @@ test("33 projects show 32 cards and More reads after the 32nd", async () => {
   const first = (await plugin.render({ page: "projects" })).page;
   assert.equal(first.nodes.filter((node) => node.component.kind === "card").length, 32);
   assert.ok(texts(first).includes("Project 32") && !texts(first).includes("Project 33"));
-  assert.equal(actions(first)[0], "go:project:overview:p1");
+  assert.deepEqual(actions(first).slice(0, 2), ["new:open", "go:project:overview:p1"]);
   assert.ok(actions(first).includes("more:p32"));
   await plugin.act("more:p32");
   const second = (await plugin.render({ page: "projects" })).page;
@@ -47,4 +47,69 @@ test("the sidebar page lists each project as a link", async () => {
   const plugin = await loadPlugin("projects-ui", served(projects(2)));
   const { page } = await plugin.render({ page: "nav" });
   assert.deepEqual(actions(page), ["go:project:overview:p1", "go:project:overview:p2"]);
+});
+
+const creation = (more = {}) => ({
+  ...served([]),
+  "projects.home": ok({ set: true, readable: true }),
+  "model.pools": ok({ pools: [{ id: "pool-1", name: "Work", members: [], projects: [], strategy: null, fallback_allowed: true }] }),
+  "owner.new_project_folder": ok({}),
+  "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
+  "projects.save_setup": ok(null),
+  ...more,
+});
+const FILLED = {
+  name: " site ", about: "A site", tech: "Rust\n\n TypeScript ", "platform-website": "true",
+  "research-market_research": "true", pool: "pool-1",
+};
+const writes = (plugin) => plugin.calls.map(([name]) => name)
+  .filter((name) => name === "owner.new_project_folder" || name === "projects.adopt" || name === "projects.save_setup");
+
+test("New project makes the folder, adds it, saves its setup and offers its Overview", async () => {
+  const plugin = await loadPlugin("projects-ui", creation());
+  await plugin.act("new:open");
+  const { desktop, tui } = await plugin.renderBoth({ page: "projects" });
+  for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("New project"));
+  assert.deepEqual(actions(desktop.page), ["new:create", "new:cancel"]);
+  await plugin.act("new:create", FILLED);
+  assert.deepEqual(writes(plugin), ["owner.new_project_folder", "projects.adopt", "projects.save_setup"]);
+  assert.deepEqual(plugin.calls.at(-1), ["projects.save_setup", { project: "site-1", setup: {
+    about: "A site", tech_stack: ["Rust", "TypeScript"], platforms: ["website"],
+    research: ["market_research"], pool: "pool-1",
+  } }]);
+  const done = (await plugin.render({ page: "projects" })).page;
+  assert.ok(texts(done).includes("Created site"));
+  assert.deepEqual(actions(done), ["go:project:overview:site-1", "new:cancel"]);
+});
+
+test("a create that failed after the folder goes on without making it again", async () => {
+  let saves = 0;
+  const plugin = await loadPlugin("projects-ui", creation({
+    "projects.save_setup": () => (saves++ === 0 ? refused("tech_stack_too_long") : ok(null)),
+  }));
+  await plugin.act("new:open");
+  await plugin.act("new:create", FILLED);
+  assert.ok(texts((await plugin.render({ page: "projects" })).page).includes("Pick at most 32 tech stack items."));
+  await plugin.act("new:create", FILLED);
+  assert.deepEqual(writes(plugin), [
+    "owner.new_project_folder", "projects.adopt", "projects.save_setup", "projects.adopt", "projects.save_setup",
+  ]);
+});
+
+test("a declined sheet and a taken name add nothing", async () => {
+  for (const code of ["owner_declined", "home_folder_exists"]) {
+    const plugin = await loadPlugin("projects-ui", creation({ "owner.new_project_folder": refused(code) }));
+    await plugin.act("new:open");
+    await plugin.act("new:create", FILLED);
+    assert.deepEqual(writes(plugin), ["owner.new_project_folder"]);
+    const lines = texts((await plugin.render({ page: "projects" })).page);
+    assert.equal(lines.some((line) => line.startsWith("Your projects folder already has")), code === "home_folder_exists");
+  }
+});
+
+test("without a projects folder New project says to choose one", async () => {
+  const plugin = await loadPlugin("projects-ui", creation({ "projects.home": ok({ set: false, readable: false }) }));
+  await plugin.act("new:open");
+  const { page } = await plugin.render({ page: "projects" });
+  assert.deepEqual(actions(page), ["go:settings:home", "new:cancel"]);
 });

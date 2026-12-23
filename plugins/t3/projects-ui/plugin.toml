@@ -2,6 +2,6 @@ plugin = "projects-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["projects.read"]
+permissions = ["model.read", "projects.read", "projects.write"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]
