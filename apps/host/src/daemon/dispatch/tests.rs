@@ -17,6 +17,7 @@ use sdk::generated::storage::Provide;
 use sdk::{Refusal, Tier};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -507,7 +508,7 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
 fn every_confirmed_capability_is_refused_without_the_owners_token() {
     assert!(!CONFIRMED.is_empty());
     let refusals = crate::gateway::HostRefusals::new();
-    let needs: Vec<&'static str> = CONFIRMED
+    let mut needs: Vec<&'static str> = CONFIRMED
         .iter()
         .map(|name| {
             capability(name)
@@ -515,6 +516,8 @@ fn every_confirmed_capability_is_refused_without_the_owners_token() {
                 .needs
         })
         .collect();
+    needs.sort_unstable();
+    needs.dedup();
     let needs: &'static [&'static str] = needs.leak();
     let grants = Grants::new(&[("keys-help", Tier::T3, needs)]).unwrap();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
@@ -540,4 +543,85 @@ fn every_confirmed_capability_is_refused_without_the_owners_token() {
         );
         assert!(!ran.get(), "{name} reached its provider");
     }
+}
+
+/// A test grant table for the model provider: its rows' owner and a viewer of accounts.
+/// Output: the table.
+fn model_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "model-access",
+                    Tier::T1,
+                    &["model_rows.probe", "model_rows.read", "model_rows.write"],
+                ),
+                ("viewer", Tier::T3, &["model.read", "model.write"]),
+            ],
+            &[("model", "model-access")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+/// A model server on this computer that answers one request with one model. Output: its
+/// base address and the thread that served it.
+fn model_server() -> (String, std::thread::JoinHandle<()>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/v1",
+        server.local_addr().unwrap().port()
+    );
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut asked = [0u8; 512];
+        assert!(stream.read(&mut asked).unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen:1b\"}]}")
+            .unwrap();
+    });
+    (base, serving)
+}
+
+/// One act call made while another write holds the dispatcher's write lock and the store's
+/// own. Inputs: the dispatcher, the capability and the input. Output: the reply, which must
+/// arrive while both are held.
+fn call_during_a_write(dispatch: &Dispatch, cap: &str, input: &str) -> Value {
+    let held = dispatch.writer.lock().unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let (answer, answered) = std::sync::mpsc::channel();
+        scope.spawn(move || answer.send(call(dispatch, "viewer", Phase::Act, cap, input)));
+        let reply = answered.recv_timeout(std::time::Duration::from_secs(10));
+        held.execute_batch("ROLLBACK").unwrap();
+        drop(held);
+        reply.expect("the call waited for the write lock")
+    })
+}
+
+#[test]
+fn model_local_models_answers_while_another_write_holds_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), model_grants(), &Arc::new(Serving::new()));
+    let (base, serving) = model_server();
+    let input = json!({"url": base}).to_string();
+    let reply = call_during_a_write(&dispatch, "model.local_models", &input);
+    assert_eq!(reply["output"]["models"], json!(["qwen:1b"]), "{reply}");
+    serving.join().unwrap();
+}
+
+#[test]
+fn model_check_answers_while_another_write_holds_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), model_grants(), &Arc::new(Serving::new()));
+    let (base, serving) = model_server();
+    let draft = json!({"draft": {"provider": "local", "method": "url", "name": "here",
+        "url": base, "model": "qwen:1b", "with_key": false}})
+    .to_string();
+    let added = call(&dispatch, "viewer", Phase::Act, "model.add", &draft);
+    let input = json!({"account": added["output"]}).to_string();
+    let reply = call_during_a_write(&dispatch, "model.check", &input);
+    assert_eq!(reply["output"]["accepted"], true, "{reply}");
+    serving.join().unwrap();
 }

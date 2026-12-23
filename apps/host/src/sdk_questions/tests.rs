@@ -1,5 +1,6 @@
 use super::*;
 use crate::gateway::HostRefusals;
+use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_emit::tests::{body, logged, passing};
 use crate::security_caps::Absent;
 use bus_gateway::{AllOn, Gateway, Grants};
@@ -21,10 +22,11 @@ fn store() -> (tempfile::TempDir, Connection) {
 
 /// Runs one call as a plugin, as one request that commits only when the call succeeded.
 /// Inputs: the store, the plugin, the events body builder and the call. Output: its result.
-fn request_with<T>(
+fn request_over<T>(
     db: &mut Connection,
     plugin: &'static str,
     events: fn(u64) -> Result<String, StorageError>,
+    confirm: Option<&str>,
     act: impl FnOnce(&dyn Host) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let grants = Grants::new_serving(
@@ -51,7 +53,10 @@ fn request_with<T>(
             ..Providers::NONE
         };
         let refusals = HostRefusals::new();
-        let gateway = Gateway::new(&grants, &refusals, &AllOn);
+        let mut gateway = Gateway::new(&grants, &refusals, &AllOn);
+        if let Some(capability) = confirm {
+            gateway = gateway.confirming(owner_confirmed(capability));
+        }
         let result = act(&Bound::new(gateway.bind(plugin), &providers));
         log.healthy().expect("the request's log stays healthy");
         result
@@ -61,6 +66,26 @@ fn request_with<T>(
         false => drop(tx),
     }
     result
+}
+
+/// [`request_over`] for a call the owner did not confirm.
+fn request_with<T>(
+    db: &mut Connection,
+    plugin: &'static str,
+    events: fn(u64) -> Result<String, StorageError>,
+    act: impl FnOnce(&dyn Host) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    request_over(db, plugin, events, None, act)
+}
+
+/// [`request`] for a call the owner confirmed. Inputs: also the confirmed capability.
+fn confirmed_request<T>(
+    db: &mut Connection,
+    plugin: &'static str,
+    capability: &str,
+    act: impl FnOnce(&dyn Host) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    request_over(db, plugin, body, Some(capability), act)
 }
 
 /// [`request_with`] on the usual events body.
@@ -172,7 +197,7 @@ fn an_answer_needs_one_known_pick_and_stores_it_with_the_comment() {
         (vec![0, 1], None, "questions_option_invalid"),
         (vec![0], Some("  "), "questions_answer_invalid"),
     ] {
-        let refused = request(&mut db, UI, |host| {
+        let refused = confirmed_request(&mut db, UI, "questions.answer", |host| {
             questions::answer(host, id, 1, picks, comment.map(String::from))
         });
         assert_eq!(code(refused.unwrap_err()), expected);
@@ -181,7 +206,7 @@ fn an_answer_needs_one_known_pick_and_stores_it_with_the_comment() {
         listed(&mut db)[0].status,
         questions::QuestionStatus::Pending
     );
-    let told = request(&mut db, UI, |host| {
+    let told = confirmed_request(&mut db, UI, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![0], Some("after lunch".into()))
     });
     assert_eq!(told, Ok(questions::Settlement::Settled));
@@ -197,8 +222,11 @@ fn an_answer_needs_one_known_pick_and_stores_it_with_the_comment() {
 fn a_second_answer_is_stale_and_emits_nothing() {
     let (_temp, mut db) = store();
     let id = ask(&mut db, "7.1");
-    let answer =
-        |db: &mut Connection| request(db, UI, |host| questions::answer(host, id, 1, vec![1], None));
+    let answer = |db: &mut Connection| {
+        confirmed_request(db, UI, "questions.answer", |host| {
+            questions::answer(host, id, 1, vec![1], None)
+        })
+    };
     assert_eq!(answer(&mut db), Ok(questions::Settlement::Settled));
     assert_eq!(answer(&mut db), Ok(questions::Settlement::Stale));
     assert_eq!(kinds(&db).len(), 2);
@@ -224,7 +252,10 @@ fn dismiss_many_tells_each_id_once() {
     let items = [(first, 1), (second, 9), (99, 1)]
         .map(|(id, version)| questions::Read { id, version })
         .to_vec();
-    let told = request(&mut db, UI, |host| questions::dismiss_many(host, items)).unwrap();
+    let told = confirmed_request(&mut db, UI, "questions.dismiss_many", |host| {
+        questions::dismiss_many(host, items)
+    })
+    .unwrap();
     assert_eq!(told.settled, [first]);
     assert_eq!(told.stale, [second]);
     assert_eq!(told.refused[0].code, "questions_not_found");
