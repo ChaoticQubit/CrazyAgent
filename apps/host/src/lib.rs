@@ -44,6 +44,9 @@ pub mod sdk_install;
 /// The drain of the refusal sink: each first-seen refused call of a run appended as one
 /// `CallRefused` event, in a fenced transaction of its own.
 pub mod sdk_refusals;
+/// The `settings.*` and `sandbox.*` providers over the 2.5 state: the quit and sandbox
+/// settings, saved through the state log.
+pub mod sdk_settings;
 /// The `storage.*` provider over the 2.5 state: each plugin's own kernel namespace,
 /// written through one state-log appender per request transaction.
 pub mod sdk_storage;

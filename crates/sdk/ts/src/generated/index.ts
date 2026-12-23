@@ -104,6 +104,7 @@ export const CAPABILITIES: readonly Capability[] = [
   service.INSTALL,
   service.UNINSTALL,
   settings.SAVE_QUIT,
+  settings.QUIT,
   storage.GET,
   storage.PUT,
   storage.REMOVE,

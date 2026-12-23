@@ -1,0 +1,224 @@
+use super::{NAMESPACE, QUIT_KEY, SANDBOX_KEY, SettingsCaps};
+use crate::sdk_emit::HostEmits;
+use crate::sdk_storage::HostLog;
+use bus_gateway::{AllOn, Gateway, Grants};
+use kernel_common::names::ENGINE_DATABASE;
+use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use kernel_storage::StorageError;
+use kernel_storage::namespace::{self, Namespace, PLUGINS};
+use kernel_storage::state_log::{AggregateName, Appender, FenceCheck};
+use rusqlite::Connection;
+use sdk::generated::{sandbox, settings};
+use sdk::{Refusal, Tier};
+use sdk_host::{Bound, Providers};
+
+const PLUGIN: &str = "screen";
+const AT_MS: u64 = 7;
+
+struct Silent;
+
+impl bus_gateway::Refusals for Silent {
+    fn refused(&self, _: &'static str, _: &sdk::Capability, _: &Refusal) {}
+}
+
+fn store() -> (tempfile::TempDir, Connection) {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Connection::open(temp.path().join(ENGINE_DATABASE)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+         INSERT INTO state VALUES (1, 0);
+         CREATE TABLE events (cursor INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+    )
+    .unwrap();
+    namespace::initialize(&db).unwrap();
+    kernel_storage::plugin_emits::initialize(&db).unwrap();
+    (temp, db)
+}
+
+fn body(revision: u64) -> Result<String, StorageError> {
+    Ok(format!(
+        r#"{{"cursor":{revision},"request_id":"row-{revision}","client_id":"row"}}"#
+    ))
+}
+
+fn passing() -> FenceCheck {
+    Box::new(|_| Ok(()))
+}
+
+fn known(name: &str) -> Option<AggregateName> {
+    (name == PLUGINS.name()).then_some(PLUGINS)
+}
+
+fn call<T>(
+    db: &mut Connection,
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let grants = Grants::new(&[(
+        PLUGIN,
+        Tier::T1,
+        &[
+            "settings.read",
+            "settings.write",
+            "sandbox.settings_read",
+            "sandbox.settings_write",
+        ],
+    )])
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let log = HostLog::writing(&tx, passing(), body);
+    let caps = SettingsCaps::new(&log, AT_MS);
+    let emits = HostEmits::bundled(&log, AT_MS);
+    let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&emits);
+    let providers = Providers {
+        settings: &caps,
+        sandbox: &caps,
+        ..Providers::NONE
+    };
+    let result = act(&Bound::new(gateway.bind(PLUGIN), &providers));
+    log.healthy().unwrap();
+    drop(log);
+    match result.is_ok() {
+        true => tx.commit().unwrap(),
+        false => tx.rollback().unwrap(),
+    }
+    result
+}
+
+fn seed(db: &mut Connection, key: &str, value: &[u8]) {
+    let tx = db.transaction().unwrap();
+    let mut log =
+        Appender::own(&tx, passing(), known, |revision| Ok(format!("r{revision}"))).unwrap();
+    let ns = Namespace::for_plugin(NAMESPACE).unwrap();
+    namespace::put(&mut log, &ns, key, value, AT_MS).unwrap();
+    drop(log);
+    tx.commit().unwrap();
+}
+
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected {
+        code: code.to_owned(),
+    }
+}
+
+fn quit(hours: u16) -> settings::QuitSettings {
+    settings::QuitSettings {
+        on_quit: settings::OnQuit::Stop,
+        left_running: settings::LeftRunning::Never,
+        hours,
+    }
+}
+
+fn read_quit(db: &mut Connection) -> settings::QuitSettings {
+    call(db, |host| settings::quit(host)).unwrap()
+}
+
+fn read_sandbox(db: &mut Connection) -> sandbox::StoredSandboxSettings {
+    call(db, |host| sandbox::settings(host)).unwrap()
+}
+
+fn chosen() -> sandbox::SandboxSettings {
+    sandbox::SandboxSettings {
+        linux_sockets: sandbox::LinuxSockets::TcpPorts,
+        linux_supervisor: sandbox::LinuxSupervisor::Off,
+        linux_strict: sandbox::LinuxStrict::On,
+    }
+}
+
+#[test]
+fn a_never_saved_setting_reads_as_2_4_4s_default() {
+    let (_temp, mut db) = store();
+    assert_eq!(
+        read_quit(&mut db),
+        settings::QuitSettings {
+            on_quit: settings::OnQuit::KeepRunning,
+            left_running: settings::LeftRunning::AfterHours,
+            hours: 24,
+        }
+    );
+    let stored = read_sandbox(&mut db);
+    assert_eq!(stored.version, 0);
+    assert_eq!(
+        stored.settings,
+        sandbox::SandboxSettings {
+            linux_sockets: sandbox::LinuxSockets::TcpOnly,
+            linux_supervisor: sandbox::LinuxSupervisor::On,
+            linux_strict: sandbox::LinuxStrict::Off,
+        }
+    );
+}
+
+#[test]
+fn a_saved_setting_reads_back() {
+    let (_temp, mut db) = store();
+    call(&mut db, |host| settings::save_quit(host, quit(168))).unwrap();
+    assert_eq!(read_quit(&mut db), quit(168));
+    call(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
+    let stored = read_sandbox(&mut db);
+    assert_eq!((stored.settings, stored.version), (chosen(), 1));
+}
+
+#[test]
+fn hours_out_of_range_are_rejected_and_change_nothing() {
+    let (_temp, mut db) = store();
+    for hours in [0, 169] {
+        assert_eq!(
+            call(&mut db, |host| settings::save_quit(host, quit(hours))),
+            Err(rejected("quit_settings_invalid"))
+        );
+    }
+    assert_eq!(read_quit(&mut db).hours, 24);
+}
+
+#[test]
+fn a_save_from_an_older_read_is_stale_and_changes_nothing() {
+    let (_temp, mut db) = store();
+    call(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
+    let mut other = chosen();
+    other.linux_strict = sandbox::LinuxStrict::Off;
+    assert_eq!(
+        call(&mut db, |host| sandbox::save_settings(host, other, 0)),
+        Err(rejected("stale_revision"))
+    );
+    assert_eq!(read_sandbox(&mut db).settings, chosen());
+}
+
+#[test]
+fn an_unreadable_record_reads_as_the_safer_option() {
+    let (_temp, mut db) = store();
+    for bytes in [
+        &b"{"[..],
+        br#"{"on_quit":"keep_running","left_running":"never","hours":0}"#,
+    ] {
+        seed(&mut db, QUIT_KEY, bytes);
+        assert_eq!(read_quit(&mut db).on_quit, settings::OnQuit::Stop);
+    }
+    let strictest = sandbox::SandboxSettings {
+        linux_sockets: sandbox::LinuxSockets::Refuse,
+        linux_supervisor: sandbox::LinuxSupervisor::On,
+        linux_strict: sandbox::LinuxStrict::On,
+    };
+    seed(&mut db, SANDBOX_KEY, b"not json");
+    assert_eq!(read_sandbox(&mut db).settings, strictest);
+    seed(
+        &mut db,
+        SANDBOX_KEY,
+        br#"{"settings":{"linux_sockets":"open","linux_supervisor":"off"},"version":4}"#,
+    );
+    let stored = read_sandbox(&mut db);
+    assert_eq!(
+        stored.settings,
+        sandbox::SandboxSettings {
+            linux_supervisor: sandbox::LinuxSupervisor::Off,
+            ..strictest
+        }
+    );
+    assert_eq!(stored.version, 4);
+    call(&mut db, |host| sandbox::save_settings(host, chosen(), 4)).unwrap();
+    assert_eq!(read_sandbox(&mut db).settings, chosen());
+}
+
+#[test]
+fn no_bundled_plugin_can_name_the_hosts_namespace() {
+    assert!(BUNDLED_GRANTS.iter().all(|grant| grant.plugin != NAMESPACE));
+    assert!(NAMESPACE.contains('_'));
+}

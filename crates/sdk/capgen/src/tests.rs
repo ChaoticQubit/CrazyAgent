@@ -373,7 +373,7 @@ fn bound_checks_are_written_for_every_capability_in_both_directions() -> Checked
         .find(|(path, _)| path == "settings.rs")
         .expect("settings.rs")
         .1;
-    assert_eq!(settings.matches("pub fn check_").count(), 2, "{settings}");
+    assert_eq!(settings.matches("pub fn check_").count(), 4, "{settings}");
     assert!(!settings.contains("alloc::"), "{settings}");
     Ok(())
 }
@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 62] = [
+const SHIPPED_ACCESS: [(&str, Access); 63] = [
     ("context.bundle", Access::Read),
     ("context.register_source", Access::Write),
     ("context.save_settings", Access::Write),
@@ -1137,6 +1137,7 @@ const SHIPPED_ACCESS: [(&str, Access); 62] = [
     ("service.repair", Access::Write),
     ("service.status", Access::Read),
     ("service.uninstall", Access::Write),
+    ("settings.quit", Access::Read),
     ("settings.save_quit", Access::Write),
     ("storage.get", Access::Read),
     ("storage.keys", Access::Read),

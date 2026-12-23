@@ -20,6 +20,12 @@ const PLUGIN: &str = "overhead";
 struct Noop;
 
 impl Provide for Noop {
+    fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(&self, caller: &'static str, settings: QuitSettings) -> Result<(), Refusal> {
         black_box((caller, settings));
         Ok(())

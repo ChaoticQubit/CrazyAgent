@@ -374,6 +374,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(settings::SaveQuitOutput::from),
             )
         }
+        "settings.quit" => {
+            crate::wire::call_input::<settings::QuitInput>(input)?.into_parts();
+            crate::wire::call_output(host.settings_quit().map(settings::QuitOutput::from))
+        }
         "storage.get" => {
             let (p0,) = crate::wire::call_input::<storage::GetInput>(input)?.into_parts();
             crate::wire::call_output(host.storage_get(p0).map(storage::GetOutput::from))
@@ -495,6 +499,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "service.install" => Some(&super::service::INSTALL),
         "service.uninstall" => Some(&super::service::UNINSTALL),
         "settings.save_quit" => Some(&super::settings::SAVE_QUIT),
+        "settings.quit" => Some(&super::settings::QUIT),
         "storage.get" => Some(&super::storage::GET),
         "storage.put" => Some(&super::storage::PUT),
         "storage.remove" => Some(&super::storage::REMOVE),

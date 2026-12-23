@@ -1328,6 +1328,18 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls settings.quit (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_quit(&self) -> Result<sdk::generated::settings::QuitSettings, Refusal> {
+        self.caller.call(
+            &settings::QUIT,
+            (),
+            |_| settings::check_quit_input(),
+            |_| self.providers.settings.quit(self.caller.plugin()),
+            settings::check_quit_output,
+        )
+    }
+
     /// Calls storage.get (storage.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(

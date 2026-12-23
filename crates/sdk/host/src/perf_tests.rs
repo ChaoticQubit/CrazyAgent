@@ -289,6 +289,12 @@ impl service::Provide for Noop {
 }
 
 impl settings::Provide for Noop {
+    fn quit(&self, _: &'static str) -> Result<settings::QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(&self, _: &'static str, settings: settings::QuitSettings) -> Result<(), Refusal> {
         black_box(settings);
         Ok(())

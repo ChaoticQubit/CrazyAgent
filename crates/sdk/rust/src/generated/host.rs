@@ -306,6 +306,9 @@ pub trait Host {
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;
 
+    /// Calls settings.quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_quit(&self) -> Result<settings::QuitSettings, Refusal>;
+
     /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(
         &self,

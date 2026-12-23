@@ -233,6 +233,10 @@ impl settings::Provide for Absent {
     fn save_quit(&self, _: &'static str, _: QuitSettings) -> Result<(), Refusal> {
         Err(absent())
     }
+
+    fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
+        Err(absent())
+    }
 }
 
 impl sandbox::Provide for Absent {

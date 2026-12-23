@@ -389,6 +389,13 @@ impl settings::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn quit(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::settings::QuitSettings, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl storage::Provide for Unprovided {

@@ -816,6 +816,8 @@ interface settings {
   use settings-types.{quit-settings};
 
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
+
+  quit: func() -> result<quit-settings, refusal>;
 }
 
 interface storage-types {

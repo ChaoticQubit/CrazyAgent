@@ -32,6 +32,12 @@ impl CountingProvider {
 }
 
 impl Provide for CountingProvider {
+    fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(&self, caller: &'static str, settings: QuitSettings) -> Result<(), Refusal> {
         self.calls.set(self.calls.get() + 1);
         self.caller.set(Some(caller));
@@ -1322,6 +1328,7 @@ fn each_none_provider_answers_provider_absent() {
     seen(sdk::generated::service::Provide::repair(none.service, "plugin").map(drop));
     seen(sdk::generated::service::Provide::install(none.service, "plugin").map(drop));
     seen(sdk::generated::service::Provide::uninstall(none.service, "plugin").map(drop));
+    seen(sdk::generated::settings::Provide::quit(none.settings, "plugin").map(drop));
     seen(
         sdk::generated::settings::Provide::save_quit(
             none.settings,
@@ -1362,5 +1369,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 48);
+    assert_eq!(kernel, 49);
 }
