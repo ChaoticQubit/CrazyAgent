@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::order;
@@ -8,7 +9,7 @@ use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
 
-use super::{Accounts, Picked, Projects};
+use super::{Accounts, Keys, Picked, Projects, SavedKey};
 use crate::model_rows::ModelRows;
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -49,10 +50,45 @@ impl Projects for HostProjects {
     }
 }
 
-/// The owner's model accounts as the host's store holds them. Only a harness's own
-/// sign-in is served: an account that runs on a saved key is refused, since the host has
-/// no way to hand a harness a key without writing the secret to a file.
-pub(crate) struct HostAccounts(pub(crate) PathBuf);
+/// The providers whose saved key a harness can run on.
+const KEYED: [(&str, &[&str]); 2] = [
+    ("claude-code", &["claude", "anthropic_api", "openrouter"]),
+    ("codex", &["chatgpt", "openai_api", "openrouter"]),
+];
+
+/// The owner's model accounts as the host's store holds them, and their saved keys.
+pub(crate) struct HostAccounts(pub(crate) PathBuf, pub(crate) Box<dyn Keys>);
+
+impl HostAccounts {
+    /// The key and address a keyed account runs on: the account's own address, which for
+    /// Claude Code drops the version it adds itself. Inputs: the harness, the account's
+    /// number, provider and address. Output: them, or a refusal code.
+    pub(super) fn saved_key(
+        &self,
+        harness: &str,
+        account: u64,
+        provider: &str,
+        url: Option<&str>,
+    ) -> Result<SavedKey, &'static str> {
+        const UNSERVED: &str = "agents_account_key_unserved";
+        let served = KEYED
+            .iter()
+            .any(|(id, providers)| *id == harness && providers.contains(&provider));
+        let url = url.filter(|_| served).ok_or(UNSERVED)?;
+        let url = url.trim_end_matches('/');
+        let found = kernel_security::net::target(url, kernel_security::net::Query::Refused)
+            .map_err(|_| "agents_endpoint_refused")?;
+        let host = kernel_security::net::capture::host_key(&found.url);
+        let upstream = match harness {
+            "claude-code" => url.strip_suffix("/v1").unwrap_or(url),
+            _ => url,
+        };
+        Ok(SavedKey {
+            upstream: upstream.to_owned(),
+            value: Arc::new(self.1.key(account, &host)?),
+        })
+    }
+}
 
 impl Accounts for HostAccounts {
     fn pick(&self, harness: &str, project: &str, _: &str) -> Result<Picked, &'static str> {
@@ -72,13 +108,24 @@ impl Accounts for HostAccounts {
                 .account(MODELS, chosen.seq)
                 .map_err(|_| "agents_account_choice_refused")?
                 .ok_or("agents_no_account")?;
-            if stored.method != "subscription" || stored.keyed {
+            let (account, key) = if stored.keyed {
+                let url = stored.url.as_deref();
+                let key = self.saved_key(harness, chosen.seq, &stored.provider, url)?;
+                let account = Account::Keyed {
+                    key_file: String::new(),
+                    base_url: None,
+                };
+                (account, Some(key))
+            } else if stored.method == "subscription" {
+                (Account::Subscription, None)
+            } else {
                 return Err("agents_account_key_unserved");
-            }
+            };
             Ok(Picked {
                 id: chosen.seq,
-                account: Account::Subscription,
+                account,
                 model: Some(chosen.model).filter(|model| !model.is_empty()),
+                key,
             })
         })
         .ok_or("agents_store_unreadable")?

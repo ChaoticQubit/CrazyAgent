@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +16,7 @@ use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
@@ -36,6 +39,7 @@ mod own_branch;
 mod page;
 mod reach;
 mod records;
+mod relay;
 mod repository;
 mod sign_in;
 pub(crate) mod terminal;
@@ -101,6 +105,22 @@ pub struct Picked {
     pub id: u64,
     pub account: Account,
     pub model: Option<String>,
+    /// The saved key of a keyed account, which only the run's relay ever holds.
+    pub key: Option<SavedKey>,
+}
+
+/// A saved key and the one address it is sent to.
+pub struct SavedKey {
+    pub upstream: String,
+    pub value: Arc<SecretString>,
+}
+
+/// The owner's saved model keys.
+pub trait Keys: Send + Sync {
+    /// The key of an account, for requests to one host only. Inputs: the account's number
+    /// and the host key of the address. Output: the key, or a refusal code, which a host
+    /// the owner did not approve the key for gives.
+    fn key(&self, account: u64, host: &str) -> Result<SecretString, &'static str>;
 }
 
 /// The owner's model accounts.
@@ -124,6 +144,7 @@ pub trait Accounts: Send + Sync {
 /// A harness that has started: its run and everything that lives as long as it.
 struct Spawned {
     access: AgentAccess,
+    relay: Option<relay::Relay>,
     run: RunId,
     driver: Driver,
     credential: Option<Credential>,
@@ -147,6 +168,8 @@ struct Live {
     access: AgentAccess,
     /// Carries the run's traffic and closes with it.
     _proxy: Option<ModelProxy>,
+    /// Holds a keyed account's key and closes with the run.
+    _relay: Option<relay::Relay>,
 }
 
 /// What the provider holds between calls.
@@ -301,6 +324,7 @@ impl AgentCaps {
                 installed,
                 proxy,
                 access,
+                relay,
             }) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
@@ -337,6 +361,7 @@ impl AgentCaps {
                         _installed: installed,
                         access,
                         _proxy: proxy,
+                        _relay: relay,
                     },
                 );
                 Ok(())
@@ -365,6 +390,16 @@ impl AgentCaps {
         let identity = landing::engine_identity();
         let state = text(self.layout.state_root())?;
         let owner_home = std::env::var("HOME").map_err(|_| failed("agents_home_unset"))?;
+        let relayed = picked
+            .key
+            .as_ref()
+            .map(|saved| relayed(saved, &leaves.home))
+            .transpose()
+            .map_err(failed)?;
+        let (relay, account) = match relayed {
+            Some((relay, account)) => (Some(relay), account),
+            None => (None, picked.account.clone()),
+        };
         let built = build(&Launch {
             harness: known_harness(&record.harness).map_err(rejected)?,
             start,
@@ -376,7 +411,7 @@ impl AgentCaps {
             data_root_25: state,
             model: picked.model.clone(),
             tools: true,
-            account: picked.account.clone(),
+            account: account.clone(),
             git_identity: GitIdentity {
                 name: identity.name.clone(),
                 email: identity.email.clone(),
@@ -384,7 +419,7 @@ impl AgentCaps {
         })
         .map_err(rejected)?;
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
-        let (harness, endpoints) = harness_of(codex, &picked.account, picked.model.as_deref());
+        let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
         let paths = self.projects.launch_paths(&record.project)?;
         let access = paths.policy().access;
         if record.own_branch && access == AgentAccess::Sandboxed {
@@ -455,6 +490,7 @@ impl AgentCaps {
             let proxy = reach.proxy;
             return Ok(Spawned {
                 access,
+                relay,
                 run,
                 driver,
                 credential,
@@ -466,6 +502,7 @@ impl AgentCaps {
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
                 access,
+                relay,
                 run,
                 driver,
                 credential,
@@ -1144,6 +1181,32 @@ fn write_line(
         runs.write(owner, run, chunk)?;
     }
     Ok(())
+}
+
+/// The file in an agent's home that holds its relay token, which is not a key.
+const TOKEN_FILE: &str = ".key-relay-token";
+
+/// Starts a keyed account's relay and writes the token the harness sends it into the
+/// agent's home. Inputs: the saved key and the home. Output: the relay and the account the
+/// harness is launched as, or a refusal code.
+fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'static str> {
+    const UNWRITTEN: &str = "agents_home_unwritten";
+    let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
+    let file = home.join(TOKEN_FILE);
+    let _ = fs::remove_file(&file);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&file)
+        .and_then(|mut open| open.write_all(relay.token().as_bytes()))
+        .map_err(|_| UNWRITTEN)?;
+    let account = Account::Keyed {
+        key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
+        base_url: Some(relay.base_url()),
+    };
+    Ok((relay, account))
 }
 
 /// The kernel's harness of a launch and the addresses it may reach. Inputs: whether it is

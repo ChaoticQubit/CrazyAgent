@@ -246,7 +246,7 @@ fn the_host_records_a_sign_in_on_a_subscription_account_of_the_harness_alone() {
            VALUES ('local','url','Here','http://127.0.0.1:1','m',0,1);",
     )
     .expect("two accounts");
-    let accounts = HostAccounts(root.path().to_path_buf());
+    let accounts = HostAccounts(root.path().to_path_buf(), Box::new(super::NoKeys));
     let flags = || -> Vec<bool> {
         db.prepare("SELECT signed_in FROM model_accounts ORDER BY seq")
             .expect("a read")

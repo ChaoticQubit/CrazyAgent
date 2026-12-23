@@ -72,6 +72,44 @@ impl Security {
     }
 }
 
+/// The model access plugin, which saves an account's key as `account-` and its number.
+const KEY_OWNER: &str = "model-access";
+
+/// The owner's saved model keys, read for the key relay only. It holds handles of its own,
+/// so nothing a plugin can call reaches what it reads.
+pub(crate) struct SavedKeys(Security);
+
+impl SavedKeys {
+    /// The keys of one state root.
+    pub(crate) fn new(state_root: &Path) -> Self {
+        Self(Security::new(state_root))
+    }
+
+    /// Reads keys from another store, so no test reaches the owner's.
+    #[cfg(test)]
+    pub(crate) fn holding(state_root: &Path, store: Arc<dyn Store>) -> Self {
+        let keys = Self::new(state_root);
+        keys.0.use_store(store);
+        keys
+    }
+}
+
+impl crate::agents::Keys for SavedKeys {
+    fn key(&self, account: u64, host: &str) -> Result<SecretString, &'static str> {
+        const MISSING: &str = "agents_account_key_missing";
+        const REFUSED: &str = "agents_account_key_refused";
+        let secrets = self.0.secrets(None);
+        let name = format!("account-{account}");
+        let id = secrets
+            .find(KEY_OWNER, &name)
+            .map_err(|_| REFUSED)?
+            .ok_or(MISSING)?;
+        let value = secrets.value(KEY_OWNER, id, host).map_err(|_| REFUSED);
+        secrets.release(KEY_OWNER, id);
+        value
+    }
+}
+
 /// `dev.crazyagent.e` and 12 hex digits of the state root's SHA-256, so two state roots
 /// never share an item.
 fn namespace(state_root: &Path) -> String {

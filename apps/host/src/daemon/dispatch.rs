@@ -51,6 +51,7 @@ use security::Security;
 mod owner_pick;
 mod paste;
 mod security;
+pub(crate) use security::SavedKeys;
 
 #[cfg(test)]
 mod paste_tests;

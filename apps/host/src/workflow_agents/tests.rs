@@ -280,7 +280,7 @@ impl Host {
                 self.layout.clone(),
                 self.places.clone(),
                 Box::new(HostProjects(root.clone())),
-                Box::new(HostAccounts(root)),
+                Box::new(HostAccounts(root, Box::new(crate::agents::tests::NoKeys))),
             )
             .expect("the provider"),
         )
