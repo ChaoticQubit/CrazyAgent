@@ -1321,7 +1321,15 @@ pub const BUNDLED_GRANTS: [BundledGrant; 12] = [
     BundledGrant {
         plugin: "settings-ui",
         tier: Tier::T3,
-        permissions: &["app_settings.write", "settings.read"],
+        permissions: &[
+            "app_settings.write",
+            "sandbox.settings_read",
+            "sandbox.settings_write",
+            "service.read",
+            "service.write",
+            "settings.read",
+            "update.read",
+        ],
         essential: false,
         capabilities: &[],
         subscribes: &[],

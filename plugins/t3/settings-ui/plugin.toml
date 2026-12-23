@@ -2,6 +2,6 @@ plugin = "settings-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["app_settings.write", "settings.read"]
+permissions = ["app_settings.write", "sandbox.settings_read", "sandbox.settings_write", "service.read", "service.write", "settings.read", "update.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

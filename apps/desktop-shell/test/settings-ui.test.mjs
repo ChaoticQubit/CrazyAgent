@@ -40,3 +40,81 @@ test("a refused quit read offers Try again, and a refused save says so", async (
   assert.ok(texts((await plugin.render({ page: "quit" })).page)
     .includes("Couldn't save the quitting setting. (store_failed)"));
 });
+
+const SANDBOX = { linux_sockets: "tcp_only", linux_supervisor: "on", linux_strict: "off" };
+
+test("Sandbox saves the picked choices against the version it drew", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "sandbox.settings": ok({ settings: SANDBOX, version: "7" }),
+    "sandbox.save_settings": ok(null),
+  });
+  const { page } = (await plugin.renderBoth({ page: "sandbox" })).desktop;
+  assert.equal(found(page, "linux_sockets").selected, 0);
+  await plugin.act("sandbox:save", { ...SANDBOX });
+  await plugin.act("sandbox:save", { ...SANDBOX, linux_strict: "maybe" });
+  assert.ok(!plugin.calls.some(([name]) => name === "sandbox.save_settings"));
+  await plugin.act("sandbox:save", { ...SANDBOX, linux_strict: "on" });
+  assert.deepEqual(plugin.calls.at(-1),
+    ["sandbox.save_settings", { settings: { ...SANDBOX, linux_strict: "on" }, version: "7" }]);
+});
+
+test("a stale sandbox save says to check again, and a refused read offers Try again", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "sandbox.settings": ok({ settings: SANDBOX, version: "1" }),
+    "sandbox.save_settings": { refused: { kind: "rejected", code: "stale_revision" } },
+  });
+  await plugin.render({ page: "sandbox" });
+  await plugin.act("sandbox:save", { ...SANDBOX, linux_sockets: "refuse" });
+  assert.ok(texts((await plugin.render({ page: "sandbox" })).page)
+    .includes("The sandbox settings changed elsewhere. Check them and save again."));
+  const down = await loadPlugin("settings-ui", { "sandbox.settings": refused() });
+  assert.deepEqual(actions((await down.render({ page: "sandbox" })).page), ["retry"]);
+});
+
+const followed = { "update.settings": ok({ current_version: "2.5.0", channel: "stable" }) };
+
+test("picking the dev channel calls the served verb, and the followed channel calls nothing", async () => {
+  const plugin = await loadPlugin("settings-ui", { ...followed, "app_settings.set_channel": ok(null) });
+  await plugin.renderBoth({ page: "updates" });
+  await plugin.act("updates:channel", { channel: "stable" });
+  await plugin.act("updates:channel", { channel: "nightly" });
+  assert.ok(!plugin.calls.some(([name]) => name === "app_settings.set_channel"));
+  await plugin.act("updates:channel", { channel: "dev" });
+  assert.deepEqual(plugin.calls.at(-1), ["app_settings.set_channel", { channel: "dev" }]);
+});
+
+test("Check now shows a found version with no install action", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    ...followed,
+    "app_settings.check_update": ok({ version: "2.6.0", current_version: "2.5.0", notes: "a\u202eb" }),
+  });
+  assert.deepEqual(actions((await plugin.render({ page: "updates" })).page), ["updates:channel", "updates:check"]);
+  await plugin.act("updates:check");
+  const { page } = await plugin.render({ page: "updates" });
+  assert.ok(texts(page).includes("CrazyAgent 2.6.0 is available. You have 2.5.0."));
+  assert.ok(texts(page).includes("a b"));
+  assert.deepEqual(actions(page), ["updates:channel", "updates:check"]);
+});
+
+test("a check with no newer version or no feed says so", async () => {
+  const current = await loadPlugin("settings-ui", { ...followed, "app_settings.check_update": ok(null) });
+  await current.act("updates:check");
+  assert.ok(texts((await current.render({ page: "updates" })).page).includes("CrazyAgent is up to date."));
+  const down = await loadPlugin("settings-ui", { ...followed, "app_settings.check_update": refused("update_check_failed") });
+  await down.act("updates:check");
+  assert.ok(texts((await down.render({ page: "updates" })).page)
+    .includes("Couldn't reach the update server. Check your connection and try again."));
+});
+
+test("Service shows the state and Repair calls service.repair", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "service.status": ok({ installed: true, running: false, current: true }),
+    "service.repair": refused("host_newer_than_app"),
+  });
+  const { page } = (await plugin.renderBoth({ page: "service" })).desktop;
+  assert.ok(texts(page).includes("Running") && texts(page).includes("No"));
+  await plugin.act("service:repair");
+  assert.deepEqual(plugin.calls.at(-1), ["service.repair", {}]);
+  assert.ok(texts((await plugin.render({ page: "service" })).page)
+    .includes("The engine is newer than this app. Update CrazyAgent first."));
+});
