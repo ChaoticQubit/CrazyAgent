@@ -78,8 +78,10 @@ pub trait Accounts: Send + Sync {
     fn release(&self, account: u64);
 }
 
-/// One running harness: its run, its files and the sandbox it runs in.
+/// One started harness: its run, its files, the sandbox it runs in and the account it
+/// still holds.
 struct Live {
+    account: Option<u64>,
     run: RunId,
     leaves: Leaves,
     _installed: InstalledSandbox,
@@ -195,7 +197,13 @@ impl AgentCaps {
         if spec.id != "claude-code" {
             return Err(rejected("agents_harness_unserved"));
         }
-        if held.live.len() >= RUNNING_MAX {
+        if held
+            .live
+            .values()
+            .filter(|live| live.account.is_some())
+            .count()
+            >= RUNNING_MAX
+        {
             return Err(failed("agents_running_full"));
         }
         let name = spec.programs.first().expect("a harness names a program");
@@ -217,6 +225,7 @@ impl AgentCaps {
                 held.live.insert(
                     record.id.clone(),
                     Live {
+                        account: Some(picked.id),
                         run,
                         leaves,
                         _installed: installed,
@@ -305,12 +314,24 @@ impl AgentCaps {
 
     /// Writes one user message to a harness in its stream-json shape.
     fn say(&self, owner: Owner, run: RunId, text: &str) -> Result<(), &'static str> {
-        let mut line = serde_json::json!({
-            "type": "user",
-            "message": { "role": "user", "content": text },
-        })
-        .to_string()
-        .into_bytes();
+        self.line(
+            owner,
+            run,
+            &serde_json::json!({
+                "type": "user",
+                "message": { "role": "user", "content": text },
+            }),
+        )
+    }
+
+    /// Writes one JSON line to a harness.
+    fn line(
+        &self,
+        owner: Owner,
+        run: RunId,
+        value: &serde_json::Value,
+    ) -> Result<(), &'static str> {
+        let mut line = value.to_string().into_bytes();
         line.push(b'\n');
         for chunk in line.chunks(WRITE_BYTES_MAX) {
             self.runs.write(owner, run, chunk)?;
@@ -318,25 +339,14 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// The record with its state as the run table shows it now.
-    fn view(&self, held: &Held, record: &Record) -> Agent {
-        let mut state = record.state;
-        if state == State::Running {
-            state = match held.live.get(&record.id) {
-                Some(live) => match self.runs.read(live.leaves.owner, live.run, 0) {
-                    Ok(read) if !read.ended => State::Running,
-                    Ok(read) if read.exit_code == Some(0) => State::Finished,
-                    _ => State::Stopped,
-                },
-                None => State::Stopped,
-            };
-        }
+    /// A record as the caller sees it.
+    fn view(record: &Record) -> Agent {
         Agent {
             id: record.id.clone(),
             project: record.project.clone(),
             harness: record.harness.clone(),
             task: record.task.clone(),
-            state: state.word().to_owned(),
+            state: record.state.word().to_owned(),
             branch: record.branch.clone(),
             base: record.base.clone(),
             target: record.target.clone(),
@@ -348,6 +358,50 @@ impl AgentCaps {
             .get(id)
             .cloned()
             .ok_or_else(|| rejected("agents_unknown"))
+    }
+
+    /// Gives back the account of every harness that has ended and records how it ended. Its
+    /// output stays readable.
+    fn reap(&self, held: &mut Held) -> Result<(), Refusal> {
+        let ended: Vec<(String, State)> = held
+            .live
+            .iter()
+            .filter(|(_, live)| live.account.is_some())
+            .filter_map(
+                |(id, live)| match self.runs.read(live.leaves.owner, live.run, 0) {
+                    Ok(read) if !read.ended => None,
+                    Ok(read) if read.exit_code == Some(0) => Some((id.clone(), State::Finished)),
+                    _ => Some((id.clone(), State::Stopped)),
+                },
+            )
+            .collect();
+        for (id, state) in ended {
+            if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
+                self.accounts.release(account);
+            }
+            let mut record = Self::record(held, &id)?;
+            record.state = state;
+            Self::put(held, record)?;
+        }
+        Ok(())
+    }
+
+    /// Ends an agent's harness, removes its run files and gives its account back.
+    fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        self.reap(held)?;
+        if let Some(live) = held.live.remove(id) {
+            let _ = self.runs.stop(live.leaves.owner, live.run);
+            torn_down(&live.leaves.folder, &live.leaves.profile);
+            if let Some(account) = live.account {
+                self.accounts.release(account);
+            }
+        }
+        let mut record = Self::record(held, id)?;
+        if record.state == State::Running {
+            record.state = State::Stopped;
+            Self::put(held, record)?;
+        }
+        Ok(())
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -371,6 +425,7 @@ impl agents::Provide for AgentCaps {
         let spec = known_harness(&harness).map_err(rejected)?;
         let root = self.project_root(&project)?;
         let mut held = self.held();
+        self.reap(&mut held)?;
         let picked = self
             .accounts
             .pick(spec.id, &project, &task)
@@ -383,13 +438,14 @@ impl agents::Provide for AgentCaps {
     }
 
     fn list(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
-        let held = self.held();
+        let mut held = self.held();
+        self.reap(&mut held)?;
         let items = held
             .records
             .all()
             .filter(|record| record.project == project)
             .take(LIST_MAX)
-            .map(|record| self.view(&held, record))
+            .map(Self::view)
             .collect();
         Ok(AgentList { items })
     }
@@ -422,6 +478,50 @@ impl agents::Provide for AgentCaps {
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
         self.say(live.leaves.owner, live.run, &text).map_err(failed)
+    }
+
+    fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.halt(&mut self.held(), &id)
+    }
+
+    fn interrupt(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let held = self.held();
+        let live = held
+            .live
+            .get(&id)
+            .ok_or_else(|| rejected("agents_not_running"))?;
+        let request = SEQ.fetch_add(1, Ordering::Relaxed);
+        self.line(
+            live.leaves.owner,
+            live.run,
+            &serde_json::json!({
+                "type": "control_request",
+                "request_id": format!("interrupt-{request}"),
+                "request": { "subtype": "interrupt" },
+            }),
+        )
+        .map_err(failed)
+    }
+
+    fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let mut held = self.held();
+        let record = Self::record(&held, &id)?;
+        if matches!(record.state, State::Accepted | State::Discarded) {
+            return Err(rejected("agents_already_closed"));
+        }
+        self.halt(&mut held, &id)?;
+        let picked = self
+            .accounts
+            .pick(&record.harness, &record.project, &record.task)
+            .map_err(failed)?;
+        let mut record = Self::record(&held, &id)?;
+        record.account = picked.id;
+        if let Err(refusal) = self.launch(&mut held, &record, &picked) {
+            self.accounts.release(picked.id);
+            return Err(refusal);
+        }
+        record.state = State::Running;
+        Self::put(&mut held, record)
     }
 }
 
@@ -462,7 +562,7 @@ impl AgentCaps {
         self.launch(held, &record, picked)?;
         record.state = State::Running;
         Self::put(held, record.clone())?;
-        Ok(self.view(held, &record))
+        Ok(Self::view(&record))
     }
 }
 

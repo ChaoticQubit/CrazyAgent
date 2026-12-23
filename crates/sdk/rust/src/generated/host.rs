@@ -34,6 +34,15 @@ pub trait Host {
         text: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agents.stop (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_stop(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.interrupt (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_interrupt(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restart (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restart(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

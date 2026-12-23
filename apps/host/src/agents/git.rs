@@ -68,14 +68,6 @@ impl Ran {
 }
 
 impl Git<'_> {
-    /// The lease of the project's own working copy. Output: the lease.
-    pub(crate) fn owner_lease(&self) -> Lease {
-        Lease {
-            gitdir: self.root.join(".git"),
-            path: self.root.to_path_buf(),
-        }
-    }
-
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {

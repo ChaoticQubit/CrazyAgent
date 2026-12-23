@@ -154,7 +154,7 @@ impl Case {
     pub(super) fn printed(&self, agent: &Agent, text: &str) {
         let deadline = Instant::now() + WAIT;
         let mut seen = String::new();
-        poll_until(deadline, || {
+        let found = poll_until(deadline, || {
             let out = self
                 .caps
                 .output(PLUGIN, agent.id.clone(), 0)
@@ -162,7 +162,7 @@ impl Case {
             seen = String::from_utf8_lossy(&out.data).into_owned();
             seen.contains(text)
         });
-        assert!(seen.contains(text), "the agent printed {seen:?}");
+        assert!(found, "the agent printed {seen:?}");
     }
 }
 
@@ -269,6 +269,45 @@ fn start_refuses_a_repository_that_runs_programs_over_files() {
         case.start().expect_err("refused"),
         Refusal::Failed {
             code: "agents_repo_runs_programs".into()
+        }
+    );
+}
+
+#[test]
+fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps
+        .interrupt(PLUGIN, agent.id.clone())
+        .expect("interrupted");
+    case.printed(&agent, "interrupt");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    case.caps
+        .stop(PLUGIN, agent.id.clone())
+        .expect("stopped again");
+    let state = || {
+        case.caps.list(PLUGIN, "p1".into()).expect("list").items[0]
+            .state
+            .clone()
+    };
+    assert_eq!(state(), "stopped");
+    assert_eq!(
+        case.accounts.0.lock().expect("log").as_slice(),
+        ["pick claude-code", "release 7"]
+    );
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("restarted");
+    case.printed(&agent, "ready");
+    assert_eq!(state(), "running");
+    let later = case.restarted();
+    let listed = later.list(PLUGIN, "p1".into()).expect("list");
+    assert_eq!(listed.items[0].state, "stopped");
+    assert_eq!(
+        case.caps.stop(PLUGIN, "../x".into()).expect_err("unknown"),
+        Refusal::Rejected {
+            code: "agents_unknown".into()
         }
     );
 }

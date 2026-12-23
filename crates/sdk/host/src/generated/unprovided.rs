@@ -54,6 +54,18 @@ impl agents::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn stop(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn interrupt(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restart(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {

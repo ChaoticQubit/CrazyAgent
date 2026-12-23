@@ -76,6 +76,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<agents::SendInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_send(p0, p1).map(agents::SendOutput::from))
         }
+        "agents.stop" => {
+            let (p0,) = crate::wire::call_input::<agents::StopInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_stop(p0).map(agents::StopOutput::from))
+        }
+        "agents.interrupt" => {
+            let (p0,) = crate::wire::call_input::<agents::InterruptInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_interrupt(p0).map(agents::InterruptOutput::from))
+        }
+        "agents.restart" => {
+            let (p0,) = crate::wire::call_input::<agents::RestartInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_restart(p0).map(agents::RestartOutput::from))
+        }
         "context.bundle" => {
             let (p0, p1, p2) = crate::wire::call_input::<context::BundleInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -465,6 +477,9 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.list" => Some(&super::agents::LIST),
         "agents.output" => Some(&super::agents::OUTPUT),
         "agents.send" => Some(&super::agents::SEND),
+        "agents.stop" => Some(&super::agents::STOP),
+        "agents.interrupt" => Some(&super::agents::INTERRUPT),
+        "agents.restart" => Some(&super::agents::RESTART),
         "context.bundle" => Some(&super::context::BUNDLE),
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
         "context.register_source" => Some(&super::context::REGISTER_SOURCE),

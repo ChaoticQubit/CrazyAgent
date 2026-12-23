@@ -21,3 +21,18 @@ capability agents.send(id: text, text: text) -> unit
   needs: agents.manage
   access: write
   words: "Send messages to your agents"
+capability agents.stop(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Stop your agents"
+capability agents.interrupt(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Interrupt what your agents are doing"
+capability agents.restart(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Start a stopped agent again in its copy of your project"

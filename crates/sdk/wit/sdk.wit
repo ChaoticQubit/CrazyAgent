@@ -50,6 +50,12 @@ interface agents {
   output: func(id: string, %from: u64) -> result<agent-output, refusal>;
 
   send: func(id: string, text: string) -> result<_, refusal>;
+
+  stop: func(id: string) -> result<_, refusal>;
+
+  interrupt: func(id: string) -> result<_, refusal>;
+
+  restart: func(id: string) -> result<_, refusal>;
 }
 
 interface context-types {

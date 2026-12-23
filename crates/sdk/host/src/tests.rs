@@ -1075,6 +1075,21 @@ fn each_none_provider_answers_provider_absent() {
         assert_eq!(answer, Err(absent.clone()));
         calls.set(calls.get() + 1);
     };
+    seen(sdk::generated::agents::Provide::stop(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::interrupt(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::restart(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
     seen(sdk::generated::agents::Provide::list(none.agents, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::agents::Provide::output(none.agents, "plugin", String::new(), 0).map(drop),
@@ -1393,5 +1408,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 52);
+    assert_eq!(kernel, 55);
 }

@@ -359,6 +359,42 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.stop (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_stop(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::STOP,
+            id,
+            |id| agents::check_stop_input(id),
+            |id| self.providers.agents.stop(self.caller.plugin(), id),
+            agents::check_stop_output,
+        )
+    }
+
+    /// Calls agents.interrupt (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_interrupt(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::INTERRUPT,
+            id,
+            |id| agents::check_interrupt_input(id),
+            |id| self.providers.agents.interrupt(self.caller.plugin(), id),
+            agents::check_interrupt_output,
+        )
+    }
+
+    /// Calls agents.restart (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restart(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::RESTART,
+            id,
+            |id| agents::check_restart_input(id),
+            |id| self.providers.agents.restart(self.caller.plugin(), id),
+            agents::check_restart_output,
+        )
+    }
+
     /// Calls context.bundle (context.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
