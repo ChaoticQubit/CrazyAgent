@@ -5,14 +5,15 @@ use crate::head::{
     EndReason, Head, PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity,
     pause_encoded,
 };
+use crate::recovery::{self, recovery_banner, recovery_dismiss};
 use crate::transit::{self, Caller, Event, NOT_LIVE, UNKNOWN};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::workflow::{
-    self, BlockDone, Emitted, Outcome, RunItem, RunPage, RunView, WorkflowBlockStarted,
-    WorkflowRunEnded, WorkflowRunStarted, WorkflowStepped,
+    self, BlockDone, Emitted, Outcome, RecoveryBanner, RunItem, RunPage, RunView,
+    WorkflowBlockStarted, WorkflowRunEnded, WorkflowRunStarted, WorkflowStepped,
 };
 use sdk::generated::{storage, workflow_graphs};
 
@@ -32,30 +33,30 @@ const NEXT_KEY: &str = "runs/next";
 const RUN_PREFIX: &str = "run/";
 
 /// Why a run whose graph changed under it is paused.
-const GRAPH_CHANGED: &str = "workflow_graph_changed";
+pub(crate) const GRAPH_CHANGED: &str = "workflow_graph_changed";
 
 /// The refusal the engine's emit budget gives a batch it does not take.
 const EMIT_BUDGET: &str = "capability_emit_budget";
 
 /// The most `storage.keys` pages one walk over the head records reads: the live runs and
-/// the two counters, 64 keys a page.
+/// the two counters and the recovery record, 64 keys a page.
 const KEY_PAGES_MAX: usize = 5;
 
-const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 2);
+const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 3);
 
 /// The `Rejected` refusal of a code. Input: the code. Output: the refusal.
-fn rejected(code: &str) -> Refusal {
+pub(crate) fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
 /// The `Failed` refusal of a code. Input: the code. Output: the refusal.
-fn failed(code: &str) -> Refusal {
+pub(crate) fn failed(code: &str) -> Refusal {
     Refusal::Failed { code: code.into() }
 }
 
 /// The key of a run's head, its id zero-padded so keys sort as the ids do. Input: the run.
 /// Output: the key.
-fn run_key(run: u64) -> String {
+pub(crate) fn run_key(run: u64) -> String {
     format!("{RUN_PREFIX}{run:020}")
 }
 
@@ -88,15 +89,15 @@ fn write_counter(host: &dyn sdk::Host, key: &str, value: u64) -> Result<(), Refu
 }
 
 /// A graph as the engine hands it over: decoded, with the hash a run keeps.
-struct Loaded {
-    graph: Graph,
-    hash: [u8; 32],
+pub(crate) struct Loaded {
+    pub(crate) graph: Graph,
+    pub(crate) hash: [u8; 32],
 }
 
 /// Loads a graph by name through `workflow_graphs.load`. Inputs: the host and the name.
 /// Output: the graph, none for an unknown name, `workflow_codec_bounds` for a hash that is
 /// not 32 bytes, a graph codec refusal, or the bus refusal.
-fn load(host: &dyn sdk::Host, name: &str) -> Result<Option<Loaded>, Refusal> {
+pub(crate) fn load(host: &dyn sdk::Host, name: &str) -> Result<Option<Loaded>, Refusal> {
     let Some(loaded) = workflow_graphs::load(host, name.into())? else {
         return Ok(None);
     };
@@ -137,7 +138,13 @@ fn to_outcome(outcome: Outcome) -> transit::Outcome {
 /// The events of a transition as the plugin emits them, block indexes named and a
 /// checkpoint's delta written as base64 text. Inputs: the graph, the run, its project, its
 /// gaps for an end, and the events. Output: the batch.
-fn emitted(graph: &Graph, run: u64, project: &str, gaps: u32, events: Vec<Event>) -> Vec<Emitted> {
+pub(crate) fn emitted(
+    graph: &Graph,
+    run: u64,
+    project: &str,
+    gaps: u32,
+    events: Vec<Event>,
+) -> Vec<Emitted> {
     let name = |block: u8| graph.blocks[usize::from(block)].name.clone();
     let batch: Vec<Emitted> = events
         .into_iter()
@@ -266,6 +273,7 @@ pub fn block_done(
         if identity.paused.is_none() {
             let paused = pause_encoded(&bytes, GRAPH_CHANGED).map_err(failed)?;
             storage::put(host, key, paused)?;
+            recovery::remember_changed(host, run, &identity.project, &identity.workflow)?;
         }
         return Ok(BlockDone::Stale);
     };
@@ -310,6 +318,7 @@ fn commit(
     next: Option<Head>,
     events: Vec<Event>,
 ) -> Result<(), Refusal> {
+    let (next, events) = recovery::hold_failed(host, run, graph, before, next, events)?;
     let checkpoints = events
         .iter()
         .filter(|event| matches!(event, Event::Stepped { .. }))
@@ -357,7 +366,7 @@ fn commit(
 
 /// Removes an ended run's head and frees its slot. Inputs: the host and the run. Output:
 /// Ok, or the bus refusal.
-fn end(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
+pub(crate) fn end(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
     let removed = storage::remove(host, run_key(run))?;
     assert!(removed, "an ended run had a head");
     let count = read_counter(host, COUNT_KEY)?;
@@ -608,5 +617,32 @@ impl workflow::Serve for Workflow {
 
     fn resume(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<u32, Refusal> {
         resume(host)
+    }
+
+    fn recovery(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<RecoveryBanner, Refusal> {
+        recovery_banner(host, &project)
+    }
+
+    fn retry(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _run: u64,
+    ) -> Result<(), Refusal> {
+        Err(unserved())
+    }
+
+    fn dismiss(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        run: u64,
+    ) -> Result<(), Refusal> {
+        recovery_dismiss(host, run)
     }
 }

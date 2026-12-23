@@ -885,6 +885,19 @@ interface workflow-types {
     more: bool,
   }
 
+  record recovery-item {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: string,
+    reason: string,
+    retry: bool,
+  }
+
+  record recovery-banner {
+    runs: list<recovery-item>,
+  }
+
   record workflow-run-started {
     run: u64,
     project: string,
@@ -918,7 +931,13 @@ interface workflow-types {
 
 interface workflow {
   use sdk-types.{refusal};
-  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+  use workflow-types.{
+    block-done as workflow-block-done,
+    outcome,
+    recovery-banner,
+    run-page,
+    run-view,
+  };
 
   start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
 
@@ -938,6 +957,12 @@ interface workflow {
   cancel: func(run: u64) -> result<_, refusal>;
 
   resume: func() -> result<u32, refusal>;
+
+  recovery: func(project: string) -> result<recovery-banner, refusal>;
+
+  retry: func(run: u64) -> result<_, refusal>;
+
+  dismiss: func(run: u64) -> result<_, refusal>;
 }
 
 interface workflow-graphs-types {

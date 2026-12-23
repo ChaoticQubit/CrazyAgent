@@ -115,5 +115,8 @@ export const CAPABILITIES: readonly Capability[] = [
   workflow.BLOCK_DONE,
   workflow.CANCEL,
   workflow.RESUME,
+  workflow.RECOVERY,
+  workflow.RETRY,
+  workflow.DISMISS,
   workflow_graphs.LOAD,
 ];

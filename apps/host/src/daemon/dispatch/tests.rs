@@ -206,3 +206,17 @@ fn a_started_run_reads_its_status_through_a_call() {
     assert_eq!(status["output"]["workflow"], "planning", "{status}");
     assert_eq!(status["output"]["block"], "planner", "{status}");
 }
+
+/// The recovery banner reads through a render call.
+#[test]
+fn the_recovery_banner_reads_through_a_call() {
+    let (_root, _writer, dispatch) = viewer_rig();
+    let reply = call(
+        &dispatch,
+        "viewer",
+        Phase::Render,
+        "workflow.recovery",
+        r#"{"project":"p1"}"#,
+    );
+    assert_eq!(reply["output"], json!({"runs":[]}), "{reply}");
+}

@@ -4,6 +4,8 @@ enum BlockDone { accepted, stale }
 type RunView { run: u64, project: text, workflow: text, block: option<text>, step: u32, state: bytes, paused: option<text>, gaps: u32 }
 type RunItem { run: u64, gaps: u32 }
 type RunPage { runs: list<RunItem>, more: bool }
+type RecoveryItem { run: u64, project: text, workflow: text, block: text, reason: text, retry: bool }
+type RecoveryBanner { runs: list<RecoveryItem> }
 capability workflow.start(project: text, workflow: text, input: bytes) -> u64
   tier: t3
   needs: workflow.start
@@ -44,4 +46,22 @@ capability workflow.resume() -> u32
   words: "Send workflow updates that were held back"
   emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
   emits: WorkflowStepped { run: u64, step: u32, block: text, outcome: Outcome, item: option<u16>, delta: text }
+  emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }
+capability workflow.recovery(project: text) -> RecoveryBanner
+  tier: t1
+  needs: workflow.read
+  access: read
+  words: "See the workflow runs that need your help"
+capability workflow.retry(run: u64) -> unit
+  tier: t3
+  needs: workflow.recover
+  access: write
+  confirm: owner
+  words: "Try a failed workflow run again"
+  emits: WorkflowBlockStarted { run: u64, step: u32, block: text, kind: text, index: option<u16>, item: option<text> }
+capability workflow.dismiss(run: u64) -> unit
+  tier: t3
+  needs: workflow.recover
+  access: write
+  words: "Close a failed workflow run"
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }

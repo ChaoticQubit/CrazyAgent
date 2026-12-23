@@ -13,6 +13,9 @@ use sdk::generated::storage;
 use sdk::generated::workflow::{self, BlockDone, Outcome};
 use std::sync::Arc;
 
+/// The rows of the recovery banner, retry and dismiss.
+mod recovery;
+
 /// A fresh host store. Output: its folder, its writer and a serving flag.
 fn rig() -> (tempfile::TempDir, Connection, Arc<Serving>) {
     let root = tempfile::tempdir().unwrap();
