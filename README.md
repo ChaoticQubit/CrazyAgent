@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="apps/desktop/src/assets/brand/lockup-dark.svg">
-  <img src="apps/desktop/src/assets/brand/lockup.svg" alt="CrazyAgent" width="360">
+  <source media="(prefers-color-scheme: dark)" srcset="apps/desktop-shell/brand/lockup-dark.svg">
+  <img src="apps/desktop-shell/brand/lockup.svg" alt="CrazyAgent" width="360">
 </picture>
 
 # CrazyAgent

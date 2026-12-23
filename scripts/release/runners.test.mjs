@@ -243,11 +243,11 @@ test("every workflow pins Node at the SDK's engines floor, and the owner's runne
   for (const name of ["ci.yml", "release.yml", "tests.yml"]) {
     assert.equal(envValue(await workflow(name), "NODE_VERSION"), `"${floor}"`, `${name} pins Node at the SDK's floor`);
   }
-  const installer = await readFile(new URL("../../crates/crazyagent/src/setup/node.rs", import.meta.url), "utf8");
-  assert(installer.includes(`pub const NODE_VERSION: &str = "${floor}";`), "crates/crazyagent/src/setup/node.rs installs the floor");
-  const sums = [...installer.matchAll(/"darwin-arm64",\s*"([0-9a-f]{64})"/g)].map((match) => match[1]);
-  assert.equal(sums.length, 1, "crates/crazyagent/src/setup/node.rs pins one darwin-arm64 archive");
-  assert.equal(envValue(await workflow("ci.yml"), "NODE_DARWIN_ARM64_SHA256"), sums[0], "ci.yml checks the darwin-arm64 sum in node.rs");
+  const installer = await readFile(new URL("../../crates/installers/src/lib.rs", import.meta.url), "utf8");
+  assert(installer.includes(`pub const NODE_VERSION: &str = "${floor}";`), "crates/installers/src/lib.rs installs the floor");
+  const sums = [...installer.matchAll(/pub const NODE_SHA256[\s\S]*?"aarch64-apple-darwin",\s*"([0-9a-f]{64})"/g)].map((match) => match[1]);
+  assert.equal(sums.length, 1, "crates/installers/src/lib.rs pins one darwin-arm64 archive");
+  assert.equal(envValue(await workflow("ci.yml"), "NODE_DARWIN_ARM64_SHA256"), sums[0], "ci.yml checks the darwin-arm64 sum in installers");
 });
 
 test("nothing macOS CI runs on the owner's runner installs globally or reads or writes the runner user's home", async () => {

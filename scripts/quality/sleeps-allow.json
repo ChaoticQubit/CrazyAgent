@@ -353,7 +353,7 @@
   "crates/crazyagent/tests/pane_support/mod.rs": 2,
   "crates/crazyagent/tests/plugins.rs": 1,
   "crates/crazyagent/tests/plugins_binary.rs": 2,
-  "crates/crazyagent/tests/poll_support/mod.rs": 1,
+  "crates/test_support/poll_support/mod.rs": 1,
   "crates/crazyagent/tests/project_conversation.rs": 1,
   "crates/crazyagent/tests/project_sandbox.rs": 4,
   "crates/crazyagent/tests/project_setup_process.rs": 2,

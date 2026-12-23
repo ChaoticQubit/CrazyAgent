@@ -1,5 +1,5 @@
 #[cfg(unix)]
-#[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
+#[path = "../../../crates/test_support/poll_support/mod.rs"]
 mod poll_support;
 
 use std::collections::BTreeMap;
