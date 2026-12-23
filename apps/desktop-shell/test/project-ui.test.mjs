@@ -85,7 +85,7 @@ test("a proposal is accepted or rejected with the versions that were shown", asy
 
 const SETTINGS = { page: "settings", target: { kind: "project", id: "p1" } };
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
-const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, ...fixtures });
+const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, "model.pools": ok({ pools: [] }), ...fixtures });
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
 const fieldId = (page, prefix) => page.nodes.map((node) => node.component.id).find((id) => id?.startsWith(prefix));
 
@@ -171,4 +171,27 @@ test("the project name is found past the first page of the host's page limit", a
     },
   });
   assert.ok(texts((await plugin.render(AT)).page).includes("Alpha"));
+});
+
+const pool = (id, name, projects = []) => ({ id, name, members: ["1"], projects, strategy: null, fallback_allowed: false });
+
+test("settings offers the pools and Save pool moves the project to the chosen one", async () => {
+  const plugin = await settings({
+    "model.pools": ok({ pools: [pool("pool-1", "Main", ["p1", "p2"]), pool("pool-2", "Spare", ["p3"])] }),
+    "model.save_pool": ok(null),
+  });
+  const { page } = await plugin.render(SETTINGS);
+  const chooser = page.nodes.map((node) => node.component).find((component) => component.id === "project-pool");
+  assert.deepEqual(chooser.choices.map((choice) => choice.label), ["No pool", "Main", "Spare"]);
+  assert.equal(chooser.selected, 1);
+  await plugin.act("save-pool", { "project-pool": "pool-2" });
+  assert.deepEqual(sent(plugin, "model.save_pool").map(({ pool: saved }) => [saved.id, saved.projects]), [
+    ["pool-1", ["p2"]], ["pool-2", ["p3", "p1"]],
+  ]);
+});
+
+test("a project with no pool is told its agents cannot start", async () => {
+  const plugin = await settings({ "model.pools": ok({ pools: [pool("pool-1", "Main")] }) });
+  const shown = texts((await plugin.render(SETTINGS)).page);
+  assert.ok(shown.includes("No pool. Agents in this project can't start until you pick one."));
 });
