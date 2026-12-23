@@ -8,6 +8,10 @@ import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./se
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
+export const PULL_MS = 500;
+export const ACT_DWELL_MS = 300;
+const FROZEN = "This page will not update by itself.";
+const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
 const PROJECT_ID_MAX = 256;
 const LINKS = Object.freeze([
   { label: "Home", route: { name: "home" } },
@@ -22,7 +26,8 @@ function invariant(condition, message) {
 /** Builds the app frame in a root element and runs it: hash routes, the placement table's
  * pages in the nav, tab strip, main column and overlay layer, the key table, and the redraw
  * feed. Text goes by textContent only. Only trusted events act. Input: the environment
- * (document, root, target, location, history, storage, start, timers, modifier, places).
+ * (document, root, target, location, history, storage, start, timers, modifier, places,
+ * session, onLink).
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
@@ -66,17 +71,74 @@ export function createFrame(env) {
     try {
       const shown = state.kind === "drawn" ? state.reply.page : state.page;
       entry.mount.update(view(shown, entry.scope));
-      entry.note.textContent = "";
+      entry.note.textContent = entry.plugin.frozen ? FROZEN : "";
     } catch (error) {
       entry.note.textContent = `page error ${error.message}`;
     }
   }
 
+  /** Puts the unconfirmed-change notice on a page, or takes it off, as its plugin says.
+   * Dismiss closes it and sends nothing, since the host keeps no change for the window.
+   * Input: the page entry. */
+  function warn(entry) {
+    if (entry.plugin.uncertain === (entry.warning !== null)) return;
+    if (!entry.plugin.uncertain) {
+      entry.wrap.removeChild(entry.warning);
+      entry.warning = null;
+      return;
+    }
+    const dismiss = el("button", "btn", "Dismiss");
+    dismiss.setAttribute("type", "button");
+    const plugin = entry.plugin;
+    dismiss.addEventListener("click", (event) => {
+      if (event.isTrusted === true) doubt(plugin, false);
+    });
+    entry.warning = el("div", "frame-notice");
+    entry.warning.setAttribute("role", "status");
+    entry.warning.append(el("p", "frame-error", UNCERTAIN), dismiss);
+    entry.wrap.append(entry.warning);
+  }
+
+  function doubt(plugin, uncertain) {
+    plugin.uncertain = uncertain;
+    for (const entry of plugin.users) warn(entry);
+  }
+
+  /** Raises the notice after an act that got no reply, and marks the plugin to draw again
+   * once the host answers, since only the host knows whether the change landed. */
+  function unconfirmed(plugin) {
+    plugin.stale = true;
+    doubt(plugin, true);
+  }
+
+  function redraw(plugin) {
+    if (plugin.handle?.render(keys)) return true;
+    plugin.dirty = true;
+    return false;
+  }
+
+  /** Whether another placed page of the same plugin holds a worker. The workers of one plugin
+   * share its session, so the session outlives any one of them. Input: a worker's record. */
+  function sibling(plugin) {
+    return [...plugins.values()].some((other) => other !== plugin && other.name === plugin.name);
+  }
+
   function show(plugin, state) {
     plugin.last = state;
+    if (state.kind === "stopped" && !sibling(plugin)) env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
-    if (state.kind === "drawn") flush(plugin);
+    if (state.kind !== "drawn") return;
+    if (plugin.acted) dwell(plugin);
+    flush(plugin);
+  }
+
+  /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
+   * press never lands on a page the owner has not seen. Input: the plugin. */
+  function dwell(plugin) {
+    plugin.acted = false;
+    plugin.quiet = true;
+    env.timers.set(() => { plugin.quiet = false; }, ACT_DWELL_MS);
   }
 
   function flush(plugin) {
@@ -87,6 +149,9 @@ export function createFrame(env) {
     plugin.last = null;
     plugin.kinds = [];
     plugin.dirty = false;
+    plugin.acted = false;
+    plugin.quiet = false;
+    plugin.frozen = false;
     plugin.handle = openPlugin({
       title: plugin.title,
       modifier: env.modifier,
@@ -96,7 +161,12 @@ export function createFrame(env) {
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
-      settled: () => flush(plugin),
+      settled: () => {
+        plugin.acted = true;
+        flush(plugin);
+      },
+      answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
+      uncertain: () => unconfirmed(plugin),
     }, keys);
   }
 
@@ -124,6 +194,7 @@ export function createFrame(env) {
       plugin = {
         key, name, page, target: entry.target, title: entry.place.label,
         handle: null, users: new Set(), last: null, kinds: [], dirty: false,
+        stale: false, uncertain: false,
       };
       plugins.set(key, plugin);
     }
@@ -131,6 +202,7 @@ export function createFrame(env) {
     entry.plugin = plugin;
     if (first) startOrDrop(plugin);
     else if (plugin.last !== null) drawEntry(entry, plugin.last);
+    warn(entry);
   }
 
   function release(entry) {
@@ -139,6 +211,7 @@ export function createFrame(env) {
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
+    if (!sibling(plugin)) env.session?.close(plugin.name, true);
   }
 
   function targetOf(place) {
@@ -158,10 +231,11 @@ export function createFrame(env) {
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
-    const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
+    const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
       act: (id, inputs) => {
+        if (entry.plugin.quiet) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
           while (closeTop());
@@ -360,13 +434,53 @@ export function createFrame(env) {
     const named = new Set(kinds);
     let started = 0;
     for (const plugin of plugins.values()) {
-      if (!plugin.kinds.some((kind) => named.has(kind))) continue;
-      if (plugin.handle?.render(keys)) started += 1;
-      else plugin.dirty = true;
+      if (plugin.kinds.some((kind) => named.has(kind)) && redraw(plugin)) started += 1;
     }
     return started;
   }
 
+  /** Marks the plugins the host will not feed, which their pages say. Input: the refused
+   * list of one pull. */
+  function freeze(refused) {
+    const names = new Set(refused.map((one) => one.plugin));
+    for (const plugin of plugins.values()) {
+      const frozen = names.has(plugin.name);
+      if (frozen === plugin.frozen) continue;
+      plugin.frozen = frozen;
+      for (const entry of plugin.users) entry.note.textContent = frozen ? FROZEN : "";
+    }
+  }
+
+  function catchUp() {
+    for (const plugin of plugins.values()) {
+      if (!plugin.stale) continue;
+      plugin.stale = false;
+      redraw(plugin);
+    }
+  }
+
+  /** One pull of the event feed, then the next one armed, so pulls never overlap. A pull the
+   * shell refused changes nothing. */
+  async function pull() {
+    const watched = new Map();
+    for (const { name, kinds } of plugins.values()) {
+      if (kinds.length > 0) watched.set(name, new Set([...(watched.get(name) ?? []), ...kinds]));
+    }
+    const watches = [...watched].map(([plugin, kinds]) => ({ plugin, kinds: [...kinds] }));
+    try {
+      const pulled = await env.session.pull(watches);
+      freeze(pulled.refused);
+      feed(pulled.kinds);
+      if (pulled.link.state === "connected") catchUp();
+      env.onLink?.(pulled.link);
+    } catch {
+      return;
+    } finally {
+      env.timers.set(pull, PULL_MS);
+    }
+  }
+
+  if (env.session?.pull) env.timers.set(pull, PULL_MS);
   env.target.addEventListener("hashchange", () => go(env.location.hash));
   env.target.addEventListener("keydown", (event) => key(event));
   go(env.location.hash);
