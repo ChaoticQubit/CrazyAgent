@@ -193,7 +193,7 @@ fn a_started_run_reads_its_status_through_a_call() {
     let serving = std::sync::Arc::new(crate::serving::Serving::new());
     let input = encode_delta(&Delta { sets: Vec::new() });
     let run = write(&mut writer, &AllOn, &serving, &workflow::START, |host| {
-        serve::start(host, "p1".to_owned(), "team".to_owned(), input)
+        serve::start(host, "p1".to_owned(), "planning".to_owned(), input)
     })
     .expect("the run starts");
     let status = call(
@@ -203,6 +203,6 @@ fn a_started_run_reads_its_status_through_a_call() {
         "workflow.status",
         &format!(r#"{{"run":"{run}"}}"#),
     );
-    assert_eq!(status["output"]["workflow"], "team", "{status}");
-    assert_eq!(status["output"]["block"], "master", "{status}");
+    assert_eq!(status["output"]["workflow"], "planning", "{status}");
+    assert_eq!(status["output"]["block"], "planner", "{status}");
 }

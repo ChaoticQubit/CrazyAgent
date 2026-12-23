@@ -1,5 +1,5 @@
 use super::{BUNDLED, Graphs, read_graph};
-use crazyagent_plugin_workflow::decode_graph;
+use crazyagent_plugin_workflow::{BlockKind, decode_graph};
 use sdk::Refusal;
 use sdk::generated::workflow_graphs::Provide;
 
@@ -24,6 +24,30 @@ fn every_bundled_graph_loads_under_its_own_name() {
         assert_eq!(loaded.bytes, read_graph(text).expect(name));
         assert_eq!(loaded.hash.len(), 32);
     }
+}
+
+/// Research runs one researcher per picked kind, planning runs one planner.
+#[test]
+fn research_fans_out_and_planning_runs_one_planner() {
+    let roles = |name: &str| {
+        let text = BUNDLED
+            .iter()
+            .find(|(known, _)| *known == name)
+            .expect("bundled")
+            .1;
+        decode_graph(&read_graph(text).expect("reads"))
+            .expect("decodes")
+            .blocks
+            .into_iter()
+            .map(|block| match block.kind {
+                BlockKind::Agent { role } => role,
+                BlockKind::FanOut { .. } => "fan_out".to_owned(),
+                _ => "other".to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(roles("research"), ["researcher", "fan_out"]);
+    assert_eq!(roles("planning"), ["planner"]);
 }
 
 /// Another plugin, a path and a long name are refused, and an unknown name answers none.

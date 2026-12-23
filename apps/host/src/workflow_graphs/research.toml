@@ -1,0 +1,16 @@
+workflow = "research"
+
+[state]
+kinds = { kind = "list" }
+
+[blocks]
+researchers = { fan_out = { over = "kinds", block = "researcher" } }
+researcher = { agent = { role = "researcher" } }
+
+[[edges]]
+from = "start"
+to = "researchers"
+
+[[edges]]
+from = "researchers"
+to = "end"

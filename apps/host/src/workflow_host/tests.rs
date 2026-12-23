@@ -68,12 +68,39 @@ fn finish(
     .expect("the block finishes")
 }
 
-/// Team and fix each start through the host and announce their first block, and team
-/// steps on when that block finishes.
+/// The start input of research over two kinds. Output: it.
+fn two_kinds() -> Vec<u8> {
+    let kinds = vec!["market_research".to_owned(), "design_research".to_owned()];
+    encode_delta(&Delta {
+        sets: vec![(0, Value::List(kinds))],
+    })
+}
+
+/// Research starts through the host, announces one researcher per kind and ends when both
+/// have finished.
 #[test]
-fn the_bundled_workflows_start_and_step_through_the_host() {
+fn research_runs_to_its_end_through_the_host() {
     let (_root, mut db, serving) = rig();
-    for name in ["team", "fix"] {
+    let run = start(&mut db, &serving, "research", two_kinds());
+    let started = announced(&db);
+    assert_eq!(started.len(), 2);
+    for block in &started {
+        assert_eq!((block.run, block.block.as_str()), (run, "researcher"));
+        assert_eq!(
+            finish(&mut db, &serving, block, Outcome::Done),
+            BlockDone::Accepted
+        );
+    }
+    let ended: Vec<WorkflowRunEndedStored> = events(&db, "plugin.workflow.WorkflowRunEnded");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].reason, "end");
+}
+
+/// Planning, team and fix each start through the host and announce their first block.
+#[test]
+fn every_other_bundled_workflow_starts_through_the_host() {
+    let (_root, mut db, serving) = rig();
+    for name in ["planning", "team", "fix"] {
         let run = start(
             &mut db,
             &serving,
@@ -85,13 +112,6 @@ fn the_bundled_workflows_start_and_step_through_the_host() {
             "{name}"
         );
     }
-    let first = announced(&db).swap_remove(0);
-    assert_eq!(
-        finish(&mut db, &serving, &first, Outcome::Done),
-        BlockDone::Accepted
-    );
-    let ended: Vec<WorkflowRunEndedStored> = events(&db, "plugin.workflow.WorkflowRunEnded");
-    assert_eq!(ended.len(), 1);
 }
 
 /// Leaves a run owing its announce, as a step the emit budget refused does.
@@ -99,9 +119,9 @@ fn owe_announce(db: &mut Connection, serving: &Arc<Serving>, run: u64) {
     write(db, &AllOn, serving, &workflow::BLOCK_DONE, |host| {
         let key = format!("run/{run:020}");
         let bytes = storage::get(host, key.clone())?.expect("the run has a head");
-        let graph = crate::workflow_graphs::read_graph(crate::workflow_graphs::BUNDLED[0].1)
+        let graph = crate::workflow_graphs::read_graph(crate::workflow_graphs::BUNDLED[3].1)
             .and_then(|bytes| crazyagent_plugin_workflow::decode_graph(&bytes))
-            .expect("team reads");
+            .expect("planning reads");
         let mut head = decode_head(&graph, &bytes).expect("the head decodes");
         head.pending = Some(Pending::Announce);
         storage::put(host, key, encode_head(&head).expect("the head encodes"))
@@ -116,7 +136,7 @@ fn the_tick_resumes_a_run_once() {
     let run = start(
         &mut db,
         &serving,
-        "team",
+        "planning",
         encode_delta(&Delta { sets: Vec::new() }),
     );
     owe_announce(&mut db, &serving, run);
@@ -149,7 +169,7 @@ fn an_off_workflow_plugin_resumes_nothing() {
     let run = start(
         &mut db,
         &serving,
-        "team",
+        "planning",
         encode_delta(&Delta { sets: Vec::new() }),
     );
     owe_announce(&mut db, &serving, run);
@@ -164,7 +184,7 @@ fn a_busy_store_is_left_for_the_next_tick() {
     let run = start(
         &mut db,
         &serving,
-        "team",
+        "planning",
         encode_delta(&Delta { sets: Vec::new() }),
     );
     owe_announce(&mut db, &serving, run);
