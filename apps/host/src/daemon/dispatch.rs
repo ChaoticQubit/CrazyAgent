@@ -20,7 +20,7 @@ use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
 use crate::model_rows::ModelRows;
-use crate::project_policy::PolicyCaps;
+use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
@@ -61,6 +61,9 @@ const OUTSIDE_THE_STORE: [&str; 5] = [
     "net.",
     "secrets.",
 ];
+
+/// The capability that forgets a project, whose host-owned policy record goes with it.
+const PROJECT_REMOVE: &str = "projects.remove";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -275,7 +278,11 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
-        call_wire(&host, capability, input)
+        let output = call_wire(&host, capability, input)?;
+        if capability == PROJECT_REMOVE {
+            project_policy::forget(&storage, input)?;
+        }
+        Ok(output)
     }
 
     /// The process's watch of the saved home for a call that may read it, started on the
