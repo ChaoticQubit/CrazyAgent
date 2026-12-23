@@ -39,7 +39,7 @@ impl Projects for Saved {
 }
 
 /// A case whose project has a saved policy, and the policy to change.
-fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPolicy>>) {
+pub(super) fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPolicy>>) {
     let mut case = Case::new();
     let saved = Arc::new(Mutex::new(policy));
     case.caps.projects = Box::new(Saved(case.project.clone(), saved.clone()));

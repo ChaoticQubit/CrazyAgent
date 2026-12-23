@@ -70,7 +70,7 @@ struct Upstream {
 /// Checks a provider base URL a relay may forward to with the kernel's shared target rule
 /// (https anywhere, plain http only to loopback, no user, password, query or fragment),
 /// then confines the base path. Input: the base URL. Output: the upstream, or
-/// `model_relay_upstream_invalid`.
+/// `agents_endpoint_refused`.
 fn upstream(base_url: &str) -> Result<Upstream, &'static str> {
     let invalid = || UPSTREAM_REFUSED;
     let url = kernel_security::net::target(base_url, kernel_security::net::Query::Refused)
@@ -304,6 +304,11 @@ impl Relay {
 
     /// The base URL the harness uses instead of the provider's:
     /// `http://127.0.0.1:<port>` followed by the provider's base path.
+    #[cfg(test)]
+    fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(super) fn base_url(&self) -> String {
         format!(
             "http://127.0.0.1:{}{}",
@@ -564,7 +569,7 @@ fn handed_bodies() -> Result<(), &'static str> {
 }
 
 /// Refuses a relay where curl cannot inherit the pipe that carries each request body, so no
-/// body is ever written to disk. Output: `model_relay_unavailable`.
+/// body is ever written to disk. Output: `agents_key_relay_unavailable`.
 #[cfg(not(unix))]
 fn handed_bodies() -> Result<(), &'static str> {
     Err(UNAVAILABLE)
@@ -792,7 +797,7 @@ fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
 /// Builds the curl config for one forwarded request, which goes only to curl's stdin: the
 /// provider URL, method, the harness's headers minus hop-by-hop, encoding and key headers,
 /// the real key in the header form the harness used, and the body file.
-/// Output: the config bytes, or `model_relay_request_invalid`.
+/// Output: the config bytes, or `agents_key_relay_request`.
 fn upstream_config(
     upstream: &Upstream,
     incoming: &Incoming,
@@ -842,7 +847,7 @@ fn forwarded<'a>(
 }
 
 /// Ends a curl config with the body file, when the request has a body.
-/// Inputs: the pieces and the body path. Output: Ok, or `model_relay_request_invalid`.
+/// Inputs: the pieces and the body path. Output: Ok, or `agents_key_relay_request`.
 fn body_line<'a>(
     pieces: &mut Vec<kernel_security::secret::Piece<'a>>,
     body: Option<&'a Path>,
@@ -928,3 +933,6 @@ fn relay_reply(output: &mut impl BufRead, stream: &mut TcpStream) -> Result<(), 
         assert!(sent <= RESPONSE_BYTES_MAX);
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

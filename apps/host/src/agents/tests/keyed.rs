@@ -4,9 +4,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crazyagent_plugin_harnesses::launch::Account;
+use kernel_sandbox::policy::{AgentNetwork, AgentPolicy};
 use kernel_security::secret::SecretString;
 use sdk::generated::agents::Provide as _;
 
+use super::policy::under;
 use super::{Case, PLUGIN, provider};
 use crate::agents::host::HostAccounts;
 use crate::agents::terminal::{Action, Answer};
@@ -102,6 +104,20 @@ fn said(case: &Case, agent: &Agent) -> String {
     String::from_utf8_lossy(&out.data).into_owned()
 }
 
+/// The status line a request without the token gets from a relay, asked by this process.
+fn from_the_host(base: &str) -> String {
+    let address = base.trim_start_matches("http://");
+    let mut stream = std::net::TcpStream::connect(address).expect("the relay listens");
+    stream
+        .write_all(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        .expect("a request");
+    let mut status = String::new();
+    BufReader::new(stream)
+        .read_line(&mut status)
+        .expect("a reply");
+    status.trim_end().to_owned()
+}
+
 fn holds_key(folder: &Path) -> bool {
     std::fs::read_dir(folder)
         .into_iter()
@@ -118,9 +134,18 @@ fn holds_key(folder: &Path) -> bool {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_keyed_agent_reaches_its_provider_without_ever_holding_the_key() {
+    for network in [AgentNetwork::Open, AgentNetwork::Https, AgentNetwork::None] {
+        proven(network);
+    }
+}
+
+fn proven(network: AgentNetwork) {
     let (address, seen) = upstream();
-    let mut case = Case::new();
-    case.caps = provider(&case.env, &case.bin, &case.project, &Saved(address));
+    let (mut case, _) = under(AgentPolicy {
+        network,
+        ..AgentPolicy::default()
+    });
+    case.caps.accounts = Arc::new(Saved(address));
     case.fake("claude", HARNESS);
     let first = case.start().expect("started");
     let printed = said(&case, &first);
@@ -148,6 +173,7 @@ fn a_keyed_agent_reaches_its_provider_without_ever_holding_the_key() {
     let other = said(&case, &second);
     assert!(other.contains("good=200."), "{other}");
     assert!(other.contains("other=000."), "{other}");
+    assert_eq!(from_the_host(&base), "HTTP/1.1 401 Relay");
 
     assert!(!holds_key(&case.project));
     for home in case.agent_homes() {
@@ -251,8 +277,8 @@ fn a_saved_key_is_asked_for_the_host_of_its_own_address() {
     assert_eq!(
         served(
             "claude-code",
-            "openrouter",
-            Some("http://openrouter.ai/api")
+            "anthropic_api",
+            Some("http://api.anthropic.com/v1")
         ),
         Err("agents_endpoint_refused")
     );

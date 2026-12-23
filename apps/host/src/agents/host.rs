@@ -52,8 +52,8 @@ impl Projects for HostProjects {
 
 /// The providers whose saved key a harness can run on.
 const KEYED: [(&str, &[&str]); 2] = [
-    ("claude-code", &["claude", "anthropic_api", "openrouter"]),
-    ("codex", &["chatgpt", "openai_api", "openrouter"]),
+    ("claude-code", &["claude", "anthropic_api"]),
+    ("codex", &["chatgpt", "openai_api"]),
 ];
 
 /// The owner's model accounts as the host's store holds them, and their saved keys.
