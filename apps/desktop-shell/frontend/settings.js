@@ -20,6 +20,20 @@ export const SETTINGS_GROUPS = Object.freeze([
 
 const PROJECT_TABS = Object.freeze([["project/conversation", "Conversation"], ["project/ide", "IDE"]]);
 
+const MISSING = Object.freeze([
+  "Run buttons for a project's Install and use commands.",
+  "An activity feed grouped by goal, and a status for each roadmap item.",
+  "The bundled RCLI harness. Agents run with Claude Code or Codex for now.",
+  "MCP servers for agents, and a switch for each tool.",
+  "Running agents and files in Go to anything.",
+  "Right-click menus.",
+  "The Learn CrazyAgent guide and the demo run.",
+  "Recounting usage history, and a usage card for each project.",
+  "The full crazyagent command. The terminal app starts with crazyagent-tui.",
+  "Handing agents the setup pack: the code graph, context-mode and the bundled skills.",
+  "The extension for your own editor.",
+]);
+
 /** Whether the table places a page on a route. */
 const served = (places, route) => places.some((place) => place.slot === "main" && place.route === route);
 
@@ -36,7 +50,7 @@ export function shownGroups(places) {
 export function laterNames(places) {
   const areas = SETTINGS_GROUPS.flatMap((each) => each.areas)
     .filter(({ id }) => !served(places, `settings/${id}`)).map(({ label }) => label);
-  return [...areas, ...PROJECT_TABS.filter(([route]) => !served(places, route)).map(([, label]) => label)];
+  return [...areas, ...PROJECT_TABS.filter(([route]) => !served(places, route)).map(([, label]) => label), ...MISSING];
 }
 
 /** The area Settings opens for an asked one: that one when a page is placed on it, else the
