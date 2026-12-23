@@ -9,6 +9,7 @@ export const LAST_PROJECT_KEY = "crazyagent.last-project";
 export const PULL_MS = 500;
 export const ACT_DWELL_MS = 300;
 const FROZEN = "This page will not update by itself.";
+const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
 const PROJECT_ID_MAX = 256;
 const LINKS = Object.freeze([
   { label: "Home", route: { name: "home" } },
@@ -70,6 +71,46 @@ export function createFrame(env) {
     }
   }
 
+  /** Puts the unconfirmed-change notice on a page, or takes it off, as its plugin says.
+   * Dismiss closes it and sends nothing, since the host keeps no change for the window.
+   * Input: the page entry. */
+  function warn(entry) {
+    if (entry.plugin.uncertain === (entry.warning !== null)) return;
+    if (!entry.plugin.uncertain) {
+      entry.wrap.removeChild(entry.warning);
+      entry.warning = null;
+      return;
+    }
+    const dismiss = el("button", "btn", "Dismiss");
+    dismiss.setAttribute("type", "button");
+    const plugin = entry.plugin;
+    dismiss.addEventListener("click", (event) => {
+      if (event.isTrusted === true) doubt(plugin, false);
+    });
+    entry.warning = el("div", "frame-notice");
+    entry.warning.setAttribute("role", "status");
+    entry.warning.append(el("p", "frame-error", UNCERTAIN), dismiss);
+    entry.wrap.append(entry.warning);
+  }
+
+  function doubt(plugin, uncertain) {
+    plugin.uncertain = uncertain;
+    for (const entry of plugin.users) warn(entry);
+  }
+
+  /** Raises the notice after an act that got no reply, and marks the plugin to draw again
+   * once the host answers, since only the host knows whether the change landed. */
+  function unconfirmed(plugin) {
+    plugin.stale = true;
+    doubt(plugin, true);
+  }
+
+  function redraw(plugin) {
+    if (plugin.handle?.render(keys)) return true;
+    plugin.dirty = true;
+    return false;
+  }
+
   function show(plugin, state) {
     plugin.last = state;
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
@@ -111,6 +152,7 @@ export function createFrame(env) {
         flush(plugin);
       },
       answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
+      uncertain: () => unconfirmed(plugin),
     }, keys);
   }
 
@@ -134,13 +176,14 @@ export function createFrame(env) {
     let plugin = plugins.get(name);
     const first = plugin === undefined;
     if (first) {
-      plugin = { name, title: entry.place.label, handle: null, users: new Set(), last: null, kinds: [], dirty: false };
+      plugin = { name, title: entry.place.label, handle: null, users: new Set(), last: null, kinds: [], dirty: false, stale: false, uncertain: false };
       plugins.set(name, plugin);
     }
     plugin.users.add(entry);
     entry.plugin = plugin;
     if (first) startOrDrop(plugin);
     else if (plugin.last !== null) drawEntry(entry, plugin.last);
+    warn(entry);
   }
 
   function release(entry) {
@@ -158,7 +201,7 @@ export function createFrame(env) {
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
-    const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
+    const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
       act: (id, inputs) => {
@@ -319,9 +362,7 @@ export function createFrame(env) {
     const named = new Set(kinds);
     let started = 0;
     for (const plugin of plugins.values()) {
-      if (!plugin.kinds.some((kind) => named.has(kind))) continue;
-      if (plugin.handle?.render(keys)) started += 1;
-      else plugin.dirty = true;
+      if (plugin.kinds.some((kind) => named.has(kind)) && redraw(plugin)) started += 1;
     }
     return started;
   }
@@ -338,6 +379,14 @@ export function createFrame(env) {
     }
   }
 
+  function catchUp() {
+    for (const plugin of plugins.values()) {
+      if (!plugin.stale) continue;
+      plugin.stale = false;
+      redraw(plugin);
+    }
+  }
+
   /** One pull of the event feed, then the next one armed, so pulls never overlap. A pull the
    * shell refused changes nothing. */
   async function pull() {
@@ -348,6 +397,7 @@ export function createFrame(env) {
       const pulled = await env.session.pull(watches);
       freeze(pulled.refused);
       feed(pulled.kinds);
+      if (pulled.link.state === "connected") catchUp();
       env.onLink?.(pulled.link);
     } catch {
       return;

@@ -1,5 +1,5 @@
 import { createFrame } from "./frame.js";
-import { createSession } from "./session.js";
+import { createLinkBar, createSession } from "./session.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
@@ -7,27 +7,24 @@ function startWorker(name) {
   return new Worker("plugin.worker.js", { type: "module", name });
 }
 
-function line(id, text) {
-  const node = document.createElement("p");
-  node.id = id;
-  node.textContent = text;
-  return node;
-}
-
 function fail(error) {
-  document.getElementById("root").append(line("shell-error", `shell error ${error.message}`));
+  const node = document.createElement("p");
+  node.id = "shell-error";
+  node.textContent = `shell error ${error.message}`;
+  document.getElementById("root").append(node);
 }
 
 async function main() {
   const root = document.getElementById("root");
   const session = createSession(window.__TAURI__.core.invoke);
-  const status = await session.status();
   root.textContent = "";
-  root.append(line("host-link", status.connected ? "host connected" : "host not connected"));
-  if (status.failure !== null) root.append(line("host-failure", status.failure));
+  const top = document.createElement("div");
+  top.id = "link";
   const stage = document.createElement("div");
   stage.id = "frame";
-  root.append(stage);
+  root.append(top, stage);
+  const bar = createLinkBar(document, top, session.status);
+  bar.update({ state: "starting", failure: null });
   createFrame({
     document,
     root: stage,
@@ -39,7 +36,9 @@ async function main() {
     timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer) },
     modifier,
     session,
+    onLink: bar.update,
   });
+  bar.update(await session.status());
 }
 
 main().catch(fail);
