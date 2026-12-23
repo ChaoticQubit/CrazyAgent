@@ -169,6 +169,25 @@ fn rosetta_translated() -> bool {
     matches!(found, Ok((true, output)) if output.trim_ascii() == b"1")
 }
 
+/// Installs uv or Node from the pinned archive of a target, under the setup lock. Inputs:
+/// the layout, the target triple and the recipe. Output: what ran, `installer_unpinned`
+/// for a recipe that is not the pin's, or the install's code.
+#[cfg(unix)]
+fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran, &'static str> {
+    let tool = match recipe {
+        Recipe::UvRelease { .. } => installers::Installer::Uv,
+        _ => installers::Installer::Node,
+    };
+    if installers::recipe(tool, Verb::Install, target)? != *recipe {
+        return Err(UNPINNED);
+    }
+    let from = super::archive::source(recipe).ok_or(UNPINNED)?;
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    super::archive::install(&setup, recipe, &from)
+}
+
 /// Runs one recipe on a target with a given layout; [`pinned`] passes the host's own.
 /// Inputs: the layout, the target triple, whether the process is translated, the recipe.
 /// Output: what ran, or the refusal.
@@ -179,6 +198,9 @@ fn run_on(
     translated: bool,
     recipe: &Recipe,
 ) -> Result<Ran, &'static str> {
+    if let Recipe::UvRelease { .. } | Recipe::NodeArchive { .. } = recipe {
+        return run_archive(layout, target, recipe);
+    }
     let (cli, verb) = pinned_cli(recipe, target)?;
     let setup = layout.setup();
     setup.prepare()?;
