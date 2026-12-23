@@ -473,6 +473,50 @@ fn a_report_asks_for_the_overview_and_goes_with_the_project() {
         crazyagent_plugin_projects::report_save(host, &id, "../x", "found".to_owned())
     });
     assert_eq!(bad, Err(rejected("projects_research_kind_invalid")));
+    let dropped = || {
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::research_wish_dropped(host, &id)
+        })
+        .unwrap();
+        wanted()
+    };
+    assert!(dropped().is_empty());
+    let refresh = || {
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::overview_refresh(host, id.clone())
+        })
+    };
+    refresh().unwrap();
+    assert_eq!(
+        dropped(),
+        std::slice::from_ref(&id),
+        "the owner's wish stays"
+    );
+    for (overview, asked) in [
+        (RefreshWhen::RefreshOnly, Ok(())),
+        (RefreshWhen::Off, Err(rejected("overview_off"))),
+    ] {
+        let choices = RefreshSettings {
+            overview,
+            apply: ApplyWhen::AlwaysAsk,
+            roadmap: overview,
+        };
+        case.call(READER, |host| {
+            projects::save_refresh(host, id.clone(), choices)
+        })
+        .unwrap();
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::refresh_started(host, &id)?;
+            crazyagent_plugin_projects::report_save(host, &id, "market_research", "x".to_owned())
+        })
+        .unwrap();
+        assert!(wanted().is_empty(), "{overview:?} starts nothing by itself");
+        assert_eq!(refresh(), asked, "{overview:?}");
+    }
+    case.call(PLUGIN, |host| {
+        crazyagent_plugin_projects::report_save(host, &id, "market_research", "found".to_owned())
+    })
+    .unwrap();
     case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
         .unwrap();
     assert!(wanted().is_empty());

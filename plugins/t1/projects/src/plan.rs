@@ -64,11 +64,32 @@ pub fn roadmap_propose(host: &dyn sdk::Host, project: &str, text: String) -> Res
     overview::propose(host, project, ROADMAP_SLOT, text)
 }
 
-/// Asks for the project's overview to be written again. Output: nothing,
-/// `projects_unknown` or the bus refusal.
+/// The wish a research report leaves, and the owner's own, which outlives a cancelled
+/// research run.
+const BY_RESEARCH: u8 = 1;
+const BY_OWNER: u8 = 2;
+
+/// Asks for the project's overview to be written again. Output: nothing, `overview_off`
+/// while the project's overview refresh is off, `projects_unknown` or the bus refusal.
 pub fn overview_refresh(host: &dyn sdk::Host, project: String) -> Result<(), Refusal> {
     registered(host, &project)?;
-    storage::put(host, format!("{REFRESH_WANTED}{project}"), Vec::from([1]))
+    if overview::settings(host, &project)?.overview == RefreshWhen::Off {
+        return Err(rejected("overview_off"));
+    }
+    wish(host, &project, BY_OWNER)
+}
+
+fn wish(host: &dyn sdk::Host, project: &str, by: u8) -> Result<(), Refusal> {
+    storage::put(host, format!("{REFRESH_WANTED}{project}"), Vec::from([by]))
+}
+
+/// Takes back the wish research left, keeping one the owner made.
+pub fn research_wish_dropped(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
+    let held = storage::get(host, format!("{REFRESH_WANTED}{project}"))?;
+    if held.is_some_and(|held| held == [BY_RESEARCH]) {
+        refresh_started(host, project)?;
+    }
+    Ok(())
 }
 
 /// The key of a report, `projects_research_kind_invalid` for a kind that is not a short
@@ -83,8 +104,8 @@ fn report_key(project: &str, kind: &str) -> Result<String, Refusal> {
     Ok(format!("{REPORT}{project}/{kind}"))
 }
 
-/// Keeps a research report over the earlier one of its kind and, unless the project turned
-/// overview refreshes off, asks for the overview to be written again. Output: nothing,
+/// Keeps a research report over the earlier one of its kind and, where the project has its
+/// overview refreshed without being asked, leaves the wish to have it written again. Output: nothing,
 /// `projects_report_too_large`, a kind or project rejection, or the bus refusal.
 pub fn report_save(
     host: &dyn sdk::Host,
@@ -97,8 +118,10 @@ pub fn report_save(
         return Err(rejected("projects_report_too_large"));
     }
     storage::put(host, report_key(project, kind)?, text.into_bytes())?;
-    if overview::settings(host, project)?.overview != RefreshWhen::Off {
-        overview_refresh(host, project.into())?;
+    let automatic = overview::settings(host, project)?.overview == RefreshWhen::AfterLanding;
+    let waiting = storage::get(host, format!("{REFRESH_WANTED}{project}"))?.is_some();
+    if automatic && !waiting {
+        wish(host, project, BY_RESEARCH)?;
     }
     Ok(())
 }

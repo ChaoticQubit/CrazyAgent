@@ -41,8 +41,12 @@ const BINDINGS_FOLDER: &str = "workflow-agents";
 /// The harness every workflow agent runs.
 const HARNESS: &str = "claude-code";
 
-/// The refusal that means no agent can start now but one can later.
-const BUSY: &str = "agents_running_full";
+/// The refusals that mean no agent can start now but one can later.
+const LATER: [&str; 3] = [
+    "agents_running_full",
+    "agents_store_unreadable",
+    workflow_host::STORE_BUSY,
+];
 
 /// How long the runner waits between passes.
 const EVERY: Duration = Duration::from_secs(1);
@@ -245,11 +249,14 @@ impl Runner {
             other => return other.map(drop),
         }
         store.projects(&projects::OVERVIEW_SAVE, |host| {
-            crazyagent_plugin_projects::refresh_started(host, &binding.project)
+            crazyagent_plugin_projects::research_wish_dropped(host, &binding.project)
         })
     }
 
     fn launch(&mut self, store: &Store<'_>, step: &AgentStep) -> Result<(), Refusal> {
+        if !store.switches.is_on(texts::PROJECTS_PLUGIN) {
+            return Ok(());
+        }
         let mut binding = Binding::claim(step);
         self.keep(binding.clone())?;
         let started =
@@ -259,7 +266,9 @@ impl Runner {
                 binding.agent = Some(agent);
                 self.keep(binding)
             }
-            Err(Refusal::Failed { code }) if code == BUSY => self.forget(binding.key()),
+            Err(Refusal::Failed { code }) if LATER.contains(&code.as_str()) => {
+                self.forget(binding.key())
+            }
             Err(refusal) => {
                 eprintln!("workflow_agent_refused run={} {refusal:?}", step.run);
                 binding.end = Some(failed("workflow_agent_refused"));

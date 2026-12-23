@@ -26,8 +26,8 @@ pub use crate::overview::{
 };
 pub use crate::page::{HEADS_MAX, head_key, head_name, page};
 pub use crate::plan::{
-    overview_refresh, refresh_started, refreshes_wanted, report, report_save, roadmap,
-    roadmap_accept, roadmap_propose, roadmap_reject,
+    overview_refresh, refresh_started, refreshes_wanted, report, report_save,
+    research_wish_dropped, roadmap, roadmap_accept, roadmap_propose, roadmap_reject,
 };
 
 /// The page sizes the list takes, the engine's owner page bound.

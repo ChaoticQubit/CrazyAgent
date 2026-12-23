@@ -272,12 +272,18 @@ struct Fake {
     started: AtomicUsize,
     ended: AtomicUsize,
     busy: AtomicBool,
+    refusing: Mutex<Option<&'static str>>,
     store: Mutex<Option<std::path::PathBuf>>,
     output: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl Agents for Fake {
     fn begin(&self, _: &str, _: String) -> Result<String, Refusal> {
+        if let Some(code) = *self.refusing.lock().unwrap() {
+            return Err(Refusal::Failed {
+                code: code.to_owned(),
+            });
+        }
         if self.busy.load(Ordering::SeqCst) {
             return Err(Refusal::Failed {
                 code: "agents_running_full".to_owned(),
@@ -447,6 +453,23 @@ fn cancel_stops_the_agents_and_leaves_no_overview_wanted() {
     assert_eq!(fake.ended.load(Ordering::SeqCst), 2);
     assert_eq!(fake.started.load(Ordering::SeqCst), 2);
     assert_eq!((rig.live(), rig.bindings().all().count()), (0, 0));
+}
+
+#[test]
+fn a_busy_store_leaves_the_step_waiting() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    rig.start("planning", &[]);
+    let mut runner = rig.runner(fake.clone());
+    for code in ["host_store_busy", "agents_store_unreadable"] {
+        *fake.refusing.lock().unwrap() = Some(code);
+        runner.pass(&rig.store()).expect("a pass");
+        assert!(rig.held().is_empty(), "{code}");
+        assert_eq!(rig.bindings().all().count(), 0, "{code}");
+    }
+    *fake.refusing.lock().unwrap() = Some("agents_no_account");
+    runner.pass(&rig.store()).expect("a pass");
+    assert_eq!(rig.held(), ["planner"]);
 }
 
 #[test]

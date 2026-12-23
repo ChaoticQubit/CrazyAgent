@@ -65,7 +65,7 @@ const TABS: [(OverviewTabId, &str, &str); 4] = [
     (
         OverviewTabId::Features,
         "features",
-        "the features it has or plans, one line each.",
+        "one bullet per feature that exists in the code or documents. Mark planned ones \"(planned)\".",
     ),
     (
         OverviewTabId::Competitors,
@@ -75,7 +75,7 @@ const TABS: [(OverviewTabId, &str, &str); 4] = [
     (
         OverviewTabId::InstallAndUse,
         "install-and-use",
-        "how to install it and use it, as far as the evidence shows.",
+        "\"Prerequisites\", \"Install\" and \"Use\" headings. Put every command the reader runs on its own line inside a ```sh block, one command per line, no prompt sign, no chained commands.",
     ),
 ];
 
@@ -160,10 +160,12 @@ fn overview(brief: &Brief) -> String {
     let mut text = String::from(
         "You write the Overview tabs of a software project for its owner. Use only the evidence.\nReply with one block per tab, each opened by a line ~~~<name> and closed by a line ~~~, in Markdown:\n",
     );
-    for (_, name, holds) in TABS {
-        text.push_str(&format!("~~~{name}: {holds}\n"));
+    for (tab, name, holds) in TABS {
+        if tab != OverviewTabId::Competitors || !brief.reports.is_empty() {
+            text.push_str(&format!("~~~{name}: {holds}\n"));
+        }
     }
-    text.push_str("Write every tab. When the evidence says nothing for a tab, write one line saying what it does not show. Keep what is still true in a current tab and change only what the evidence changed. Do not use ~~~ inside a tab.\n\nEvidence:\n");
+    text.push_str("Write every tab asked for. When the evidence says nothing for a tab, write one line saying what it does not show. Keep what is still true in a current tab and change only what the evidence changed. Do not use ~~~ inside a tab.\n\nEvidence:\n");
     text.push_str(&described(brief));
     text.push_str(&reports(brief));
     let share = CURRENT_BYTES_MAX / TABS.len();
