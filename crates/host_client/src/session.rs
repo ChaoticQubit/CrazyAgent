@@ -460,7 +460,24 @@ impl Session {
         phase: Phase,
         request: impl Fn(&str) -> Zeroizing<String>,
     ) -> Result<Value, Lost> {
-        let slot = self.slot(plugin)?;
+        self.on_session_apart(plugin, plugin, phase, request).await
+    }
+
+    /// [`Self::on_session`] with a session held under `key`, which a release of the plugin's
+    /// own session leaves open. Inputs: the key, the plugin the session is opened as, the
+    /// phase and the body builder. Output: the reply's JSON.
+    ///
+    /// # Errors
+    ///
+    /// How the request was lost.
+    pub async fn on_session_apart(
+        &self,
+        key: &str,
+        plugin: &str,
+        phase: Phase,
+        request: impl Fn(&str) -> Zeroizing<String>,
+    ) -> Result<Value, Lost> {
+        let slot = self.slot(key)?;
         let call = Waiting {
             generation: slot.generation.load(Ordering::SeqCst),
             slot,

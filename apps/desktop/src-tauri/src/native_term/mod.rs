@@ -1,3 +1,6 @@
+//! The native renderer moved to `crates/native_terminal`. What is left here is the tmux feed,
+//! and this app no longer builds.
+
 mod a11y;
 #[cfg(target_os = "macos")]
 mod clip;

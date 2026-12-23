@@ -196,6 +196,7 @@ fn the_dropped_components_have_their_fallback_text() {
         let view = Component::DesktopOnly {
             feature,
             title: "Usage".into(),
+            handle: None,
         };
         assert_eq!(view.tui_form(), TuiForm::Line(DESKTOP_ONLY_LINE));
     }

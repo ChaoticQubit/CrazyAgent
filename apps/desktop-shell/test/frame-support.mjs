@@ -40,6 +40,8 @@ export class Node {
     this.attrs.set(name, value);
   }
 
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+
   removeAttribute(name) { this.attrs.delete(name); }
 
   append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }

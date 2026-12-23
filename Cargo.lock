@@ -1021,8 +1021,10 @@ dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-host-client",
  "crazyagent-kernel-processes",
+ "crazyagent-native-terminal",
  "flate2",
  "minisign",
+ "serde",
  "serde_json",
  "tar",
  "tauri",
@@ -1249,6 +1251,31 @@ version = "2.5.0"
 dependencies = [
  "libc",
  "tempfile",
+]
+
+[[package]]
+name = "crazyagent-native-terminal"
+version = "2.5.0"
+dependencies = [
+ "alacritty_terminal",
+ "bytemuck",
+ "crazyagent-kernel-processes",
+ "glyphon",
+ "objc2 0.6.5",
+ "objc2-app-kit",
+ "objc2-foundation 0.3.2",
+ "pollster",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tempfile",
+ "tokio",
+ "unicode-width 0.2.0",
+ "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

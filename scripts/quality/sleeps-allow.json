@@ -4,7 +4,7 @@
   "apps/desktop/src-tauri/src/bridge/queue.rs": 7,
   "apps/desktop/src-tauri/src/ide.rs": 5,
   "apps/desktop/src-tauri/src/native_term/control_tests.rs": 1,
-  "apps/desktop/src-tauri/src/native_term/windows/rows.rs": 3,
+  "crates/native_terminal/src/windows/rows.rs": 3,
   "apps/desktop/src-tauri/tests/long_call_bridge.rs": 1,
   "apps/desktop/src-tauri/tests/native_auth.rs": 11,
   "apps/desktop/src-tauri/tests/pending_change.rs": 1,

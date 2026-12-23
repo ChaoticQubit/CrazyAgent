@@ -3,11 +3,12 @@ import { dispatch, keyHints, keyTable } from "./keys.js";
 import { hashForAction } from "./go.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
-import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
+import { KEYS_HELP, PLACES, PROJECT_TAB_ORDER, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 import { view } from "./view.js";
+import { TERMINAL_PLUGINS } from "./terminals.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
 export const PULL_MS = 500;
@@ -98,6 +99,7 @@ export function createFrame(env) {
       const shown = state.kind === "drawn" ? state.reply.page : state.page;
       entry.mount.update(view(shown, entry.scope));
       entry.note.textContent = entry.plugin.frozen ? FROZEN : "";
+      if (entry.place.slot === "nav") markOpen(entry.wrap);
     } catch (error) {
       entry.note.textContent = `page error ${error.message}`;
     }
@@ -258,6 +260,7 @@ export function createFrame(env) {
   function entryFor(index, parent) {
     const place = places[index];
     const wrap = el("section", "frame-page");
+    wrap.setAttribute("data-plugin", place.plugin);
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
@@ -272,6 +275,7 @@ export function createFrame(env) {
           env.location.hash = hash;
           return true;
         }
+        if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (!started) flush(entry.plugin);
         return started;
@@ -323,18 +327,34 @@ export function createFrame(env) {
     for (const entry of LINKS) links.append(link(entry.label, entry.route, entry.route.name === route.name));
   }
 
+  /** Marks the sidebar control that leads to the open project, whichever tab is shown, and
+   * unmarks the others. Input: the element to look under. */
+  function markOpen(node) {
+    const id = node.getAttribute?.("data-go") ?? null;
+    if (id !== null) {
+      const hash = hashForAction(id);
+      const open = hash !== null && route.name === "project" && parseRoute(hash).id === route.id;
+      if (open) node.setAttribute("aria-current", "true");
+      else node.removeAttribute("aria-current");
+    }
+    for (const kid of node.childNodes) markOpen(kid);
+  }
+
   function drawTabs() {
     tabs.textContent = "";
     if (route.name !== "project") return;
     const seen = new Set();
-    for (const place of places) {
+    const rank = (place) => PROJECT_TAB_ORDER.indexOf(place.route.split("/")[1]);
+    for (const place of places.filter((row) => row.slot === "tabs").sort((left, right) => rank(left) - rank(right))) {
       const [family, segment] = place.route.split("/");
-      if (place.slot !== "tabs" || family !== route.name || seen.has(place.route)) continue;
+      if (family !== route.name || seen.has(place.route)) continue;
       const hasPage = places.some((other) => other.slot === "main" && other.route === place.route);
       if (!hasPage) continue;
       seen.add(place.route);
       const current = matches(place.route, route);
-      tabs.append(link(place.label, withSegment(route, segment), current));
+      const tab = link(place.label, withSegment(route, segment), current);
+      tab.className = "tab";
+      tabs.append(tab);
     }
   }
 
@@ -392,6 +412,7 @@ export function createFrame(env) {
     const held = doc.activeElement;
     const inside = within(held, shell);
     const redrawn = [links, tabs, areas].some((region) => within(held, region));
+    const before = formatRoute(route);
     route = parseRoute(hash);
     if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
     const canonical = formatRoute(route);
@@ -406,6 +427,8 @@ export function createFrame(env) {
     syncRegion("main", main);
     drawLater();
     drawTheme();
+    markOpen(navPages);
+    if (canonical !== before) main.scrollTop = 0;
     if (redrawn || (inside && !within(held, shell))) main.focus();
   }
 
