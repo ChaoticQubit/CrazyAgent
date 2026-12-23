@@ -46,6 +46,12 @@ export function offeredValue(component, value) {
 
 const actionArg = (action) => ({ id: action.id, inputs: [...(action.inputs ?? [])] });
 
+/** The attributes of a pressable control: one that only navigates says where, so the frame
+ * can mark it when its place is open. Input: the action. */
+const pressAttrs = (action) => (action.id.startsWith("go:")
+  ? { type: "button", "data-go": action.id }
+  : { type: "button" });
+
 /** A button that runs an action. Inputs: its key and the component. */
 export function button(key, component) {
   return h("button", key, "btn", {
@@ -62,7 +68,7 @@ export function pressable(kind, key, component, kids) {
   const cls = kind === "card" ? "ui-card" : "ui-list-row";
   if (component.action === null || component.action === undefined) return h("div", key, cls, { kids });
   return h("button", key, `${cls} ui-pressable`, {
-    attrs: { type: "button" },
+    attrs: pressAttrs(component.action),
     on: "act",
     arg: actionArg(component.action),
     kids,

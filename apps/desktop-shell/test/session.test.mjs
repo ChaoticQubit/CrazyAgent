@@ -50,7 +50,7 @@ test("each link state draws its line, and only a silent host offers Check again"
   const bar = createLinkBar(doc, root, async () => ({}));
   const rows = [
     ["starting", null, ["Connecting to the app's background service."]],
-    ["connected", null, ["host connected"]],
+    ["connected", null, [""]],
     ["host_failed", "why", ["The app's background service did not start.", "why"]],
     ["host_stopped", null, ["The app's background service stopped. Quit CrazyAgent and open it again."]],
     ["host_silent", null, ["The app's background service is not answering.", "Check again"]],
@@ -80,7 +80,7 @@ test("Check again checks once per trusted click, one at a time, and never on an 
   assert.equal(checks, 1);
   release({ state: "connected", failure: null });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(root.childNodes.map((node) => node.textContent), ["host connected"]);
+  assert.deepEqual(root.childNodes.map((node) => node.textContent), [""]);
 });
 
 test("a release numbers the plugin's next page, and a cancel does not", async () => {

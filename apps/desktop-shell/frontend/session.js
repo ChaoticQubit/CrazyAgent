@@ -29,7 +29,7 @@ export function createSession(invoke) {
 
 const LINES = Object.freeze({
   starting: "Connecting to the app's background service.",
-  connected: "host connected",
+  connected: "",
   host_failed: "The app's background service did not start.",
   host_stopped: "The app's background service stopped. Quit CrazyAgent and open it again.",
   host_silent: "The app's background service is not answering.",
@@ -52,6 +52,7 @@ export function createLinkBar(doc, root, check) {
   again.className = "btn";
   again.textContent = "Check again";
   again.setAttribute("type", "button");
+  line.setAttribute("role", "status");
   root.append(line);
   let checking = false;
   const place = (node, wanted) => {
