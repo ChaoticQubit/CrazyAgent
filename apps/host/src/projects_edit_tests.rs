@@ -13,7 +13,9 @@ use std::fs as disk;
 use std::path::PathBuf;
 
 use crate::projects_ns_tests::TestStorage;
-use crate::projects_served_tests::{BARE, READER, Recorded, served_call, served_owner_call};
+use crate::projects_served_tests::{
+    BARE, PLUGIN, READER, Recorded, served_call, served_owner_call,
+};
 use crate::sdk_fs::FsCaps;
 
 /// A projects home on disk holding the folders `alpha` and `Beta App`, the kernel state that
@@ -377,6 +379,104 @@ fn a_proposal_is_accepted_only_as_read_and_can_be_rejected() {
     propose(3, "other");
     assert_eq!(reject(), Ok(()));
     assert_eq!(reject(), Err(rejected("overview_no_proposal")));
+}
+
+#[test]
+fn an_agents_text_waits_as_a_proposal_unless_unedited_texts_update_themselves() {
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let tab = OverviewTabId::QuickInfo;
+    let project = || id.clone();
+    let propose = |text: &str| {
+        let text = text.to_owned();
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::roadmap_propose(host, &id, text)
+        })
+        .unwrap();
+    };
+    let roadmap = || {
+        case.call(READER, |host| projects::roadmap(host, project()))
+            .unwrap()
+    };
+    propose("plan");
+    let first = roadmap().proposal_version;
+    propose("plan");
+    assert_eq!(
+        roadmap().proposal_version,
+        first,
+        "the same text waits once"
+    );
+    case.call(READER, |host| projects::roadmap_reject(host, project()))
+        .unwrap();
+    propose("plan two");
+    assert!(roadmap().proposal_version > first, "a number is used once");
+    let accept = |proposal: u64| {
+        case.call(READER, |host| {
+            projects::roadmap_accept(host, project(), 0, proposal)
+        })
+    };
+    assert_eq!(accept(first), Err(rejected("overview_proposal_changed")));
+    assert_eq!(accept(roadmap().proposal_version), Ok(1));
+    assert_eq!(roadmap().text, b"plan two");
+    case.call(READER, |host| {
+        let choices = RefreshSettings {
+            overview: RefreshWhen::Off,
+            apply: ApplyWhen::WhenUnedited,
+            roadmap: RefreshWhen::Off,
+        };
+        projects::save_refresh(host, project(), choices)
+    })
+    .unwrap();
+    propose("plan three");
+    let read = roadmap();
+    assert_eq!((read.text, read.version), (b"plan three".to_vec(), 2));
+    assert!(read.proposal.is_none());
+    case.call(READER, |host| {
+        projects::overview_save(host, project(), tab, b"mine".to_vec(), 0)
+    })
+    .unwrap();
+    case.call(PLUGIN, |host| {
+        crazyagent_plugin_projects::overview_propose(host, &id, tab, "theirs".to_owned())
+    })
+    .unwrap();
+    let read = case
+        .call(READER, |host| projects::overview(host, project()))
+        .unwrap();
+    assert_eq!(read.tabs[0].text, b"mine");
+    assert_eq!(read.tabs[0].proposal.as_deref(), Some(&b"theirs"[..]));
+}
+
+#[test]
+fn a_report_asks_for_the_overview_and_goes_with_the_project() {
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let wanted = || {
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::refreshes_wanted(host)
+        })
+        .unwrap()
+    };
+    let report = || {
+        case.call(PLUGIN, |host| {
+            crazyagent_plugin_projects::report(host, &id, "market_research")
+        })
+        .unwrap()
+    };
+    assert!(wanted().is_empty());
+    case.call(PLUGIN, |host| {
+        crazyagent_plugin_projects::report_save(host, &id, "market_research", "found".to_owned())
+    })
+    .unwrap();
+    assert_eq!(wanted(), [id.clone()]);
+    assert_eq!(report().as_deref(), Some("found"));
+    let bad = case.call(PLUGIN, |host| {
+        crazyagent_plugin_projects::report_save(host, &id, "../x", "found".to_owned())
+    });
+    assert_eq!(bad, Err(rejected("projects_research_kind_invalid")));
+    case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
+        .unwrap();
+    assert!(wanted().is_empty());
+    assert_eq!(report(), None);
 }
 
 #[test]

@@ -1270,6 +1270,14 @@ interface projects-types {
     tabs: list<overview-tab>,
     refresh: refresh-settings,
   }
+
+  record roadmap {
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
 }
 
 interface projects {
@@ -1286,6 +1294,7 @@ interface projects {
     project-view,
     projects-home-moved,
     refresh-settings,
+    roadmap as projects-roadmap,
     setup-fields,
   };
 
@@ -1308,6 +1317,18 @@ interface projects {
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 
   move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  roadmap: func(project: string) -> result<projects-roadmap, refusal>;
+
+  roadmap-accept: func(
+    project: string,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  roadmap-reject: func(project: string) -> result<_, refusal>;
+
+  overview-refresh: func(project: string) -> result<_, refusal>;
 
   overview: func(project: string) -> result<projects-overview, refusal>;
 

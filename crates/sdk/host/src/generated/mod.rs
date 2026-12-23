@@ -581,6 +581,52 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn roadmap(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::Roadmap, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn roadmap_accept(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _version: u64,
+        _proposal_version: u64,
+    ) -> Result<u64, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn roadmap_reject(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn overview_refresh(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn overview(
         &self,
         _host: &dyn sdk::Host,
@@ -3125,6 +3171,104 @@ impl sdk::Host for Bound<'_, '_> {
                     .move_home(&host, self.caller.plugin(), target)
             },
             projects::check_move_home_output,
+        )
+    }
+
+    /// Calls projects.roadmap (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::Roadmap, Refusal> {
+        self.caller.serve(
+            &projects::ROADMAP,
+            project,
+            |project| projects::check_roadmap_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .roadmap(&host, self.caller.plugin(), project)
+            },
+            projects::check_roadmap_output,
+        )
+    }
+
+    /// Calls projects.roadmap_accept (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_accept(
+        &self,
+        project: alloc::string::String,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal> {
+        self.caller.serve(
+            &projects::ROADMAP_ACCEPT,
+            (project, version, proposal_version),
+            |(project, version, proposal_version)| {
+                projects::check_roadmap_accept_input(project, version, proposal_version)
+            },
+            |provider, (project, version, proposal_version)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.projects.roadmap_accept(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    version,
+                    proposal_version,
+                )
+            },
+            projects::check_roadmap_accept_output,
+        )
+    }
+
+    /// Calls projects.roadmap_reject (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::ROADMAP_REJECT,
+            project,
+            |project| projects::check_roadmap_reject_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .roadmap_reject(&host, self.caller.plugin(), project)
+            },
+            projects::check_roadmap_reject_output,
+        )
+    }
+
+    /// Calls projects.overview_refresh (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::OVERVIEW_REFRESH,
+            project,
+            |project| projects::check_overview_refresh_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .overview_refresh(&host, self.caller.plugin(), project)
+            },
+            projects::check_overview_refresh_output,
         )
     }
 

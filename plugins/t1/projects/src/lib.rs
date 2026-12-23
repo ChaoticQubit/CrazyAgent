@@ -10,19 +10,25 @@ use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{
     CardPage, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId, ProjectCard, ProjectMoved,
-    ProjectPage, ProjectView, ProjectsHomeMoved, RefreshSettings, Serve, SetupFields,
+    ProjectPage, ProjectView, ProjectsHomeMoved, RefreshSettings, Roadmap, Serve, SetupFields,
 };
 
 mod edit;
 mod overview;
 mod page;
+mod plan;
 mod record;
 
 pub use crate::edit::{adopt, home, remove, save_setup, setup};
+pub use crate::overview::overview_propose;
 pub use crate::overview::{
     overview, overview_accept, overview_reject, overview_save, save_refresh,
 };
 pub use crate::page::{HEADS_MAX, page};
+pub use crate::plan::{
+    overview_refresh, refresh_started, refreshes_wanted, report, report_save, roadmap,
+    roadmap_accept, roadmap_propose, roadmap_reject,
+};
 
 /// The page sizes the list takes, the engine's owner page bound.
 const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -324,6 +330,48 @@ impl Serve for Projects {
         tab: OverviewTabId,
     ) -> Result<(), Refusal> {
         overview_reject(host, project, tab)
+    }
+
+    /// Serves `roadmap`.
+    fn roadmap(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<Roadmap, Refusal> {
+        roadmap(host, project)
+    }
+
+    /// Serves `roadmap_accept`.
+    fn roadmap_accept(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal> {
+        roadmap_accept(host, project, version, proposal_version)
+    }
+
+    /// Serves `roadmap_reject`.
+    fn roadmap_reject(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<(), Refusal> {
+        roadmap_reject(host, project)
+    }
+
+    /// Serves `overview_refresh`.
+    fn overview_refresh(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<(), Refusal> {
+        overview_refresh(host, project)
     }
 
     /// Serves `save_refresh`.
