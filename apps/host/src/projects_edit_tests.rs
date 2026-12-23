@@ -391,3 +391,38 @@ fn refresh_settings_default_and_round_trip_and_go_with_the_project() {
     case.adopt("alpha").unwrap();
     assert_eq!(read(), Ok(default));
 }
+
+#[test]
+fn an_overview_full_in_every_tab_and_proposal_reads_whole() {
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let text = vec![b'z'; 24_576];
+    for (number, tab) in [
+        OverviewTabId::QuickInfo,
+        OverviewTabId::Features,
+        OverviewTabId::Competitors,
+        OverviewTabId::InstallAndUse,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (id_, text_) = (id.clone(), text.clone());
+        case.call(READER, |host| {
+            projects::overview_save(host, id_, tab, text_, 0)
+        })
+        .unwrap();
+        let mut record = vec![1];
+        record.extend_from_slice(&1_u64.to_le_bytes());
+        record.push(0);
+        record.extend_from_slice(&24_576_u16.to_le_bytes());
+        record.extend_from_slice(&text);
+        case.store.put_record(&format!("n/{id}/{number}"), &record);
+    }
+    let read = case
+        .call(READER, |host| projects::overview(host, id.clone()))
+        .unwrap();
+    for tab in read.tabs {
+        assert_eq!(tab.text, text);
+        assert_eq!(tab.proposal.as_deref(), Some(text.as_slice()));
+    }
+}
