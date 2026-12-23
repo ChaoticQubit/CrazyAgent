@@ -714,6 +714,39 @@ impl workflow::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn recovery(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::workflow::RecoveryBanner, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn retry(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _run: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn dismiss(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _run: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl Served<'static> {
@@ -3846,6 +3879,70 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.workflow.resume(&host, self.caller.plugin())
             },
             workflow::check_resume_output,
+        )
+    }
+
+    /// Calls workflow.recovery (workflow.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_recovery(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::workflow::RecoveryBanner, Refusal> {
+        self.caller.serve(
+            &workflow::RECOVERY,
+            project,
+            |project| workflow::check_recovery_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .workflow
+                    .recovery(&host, self.caller.plugin(), project)
+            },
+            workflow::check_recovery_output,
+        )
+    }
+
+    /// Calls workflow.retry (workflow.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_retry(&self, run: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &workflow::RETRY,
+            run,
+            workflow::check_retry_input,
+            |provider, run| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.workflow.retry(&host, self.caller.plugin(), run)
+            },
+            workflow::check_retry_output,
+        )
+    }
+
+    /// Calls workflow.dismiss (workflow.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_dismiss(&self, run: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &workflow::DISMISS,
+            run,
+            workflow::check_dismiss_input,
+            |provider, run| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .workflow
+                    .dismiss(&host, self.caller.plugin(), run)
+            },
+            workflow::check_dismiss_output,
         )
     }
 

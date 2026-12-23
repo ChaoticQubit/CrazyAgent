@@ -29,12 +29,12 @@ use crate::sdk_service::{OsManager, ServiceCaps, host_service};
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::sdk_update::UpdateCaps;
-use crate::security_caps::Absent;
 use crate::security_caps::{NetCaps, SecretsCaps};
 use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
+use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
 use security::Security;
@@ -43,6 +43,8 @@ mod security;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_tests;
 
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
@@ -229,7 +231,7 @@ impl Dispatch {
         let runs = Runs {
             grants: self.grants,
             switches: &self.switches,
-            graphs: &Absent,
+            graphs: &Graphs,
         };
         let questions = QuestionsCaps::new(log, at_ms, runs);
         let models = ModelRows::new(log.tx(), at_ms);
@@ -246,6 +248,7 @@ impl Dispatch {
             project_policy: &policy,
             storage: &storage,
             fs: &fs,
+            workflow_graphs: &Graphs,
             settings: &settings,
             sandbox: &settings,
             service: &service,

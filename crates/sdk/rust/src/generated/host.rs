@@ -824,6 +824,18 @@ pub trait Host {
     /// Calls workflow.resume (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_resume(&self) -> Result<u32, Refusal>;
 
+    /// Calls workflow.recovery (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_recovery(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<workflow::RecoveryBanner, Refusal>;
+
+    /// Calls workflow.retry (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_retry(&self, run: u64) -> Result<(), Refusal>;
+
+    /// Calls workflow.dismiss (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_dismiss(&self, run: u64) -> Result<(), Refusal>;
+
     /// Calls workflow_graphs.load (workflow_graphs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_graphs_load(
         &self,

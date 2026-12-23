@@ -936,6 +936,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_input::<workflow::ResumeInput>(input)?.into_parts();
             crate::wire::call_output(host.workflow_resume().map(workflow::ResumeOutput::from))
         }
+        "workflow.recovery" => {
+            let (p0,) = crate::wire::call_input::<workflow::RecoveryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.workflow_recovery(p0)
+                    .map(workflow::RecoveryOutput::from),
+            )
+        }
+        "workflow.retry" => {
+            let (p0,) = crate::wire::call_input::<workflow::RetryInput>(input)?.into_parts();
+            crate::wire::call_output(host.workflow_retry(p0).map(workflow::RetryOutput::from))
+        }
+        "workflow.dismiss" => {
+            let (p0,) = crate::wire::call_input::<workflow::DismissInput>(input)?.into_parts();
+            crate::wire::call_output(host.workflow_dismiss(p0).map(workflow::DismissOutput::from))
+        }
         "workflow_graphs.load" => {
             let (p0,) = crate::wire::call_input::<workflow_graphs::LoadInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1102,6 +1117,9 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "workflow.block_done" => Some(&super::workflow::BLOCK_DONE),
         "workflow.cancel" => Some(&super::workflow::CANCEL),
         "workflow.resume" => Some(&super::workflow::RESUME),
+        "workflow.recovery" => Some(&super::workflow::RECOVERY),
+        "workflow.retry" => Some(&super::workflow::RETRY),
+        "workflow.dismiss" => Some(&super::workflow::DISMISS),
         "workflow_graphs.load" => Some(&super::workflow_graphs::LOAD),
         _ => None,
     }

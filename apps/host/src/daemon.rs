@@ -115,6 +115,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
+    let resumer = match store::open(layout.state_root()) {
+        Ok(db) => db,
+        Err(refusal) => return refusal.0,
+    };
     let reader = match store::reader(layout.state_root()) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
@@ -177,7 +181,12 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
                 return format!("host_stdin_watch_unavailable {error}");
             }
         };
-        let jobs = Tick::new(tick::prune_job(writer));
+        let resumed = HostSwitches::load(&resumer);
+        let jobs = Tick::new(tick::prune_job(writer)).with(tick::resume_job(
+            resumer,
+            resumed,
+            Arc::clone(&running),
+        ));
         let ticking = tokio::spawn({
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
