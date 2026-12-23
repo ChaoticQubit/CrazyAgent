@@ -117,7 +117,7 @@ fn the_permission_table_lists_every_capability() {
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));
     assert!(flat.contains(
-        "plugin:\"agent-quit\",tier:Tier::T2,permissions:&[\"settings.write\"],essential:true,"
+        "plugin:\"app-settings\",tier:Tier::T2,permissions:&[\"settings.write\",\"update.write\"],essential:true,"
     ));
 }
 

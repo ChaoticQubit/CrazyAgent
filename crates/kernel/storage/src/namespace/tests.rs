@@ -533,11 +533,6 @@ fn namespace_is_made_only_by_the_bus_gateway() {
             .iter()
             .any(|path| path.ends_with("storage/src/perf_tests.rs"))
     );
-    assert!(
-        walked
-            .iter()
-            .any(|path| path.ends_with("migrations/tests/pins/budget.rs"))
-    );
     for path in &walked {
         let path = path.strip_prefix(&repo).unwrap();
         if exempt(path) && !path.starts_with("crates/kernel/bus_gateway/src") {
