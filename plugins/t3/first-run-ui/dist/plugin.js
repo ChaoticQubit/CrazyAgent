@@ -208,6 +208,80 @@ return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, HA
 })();
 
 const __m2 = (() => {
+const { call } = __m0;
+const STATUS             = {
+  name: "setup.status",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function status(host      )                                   {
+  return call(host, STATUS, {}, (value) => value                   );
+}
+
+const RUN             = {
+  name: "setup.run",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function run(host      , id        )                        {
+  return call(host, RUN, { id }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
+
+function decodeSetupEvent(kind        , body      )                    {
+  switch (kind) {
+    case "SetupQueued":
+      return { kind: "SetupQueued", body: body                };
+    default:
+      return null;
+  }
+}
+return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
+})();
+
+const __m3 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m4 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeAccount(value         )       {
   return {
@@ -797,81 +871,90 @@ function setReset(
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
 })();
 
-const __m3 = (() => {
-const { call } = __m0;
-const STATUS             = {
-  name: "setup.status",
-  tier: "t2",
-  needs: "setup.read",
-};
-
-function status(host      )                                   {
-  return call(host, STATUS, {}, (value) => value                   );
-}
-
-const RUN             = {
-  name: "setup.run",
-  tier: "t3",
-  needs: "setup.write",
-};
-
-function run(host      , id        )                        {
-  return call(host, RUN, { id }, () => null);
-}
-
-const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
-
-function decodeSetupEvent(kind        , body      )                    {
-  switch (kind) {
-    case "SetupQueued":
-      return { kind: "SetupQueued", body: body                };
-    default:
-      return null;
-  }
-}
-return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
-})();
-
-const __m4 = (() => {
-const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
-const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
-const TEXT_MAX = 256;
-
-function el(component           , ...kids                 )       {
-  return { component, kids };
-}
-
-const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
-const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
-const heading = (text        )       => el({ kind: "heading", text });
-const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (label        , id        , inputs                    = [])       =>
-  el({ kind: "button", label, action: { id, inputs } });
-
-function clean(value        )         {
-  const drawn = value.replace(UNDRAWABLE, " ");
-  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
-}
-
-function actionable(value        )          {
-  return ACTION_PART.test(value);
-}
-
-function reply(root      , kinds                    = [])              {
-  const nodes         = [];
-  const place = (tree      )         => {
-    const at = nodes.length;
-    nodes.push({ component: tree.component });
-    const children = tree.kids.map(place);
-    if (children.length > 0) nodes[at] = { component: tree.component, children };
-    return at;
-  };
-  return { page: { root: place(root), nodes }, kinds };
-}
-return { el, stack, row, heading, text, button, clean, actionable, reply };
-})();
-
 const __m5 = (() => {
+const { list } = __m1;
+const { accounts, pools } = __m4;
+const { status } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m3;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
+
+async function firstAccounts(host      )                                     {
+  const found            = [];
+  let after                       = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last                      = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
+
+async function readSetup(host      )                 {
+  const owned = await firstAccounts(host);
+  const grouped = await pools(host);
+  const listed = await list(host);
+  const tools = await status(host);
+  return {
+    accounts: owned,
+    pools: grouped.ok ? grouped.value.pools.length : null,
+    harnesses: listed.ok ? listed.value : null,
+    tools: tools.ok ? tools.value : null,
+  };
+}
+
+function accountBody(owned                    )         {
+  const usable = owned.filter((account) => account.signed_in);
+  if (usable.length === 1) return clean(`${usable[0] .label} is ready for agents.`);
+  if (usable.length > 1) return `${usable.length} accounts are ready for agents.`;
+  if (owned.length > 0) return "No account is ready for agents yet. Sign one in or check its key or URL.";
+  return "Sign in with ChatGPT or Claude, or add an API key or local model.";
+}
+
+function step(title        , done         , body        , action        , id               )       {
+  return el(
+    { kind: "card", action: null },
+    row(heading(title), el({ kind: "status_chip", text: done ? "Done" : "To do", tone: done ? "success" : "muted" })),
+    text(body, "muted"),
+    ...(id === null ? [] : [button(action, id)]),
+  );
+}
+
+function harnessBody(listed                       )         {
+  const ready = listed.filter((one) => one.path !== null).length;
+  return `${ready} of ${listed.length} harnesses ready on this computer.`;
+}
+
+function toolBody(tools                 )         {
+  const missing = tools.filter((one) => one.installable && one.path === null).map((one) => one.id);
+  return missing.length === 0 ? "The tools agents need are installed." : clean(`Missing: ${missing.join(", ")}.`);
+}
+
+function setupPanel(setup       , linked         )         {
+  if (setup.accounts === null || setup.pools === null) return [];
+  const accountsDone = setup.accounts.some((account) => account.signed_in);
+  const poolsDone = setup.pools > 0;
+  const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
+  if (accountsDone && poolsDone && toolsDone !== false) return [];
+  const steps                                  = [
+    { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
+    { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
+    ...(setup.harnesses === null ? [] : [{ done: false, card: step("Check your harnesses", false, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
+  ];
+  return [stack(
+    heading("Get set up"),
+    text(`${steps.filter((one) => one.done).length} of ${steps.length} done`, "muted"),
+    ...steps.map((one) => one.card),
+  )];
+}
+return { firstAccounts, readSetup, setupPanel };
+})();
+
+const __m6 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeEnded(value       )       {
   return {
@@ -1041,9 +1124,9 @@ function decodeInstallerEvent(kind        , body      )                        {
 return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettings, INSTALL, install, UPDATE, update, INSTALL_MANY, installMany, QUEUED, queued, LAST, last, TAKE, take, RUN, run, FINISH, finish, decodeHarnessInstallEnded, decodeHarnessUpdateEnded, INSTALLER_EVENT_KINDS, decodeInstallerEvent };
 })();
 
-const __m6 = (() => {
-const { last } = __m5;
-const { clean, text } = __m4;
+const __m7 = (() => {
+const { last } = __m6;
+const { clean, text } = __m3;
 const OUTPUT_SHOWN = 240;
 
 const WORDS                              = new Map([
@@ -1099,11 +1182,11 @@ function jobLines(found     )         {
 return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
-const __m7 = (() => {
-const { queued } = __m5;
-const { run, status } = __m3;
-const { actionable, button, clean, el, heading, row, stack, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
+const __m8 = (() => {
+const { queued } = __m6;
+const { run, status } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m3;
+const { job, jobLines, marker, refusalWords } = __m7;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
@@ -1151,10 +1234,10 @@ async function installTool(host      , id        )                  {
 return { toolName, toolSection, installTool };
 })();
 
-const __m8 = (() => {
-const { install, installMany, queued, settings } = __m5;
-const { actionable, button, clean, el, heading, row, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
+const __m9 = (() => {
+const { install, installMany, queued, settings } = __m6;
+const { actionable, button, clean, el, heading, row, text } = __m3;
+const { job, jobLines, marker, refusalWords } = __m7;
 async function harnessStep(host      , listed                       )                  {
   const rules = await settings(host);
   const waiting = await queued(host);
@@ -1199,13 +1282,11 @@ return { harnessStep, installHarnesses };
 })();
 
 const { list } = __m1;
-const { accounts } = __m2;
-const { status } = __m3;
-const { button, clean, heading, reply, row, stack, text } = __m4;
-const { installTool, toolSection } = __m7;
-const { harnessStep, installHarnesses } = __m8;
-
-const ACCOUNTS_PAGE = 64;
+const { status } = __m2;
+const { button, clean, heading, reply, row, stack, text } = __m3;
+const { firstAccounts } = __m5;
+const { installTool, toolSection } = __m8;
+const { harnessStep, installHarnesses } = __m9;
 
 const STEPS                                                                         = [
   {
@@ -1227,10 +1308,10 @@ let note = "";
 
 async function render(host      , _input             )                       {
   const listed = await list(host);
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const tools = await status(host);
   if (!listed.ok) return reply(stack());
-  const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
+  const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
   const done                                 = {
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,

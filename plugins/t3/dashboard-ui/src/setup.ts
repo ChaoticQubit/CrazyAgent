@@ -20,7 +20,7 @@ export type Setup = {
 
 /** Up to 64 accounts, each read at the host's page size. Input: the bound host. Output: the
  * accounts, or null when a read is refused. */
-async function firstAccounts(host: Host): Promise<readonly Account[] | null> {
+export async function firstAccounts(host: Host): Promise<readonly Account[] | null> {
   const found: Account[] = [];
   let after: Account["id"] | null = null;
   for (let page = 0; page < ACCOUNT_PAGES; page += 1) {

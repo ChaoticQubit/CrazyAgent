@@ -1623,7 +1623,7 @@ function setupPanel(setup       , linked         )         {
     ...steps.map((one) => one.card),
   )];
 }
-return { readSetup, setupPanel };
+return { firstAccounts, readSetup, setupPanel };
 })();
 
 const { reply, stack } = __m0;
