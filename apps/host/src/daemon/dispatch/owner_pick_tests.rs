@@ -171,3 +171,23 @@ fn a_dropped_move_leaves_nothing_pending() {
         json!({"refused": "home_move_same"})
     );
 }
+
+#[test]
+fn a_move_stopped_part_way_is_undone_before_the_next_one_is_planned() {
+    let rig = rig();
+    let home = PathBuf::from(rig.folder("home"));
+    for project in ["alpha", "beta"] {
+        std::fs::create_dir(home.join(project)).unwrap();
+        std::fs::write(home.join(project).join("file"), project).unwrap();
+    }
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    assert!(rig.pick(Picking::MoveHome, &rig.folder("next"))["pick"].is_string());
+    let next = PathBuf::from(rig.folder("next"));
+    std::fs::rename(home.join("alpha"), next.join("alpha")).unwrap();
+    assert!(rig.pick(Picking::MoveHome, &rig.folder("next"))["pick"].is_string());
+    assert_eq!(
+        std::fs::read_to_string(home.join("alpha").join("file")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(rig.saved().as_ref(), Some(&home));
+}

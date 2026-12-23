@@ -799,6 +799,22 @@ pub(crate) fn restore(copy: Spot<'_>, source: Spot<'_>) -> Result<(), StorageErr
     remove_verified(copy, source, &verified, bounds, &[]).map_err(|_| refused("home_move_partial"))
 }
 
+/// Removes `spare` when every entry in it is also in `kept` with the same bytes: entries a
+/// stopped removal left claimed on either side are put back first, then only checked entries
+/// are unlinked and nothing is written into either folder. Inputs: the folder to remove and
+/// the one that stays. Output: Ok once it is gone, else the code, with `kept` untouched.
+pub(crate) fn drop_duplicate(spare: Spot<'_>, kept: Spot<'_>) -> Result<(), StorageError> {
+    unclaim(spare)?;
+    unclaim(kept)?;
+    let bounds = super::copy::COPY_BOUNDS;
+    let verified = check_within(spare, kept, bounds, &CopyProgress::default(), &[], false)?;
+    spare
+        .open()
+        .and_then(|root| make_writable_but(&root, &[]))
+        .map_err(|_| source_left(1))?;
+    remove_verified(spare, kept, &verified, bounds, &[])
+}
+
 /// Copies into `target` each entry of `copy` it lacks, every entry under its open parent,
 /// then gives each folder the copy's permissions. Inputs: the copy and the target. Output:
 /// Ok, or the code.
