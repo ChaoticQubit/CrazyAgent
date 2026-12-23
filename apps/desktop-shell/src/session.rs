@@ -264,6 +264,12 @@ impl Session {
         self.send_close(&id).await;
     }
 
+    /// Asks a silent host for any frame, with the close of a session nobody holds. A frame
+    /// moves the state back to connected.
+    pub async fn wake(&self) {
+        self.send_close(&"0".repeat(64)).await;
+    }
+
     async fn send_close(&self, id: &str) {
         let body = Zeroizing::new(format!(r#"{{"op":"close","session":"{id}"}}"#));
         let _ = self.read(body.as_bytes(), None).await;

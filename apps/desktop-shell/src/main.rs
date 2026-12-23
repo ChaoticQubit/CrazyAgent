@@ -1,3 +1,4 @@
+mod feed;
 mod link;
 mod session;
 
@@ -9,6 +10,7 @@ use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+use feed::Feed;
 use session::{Phase, Session, Timing};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
@@ -49,6 +51,16 @@ async fn session_close(
 ) -> Result<(), String> {
     session.close(&plugin, release).await;
     Ok(())
+}
+
+/// Reads what is new for the watched kinds, as [`Feed::pull`].
+#[tauri::command]
+async fn session_feed(
+    session: tauri::State<'_, Session>,
+    feed: tauri::State<'_, Feed>,
+    watches: Value,
+) -> Result<Value, String> {
+    Ok(feed.pull(&session, &watches).await?)
 }
 
 /// The session store over a started link and the host process it watches.
@@ -102,13 +114,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             shell_status,
             host_call,
-            session_close
+            session_close,
+            session_feed
         ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());
             let host = Arc::new(Mutex::new(sidecar));
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
+            app.manage(Feed::default());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)

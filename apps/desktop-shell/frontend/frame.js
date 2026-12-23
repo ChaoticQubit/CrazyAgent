@@ -6,6 +6,9 @@ import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
+export const PULL_MS = 500;
+export const ACT_DWELL_MS = 300;
+const FROZEN = "This page will not update by itself.";
 const PROJECT_ID_MAX = 256;
 const LINKS = Object.freeze([
   { label: "Home", route: { name: "home" } },
@@ -21,7 +24,7 @@ function invariant(condition, message) {
  * pages in the nav, tab strip, main column and overlay layer, the key table, and the redraw
  * feed. Text goes by textContent only. Only trusted events act. Input: the environment
  * (document, root, target, location, history, storage, start, timers, modifier, places,
- * session).
+ * session, onLink).
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
@@ -61,7 +64,7 @@ export function createFrame(env) {
     try {
       const shown = state.kind === "drawn" ? state.reply.page : state.page;
       entry.mount.update(view(shown, entry.scope));
-      entry.note.textContent = "";
+      entry.note.textContent = entry.plugin.frozen ? FROZEN : "";
     } catch (error) {
       entry.note.textContent = `page error ${error.message}`;
     }
@@ -72,7 +75,17 @@ export function createFrame(env) {
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
-    if (state.kind === "drawn") flush(plugin);
+    if (state.kind !== "drawn") return;
+    if (plugin.acted) dwell(plugin);
+    flush(plugin);
+  }
+
+  /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
+   * press never lands on a page the owner has not seen. Input: the plugin. */
+  function dwell(plugin) {
+    plugin.acted = false;
+    plugin.quiet = true;
+    env.timers.set(() => { plugin.quiet = false; }, ACT_DWELL_MS);
   }
 
   function flush(plugin) {
@@ -83,6 +96,9 @@ export function createFrame(env) {
     plugin.last = null;
     plugin.kinds = [];
     plugin.dirty = false;
+    plugin.acted = false;
+    plugin.quiet = false;
+    plugin.frozen = false;
     plugin.handle = openPlugin({
       title: plugin.title,
       modifier: env.modifier,
@@ -90,7 +106,10 @@ export function createFrame(env) {
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
-      settled: () => flush(plugin),
+      settled: () => {
+        plugin.acted = true;
+        flush(plugin);
+      },
       answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
     }, keys);
   }
@@ -143,6 +162,7 @@ export function createFrame(env) {
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
       act: (id, inputs) => {
+        if (entry.plugin.quiet) return false;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (!started) flush(entry.plugin);
         return started;
@@ -306,6 +326,37 @@ export function createFrame(env) {
     return started;
   }
 
+  /** Marks the plugins the host will not feed, which their pages say. Input: the refused
+   * list of one pull. */
+  function freeze(refused) {
+    const names = new Set(refused.map((one) => one.plugin));
+    for (const plugin of plugins.values()) {
+      const frozen = names.has(plugin.name);
+      if (frozen === plugin.frozen) continue;
+      plugin.frozen = frozen;
+      for (const entry of plugin.users) entry.note.textContent = frozen ? FROZEN : "";
+    }
+  }
+
+  /** One pull of the event feed, then the next one armed, so pulls never overlap. A pull the
+   * shell refused changes nothing. */
+  async function pull() {
+    const watches = [...plugins.values()]
+      .filter((plugin) => plugin.kinds.length > 0)
+      .map((plugin) => ({ plugin: plugin.name, kinds: plugin.kinds }));
+    try {
+      const pulled = await env.session.pull(watches);
+      freeze(pulled.refused);
+      feed(pulled.kinds);
+      env.onLink?.(pulled.link);
+    } catch {
+      return;
+    } finally {
+      env.timers.set(pull, PULL_MS);
+    }
+  }
+
+  if (env.session?.pull) env.timers.set(pull, PULL_MS);
   env.target.addEventListener("hashchange", () => go(env.location.hash));
   env.target.addEventListener("keydown", (event) => key(event));
   go(env.location.hash);

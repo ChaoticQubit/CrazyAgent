@@ -4,7 +4,7 @@ import test from "node:test";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
 const T3 = new URL("../../../plugins/t3/", import.meta.url);
-const { createFrame } = await import(new URL("frame.js", FRONTEND).href);
+const { ACT_DWELL_MS, PULL_MS, createFrame } = await import(new URL("frame.js", FRONTEND).href);
 const { PLACES, SLOTS, checkPlaces } = await import(new URL("places.js", FRONTEND).href);
 const { keyHints, keyTable } = await import(new URL("keys.js", FRONTEND).href);
 
@@ -124,7 +124,7 @@ const page = (title, extra = []) => ({
 
 const field = { kind: "field", id: "name", label: "Name", value: "", multiline: false };
 
-function setup({ places = PLACES, hash = "", mac = true, storage = null, session } = {}) {
+function setup({ places = PLACES, hash = "", mac = true, storage = null, session, timers, onLink } = {}) {
   const doc = recording();
   const root = doc.createElement("div");
   doc.body.append(root);
@@ -158,7 +158,8 @@ function setup({ places = PLACES, hash = "", mac = true, storage = null, session
       workers.push(worker);
       return worker;
     },
-    timers: { set: () => 1, clear() {} },
+    timers: timers ?? { set: () => 1, clear() {} },
+    onLink,
     modifier: mac ? "Cmd" : "Ctrl",
     places,
     session,
@@ -513,4 +514,86 @@ test("a plugin's host call is answered under its own name", async () => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(asked, [["alpha", "render", "a.b"]]);
   assert.deepEqual(workers[0].posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
+});
+
+function clock() {
+  const armed = [];
+  return {
+    set: (run, ms) => armed.push({ run, ms, live: true }) - 1,
+    clear: (at) => { if (armed[at]) armed[at].live = false; },
+    fire(ms) {
+      const due = armed.filter((timer) => timer.live && timer.ms === ms);
+      for (const timer of due) timer.live = false;
+      return Promise.all(due.map((timer) => timer.run()));
+    },
+    waiting: (ms) => armed.filter((timer) => timer.live && timer.ms === ms).length,
+  };
+}
+
+function fed(pulls) {
+  const timers = clock();
+  const links = [];
+  const watched = [];
+  const session = {
+    answer: async () => ({ reply: {}, uncertain: false }),
+    close() {},
+    pull: async (watches) => {
+      watched.push(structuredClone(watches));
+      return pulls.shift() ?? { link: { state: "connected" }, kinds: [], refused: [] };
+    },
+  };
+  return { timers, links, watched, session, onLink: (link) => links.push(link.state) };
+}
+
+test("the feed pulls what placed plugins watch, one pull at a time, and draws what it names", async () => {
+  let release;
+  const env = fed([]);
+  env.session.pull = (watches) => {
+    env.watched.push(structuredClone(watches));
+    return new Promise((resolve) => { release = resolve; });
+  };
+  const { workers } = setup({ places: place({}), hash: "#/home", ...env });
+  workers[0].reply({ ...page("A"), kinds: ["wf.Ran"] });
+  const pulling = env.timers.fire(PULL_MS);
+  assert.equal(env.timers.waiting(PULL_MS), 0, "no second pull is armed while one runs");
+  assert.equal(rendersOf(workers[0]), 1, "a render followed by a pull starts nothing by itself");
+  release({ link: { state: "connected" }, kinds: ["wf.Ran"], refused: [] });
+  await pulling;
+  assert.deepEqual(env.watched, [[{ plugin: "alpha", kinds: ["wf.Ran"] }]]);
+  assert.equal(rendersOf(workers[0]), 2);
+  assert.deepEqual(env.links, ["connected"]);
+  assert.equal(env.timers.waiting(PULL_MS), 1);
+});
+
+test("a plugin the host refuses to feed says so on its page, until a pull no longer names it", async () => {
+  const refused = { link: { state: "connected" }, kinds: [], refused: [{ plugin: "alpha" }] };
+  const env = fed([refused]);
+  const { root, workers } = setup({ places: place({}), hash: "#/home", ...env });
+  workers[0].reply({ ...page("A"), kinds: ["wf.Ran"] });
+  const note = () => withClass(root, "frame-error")[0].textContent;
+  await env.timers.fire(PULL_MS);
+  assert.equal(note(), "This page will not update by itself.");
+  await env.timers.fire(PULL_MS);
+  assert.equal(note(), "");
+});
+
+test("an act just after the draw that follows the page's own act is dropped, and one after a feed draw is taken", async () => {
+  const env = fed([]);
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home", ...env });
+  const [alpha] = workers;
+  const go = () => where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  const draw = () => alpha.reply({ ...page("A", [GO]), kinds: ["wf.Ran"] });
+  draw();
+  frame.feed(["wf.Ran"]);
+  draw();
+  go();
+  assert.equal(actsOf(alpha).length, 1, "a feed draw arms nothing");
+  alpha.onmessage({ data: { type: "acted", call: actsOf(alpha)[0].call } });
+  frame.feed(["wf.Ran"]);
+  draw();
+  go();
+  assert.equal(actsOf(alpha).length, 1);
+  await env.timers.fire(ACT_DWELL_MS);
+  go();
+  assert.equal(actsOf(alpha).length, 2);
 });
