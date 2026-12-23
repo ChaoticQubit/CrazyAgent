@@ -7,6 +7,8 @@ import { button, el, heading, reply, row, stack, text } from "../../../../crates
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed, words } from "../../agents-ui/src/words.ts";
 import { detail } from "./detail.ts";
+import { unseen } from "./diff.ts";
+import type { Shown } from "./diff.ts";
 import type { Paging } from "./detail.ts";
 import { sets } from "./list.ts";
 
@@ -17,12 +19,15 @@ const page = {
   problem: "",
   blocked: "",
   turn: 0,
+  older: 0,
+  shown: unseen("") as Shown,
   paging: { after: 0, earlier: [] } as Paging,
 };
 
 function pick(id: string): void {
   page.picked = id;
   page.paging = { after: 0, earlier: [] };
+  page.shown = unseen(id);
 }
 
 /** The form that commits the owner's uncommitted files and accepts after it. */
@@ -38,11 +43,15 @@ function commitForm(id: string): Tree[] {
 }
 
 async function changesPage(host: Host, project: string): Promise<Tree> {
-  const all = await list(host, project);
+  const all = await list(host, project, page.older);
   if (!all.ok) return failed("changes", all.refusal);
   const agents = all.value.items;
   const shown = agents.find((agent) => agent.id === page.picked) ?? agents[0];
   if (shown !== undefined && shown.id !== page.picked) pick(shown.id);
+  const older = [
+    ...(page.older > 0 ? [button("Newer agents", "newer")] : []),
+    ...(all.value.more ? [button("Older agents", "older")] : []),
+  ];
   return stack(
     heading("Changes"),
     row(button("Refresh", "refresh")),
@@ -55,7 +64,8 @@ async function changesPage(host: Host, project: string): Promise<Tree> {
       ]
       : [
         sets(agents, shown.id),
-        await detail(host, shown, page.paging, page.blocked === shown.id ? commitForm(shown.id) : []),
+        ...(older.length > 0 ? [row(...older)] : []),
+        await detail(host, shown, page.paging, page.shown, page.blocked === shown.id ? commitForm(shown.id) : []),
       ]),
   );
 }
@@ -69,6 +79,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.note = "";
     page.problem = "";
     page.blocked = "";
+    page.older = 0;
     pick("");
   }
   return reply(await changesPage(host, page.project));
@@ -83,9 +94,14 @@ function settled(result: Result<unknown>, note: string): boolean {
 }
 
 async function acceptChanges(host: Host, id: string): Promise<void> {
-  const accepted = await accept(host, id);
-  page.blocked = !accepted.ok && "code" in accepted.refusal && accepted.refusal.code === "agents_your_files_in_the_way"
-    ? id : "";
+  if (page.shown.id !== id || page.shown.tree === "") {
+    page.problem = "Read the changes, then accept them.";
+    return;
+  }
+  const accepted = await accept(host, id, page.shown.tree);
+  const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
+  if (code === "agents_changes_moved") page.shown = unseen(id);
+  page.blocked = code === "agents_your_files_in_the_way" ? id : "";
   if (settled(accepted, "") && accepted.ok) {
     page.note = `Accepted as commit ${accepted.value.commit.replace(/[^0-9a-f]/gu, "").slice(0, 8)}.`;
   }
@@ -103,6 +119,11 @@ export async function act(
     pick(id);
     page.note = "";
     page.problem = "";
+  } else if (verb === "part") {
+    page.shown.after = Number(id);
+    page.shown.moved = false;
+  } else if (verb === "older" || verb === "newer") {
+    page.older = Math.max(0, page.older + (verb === "older" ? 64 : -64));
   } else if (verb === "next") {
     page.paging = { after: Number(id), earlier: [...page.paging.earlier, page.paging.after] };
   } else if (verb === "previous") {

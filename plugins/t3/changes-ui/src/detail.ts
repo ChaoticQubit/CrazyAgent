@@ -4,6 +4,8 @@ import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.t
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { failed } from "../../agents-ui/src/words.ts";
+import { review } from "./diff.ts";
+import type { Shown } from "./diff.ts";
 import { chip } from "./list.ts";
 
 const STATUS: { readonly [status: string]: string } = {
@@ -40,27 +42,32 @@ async function files(host: Host, id: string, paging: Paging): Promise<{ tree: Tr
   };
 }
 
-function choices(agent: Agent): Tree[] {
+function choices(agent: Agent, acceptable: boolean): Tree[] {
   const id = agent.id;
   if (!actionable(id)) return [];
   if (agent.state === "accepted") return [button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
-  return [button("Accept", `accept:${id}`), ...update, button("Discard", `discard:${id}`)];
+  const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
+  return [...take, ...update, button("Discard", `discard:${id}`)];
 }
 
 /** One change set: whose it is, its files and what the owner may do with it. Inputs: the host,
- * the agent, the page of files and the form that commits the owner's files, when it is needed.
- * Output: the tree. */
-export async function detail(host: Host, agent: Agent, paging: Paging, commit: readonly Tree[]): Promise<Tree> {
+ * the agent, the page of files, what was shown of the diff and the form that commits the
+ * owner's files, when it is needed. Output: the tree. */
+export async function detail(
+  host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[],
+): Promise<Tree> {
   const { tree } = await files(host, agent.id, paging);
+  const diff = await review(host, shown);
   return el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent)),
+    row(...choices(agent, diff.acceptable)),
     ...commit,
     tree,
+    diff.tree,
   );
 }

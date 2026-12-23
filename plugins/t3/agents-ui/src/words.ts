@@ -30,6 +30,9 @@ const WORDS: { readonly [code: string]: string } = {
   agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };

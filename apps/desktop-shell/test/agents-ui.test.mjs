@@ -14,9 +14,9 @@ const printed = lines(
   { type: "result", result: "half \ud800 pair" },
 );
 const fixtures = (over = {}) => ({
-  "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")] }),
-  "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")] }),
-  "agent_desk.leftovers": ok({ items: ["ag-9"] }),
+  "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
+  "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
+  "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
   "agent_desk.output": ({ from }) => ok(from === "0"
     ? { data: printed, next: "10", ended: false, dropped: "0" }
     : { data: "", next: "10", ended: false, dropped: "0" }),
@@ -138,7 +138,7 @@ test("a refused write says why until the next one passes", async () => {
 
 test("no agents, a refused list, a refused side read and no project each show their state", async () => {
   const none = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.list": ok({ items: [] }), "agent_desk.finished": ok({ items: [] }), "agent_desk.leftovers": ok({ items: [] }),
+    "agent_desk.list": ok({ items: [], more: false }), "agent_desk.finished": ok({ items: [], more: false }), "agent_desk.leftovers": ok({ items: [], more: false }),
   }));
   assert.ok(texts(await draw(none)).includes("No agents yet"));
   const down = await loadPlugin("agents-ui", { "agent_desk.list": refused() });
@@ -184,7 +184,7 @@ test("bad days save nothing, and a refused read or save says so", async () => {
 test("a discarded agent offers no removal, and an unserved harness is not started again", async () => {
   const items = [{ ...agent("ag-5", "stopped"), harness: "codex" }, agent("ag-6", "discarded")];
   const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.list": ok({ items }), "agent_desk.finished": ok({ items: [items[1]] }),
+    "agent_desk.list": ok({ items, more: false }), "agent_desk.finished": ok({ items: [items[1]], more: false }),
     "agent_desk.restart": refused("agents_harness_unserved"),
   }));
   const before = actions(await draw(plugin));
@@ -199,4 +199,22 @@ test("a task over the bus bound says how long it may be", async () => {
   await draw(plugin);
   await plugin.act("start", { harness: "claude-code", "task.0": "long" });
   assert.ok(texts(await draw(plugin)).includes("That text is too long. Use 8 KB or less."));
+});
+
+test("each long list turns its own page", async () => {
+  const items = [agent("ag-1", "accepted")];
+  const plugin = await loadPlugin("agents-ui", {
+    "agent_desk.list": ok({ items: [], more: false }),
+    "agent_desk.finished": ({ after }) => ok({ items, more: after === 0 }),
+    "agent_desk.leftovers": ({ after }) => ok({ items: ["ag-9"], more: after === 0 }),
+  });
+  await plugin.render({ page: "agents", target });
+  await plugin.act("page:done:64");
+  await plugin.act("page:left:64");
+  await plugin.render({ page: "agents", target });
+  for (const verb of ["finished", "leftovers"]) {
+    assert.deepEqual(plugin.calls.filter(([name]) => name === `agent_desk.${verb}`).at(-1), [
+      `agent_desk.${verb}`, { project: "p1", after: 64 },
+    ]);
+  }
 });

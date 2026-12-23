@@ -28,6 +28,7 @@ const page = {
   open: null as string | null,
   problem: "",
   turn: 0,
+  skip: { open: 0, done: 0, left: 0 },
   unserved: new Set<string>(),
   harnesses: new Map<string, string>(),
   read: new Map<string, Transcript>(),
@@ -106,11 +107,25 @@ function copies(names: readonly string[]): Tree[] {
   ];
 }
 
+const LIST_PAGE = 64;
+type Listed = keyof typeof page.skip;
+
+/** The buttons that move one long list a page on or back. Inputs: which list and whether more
+ * follows. Output: the row, or nothing for a list that fits one page. */
+function pager(which: Listed, more: boolean): Tree[] {
+  const at = page.skip[which];
+  const buttons = [
+    ...(at > 0 ? [button("Newer", `page:${which}:${Math.max(0, at - LIST_PAGE)}`)] : []),
+    ...(more ? [button("Older", `page:${which}:${at + LIST_PAGE}`)] : []),
+  ];
+  return buttons.length > 0 ? [row(...buttons)] : [];
+}
+
 async function agentsPage(host: Host, project: string): Promise<Tree> {
-  const all = await list(host, project);
+  const all = await list(host, project, page.skip.open);
   if (!all.ok) return failed("agents", all.refusal);
-  const done = await finished(host, project);
-  const left = await leftovers(host, project);
+  const done = await finished(host, project, page.skip.done);
+  const left = await leftovers(host, project, page.skip.left);
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
@@ -122,8 +137,10 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
     startForm(),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
+    ...pager("open", all.value.more && open.length === LIST_PAGE),
     ...(done.ok ? await section(host, "Finished", closed) : [failed("finished agents", done.refusal)]),
-    ...(left.ok ? copies(left.value.items) : [failed("left over copies", left.refusal)]),
+    ...(done.ok ? pager("done", done.value.more) : []),
+    ...(left.ok ? [...copies(left.value.items), ...pager("left", left.value.more)] : [failed("left over copies", left.refusal)]),
   );
 }
 
@@ -139,6 +156,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.open = null;
     page.problem = "";
     page.read.clear();
+    page.skip = { open: 0, done: 0, left: 0 };
   }
   return reply(await agentsPage(host, page.project));
 }
@@ -175,7 +193,10 @@ export async function act(
 ): Promise<void> {
   const [verb = "", ...parts] = action.id.split(":");
   const id = parts.join(":");
-  if (verb === "show") page.open = id;
+  if (verb === "page") {
+    const [which = "", at = ""] = parts;
+    if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
+  } else if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});

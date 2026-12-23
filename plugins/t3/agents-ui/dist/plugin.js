@@ -172,6 +172,34 @@ function decodeAgentOutput(value      )              {
   };
 }
 
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
 const START             = {
   name: "agent_desk.start",
   tier: "t2",
@@ -193,8 +221,8 @@ const LIST             = {
   needs: "agent_desk.read",
 };
 
-function list(host      , project        )                             {
-  return call(host, LIST, { project }, (value) => value             );
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, (value) => value             );
 }
 
 const OUTPUT             = {
@@ -257,14 +285,24 @@ function changes(host      , id        , after        )                         
   return call(host, CHANGES, { id, after }, (value) => value              );
 }
 
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
 const ACCEPT             = {
   name: "agent_desk.accept",
   tier: "t2",
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        )                            {
-  return call(host, ACCEPT, { id }, (value) => value            );
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
 }
 
 const DISCARD             = {
@@ -337,8 +375,8 @@ const FINISHED             = {
   needs: "agent_desk.read",
 };
 
-function finished(host      , project        )                             {
-  return call(host, FINISHED, { project }, (value) => value             );
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, (value) => value             );
 }
 
 const REMOVE             = {
@@ -377,8 +415,12 @@ const LEFTOVERS             = {
   needs: "agent_desk.read",
 };
 
-function leftovers(host      , project        )                                {
-  return call(host, LEFTOVERS, { project }, (value) => value                );
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
 }
 
 const REMOVE_LEFTOVER             = {
@@ -390,7 +432,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -462,6 +504,9 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
@@ -648,6 +693,7 @@ const page = {
   open: null                 ,
   problem: "",
   turn: 0,
+  skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
   harnesses: new Map                (),
   read: new Map                    (),
@@ -726,11 +772,22 @@ function copies(names                   )         {
   ];
 }
 
+const LIST_PAGE = 64;
+
+function pager(which        , more         )         {
+  const at = page.skip[which];
+  const buttons = [
+    ...(at > 0 ? [button("Newer", `page:${which}:${Math.max(0, at - LIST_PAGE)}`)] : []),
+    ...(more ? [button("Older", `page:${which}:${at + LIST_PAGE}`)] : []),
+  ];
+  return buttons.length > 0 ? [row(...buttons)] : [];
+}
+
 async function agentsPage(host      , project        )                {
-  const all = await list(host, project);
+  const all = await list(host, project, page.skip.open);
   if (!all.ok) return failed("agents", all.refusal);
-  const done = await finished(host, project);
-  const left = await leftovers(host, project);
+  const done = await finished(host, project, page.skip.done);
+  const left = await leftovers(host, project, page.skip.left);
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
@@ -742,8 +799,10 @@ async function agentsPage(host      , project        )                {
     startForm(),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
+    ...pager("open", all.value.more && open.length === LIST_PAGE),
     ...(done.ok ? await section(host, "Finished", closed) : [failed("finished agents", done.refusal)]),
-    ...(left.ok ? copies(left.value.items) : [failed("left over copies", left.refusal)]),
+    ...(done.ok ? pager("done", done.value.more) : []),
+    ...(left.ok ? [...copies(left.value.items), ...pager("left", left.value.more)] : [failed("left over copies", left.refusal)]),
   );
 }
 
@@ -755,6 +814,7 @@ async function render(host      , input             )                       {
     page.open = null;
     page.problem = "";
     page.read.clear();
+    page.skip = { open: 0, done: 0, left: 0 };
   }
   return reply(await agentsPage(host, page.project));
 }
@@ -786,7 +846,10 @@ async function act(
 )                {
   const [verb = "", ...parts] = action.id.split(":");
   const id = parts.join(":");
-  if (verb === "show") page.open = id;
+  if (verb === "page") {
+    const [which = "", at = ""] = parts;
+    if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
+  } else if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});

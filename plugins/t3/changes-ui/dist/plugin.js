@@ -172,6 +172,34 @@ function decodeAgentOutput(value      )              {
   };
 }
 
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
 const START             = {
   name: "agent_desk.start",
   tier: "t2",
@@ -193,8 +221,8 @@ const LIST             = {
   needs: "agent_desk.read",
 };
 
-function list(host      , project        )                             {
-  return call(host, LIST, { project }, (value) => value             );
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, (value) => value             );
 }
 
 const OUTPUT             = {
@@ -257,14 +285,24 @@ function changes(host      , id        , after        )                         
   return call(host, CHANGES, { id, after }, (value) => value              );
 }
 
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
 const ACCEPT             = {
   name: "agent_desk.accept",
   tier: "t2",
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        )                            {
-  return call(host, ACCEPT, { id }, (value) => value            );
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
 }
 
 const DISCARD             = {
@@ -337,8 +375,8 @@ const FINISHED             = {
   needs: "agent_desk.read",
 };
 
-function finished(host      , project        )                             {
-  return call(host, FINISHED, { project }, (value) => value             );
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, (value) => value             );
 }
 
 const REMOVE             = {
@@ -377,8 +415,12 @@ const LEFTOVERS             = {
   needs: "agent_desk.read",
 };
 
-function leftovers(host      , project        )                                {
-  return call(host, LEFTOVERS, { project }, (value) => value                );
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
 }
 
 const REMOVE_LEFTOVER             = {
@@ -390,7 +432,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -462,6 +504,9 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
   cap_input_too_large: "That text is too long. Use 8 KB or less.",
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
@@ -480,6 +525,128 @@ return { words, failed };
 })();
 
 const __m4 = (() => {
+const { diff } = __m1;
+const { button, el, heading, row, stack, text } = __m2;
+const { failed } = __m3;
+const LINES_PER_BLOCK = 512;
+const BYTES_PER_BLOCK = 98_304;
+const LINE_BYTES_MAX = 8_192;
+const PATH_CHARS_MAX = 1_024;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}]/gu;
+const KINDS                                        = {
+  "@": "hunk", " ": "context", "+": "add", "-": "remove", "\\": "no_newline",
+};
+const STATUS                                        = {
+  added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
+};
+const MOVED = "The agent's files changed, so the diff starts again from its first page.";
+
+const unseen = (id        )        => ({ id, tree: "", after: 0, moved: false });
+
+const utf8 = (value        )         => new TextEncoder().encode(value).length;
+
+const visible = (value        )         => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
+
+const path = (value                           )         => {
+  const points = [...visible(value ?? "")];
+  return points.length > PATH_CHARS_MAX ? `${points.slice(0, PATH_CHARS_MAX - 1).join("")}…` : points.join("");
+};
+
+function line(row        )           {
+  const characters = [...visible(row.slice(2))];
+  let clipped = row[1] === "!";
+  while (utf8(characters.join("")) > LINE_BYTES_MAX) {
+    characters.length = Math.floor(characters.length * 0.9);
+    clipped = true;
+  }
+  return { kind: KINDS[row[0] ?? " "] ?? "context", text: characters.join(""), clipped };
+}
+
+function blocks(name        , data            )         {
+  const lines = new TextDecoder().decode(data).split("\n").filter((row) => row !== "").map(line);
+  const built         = [];
+  let held             = [];
+  let bytes = 0;
+  const close = ()       => {
+    if (held.length > 0) built.push(el({ kind: "diff", path: name, lines: held }));
+    held = [];
+    bytes = 0;
+  };
+  for (const next of lines) {
+    const size = utf8(next.text);
+    if (held.length === LINES_PER_BLOCK || bytes + size > BYTES_PER_BLOCK) close();
+    held.push(next);
+    bytes += size;
+  }
+  close();
+  return built;
+}
+
+function kind(mode                           )         {
+  return mode === 0o120000 ? "Symbolic link" : mode === 0o160000 ? "Submodule" : "";
+}
+
+function about(file          )         {
+  const from = path(file.old_path);
+  const to = path(file.new_path);
+  const moved = file.status === "renamed" || file.status === "copied";
+  const name = moved ? `${from} → ${to}` : to || from;
+  const notes = [kind(file.new_mode ?? file.old_mode)];
+  const modes = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode;
+  if (modes) notes.push(`Mode ${file.old_mode?.toString(8)} to ${file.new_mode?.toString(8)}`);
+  if (file.binary) notes.push("Binary file, its content is not shown");
+  else if (file.hunks === 0) notes.push("No text lines changed");
+  return [
+    text(`${STATUS[file.status] ?? visible(file.status)}: ${name}`),
+    ...notes.filter((note) => note !== "").map((note) => text(note, "muted")),
+  ];
+}
+
+function body(read      , after        )         {
+  const file = read.files[0];
+  if (read.cut) {
+    return [text("These changes are too large to show in full, so they can't be accepted here.", "warning")];
+  }
+  if (file === undefined) return [text("No changes to show.", "muted")];
+  const pager = [
+    ...(after > 0 ? [button("Previous part", `part:${after - 1}`)] : []),
+    ...(after + 1 < read.pages ? [button("Next part", `part:${after + 1}`)] : []),
+  ];
+  return [
+    text(`Part ${after + 1} of ${read.pages}, ${read.total} changed ${read.total === 1 ? "file" : "files"}`, "muted"),
+    ...about(file),
+    ...blocks(path(file.new_path ?? file.old_path), read.lines),
+    ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
+    ...(pager.length > 0 ? [row(...pager)] : []),
+  ];
+}
+
+async function review(host      , shown       )                   {
+  let read = await diff(host, shown.id, shown.after);
+  if (shown.tree !== "" && (read.ok ? read.value.tree !== shown.tree : shown.after > 0)) {
+    shown.moved = true;
+    shown.after = 0;
+    shown.tree = "";
+    read = await diff(host, shown.id, 0);
+  }
+  if (!read.ok) {
+    shown.tree = "";
+    return { tree: failed("the diff", read.refusal), acceptable: false };
+  }
+  shown.tree = read.value.tree;
+  return {
+    tree: stack(
+      heading("Diff"),
+      ...(shown.moved ? [el({ kind: "notice", text: MOVED, tone: "warning" })] : []),
+      ...body(read.value, shown.after),
+    ),
+    acceptable: !read.value.cut && read.value.tree !== "",
+  };
+}
+return { unseen, review };
+})();
+
+const __m5 = (() => {
 const { actionable, clean, el, text } = __m2;
 const STATES                                                                               = {
   running: { word: "Agent is working", tone: "accent" },
@@ -504,11 +671,12 @@ function sets(agents                  , picked        )       {
 return { chip, sets };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { changes } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
 const { failed } = __m3;
-const { chip } = __m4;
+const { review } = __m4;
+const { chip } = __m5;
 const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
@@ -540,25 +708,30 @@ async function files(host      , id        , paging        )                    
   };
 }
 
-function choices(agent       )         {
+function choices(agent       , acceptable         )         {
   const id = agent.id;
   if (!actionable(id)) return [];
   if (agent.state === "accepted") return [button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
-  return [button("Accept", `accept:${id}`), ...update, button("Discard", `discard:${id}`)];
+  const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
+  return [...take, ...update, button("Discard", `discard:${id}`)];
 }
 
-async function detail(host      , agent       , paging        , commit                 )                {
+async function detail(
+  host      , agent       , paging        , shown       , commit                 ,
+)                {
   const { tree } = await files(host, agent.id, paging);
+  const diff = await review(host, shown);
   return el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent)),
+    row(...choices(agent, diff.acceptable)),
     ...commit,
     tree,
+    diff.tree,
   );
 }
 return { detail };
@@ -567,8 +740,9 @@ return { detail };
 const { accept, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
 const { button, el, heading, reply, row, stack, text } = __m2;
 const { failed, words } = __m3;
-const { detail } = __m5;
-const { sets } = __m4;
+const { detail } = __m6;
+const { unseen } = __m4;
+const { sets } = __m5;
 
 const page = {
   project: "",
@@ -577,12 +751,15 @@ const page = {
   problem: "",
   blocked: "",
   turn: 0,
+  older: 0,
+  shown: unseen("")         ,
   paging: { after: 0, earlier: [] }          ,
 };
 
 function pick(id        )       {
   page.picked = id;
   page.paging = { after: 0, earlier: [] };
+  page.shown = unseen(id);
 }
 
 function commitForm(id        )         {
@@ -597,11 +774,15 @@ function commitForm(id        )         {
 }
 
 async function changesPage(host      , project        )                {
-  const all = await list(host, project);
+  const all = await list(host, project, page.older);
   if (!all.ok) return failed("changes", all.refusal);
   const agents = all.value.items;
   const shown = agents.find((agent) => agent.id === page.picked) ?? agents[0];
   if (shown !== undefined && shown.id !== page.picked) pick(shown.id);
+  const older = [
+    ...(page.older > 0 ? [button("Newer agents", "newer")] : []),
+    ...(all.value.more ? [button("Older agents", "older")] : []),
+  ];
   return stack(
     heading("Changes"),
     row(button("Refresh", "refresh")),
@@ -614,7 +795,8 @@ async function changesPage(host      , project        )                {
       ]
       : [
         sets(agents, shown.id),
-        await detail(host, shown, page.paging, page.blocked === shown.id ? commitForm(shown.id) : []),
+        ...(older.length > 0 ? [row(...older)] : []),
+        await detail(host, shown, page.paging, page.shown, page.blocked === shown.id ? commitForm(shown.id) : []),
       ]),
   );
 }
@@ -626,6 +808,7 @@ async function render(host      , input             )                       {
     page.note = "";
     page.problem = "";
     page.blocked = "";
+    page.older = 0;
     pick("");
   }
   return reply(await changesPage(host, page.project));
@@ -638,9 +821,14 @@ function settled(result                 , note        )          {
 }
 
 async function acceptChanges(host      , id        )                {
-  const accepted = await accept(host, id);
-  page.blocked = !accepted.ok && "code" in accepted.refusal && accepted.refusal.code === "agents_your_files_in_the_way"
-    ? id : "";
+  if (page.shown.id !== id || page.shown.tree === "") {
+    page.problem = "Read the changes, then accept them.";
+    return;
+  }
+  const accepted = await accept(host, id, page.shown.tree);
+  const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
+  if (code === "agents_changes_moved") page.shown = unseen(id);
+  page.blocked = code === "agents_your_files_in_the_way" ? id : "";
   if (settled(accepted, "") && accepted.ok) {
     page.note = `Accepted as commit ${accepted.value.commit.replace(/[^0-9a-f]/gu, "").slice(0, 8)}.`;
   }
@@ -655,6 +843,11 @@ async function act(
     pick(id);
     page.note = "";
     page.problem = "";
+  } else if (verb === "part") {
+    page.shown.after = Number(id);
+    page.shown.moved = false;
+  } else if (verb === "older" || verb === "newer") {
+    page.older = Math.max(0, page.older + (verb === "older" ? 64 : -64));
   } else if (verb === "next") {
     page.paging = { after: Number(id), earlier: [...page.paging.earlier, page.paging.after] };
   } else if (verb === "previous") {
