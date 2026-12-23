@@ -26,7 +26,11 @@ pub mod owner_auth;
 #[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;
 #[cfg(test)]
+mod projects_edit_tests;
+#[cfg(test)]
 mod projects_ns_tests;
+#[cfg(test)]
+mod projects_served_tests;
 /// The periodic prune of plugin events, and the floor an emit's prune stops under.
 pub mod prune;
 /// The sink of plugin events over the 2.5 state: each batch counted against its plugin's

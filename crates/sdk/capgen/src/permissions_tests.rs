@@ -123,6 +123,9 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         .collect();
     marked.sort_unstable();
     let reviewed = [
+        "projects.move_home",
+        "projects.move_project",
+        "projects.remove",
         "questions.answer",
         "questions.dismiss",
         "questions.dismiss_many",

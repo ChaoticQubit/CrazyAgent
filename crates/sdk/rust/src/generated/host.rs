@@ -266,6 +266,96 @@ pub trait Host {
         limit: u16,
     ) -> Result<projects::ProjectPage, Refusal>;
 
+    /// Calls projects.cards (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_cards(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<projects::CardPage, Refusal>;
+
+    /// Calls projects.found (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_found(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<projects::FoundPage, Refusal>;
+
+    /// Calls projects.home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_home(&self) -> Result<projects::HomeStatus, Refusal>;
+
+    /// Calls projects.setup (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_setup(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::SetupFields, Refusal>;
+
+    /// Calls projects.save_setup (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_setup(
+        &self,
+        project: alloc::string::String,
+        setup: projects::SetupFields,
+    ) -> Result<(), Refusal>;
+
+    /// Calls projects.adopt (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_adopt(
+        &self,
+        folder: alloc::string::String,
+    ) -> Result<projects::ProjectView, Refusal>;
+
+    /// Calls projects.remove (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_remove(&self, project: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls projects.move_project (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<projects::ProjectMoved, Refusal>;
+
+    /// Calls projects.move_home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_home(
+        &self,
+        target: projects::HomePick,
+    ) -> Result<projects::ProjectsHomeMoved, Refusal>;
+
+    /// Calls projects.overview (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::Overview, Refusal>;
+
+    /// Calls projects.overview_save (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_save(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+        text: alloc::vec::Vec<u8>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.overview_accept (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_accept(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.overview_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_reject(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+    ) -> Result<(), Refusal>;
+
+    /// Calls projects.save_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_refresh(
+        &self,
+        project: alloc::string::String,
+        settings: projects::RefreshSettings,
+    ) -> Result<(), Refusal>;
+
     /// Calls questions.ask (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn questions_ask(&self, question: questions::NewQuestion) -> Result<u64, Refusal>;
 

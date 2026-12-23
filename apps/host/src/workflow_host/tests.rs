@@ -6,7 +6,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{Job, Tick, resume_job};
 use crate::workflow_graphs::Graphs;
-use bus_gateway::{AllOn, Gateway, Grants, Switches};
+use bus_gateway::{AllOn, Confirms, Gateway, Grants, Switches};
 use crazyagent_plugin_workflow::{
     Caller, Delta, Pending, Value, decode_head, encode_delta, encode_head, serve,
 };
@@ -228,7 +228,10 @@ fn answering_a_question_lets_the_waiting_run_continue() {
             ..Providers::NONE
         };
         let refusals = HostRefusals::new();
-        let gateway = Gateway::new(&grants, &refusals, &AllOn);
+        let mut table = Confirms::new();
+        table.mint(b"t", b"s", "questions.answer", b"", 1).unwrap();
+        let token = table.spend(b"t", b"s", "questions.answer", b"", 1).unwrap();
+        let gateway = Gateway::new(&grants, &refusals, &AllOn).confirming(token);
         let owner = Bound::new(gateway.bind("questions-ui"), &providers);
         let told = questions::answer(
             &owner,

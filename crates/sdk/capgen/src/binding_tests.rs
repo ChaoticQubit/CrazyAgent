@@ -107,7 +107,11 @@ fn the_host_binding_has_an_unprovided_base_for_every_kernel_namespace() {
 fn the_host_binding_is_generated_for_every_capability() {
     let loaded = load(&sdk("caps")).expect("the caps load");
     let files = binding_from_caps();
-    let flat: String = files[0].1.split_whitespace().collect();
+    let flat = files[0]
+        .1
+        .split_whitespace()
+        .collect::<String>()
+        .replace("(&self,)->", "(&self)->");
     let mut stems: Vec<&str> = loaded.iter().map(|(stem, _)| stem.as_str()).collect();
     stems.sort_unstable();
     assert!(stems.len() >= 6);
@@ -185,7 +189,7 @@ fn the_host_binding_is_generated_for_every_capability() {
         "no capability without inputs"
     );
     assert_eq!(flat.matches("self.caller.call(").count(), count);
-    assert_eq!(served, 19);
+    assert_eq!(served, 33);
     assert_eq!(flat.matches("self.caller.serve(").count(), served);
     assert!(flat.contains(
         "fnsettings_save_quit(&self,settings:sdk::generated::settings::QuitSettings,)->Result<(),Refusal>{self.caller.call(&settings::SAVE_QUIT,settings,settings::check_save_quit_input,|settings|{self.providers.settings.save_quit(self.caller.plugin(),settings)},settings::check_save_quit_output,)}"
@@ -295,6 +299,10 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
         prod.matches("self.caller.serve(&projects::LIST,").count(),
         1
     );
+    assert_eq!(
+        prod.matches("self.caller.serve(&projects::CARDS,").count(),
+        1
+    );
     for call in [
         "context::BUNDLE",
         "context::SAVE_SETTINGS",
@@ -307,7 +315,7 @@ fn the_binding_writes_served_unserved_and_bound_serving_only_with_a_served_stem(
             "{call}"
         );
     }
-    assert_eq!(prod.matches("self.caller.serve(").count(), 19);
+    assert_eq!(prod.matches("self.caller.serve(").count(), 33);
     let flat: String = served_binding()[0].1.split_whitespace().collect();
     assert!(
         flat.starts_with(

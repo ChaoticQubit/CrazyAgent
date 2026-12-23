@@ -692,6 +692,35 @@ interface project-rows {
 }
 
 interface projects-types {
+  enum project-platform {
+    website,
+    mobile-app,
+    desktop-app,
+    cli,
+    api-backend,
+    other,
+  }
+
+  enum overview-tab-id {
+    quick-info,
+    features,
+    competitors,
+    install-and-use,
+  }
+
+  enum refresh-when {
+    after-landing,
+    refresh-only,
+    off,
+  }
+
+  enum apply-when {
+    always-ask,
+    when-unedited,
+  }
+
+  type home-pick = u64;
+
   record project-view {
     id: string,
     name: string,
@@ -702,13 +731,121 @@ interface projects-types {
     items: list<project-view>,
     more: bool,
   }
+
+  record project-card {
+    id: string,
+    name: string,
+  }
+
+  record card-page {
+    cards: list<project-card>,
+    more: bool,
+  }
+
+  record found-page {
+    folders: list<string>,
+    more: bool,
+    readable: bool,
+  }
+
+  record home-status {
+    set: bool,
+    readable: bool,
+  }
+
+  record setup-fields {
+    about: string,
+    tech-stack: list<string>,
+    platforms: list<project-platform>,
+    research: list<string>,
+    pool: option<string>,
+  }
+
+  record project-moved {
+    name: string,
+  }
+
+  record projects-home-moved {
+    folders: u32,
+  }
+
+  record refresh-settings {
+    overview: refresh-when,
+    apply: apply-when,
+    roadmap: refresh-when,
+  }
+
+  record overview-tab {
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
+
+  record overview {
+    tabs: list<overview-tab>,
+    refresh: refresh-settings,
+  }
 }
 
 interface projects {
   use sdk-types.{refusal};
-  use projects-types.{project-page};
+  use projects-types.{
+    card-page,
+    found-page,
+    home-pick,
+    home-status,
+    overview as projects-overview,
+    overview-tab-id,
+    project-moved,
+    project-page,
+    project-view,
+    projects-home-moved,
+    refresh-settings,
+    setup-fields,
+  };
 
   %list: func(after: option<string>, limit: u16) -> result<project-page, refusal>;
+
+  cards: func(after: option<string>, limit: u16) -> result<card-page, refusal>;
+
+  found: func(after: option<string>, limit: u16) -> result<found-page, refusal>;
+
+  home: func() -> result<home-status, refusal>;
+
+  setup: func(project: string) -> result<setup-fields, refusal>;
+
+  save-setup: func(project: string, setup: setup-fields) -> result<_, refusal>;
+
+  adopt: func(folder: string) -> result<project-view, refusal>;
+
+  remove: func(project: string) -> result<bool, refusal>;
+
+  move-project: func(project: string, name: string) -> result<project-moved, refusal>;
+
+  move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  overview: func(project: string) -> result<projects-overview, refusal>;
+
+  overview-save: func(
+    project: string,
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-accept: func(
+    project: string,
+    tab: overview-tab-id,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-reject: func(project: string, tab: overview-tab-id) -> result<_, refusal>;
+
+  save-refresh: func(project: string, settings: refresh-settings) -> result<_, refusal>;
 }
 
 interface questions-types {

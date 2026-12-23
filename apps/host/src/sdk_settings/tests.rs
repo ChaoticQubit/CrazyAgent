@@ -1,4 +1,4 @@
-use super::{NAMESPACE, QUIT_KEY, SANDBOX_KEY, SettingsCaps};
+use super::{QUIT_KEY, SANDBOX_KEY, SettingsCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::HostLog;
 use bus_gateway::{AllOn, Gateway, Grants};
@@ -88,7 +88,7 @@ fn seed(db: &mut Connection, key: &str, value: &[u8]) {
     let tx = db.transaction().unwrap();
     let mut log =
         Appender::own(&tx, passing(), known, |revision| Ok(format!("r{revision}"))).unwrap();
-    let ns = Namespace::for_plugin(NAMESPACE).unwrap();
+    let ns = Namespace::host();
     namespace::put(&mut log, &ns, key, value, AT_MS).unwrap();
     drop(log);
     tx.commit().unwrap();
@@ -219,6 +219,12 @@ fn an_unreadable_record_reads_as_the_safer_option() {
 
 #[test]
 fn no_bundled_plugin_can_name_the_hosts_namespace() {
-    assert!(BUNDLED_GRANTS.iter().all(|grant| grant.plugin != NAMESPACE));
-    assert!(!kernel_plugin_host::manifest::is_plugin_id(NAMESPACE));
+    assert!(
+        BUNDLED_GRANTS
+            .iter()
+            .all(|grant| grant.plugin != kernel_storage::namespace::HOST)
+    );
+    assert!(!kernel_plugin_host::manifest::is_plugin_id(
+        kernel_storage::namespace::HOST
+    ));
 }

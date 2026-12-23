@@ -268,7 +268,7 @@ fn crate_sources() -> Vec<(std::path::PathBuf, bool, String)> {
 }
 
 #[test]
-fn nothing_outside_tests_reaches_secrets_for_request_or_secrets_caps() {
+fn only_the_dispatcher_reaches_secrets_for_request_or_secrets_caps() {
     let sources = crate_sources();
     let count = |pattern: &str, test: bool| -> usize {
         sources
@@ -277,13 +277,20 @@ fn nothing_outside_tests_reaches_secrets_for_request_or_secrets_caps() {
             .map(|(_, _, text)| text.matches(pattern).count())
             .sum()
     };
-    for pattern in ["for_request(", "SecretsCaps(", "NetCaps("] {
+    for (pattern, home) in [
+        ("for_request(", "daemon/dispatch/security.rs"),
+        ("SecretsCaps(", "daemon/dispatch.rs"),
+        ("NetCaps(", "daemon/dispatch.rs"),
+    ] {
         let outside: Vec<_> = sources
             .iter()
             .filter(|(_, test, text)| !*test && text.contains(pattern))
-            .map(|(path, _, _)| path.display().to_string())
+            .map(|(path, _, _)| path.clone())
             .collect();
-        assert!(outside.is_empty(), "{pattern} outside tests: {outside:?}");
+        assert!(
+            outside.len() == 1 && outside[0].ends_with(home),
+            "{pattern} outside tests and {home}: {outside:?}"
+        );
     }
     assert!(count("for_request(", true) > 0);
     assert!(count("SecretsCaps(", true) > 0);
