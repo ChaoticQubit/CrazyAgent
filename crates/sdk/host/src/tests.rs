@@ -45,11 +45,13 @@ impl Provide for CountingProvider {
     }
 
     fn save_notify(&self, _: &'static str, _: NotifySettings) -> Result<(), Refusal> {
-        unreachable!("the row never reaches the notification save")
+        self.answer.clone()
     }
 
     fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
-        unreachable!("the row never reaches the notification read")
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
     }
 }
 
@@ -883,6 +885,18 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
     agents_absent::calls(&none, &seen);
+    seen(sdk::generated::settings::Provide::notify(none.settings, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::save_notify(
+            none.settings,
+            "plugin",
+            sdk::generated::settings::NotifySettings {
+                questions: true,
+                finished: true,
+            },
+        )
+        .map(drop),
+    );
     seen(
         sdk::generated::context_rows::Provide::texts(
             none.context_rows,
@@ -1316,5 +1330,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 112);
+    assert_eq!(kernel, 116);
 }
