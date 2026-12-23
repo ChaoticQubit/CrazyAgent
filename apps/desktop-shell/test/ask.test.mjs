@@ -93,6 +93,21 @@ test("a key is typed into a masked field, sent once by Enter or the button and c
   assert.ok(!texts(root).join("").includes("sk-canary"));
 });
 
+test("a folder is confirmed only after the dialog named it", async () => {
+  const { root, ask, armed, button } = sheetOver();
+  const picks = [{ cancelled: true }, { path: "/Users/o/projects" }];
+  const answer = ask.open({ ...ASK, kind: "folder", detail: "" }, "one", async () => picks.shift());
+  armed.find((timer) => timer.ms === ARM_MS).run();
+  button("Choose folder").click();
+  await tick();
+  assert.equal(ask.active(), true);
+  button("Choose folder").click();
+  await tick();
+  assert.ok(texts(root).includes("/Users/o/projects"));
+  button("Confirm").click();
+  assert.deepEqual(await answer, { approve: true });
+});
+
 test("direction and control characters are written out", () => {
   assert.equal(shown("a‮b\u0007c\nd"), "a\\u{202e}b\\u{7}c\nd");
 });

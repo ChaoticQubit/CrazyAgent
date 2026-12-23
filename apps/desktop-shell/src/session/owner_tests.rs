@@ -2,6 +2,7 @@ use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
 use crate::link::tests::block_on;
 use crate::session::tests::{Reply, Stub};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 const NEEDS: &str = r#"{"refusal":{"kind":"rejected","code":"capability_needs_owner"}}"#;
@@ -165,5 +166,71 @@ fn an_empty_or_long_key_sends_nothing() {
             assert_eq!(done["reply"]["refused"]["code"], "owner_key_invalid");
         }
         assert_eq!(stub.count("paste"), 0);
+    });
+}
+
+fn folders(request: &Value) -> Reply {
+    match request["op"].as_str() {
+        Some("pick") if request["picking"] == "move_home" => Reply::Say(r#"{"pick":"981"}"#),
+        Some("pick") => Reply::Say(r#"{"done":true}"#),
+        Some("confirm") => Reply::Text(format!(r#"{{"confirm":"{}"}}"#, "7".repeat(64))),
+        _ => Reply::Usual,
+    }
+}
+
+fn picking(stub: &Stub) -> Session {
+    stub.session()
+        .with_picker(Arc::new(|_| Ok(Some("/picked".to_owned()))))
+}
+
+async fn ask_of(session: &Session, capability: &str, input: Value) -> Value {
+    session
+        .call("projects-ui", Phase::Act, capability, &input)
+        .await
+}
+
+#[test]
+fn a_home_move_sends_only_the_owners_folder_and_the_pick_it_was_given() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let input = json!({ "target": "1" });
+        let answer = ask_of(&session, "projects.move_home", input).await;
+        assert_eq!(answer["ask"]["kind"], "folder");
+        assert!(
+            stub.seen.lock().unwrap().is_empty(),
+            "nothing is sent before the owner"
+        );
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        assert_eq!(session.choose(ticket).await, json!({ "path": "/picked" }));
+        let done = session.settle(ticket, true, None).await;
+        assert!(!done["reply"]["ok"].is_null(), "{done}");
+        let seen = stub.seen.lock().unwrap().clone();
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["value"], "/picked");
+        let call = seen.iter().find(|request| request["op"] == "call").unwrap();
+        assert_eq!(call["input"], r#"{"target":"981"}"#);
+        assert_eq!(call["confirm"], "7".repeat(64));
+    });
+}
+
+#[test]
+fn a_folder_call_without_a_pick_sends_nothing() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let answer = ask_of(&session, "owner.set_projects_folder", json!({})).await;
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let done = session.settle(ticket, true, None).await;
+        assert_eq!(done["reply"]["refused"]["code"], "owner_declined");
+        assert!(stub.seen.lock().unwrap().is_empty());
+        let named = json!({ "name": "app" });
+        let answer = ask_of(&session, "owner.new_project_folder", named).await;
+        assert_eq!(answer["ask"]["kind"], "confirm");
+        assert_eq!(answer["ask"]["detail"], "app");
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let done = session.settle(ticket, true, None).await;
+        assert_eq!(done["reply"]["ok"], json!({}));
+        assert_eq!(stub.count("pick"), 1);
     });
 }

@@ -1,3 +1,4 @@
+use crate::picker;
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -13,6 +14,9 @@ use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 mod owner;
+
+/// What shows the owner a folder dialog and answers what was picked.
+type Picker = dyn Fn(picker::Title) -> Result<Option<String>, &'static str> + Send + Sync;
 
 /// The most sessions held at once, the host's own session table size.
 pub const SESSIONS_MAX: usize = 32;
@@ -150,6 +154,7 @@ pub struct Session {
     permits: Semaphore,
     timing: Timing,
     asks: Mutex<owner::Asks>,
+    picker: Arc<Picker>,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -259,7 +264,14 @@ impl Session {
             permits: Semaphore::new(EXCHANGES_MAX),
             timing,
             asks: Mutex::default(),
+            picker: Arc::new(picker::choose),
         }
+    }
+
+    /// The same sessions with another picker in the OS dialog's place.
+    #[cfg(test)]
+    fn with_picker(self, picker: Arc<Picker>) -> Self {
+        Self { picker, ..self }
     }
 
     /// What the last exchanges showed.
@@ -490,6 +502,9 @@ impl Session {
             || !input.is_object()
         {
             return refused("sdk_input_invalid");
+        }
+        if let (Phase::Act, Some(folder)) = (phase, owner::Folder::of(capability)) {
+            return self.ask_folder(plugin, folder, capability, input);
         }
         let text = input.to_string();
         let quoted = (

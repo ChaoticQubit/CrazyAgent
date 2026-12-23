@@ -15,6 +15,7 @@ export function createSession(invoke) {
     }).catch(() => UNREACHED),
     close: (plugin, release) => invoke("session_close", { plugin, release }).catch(() => undefined),
     pull: (watches) => invoke("session_feed", { watches }),
+    choose: (ticket) => invoke("owner_choose", { ticket }).catch(() => ({ failed: "folder_dialog_failed" })),
     settle: (ticket, approve, key) => invoke("owner_answer", { ticket, approve, key }).catch(() => UNREACHED),
   });
 }

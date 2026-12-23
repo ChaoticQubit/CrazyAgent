@@ -1,5 +1,6 @@
 mod feed;
 mod link;
+mod picker;
 mod session;
 
 use std::borrow::Cow;
@@ -52,6 +53,12 @@ async fn owner_answer(
 ) -> Result<Value, String> {
     let key = key.map(zeroize::Zeroizing::new);
     Ok(session.settle(ticket, approve, key).await)
+}
+
+/// Shows the folder dialog for one held call, as [`Session::choose`].
+#[tauri::command]
+async fn owner_choose(session: tauri::State<'_, Session>, ticket: u64) -> Result<Value, String> {
+    Ok(session.choose(ticket).await)
 }
 
 /// Ends a plugin's waiting calls and, with `release`, its session.
@@ -128,7 +135,8 @@ fn main() {
             host_call,
             session_close,
             session_feed,
-            owner_answer
+            owner_answer,
+            owner_choose
         ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());

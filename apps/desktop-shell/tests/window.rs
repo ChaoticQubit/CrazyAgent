@@ -3,12 +3,13 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 5] = [
+const PERMISSIONS_ALLOWED: [&str; 6] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
     "allow-session-feed",
     "allow-owner-answer",
+    "allow-owner-choose",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -397,6 +398,7 @@ fn only_the_session_script_calls_a_host_command() {
         for command in [
             "host_call",
             "owner_answer",
+            "owner_choose",
             "session_close",
             "session_feed",
             "shell_status",

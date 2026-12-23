@@ -82,6 +82,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
     const entry = queue.shift();
     const { ask } = entry;
     const wantsKey = ask.kind === "secret";
+    const wantsFolder = ask.kind === "folder";
     const backdrop = el("div", "overlay-backdrop ask-backdrop");
     const panel = el("div", "overlay-panel ask-panel");
     panel.setAttribute("role", "dialog");
@@ -89,7 +90,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
     panel.setAttribute("aria-labelledby", "ask-title");
     panel.setAttribute("aria-describedby", "ask-words");
     const title = el("h2", "ask-title", wantsKey
-      ? `${shown(ask.asker)} asks for a key` : `${shown(ask.plugin)} asks you to confirm`);
+      ? `${shown(ask.asker)} asks for a key`
+      : `${shown(ask.plugin)} asks you to ${wantsFolder ? "choose a folder" : "confirm"}`);
     title.setAttribute("id", "ask-title");
     const words = el("p", "ask-words", shown(ask.words));
     words.setAttribute("id", "ask-words");
@@ -98,7 +100,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
     detail.setAttribute("tabindex", "0");
     detail.setAttribute("aria-label", "What will be sent");
     const cancel = button("Cancel", "btn");
-    const approve = button(wantsKey ? "Save key" : "Confirm", "btn primary");
+    const verb = wantsKey ? "Save key" : "Confirm";
+    const approve = button(wantsFolder ? "Choose folder" : verb, "btn primary");
     approve.setAttribute("disabled", "");
     const bar = el("div", "ask-bar");
     bar.append(cancel, approve);
@@ -117,11 +120,27 @@ export function createAsk({ document: doc, root, timers, changed }) {
     panel.append(title, words, name, detail, ...extra, bar);
     backdrop.append(panel);
     let armed = false;
+    let picked = false;
+    let choosing = false;
+    const choose = () => {
+      if (choosing) return;
+      choosing = true;
+      entry.choose().then((answer) => {
+        if (sheet === null || sheet.entry !== entry) return;
+        choosing = false;
+        if (answer.failed !== undefined) detail.textContent = `No folder dialog: ${shown(answer.failed)}`;
+        if (answer.path === undefined) return;
+        picked = true;
+        detail.textContent = shown(answer.path);
+        approve.textContent = "Confirm";
+      });
+    };
     cancel.addEventListener("click", (event) => {
       if (event.isTrusted === true) close(DECLINED);
     });
     const agree = () => {
       if (!armed) return;
+      if (wantsFolder && !picked) return choose();
       if (field === null) return close({ approve: true });
       const key = field.value;
       if (key === "") return;
@@ -149,8 +168,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
   }
 
   return Object.freeze({
-    open: (ask, asker) => new Promise((resolve) => {
-      const entry = { ask, asker, resolve, bound: null };
+    open: (ask, asker, choose) => new Promise((resolve) => {
+      const entry = { ask, asker, choose, resolve, bound: null };
       entry.bound = timers.set(() => expire(entry), ASK_MS_MAX);
       queue.push(entry);
       next();

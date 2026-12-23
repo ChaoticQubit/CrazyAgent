@@ -80,7 +80,7 @@ export function createFrame(env) {
       const resume = hold();
       let choice = { approve: false };
       if (resume !== null) {
-        choice = await ask.open(answer.ask, plugin);
+        choice = await ask.open(answer.ask, plugin, () => env.session.choose(ticket));
         resume();
       }
       answer = await env.session.settle(ticket, choice.approve, choice.key);
