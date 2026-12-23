@@ -437,9 +437,9 @@ const { button, el, stack, text } = __m2;
 const WORDS                                      = {
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
-  agents_task_invalid: "Write what the agent should do, in 32 KB or less.",
-  agents_message_invalid: "Write a message of 32 KB or less.",
-  agents_commit_message_invalid: "Write a commit message of 32 KB or less.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
@@ -462,6 +462,7 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 

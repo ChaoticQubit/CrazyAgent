@@ -84,7 +84,7 @@ export async function follow(host: Host, id: string, held: Transcript): Promise<
   }
 }
 
-const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}]/gu;
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 const drawn = (value: string): string => {
   const plain = value.replace(UNDRAWABLE, " ");

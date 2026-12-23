@@ -1,8 +1,8 @@
 use alloc::string::String;
 use sdk::Refusal;
 
-/// The most bytes of a task or a message, the provider's bound.
-const TASK_BYTES_MAX: usize = 32 * 1024;
+/// The most bytes of a task or a message, what one text value of a call holds.
+const TASK_BYTES_MAX: usize = sdk::TEXT_BYTES_MAX;
 const ID_BYTES_MAX: usize = 64;
 const PROJECT_BYTES_MAX: usize = 128;
 const AGENT_PREFIX: &str = "ag-";
@@ -61,7 +61,7 @@ pub fn harness(id: &str) -> Result<(), Refusal> {
     refuse(word(id, ID_BYTES_MAX), "agents_harness_unserved")
 }
 
-/// A first task: text with something in it, within the provider bound and with no NUL.
+/// A first task: text with something in it, within one text value and with no NUL.
 ///
 /// # Errors
 ///

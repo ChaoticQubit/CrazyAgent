@@ -11,6 +11,7 @@ const printed = lines(
   { type: "system", subtype: "init" },
   { type: "assistant", message: { content: [{ type: "text", text: "Reading\tthe code\u202e" }, { type: "tool_use", name: "Read" }] } },
   { type: "result", result: "Done." },
+  { type: "result", result: "half \ud800 pair" },
 );
 const fixtures = (over = {}) => ({
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")] }),
@@ -43,7 +44,7 @@ test("Show output reads the run once from where it stopped and draws what the ag
   await draw(plugin);
   await plugin.act("show:ag-1");
   const page = await draw(plugin);
-  for (const want of ["Reading the code ", "Used Read", "Done."]) {
+  for (const want of ["Reading the code ", "Used Read", "Done.", "half   pair"]) {
     assert.ok(texts(page).includes(want), `${want} in ${JSON.stringify(texts(page))}`);
   }
   await draw(plugin);
@@ -178,4 +179,24 @@ test("bad days save nothing, and a refused read or save says so", async () => {
   assert.ok(texts(await settings(plugin)).includes("That didn't work (agents_record_write_failed)."));
   const down = await loadPlugin("agents-ui", { "agent_desk.cleanup": refused() });
   assert.ok(texts(await settings(down)).includes("Couldn't load the finished agents setting."));
+});
+
+test("a discarded agent offers no removal, and an unserved harness is not started again", async () => {
+  const items = [{ ...agent("ag-5", "stopped"), harness: "codex" }, agent("ag-6", "discarded")];
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.list": ok({ items }), "agent_desk.finished": ok({ items: [items[1]] }),
+    "agent_desk.restart": refused("agents_harness_unserved"),
+  }));
+  const before = actions(await draw(plugin));
+  assert.ok(before.includes("restart:ag-5"));
+  assert.ok(!before.includes("remove:ag-6"));
+  await plugin.act("restart:ag-5");
+  assert.ok(!actions(await draw(plugin)).includes("restart:ag-5"));
+});
+
+test("a task over the bus bound says how long it may be", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("cap_input_too_large") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "claude-code", "task.0": "long" });
+  assert.ok(texts(await draw(plugin)).includes("That text is too long. Use 8 KB or less."));
 });

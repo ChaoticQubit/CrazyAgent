@@ -29,6 +29,7 @@ const page = {
   problem: "",
   turn: 0,
   unserved: new Set<string>(),
+  harnesses: new Map<string, string>(),
   read: new Map<string, Transcript>(),
 };
 
@@ -49,12 +50,14 @@ function startForm(): Tree {
 function buttons(agent: Agent): Tree[] {
   const id = agent.id;
   if (!actionable(id)) return [];
+  page.harnesses.set(id, agent.harness);
   const open = page.open === id;
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
   if (agent.state === "running") return [output, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
   const kept = page.read.has(id) ? [output] : [];
-  if (agent.state === "stopped" || agent.state === "finished") return [...kept, button("Start again", `restart:${id}`)];
-  return [...kept, button("Remove copy", `remove:${id}`)];
+  if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
+  if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
+  return [...kept, button("Start again", `restart:${id}`)];
 }
 
 async function card(host: Host, agent: Agent): Promise<Tree> {
@@ -140,10 +143,13 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   return reply(await agentsPage(host, page.project));
 }
 
-/** Records how a write ended: its sentence when refused, else a fresh set of fields. Input:
- * the result. Output: whether it passed. */
-function settled(result: Result<unknown>): boolean {
+/** Records how a write ended: its sentence when refused, and a harness the host does not serve.
+ * Inputs: the result and the harness the write started, if any. Output: whether it passed. */
+function settled(result: Result<unknown>, harness = ""): boolean {
   page.problem = result.ok ? "" : words(result.refusal);
+  if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
+    page.unserved.add(harness);
+  }
   return result.ok;
 }
 
@@ -155,10 +161,7 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
     return;
   }
   const started = await start(host, page.project, harness, task);
-  if (!started.ok && "code" in started.refusal && started.refusal.code === "agents_harness_unserved") {
-    page.unserved.add(harness);
-  }
-  if (settled(started) && started.ok) {
+  if (settled(started, harness) && started.ok) {
     page.turn += 1;
     page.open = started.value.id;
   }
@@ -183,7 +186,8 @@ export async function act(
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
-    if (settled(await restart(host, id))) page.read.delete(id);
+    const harness = page.harnesses.get(id) ?? "";
+    if (settled(await restart(host, id), harness)) page.read.delete(id);
   } else if (verb === "remove") settled(await remove(host, id));
   else if (verb === "leftover") settled(await removeLeftover(host, page.project, id));
 }

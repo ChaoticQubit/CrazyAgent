@@ -35,8 +35,8 @@ fn a_harness_is_one_word() {
 
 #[test]
 fn a_task_and_a_message_are_bounded_text_with_something_in_it() {
-    let longest = "a".repeat(32 * 1024);
-    let over = "a".repeat(32 * 1024 + 1);
+    let longest = "a".repeat(8 * 1024);
+    let over = "a".repeat(8 * 1024 + 1);
     assert!(check::task(&longest).is_ok());
     assert!(check::message("go on").is_ok());
     assert!(check::commit_message("wip").is_ok());

@@ -437,9 +437,9 @@ const { button, el, stack, text } = __m2;
 const WORDS                                      = {
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
-  agents_task_invalid: "Write what the agent should do, in 32 KB or less.",
-  agents_message_invalid: "Write a message of 32 KB or less.",
-  agents_commit_message_invalid: "Write a commit message of 32 KB or less.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
@@ -462,6 +462,7 @@ const WORDS                                      = {
   agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
   capability_needs_owner: "Nothing was done. This needs your confirmation.",
 };
 
@@ -604,7 +605,7 @@ async function follow(host      , id        , held            )                {
   }
 }
 
-const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}]/gu;
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 const drawn = (value        )         => {
   const plain = value.replace(UNDRAWABLE, " ");
@@ -648,6 +649,7 @@ const page = {
   problem: "",
   turn: 0,
   unserved: new Set        (),
+  harnesses: new Map                (),
   read: new Map                    (),
 };
 
@@ -668,12 +670,14 @@ function startForm()       {
 function buttons(agent       )         {
   const id = agent.id;
   if (!actionable(id)) return [];
+  page.harnesses.set(id, agent.harness);
   const open = page.open === id;
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
   if (agent.state === "running") return [output, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
   const kept = page.read.has(id) ? [output] : [];
-  if (agent.state === "stopped" || agent.state === "finished") return [...kept, button("Start again", `restart:${id}`)];
-  return [...kept, button("Remove copy", `remove:${id}`)];
+  if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
+  if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
+  return [...kept, button("Start again", `restart:${id}`)];
 }
 
 async function card(host      , agent       )                {
@@ -755,8 +759,11 @@ async function render(host      , input             )                       {
   return reply(await agentsPage(host, page.project));
 }
 
-function settled(result                 )          {
+function settled(result                 , harness = "")          {
   page.problem = result.ok ? "" : words(result.refusal);
+  if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
+    page.unserved.add(harness);
+  }
   return result.ok;
 }
 
@@ -768,10 +775,7 @@ async function startAgent(host      , inputs                                   )
     return;
   }
   const started = await start(host, page.project, harness, task);
-  if (!started.ok && "code" in started.refusal && started.refusal.code === "agents_harness_unserved") {
-    page.unserved.add(harness);
-  }
-  if (settled(started) && started.ok) {
+  if (settled(started, harness) && started.ok) {
     page.turn += 1;
     page.open = started.value.id;
   }
@@ -793,7 +797,8 @@ async function act(
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
-    if (settled(await restart(host, id))) page.read.delete(id);
+    const harness = page.harnesses.get(id) ?? "";
+    if (settled(await restart(host, id), harness)) page.read.delete(id);
   } else if (verb === "remove") settled(await remove(host, id));
   else if (verb === "leftover") settled(await removeLeftover(host, page.project, id));
 }
