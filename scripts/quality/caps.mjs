@@ -107,6 +107,10 @@ export const GENERATED = new Map([
   ["crates/sdk/ts/src/fixture_two/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures_generate_the_checked_in_goldens"],
   ["crates/sdk/ts/src/fixture_wire/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures_generate_the_checked_in_goldens"],
   ["apps/desktop-shell/frontend/sdk/", "apps/desktop-shell/test/sdk-js.test.mjs"],
+  ["plugins/t3/dashboard-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/keys-help/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/projects-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/questions-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
 ]);
 
 /**
