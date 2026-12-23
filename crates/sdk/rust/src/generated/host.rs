@@ -331,6 +331,12 @@ pub trait Host {
         after: core::option::Option<alloc::string::String>,
     ) -> Result<storage::KeyPage, Refusal>;
 
+    /// Calls update.settings (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_settings(&self) -> Result<update::UpdateSettings, Refusal>;
+
+    /// Calls update.check (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_check(&self) -> Result<core::option::Option<update::AvailableUpdate>, Refusal>;
+
     /// Calls update.set_channel (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(&self, channel: update::UpdateChannel) -> Result<(), Refusal>;
 

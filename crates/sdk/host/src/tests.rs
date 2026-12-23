@@ -848,6 +848,20 @@ struct UnusedUpdate;
 const UNUSED_UPDATE: UnusedUpdate = UnusedUpdate;
 
 impl sdk::generated::update::Provide for UnusedUpdate {
+    fn settings(
+        &self,
+        caller: &'static str,
+    ) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
+
+    fn check(
+        &self,
+        caller: &'static str,
+    ) -> Result<Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
+
     fn set_channel(
         &self,
         caller: &'static str,
@@ -1348,6 +1362,8 @@ fn each_none_provider_answers_provider_absent() {
     );
     seen(sdk::generated::storage::Provide::remove(none.storage, "plugin", String::new()).map(drop));
     seen(sdk::generated::storage::Provide::keys(none.storage, "plugin", None).map(drop));
+    seen(sdk::generated::update::Provide::settings(none.update, "plugin").map(drop));
+    seen(sdk::generated::update::Provide::check(none.update, "plugin").map(drop));
     seen(
         sdk::generated::update::Provide::set_channel(
             none.update,
@@ -1369,5 +1385,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 49);
+    assert_eq!(kernel, 51);
 }

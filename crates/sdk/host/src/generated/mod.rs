@@ -1398,6 +1398,32 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls update.settings (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_settings(&self) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        self.caller.call(
+            &update::SETTINGS,
+            (),
+            |_| update::check_settings_input(),
+            |_| self.providers.update.settings(self.caller.plugin()),
+            update::check_settings_output,
+        )
+    }
+
+    /// Calls update.check (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_check(
+        &self,
+    ) -> Result<core::option::Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        self.caller.call(
+            &update::CHECK,
+            (),
+            |_| update::check_check_input(),
+            |_| self.providers.update.check(self.caller.plugin()),
+            update::check_check_output,
+        )
+    }
+
     /// Calls update.set_channel (update.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(

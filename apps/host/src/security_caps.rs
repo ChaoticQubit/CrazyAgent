@@ -417,6 +417,14 @@ impl model_rows::Provide for Absent {
 }
 
 impl update::Provide for Absent {
+    fn settings(&self, _: &'static str) -> Result<update::UpdateSettings, Refusal> {
+        Err(absent())
+    }
+
+    fn check(&self, _: &'static str) -> Result<Option<update::AvailableUpdate>, Refusal> {
+        Err(absent())
+    }
+
     fn set_channel(&self, _: &'static str, _: update::UpdateChannel) -> Result<(), Refusal> {
         Err(absent())
     }

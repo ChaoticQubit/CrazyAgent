@@ -430,6 +430,20 @@ impl storage::Provide for Unprovided {
 }
 
 impl update::Provide for Unprovided {
+    fn settings(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        Err(unprovided())
+    }
+
+    fn check(
+        &self,
+        _caller: &'static str,
+    ) -> Result<core::option::Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        Err(unprovided())
+    }
+
     fn set_channel(
         &self,
         _caller: &'static str,

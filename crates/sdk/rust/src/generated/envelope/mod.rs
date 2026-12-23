@@ -394,6 +394,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<storage::KeysInput>(input)?.into_parts();
             crate::wire::call_output(host.storage_keys(p0).map(storage::KeysOutput::from))
         }
+        "update.settings" => {
+            crate::wire::call_input::<update::SettingsInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_settings().map(update::SettingsOutput::from))
+        }
+        "update.check" => {
+            crate::wire::call_input::<update::CheckInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_check().map(update::CheckOutput::from))
+        }
         "update.set_channel" => {
             let (p0,) = crate::wire::call_input::<update::SetChannelInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -504,6 +512,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "storage.put" => Some(&super::storage::PUT),
         "storage.remove" => Some(&super::storage::REMOVE),
         "storage.keys" => Some(&super::storage::KEYS),
+        "update.settings" => Some(&super::update::SETTINGS),
+        "update.check" => Some(&super::update::CHECK),
         "update.set_channel" => Some(&super::update::SET_CHANNEL),
         "workflow.start" => Some(&super::workflow::START),
         "workflow.status" => Some(&super::workflow::STATUS),

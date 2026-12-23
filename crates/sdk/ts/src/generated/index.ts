@@ -109,6 +109,8 @@ export const CAPABILITIES: readonly Capability[] = [
   storage.PUT,
   storage.REMOVE,
   storage.KEYS,
+  update.SETTINGS,
+  update.CHECK,
   update.SET_CHANNEL,
   workflow.START,
   workflow.STATUS,

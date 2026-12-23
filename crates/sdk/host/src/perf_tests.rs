@@ -302,6 +302,18 @@ impl settings::Provide for Noop {
 }
 
 impl update::Provide for Noop {
+    fn settings(&self, _: &'static str) -> Result<update::UpdateSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn check(&self, _: &'static str) -> Result<Option<update::AvailableUpdate>, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn set_channel(&self, _: &'static str, channel: update::UpdateChannel) -> Result<(), Refusal> {
         black_box(channel);
         Ok(())
