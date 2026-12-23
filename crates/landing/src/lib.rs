@@ -235,6 +235,25 @@ pub enum Verb {
     CheckAttr {
         tree: String,
     },
+    CurrentBranch,
+    EffectiveConfig {
+        lease: Lease,
+    },
+    Branches,
+    StageAll {
+        lease: Lease,
+    },
+    WriteTree {
+        lease: Lease,
+    },
+    Patch {
+        from: String,
+        to: String,
+    },
+    DropBranch {
+        branch: String,
+        old: String,
+    },
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -389,6 +408,44 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(spec);
             tail
         }
+        Verb::CurrentBranch => fixed(&["symbolic-ref", "-q", "--short", "HEAD"]),
+        Verb::EffectiveConfig { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["config", "--null", "--list"])
+        }
+        Verb::Branches => fixed(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
+        Verb::StageAll { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["add", "-A"])
+        }
+        Verb::WriteTree { lease } => {
+            words.extend(scoped(lease)?);
+            fixed(&["write-tree"])
+        }
+        Verb::Patch { from, to } => {
+            let mut tail = fixed(&[
+                "diff-tree",
+                "-r",
+                "-p",
+                "-M",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--end-of-options",
+            ]);
+            tail.extend([
+                object(from)?.to_owned(),
+                object(to)?.to_owned(),
+                "--".into(),
+            ]);
+            tail
+        }
+        Verb::DropBranch { branch, old } => {
+            let reference = format!("refs/heads/{}", branch_name(branch)?);
+            let mut tail = fixed(&["update-ref", "--no-deref", "-d", "--end-of-options"]);
+            tail.extend([reference, real_object(old)?.to_owned()]);
+            tail
+        }
         Verb::ChangedTree { from, to } => {
             let mut tail = fixed(&[
                 "diff-tree",
@@ -428,7 +485,16 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::ConfigWorktreeOn
         | Verb::Head
         | Verb::CatFileBatch
+        | Verb::CurrentBranch
+        | Verb::Branches
         | Verb::List => {}
+        Verb::StageAll { lease: held }
+        | Verb::WriteTree { lease: held }
+        | Verb::EffectiveConfig { lease: held } => {
+            all.extend(lease(held));
+        }
+        Verb::Patch { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
+        Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
         Verb::BranchRefs { branch } | Verb::BranchCommit { branch } => {
             all.push(branch.as_bytes());
         }
