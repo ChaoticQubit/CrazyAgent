@@ -15,8 +15,11 @@ use zeroize::Zeroizing;
 
 use host_client::session::{Lost, Phase, Session};
 
-/// The name the shell's terminal requests take their host session under.
-pub const SESSION_PLUGIN: &str = "native-terminal";
+/// The bundled plugin the terminal session says hello as. It holds no permission, and the
+/// `terminal` request needs none.
+pub const SESSION_PLUGIN: &str = "terminals-ui";
+/// Where that session is held, apart from the page plugin's own, which the frame releases.
+const SESSION_KEY: &str = "shell:terminals";
 
 /// The most typed bytes one request carries; hex doubles them inside one request frame.
 const INPUT_CHUNK_BYTES: usize = 16 * 1024;
@@ -182,7 +185,7 @@ impl Terminals {
 async fn ask(session: &Session, phase: Phase, action: &Value) -> Result<Value, Lost> {
     let action = Zeroizing::new(action.to_string());
     session
-        .on_session(SESSION_PLUGIN, phase, |id| {
+        .on_session_apart(SESSION_KEY, SESSION_PLUGIN, phase, |id| {
             Zeroizing::new(format!(
                 r#"{{"op":"terminal","session":"{id}","action":{}}}"#,
                 action.as_str()

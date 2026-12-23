@@ -8,7 +8,7 @@ use bus_gateway::listener;
 use bus_gateway::owner_client::KEYS;
 use host_client::session::{Session, Timing};
 use native_terminal::host::{Ending, Fed, Wire};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -362,4 +362,24 @@ fn the_shell_lists_what_it_opened_and_which_view_shows_it() {
     assert_eq!(terminals.list()[0].view, None);
     assert!(terminals.take("t").is_some());
     assert!(terminals.list().is_empty());
+}
+
+#[test]
+fn the_real_host_admits_the_terminal_session_and_serves_its_requests() {
+    let base = tempfile::tempdir().unwrap();
+    let host = crate::link::Sidecar::launch(crate::link::tests::host_over(base.path())).unwrap();
+    block_on(async {
+        let session = Session::new(
+            Ok(host.endpoint().to_path_buf()),
+            Box::new(|| false),
+            Timing::default(),
+        );
+        let read = json!({ "do": "read", "id": "shell-none", "from": 0 });
+        let reply = ask(&session, Phase::Render, &read).await.unwrap();
+        assert_eq!(
+            refusal(&reply).as_deref(),
+            Some("terminal_unknown"),
+            "{reply}"
+        );
+    });
 }

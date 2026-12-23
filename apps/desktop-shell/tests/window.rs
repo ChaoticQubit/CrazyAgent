@@ -3,13 +3,18 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 6] = [
+const PERMISSIONS_ALLOWED: [&str; 11] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
     "allow-session-feed",
     "allow-owner-answer",
     "allow-owner-choose",
+    "allow-terminal-open",
+    "allow-terminal-place",
+    "allow-terminal-ask",
+    "allow-terminal-close",
+    "allow-terminal-list",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -668,4 +673,21 @@ fn icons_draw_from_a_fixed_table_with_no_link_script_or_image() {
         !rich.contains("createElementNS"),
         "the view makes no element"
     );
+}
+
+#[test]
+fn only_the_terminal_script_calls_a_terminal_command() {
+    for (name, text) in frontend_scripts() {
+        for command in [
+            "terminal_open",
+            "terminal_place",
+            "terminal_ask",
+            "terminal_close",
+            "terminal_list",
+        ] {
+            if text.contains(&format!("\"{command}\"")) {
+                assert_eq!(name, "terminals.js", "{name} {command}");
+            }
+        }
+    }
 }
