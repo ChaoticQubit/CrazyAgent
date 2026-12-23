@@ -58,6 +58,14 @@ impl ModelHost {
         (port != 0 && dns_name(&name)).then_some(Self { name, port })
     }
 
+    /// The host of one https endpoint, none for another scheme or a host that is not a
+    /// plain DNS name. Input: the URL. Output: the host and its port.
+    pub fn for_https(endpoint: &str) -> Option<Self> {
+        let url = url::Url::parse(endpoint).ok()?;
+        let name = url.host_str().filter(|_| url.scheme() == "https")?;
+        Self::new(name, url.port_or_known_default()?)
+    }
+
     /// The host's DNS name, in lower case.
     pub fn name(&self) -> &str {
         &self.name

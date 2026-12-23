@@ -50,6 +50,9 @@ pub(crate) struct Record {
     pub(crate) base: String,
     pub(crate) target: String,
     pub(crate) account: u64,
+    /// Whether the agent's copy has a git folder of its own, set when it was made.
+    #[serde(default)]
+    pub(crate) own_branch: bool,
     /// The commit holding the changes set aside, while they are.
     #[serde(default)]
     pub(crate) kept: Option<String>,

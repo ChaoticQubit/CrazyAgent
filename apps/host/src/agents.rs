@@ -8,10 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
-use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues};
+use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
 use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
-use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::model_proxy::ModelProxy;
+use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::Verb;
 use sdk::Refusal;
@@ -20,7 +21,7 @@ use sdk::generated::agents::{
     LeftoverList, SignIn,
 };
 
-use crate::layout::{HostLayout, agent_sandbox_running};
+use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
@@ -30,6 +31,8 @@ mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
+mod own_branch;
+mod reach;
 mod records;
 mod sign_in;
 pub(crate) mod terminal;
@@ -109,6 +112,15 @@ pub trait Accounts: Send + Sync {
     fn release(&self, account: u64);
 }
 
+/// A harness that has started: its run and everything that lives as long as it.
+struct Spawned {
+    run: RunId,
+    driver: Driver,
+    credential: Option<Credential>,
+    installed: InstalledSandbox,
+    proxy: Option<ModelProxy>,
+}
+
 /// One started harness: its run, its files, the sandbox it runs in and the account it
 /// still holds.
 struct Live {
@@ -121,6 +133,8 @@ struct Live {
     credential: Option<Credential>,
     leaves: Leaves,
     _installed: InstalledSandbox,
+    /// Carries the run's traffic and closes with it.
+    _proxy: Option<ModelProxy>,
 }
 
 /// What the provider holds between calls.
@@ -263,7 +277,13 @@ impl AgentCaps {
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves, screen) {
-            Ok((run, driver, credential, installed)) => {
+            Ok(Spawned {
+                run,
+                driver,
+                credential,
+                installed,
+                proxy,
+            }) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
                     usage::Follower::start(usage::Source {
@@ -297,6 +317,7 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
+                        _proxy: proxy,
                     },
                 );
                 Ok(())
@@ -315,7 +336,7 @@ impl AgentCaps {
         start: Vec<String>,
         leaves: &Leaves,
         screen: Option<Size>,
-    ) -> Result<(RunId, Driver, Option<Credential>, InstalledSandbox), Refusal> {
+    ) -> Result<Spawned, Refusal> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -345,11 +366,18 @@ impl AgentCaps {
         .map_err(rejected)?;
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
         let (harness, endpoints) = harness_of(codex, &picked.account, picked.model.as_deref());
-        let remotes = endpoints
-            .into_iter()
-            .map(SandboxRemote::for_endpoint)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| rejected("agents_endpoint_refused"))?;
+        let paths = self.projects.launch_paths(&record.project)?;
+        let access = paths.policy().access;
+        if record.own_branch && access == AgentAccess::Sandboxed {
+            return Err(failed("agent_access_lowered"));
+        }
+        let choice = paths.policy().network;
+        let reach = reach::reach(
+            choice,
+            i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
+            &endpoints,
+        )
+        .map_err(failed)?;
         let (program, words) = built.argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
             &self.layout,
@@ -357,10 +385,14 @@ impl AgentCaps {
             &worktree,
             &leaves.home,
             &leaves.folder.join("tmp"),
-            SandboxNetwork::Only(remotes),
+            reach.network,
             &leaves.profile,
             Some(Path::new(program)),
-            &self.projects.launch_paths(&record.project)?,
+            &paths,
+            match record.own_branch {
+                true => Checkout::Own,
+                false => Checkout::Linked,
+            },
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");
@@ -390,17 +422,35 @@ impl AgentCaps {
             tools: true,
             identity_name: &identity.name,
             identity_email: &identity.email,
+            proxy: reach.proxy.as_ref().map(|proxy| Proxy {
+                port: proxy.port(),
+                direct_loopback: reach.direct,
+            }),
         };
         let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
             .map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
-            return Ok((run, Driver::Terminal, credential, installed));
+            let driver = Driver::Terminal;
+            let proxy = reach.proxy;
+            return Ok(Spawned {
+                run,
+                driver,
+                credential,
+                installed,
+                proxy,
+            });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
-            Ok(driver) => Ok((run, driver, credential, installed)),
+            Ok(driver) => Ok(Spawned {
+                run,
+                driver,
+                credential,
+                installed,
+                proxy: reach.proxy,
+            }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);
                 Err(failed(code))
@@ -859,6 +909,7 @@ impl agents::Provide for AgentCaps {
 
 impl AgentCaps {
     /// The rest of a start once an account is picked: record, worktree, harness.
+    #[expect(clippy::too_many_arguments)]
     fn started(
         &self,
         held: &mut Held,
@@ -869,6 +920,7 @@ impl AgentCaps {
         picked: &Picked,
         screen: Option<Size>,
     ) -> Result<Agent, Refusal> {
+        let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
         let base = git.id(&Verb::Head).map_err(failed)?;
@@ -889,10 +941,22 @@ impl AgentCaps {
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
+            own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;
         self.checkout(&record, &Self::worktree(&record))
             .map_err(failed)?;
+        if record.own_branch {
+            let admin = Self::lease(&record).gitdir;
+            own_branch::give(
+                &record.root,
+                &Self::worktree(&record),
+                &admin,
+                &record.branch,
+                &record.base,
+            )
+            .map_err(failed)?;
+        }
         self.launch(held, &record, picked, screen)?;
         record.state = State::Running;
         Self::put(held, record.clone())?;
@@ -904,8 +968,8 @@ impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
         held.sign_ins = sign_in::SignIns::default();
-        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
-            let _ = self.runs.stop(owner, run);
+        for shell in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(shell.run.0, shell.run.1);
         }
         for (_, live) in held.live.drain() {
             if let Some(usage) = &live.usage {

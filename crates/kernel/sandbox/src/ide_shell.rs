@@ -81,6 +81,43 @@ pub struct Launch<'a> {
 /// or Full access, which only the IDE server's own shell runs.
 #[cfg(target_os = "macos")]
 pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Command, SandboxError> {
+    let network = crate::policy::ide_network(launch.level, launch.network);
+    built(hooks, launch, network, |sandbox, homes| {
+        let tools = crate::toolchains::Toolchains::detect(launch.folder, homes);
+        let (sandbox, _) = sandbox
+            .allow_tools(&tools)?
+            .allow_extra_reads(launch.extra_reads)?;
+        Ok(sandbox)
+    })
+}
+
+/// [`command`] for a caller that decides the network and what the shell may read itself:
+/// `restrict` adds the toolchains and folders to the sandbox, last, and the launch's level,
+/// network choice and extra folders are not read. Inputs: the hooks, the launch, the
+/// network and the restriction. Output: the command, or the refusal [`command`] gives.
+#[cfg(target_os = "macos")]
+pub fn command_reaching(
+    hooks: &'static ProfileHooks,
+    launch: &Launch<'_>,
+    network: crate::net::SandboxNetwork,
+    restrict: impl FnOnce(
+        crate::profile::ProjectSandbox,
+    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
+) -> Result<Command, SandboxError> {
+    built(hooks, launch, network, |sandbox, _| restrict(sandbox))
+}
+
+/// Builds the command of [`command`] and [`command_reaching`].
+#[cfg(target_os = "macos")]
+fn built(
+    hooks: &'static ProfileHooks,
+    launch: &Launch<'_>,
+    network: crate::net::SandboxNetwork,
+    restrict: impl FnOnce(
+        crate::profile::ProjectSandbox,
+        &crate::toolchains::ToolHomes,
+    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
+) -> Result<Command, SandboxError> {
     use crate::error::invalid;
     use crate::paths::canonical;
     use crate::profile::ProjectSandbox;
@@ -88,7 +125,7 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     use crate::profile::env::{agent_variable_allowed, owner_terminal_env};
     use crate::profile::seatbelt::borrowed;
     use crate::toolchains;
-    use crate::toolchains::{ToolHomes, Toolchains};
+    use crate::toolchains::ToolHomes;
     if launch.level == AgentAccess::Full {
         return Err(invalid("a Full access terminal runs in the IDE server"));
     }
@@ -116,15 +153,13 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
     let homes = ToolHomes::owner()?;
     let scratch = toolchains::make_tmp(hooks.toolchain, &home)?;
     toolchains::prepare_cargo_home(hooks.toolchain, &home, &homes)?;
-    let network = crate::policy::ide_network(launch.level, launch.network);
-    let (sandbox, _) = ProjectSandbox::new(hooks, launch.folder, &home, &tmp, network)?
+    let sandbox = ProjectSandbox::new(hooks, launch.folder, &home, &tmp, network)?
         .guard_engine(launch.root)?
         .keep_ports(launch.kept_ports)?
-        .allow_tools(&Toolchains::detect(launch.folder, &homes))?
         .allow_scratch(&scratch)?
         .keep_owner_config()
-        .protect_agent_files(launch.agent_files)
-        .allow_extra_reads(launch.extra_reads)?;
+        .protect_agent_files(launch.agent_files);
+    let sandbox = restrict(sandbox, &homes)?;
     still_made_here(&home, &home_folder)?;
     let profile = place.join("shell.sb");
     sandbox.install(&profile)?;
@@ -169,6 +204,19 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
 pub fn command(
     _hooks: &'static ProfileHooks,
     _launch: &Launch<'_>,
+) -> Result<Command, SandboxError> {
+    Err(SandboxError::Unavailable(UNAVAILABLE.into()))
+}
+
+/// Refuses as [`command`] does where no sandbox is qualified for the terminal.
+#[cfg(not(target_os = "macos"))]
+pub fn command_reaching(
+    _hooks: &'static ProfileHooks,
+    _launch: &Launch<'_>,
+    _network: crate::net::SandboxNetwork,
+    _restrict: impl FnOnce(
+        crate::profile::ProjectSandbox,
+    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
 ) -> Result<Command, SandboxError> {
     Err(SandboxError::Unavailable(UNAVAILABLE.into()))
 }

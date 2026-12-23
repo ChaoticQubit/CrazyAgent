@@ -36,6 +36,7 @@ use crate::switches::HostSwitches;
 
 mod account_home;
 mod codex;
+mod policy;
 mod sign_in;
 mod terminal;
 mod usage;

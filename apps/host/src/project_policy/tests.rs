@@ -4,6 +4,7 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_storage::namespace;
 use rusqlite::Connection;
@@ -199,6 +200,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
     fs::write(docs.join("note"), "seen").unwrap();
     assert!(!plain.contains(&text(&docs)));
     let paths = LaunchPaths {
+        policy: Default::default(),
         reads: vec![text(&work), text(&docs), text(&legacy)],
         hidden: vec![text(&secret)],
     };
@@ -236,6 +238,7 @@ fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
     let outside = folders.root.join("outside");
     fs::create_dir(&outside).unwrap();
     let hidden = |path: &Path| LaunchPaths {
+        policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(path)],
     };
@@ -256,8 +259,45 @@ fn a_hidden_folder_with_tracked_files_refuses_the_launch() {
     fs::write(folders.project.join("secret/key"), "held").unwrap();
     git(&folders.project, &["add", "secret/key"]);
     let paths = LaunchPaths {
+        policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(&folders.project.join("secret"))],
     };
     assert_eq!(invalid_code(build(&folders, &paths)), "hidden_path_tracked");
+}
+
+#[test]
+fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
+    let folders = folders();
+    with_policies(folders.layout.state_root(), |policies, storage| {
+        let save = |policy: Option<&str>, version| {
+            let policy = policy.map(str::to_owned);
+            policies
+                .save(
+                    "project-ui",
+                    PROJECT.to_owned(),
+                    policy,
+                    vec![],
+                    vec![],
+                    version,
+                )
+                .unwrap()
+        };
+        let launched = || launch_paths(storage, PROJECT).map(|paths| paths.policy().clone());
+        let new = launched().unwrap();
+        assert_eq!(new, super::new_project_policy());
+        assert_eq!(new.network, AgentNetwork::Open);
+        let chosen = r#"{"access":"sandboxed","toolchains":[{"toolchain":"node","allowed":false}],"network":"none"}"#;
+        save(Some(chosen), 0);
+        let held = launched().unwrap();
+        assert_eq!(held.access, AgentAccess::Sandboxed);
+        assert_eq!(held.network, AgentNetwork::None);
+        assert_eq!(held.toolchains.len(), 1);
+        save(Some(r#"{"access":"full","toolchains":[]}"#), 1);
+        let expected = AgentAccess::Full
+            .refusal()
+            .map_or(super::FULL_UNSERVED, |(_, code)| code);
+        let code = expected.into();
+        assert_eq!(launched(), Err(Refusal::Failed { code }));
+    });
 }

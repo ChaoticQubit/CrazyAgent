@@ -5,8 +5,9 @@ use std::process::{Command, Stdio};
 
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::error::{SandboxError, invalid};
-use kernel_sandbox::policy::AgentPolicy;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths};
 use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
@@ -25,6 +26,10 @@ pub const RECORD_INVALID: &str = "project_policy_record_invalid";
 /// The refusal for an agent policy that does not parse or breaks its bounds.
 pub const POLICY_INVALID: &str = "agent_policy_invalid";
 
+/// The refusal for a launch at Full access, which this host cannot run yet: it has nothing
+/// to stop the processes such a run leaves behind.
+pub const FULL_UNSERVED: &str = "agents_full_access_unserved";
+
 /// The refusal for a save that names another version than the saved one.
 pub const STALE: &str = "stale_revision";
 
@@ -38,33 +43,45 @@ struct Record {
     version: u64,
 }
 
-/// The extra folders a project's agents may read and the folders they are kept out of, as
-/// saved. Every one is checked again when a sandbox is built. Outside tests
+/// What a launch takes from a project's saved policy: the access level, the network choice,
+/// the toolchain choices, the extra folders agents may read and the folders they are kept
+/// out of. Every one is checked again when a sandbox is built. Outside tests
 /// [`launch_paths`] is the one way to make it, so no launch can name an empty list in place
 /// of the saved one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Default))]
 pub struct LaunchPaths {
+    policy: AgentPolicy,
     reads: Vec<String>,
     hidden: Vec<String>,
 }
 
 impl LaunchPaths {
-    /// Tells whether any folder is kept from the project's agents. Output: the answer.
-    pub(crate) fn hides(&self) -> bool {
-        !self.hidden.is_empty()
+    /// The access level, network and toolchain choices of the launch.
+    pub(crate) fn policy(&self) -> &AgentPolicy {
+        &self.policy
+    }
+
+    /// Test helper: paths that carry one policy and no folder. Input: the policy.
+    #[cfg(test)]
+    pub(crate) fn under(policy: AgentPolicy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
     }
 
     /// Test helper: paths that keep the agents out of one folder. Input: the folder.
     #[cfg(test)]
     pub(crate) fn hiding(folder: &str) -> Self {
         Self {
+            policy: AgentPolicy::default(),
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
         }
     }
 
-    /// Puts the folders into a sandbox. A read folder that no longer passes its checks is
+    /// Puts the toolchains the project may use and the folders into a sandbox. A read folder that no longer passes its checks is
     /// left out. A hidden folder that is gone, sits outside the project, holds tracked
     /// files or cannot be hidden refuses the launch. Hidden folders are added last, so no
     /// read folder reopens one. Inputs: the hooks, the sandbox, the project root and the
@@ -81,7 +98,9 @@ impl LaunchPaths {
             .iter()
             .filter_map(|text| extra_paths::checked(hooks, text, data_root).ok())
             .collect();
-        let (mut sandbox, _) = sandbox.allow_extra_reads(&reads)?;
+        let homes = ToolHomes::owner()?;
+        let tools = Toolchains::grant(&homes, &self.policy.allowed(project_root));
+        let (mut sandbox, _) = sandbox.allow_tools(&tools)?.allow_extra_reads(&reads)?;
         let hidden = hidden_paths::checked_all(&self.hidden, project_root).map_err(invalid)?;
         hidden_paths::none_tracked(hooks, project_root, &hidden).map_err(invalid)?;
         for folder in &hidden {
@@ -174,11 +193,47 @@ fn record(storage: &dyn storage::Provide, project: &str) -> Result<Record, Refus
     }
 }
 
-/// The folders a launch of a project's agent takes into its sandbox. Inputs: the storage
-/// and the project. Output: them, or the refusal, on which no agent starts.
+/// The policy of a project nothing was saved for, as 2.4.4 makes a new project: Own branch
+/// where this system can run it, else Sandboxed, with the open network and the toolchains
+/// the project uses. Output: the policy.
+pub(crate) fn new_project_policy() -> AgentPolicy {
+    let access = match AgentAccess::NEW_PROJECT.unavailable() {
+        None => AgentAccess::NEW_PROJECT,
+        Some(_) => AgentAccess::Sandboxed,
+    };
+    AgentPolicy {
+        access,
+        network: AgentNetwork::Open,
+        ..AgentPolicy::default()
+    }
+}
+
+/// The policy a record holds, checked again. Input: its JSON, none when never saved.
+/// Output: the policy, or the refusal of one that does not read or that this system cannot
+/// run.
+fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
+    let policy = match saved {
+        None => new_project_policy(),
+        Some(text) => {
+            serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?
+        }
+    };
+    policy.validate().map_err(failed)?;
+    if let Some((_, code)) = policy.access.refusal() {
+        return Err(failed(code));
+    }
+    if policy.access == AgentAccess::Full {
+        return Err(failed(FULL_UNSERVED));
+    }
+    Ok(policy)
+}
+
+/// What a launch in a project takes into its sandbox. Inputs: the storage and the project.
+/// Output: it, or the refusal, on which nothing starts.
 pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<LaunchPaths, Refusal> {
     let held = record(storage, project)?;
     Ok(LaunchPaths {
+        policy: launch_policy(held.policy.as_deref())?,
         reads: held.read_paths,
         hidden: held.hidden_paths,
     })
