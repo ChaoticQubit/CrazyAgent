@@ -747,6 +747,16 @@ function decodeStoredPolicy(value      )               {
   };
 }
 
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
 const GET             = {
   name: "project_policy.get",
   tier: "kernel",
@@ -798,7 +808,7 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
+return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
 })();
 
 const __m7 = (() => {

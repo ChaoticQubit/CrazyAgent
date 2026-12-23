@@ -968,6 +968,9 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::fs::Provide::move_project(none.fs, "plugin", String::new(), String::new())
             .map(drop),
     );
+    seen(sdk::generated::fs::Provide::end_home_move(
+        none.fs, "plugin", true,
+    ));
     seen(
         sdk::generated::fs::Provide::move_home(
             none.fs,
@@ -1305,5 +1308,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 109);
+    assert_eq!(kernel, 112);
 }

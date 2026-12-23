@@ -165,7 +165,7 @@ fn the_bundled_tables_build_a_grant_table() {
 #[test]
 fn the_unchecked_constructor_is_test_only() {
     for manifest in [
-        include_str!("../../../crazyagent/Cargo.toml"),
+        include_str!("../../../../apps/host/Cargo.toml"),
         include_str!("../../../sdk/host/Cargo.toml"),
     ] {
         let mut table = "";

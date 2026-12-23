@@ -4,16 +4,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { sidecars, TARGETS } from "../release/assets.mjs";
+import { BUILT_AS, bundled, TARGETS } from "../release/assets.mjs";
 
 /** The allowlist of shipped packages that still reach the engine, relative to the repository root. */
 export const ALLOWLIST = "scripts/quality/no-engine-allow.json";
 
 /** The most entries the allowlist may hold; it only shrinks, so this only comes down. */
-export const ALLOW_MAX = 1;
+export const ALLOW_MAX = 0;
 
 /** The only package names the allowlist may hold, so a same-size swap for another package fails. */
-export const ALLOW_NAMES = Object.freeze(["crazyagent-desktop"]);
+export const ALLOW_NAMES = Object.freeze([]);
 
 /** The 2.4.4 engine package no shipped package may depend on. */
 export const ENGINE = "crazyagent";
@@ -38,7 +38,7 @@ const STDERR_TAIL_LINES = 3;
  * Output: the names, sorted and unique.
  */
 export function shippedNames() {
-  const names = new Set(Object.keys(TARGETS).flatMap((target) => sidecars(target)));
+  const names = new Set(Object.keys(TARGETS).flatMap((target) => bundled(target).map((name) => BUILT_AS[name] ?? name)));
   assert(names.size > 0);
   return [...names].sort();
 }
@@ -60,7 +60,7 @@ export function shippedPackages(metadata, names) {
       .filter((item) => item.targets.some((target) => target.name === name && target.kind.includes("bin")))
       .map((item) => item.name)
       .sort();
-    const builders = all.length > 1 ? all.filter((builder) => builder !== ENGINE) : all;
+    const builders = all;
     if (NOT_CARGO.includes(name)) {
       if (builders.length > 0) {
         problems.push(`${name}: in NOT_CARGO as not built by cargo, yet ${builders.join(", ")} builds it`);

@@ -111,3 +111,48 @@ fn a_paste_is_saved_only_for_the_plugin_it_names() {
     drop(held);
     assert_eq!(accounts(&dispatch).as_array().map(Vec::len), Some(1));
 }
+
+#[test]
+fn an_agent_runs_on_the_key_the_owner_pasted() {
+    use crate::agents::Accounts as _;
+    use crate::agents::host::HostAccounts;
+    for (provider, address, harness, upstream) in [
+        (
+            "anthropic_api",
+            "api.anthropic.com",
+            "claude-code",
+            "https://api.anthropic.com",
+        ),
+        (
+            "openai_api",
+            "api.openai.com",
+            "codex",
+            "https://api.openai.com/v1",
+        ),
+    ] {
+        let (root, dispatch, store) = rig();
+        let draft = DRAFT.replace("openrouter", provider);
+        let entry = OwnerEntry {
+            plugin: "model-access",
+            hosts: vec![address.to_owned()],
+            value: SecretString::new(KEY.as_bytes().to_vec()).unwrap(),
+        };
+        let reply = dispatch.paste("viewer", "model.add", draft.as_bytes(), entry);
+        let saved: Value = serde_json::from_slice(&reply).unwrap();
+        assert!(saved["output"].is_string(), "{saved}");
+        let db = crate::store::open(root.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO model_pools(id,name) VALUES('p','P');
+             INSERT INTO model_pool_projects(pool,project) VALUES('p','p1');
+             INSERT INTO model_pool_members(pool,position,account)
+             SELECT 'p',0,seq FROM model_accounts;",
+        )
+        .unwrap();
+        let keys = super::SavedKeys::holding(root.path(), store);
+        let accounts = HostAccounts(root.path().to_path_buf(), Box::new(keys));
+        let picked = accounts.pick(harness, "p1", "look").expect("an account");
+        let key = picked.key.expect("a saved key");
+        assert_eq!(key.upstream, upstream);
+        assert_eq!(key.value.expose(), KEY);
+    }
+}

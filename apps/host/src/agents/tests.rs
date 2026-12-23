@@ -36,6 +36,9 @@ use crate::switches::HostSwitches;
 
 mod account_home;
 mod codex;
+mod keyed;
+mod policy;
+mod repository;
 mod sign_in;
 mod terminal;
 mod usage;
@@ -52,6 +55,15 @@ const HARNESS: &str = "#!/bin/sh\n\
     printf 'x' > ../../../escaped.txt 2>/dev/null\n\
     echo ready\n\
     while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
+
+/// A key store that holds nothing.
+pub(crate) struct NoKeys;
+
+impl crate::agents::Keys for NoKeys {
+    fn key(&self, _: u64, _: &str) -> Result<kernel_security::secret::SecretString, &'static str> {
+        Err("agents_account_key_missing")
+    }
+}
 
 struct OneProject(PathBuf);
 
@@ -72,6 +84,7 @@ impl Accounts for Counted {
     fn pick(&self, harness: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
         self.0.lock().expect("log").push(format!("pick {harness}"));
         Ok(Picked {
+            key: None,
             id: 7,
             account: Account::Subscription,
             model: None,
@@ -317,7 +330,7 @@ fn provider(
     env: &[(&'static str, OsString)],
     bin: &Path,
     project: &Path,
-    accounts: &Counted,
+    accounts: &(impl Accounts + Clone + 'static),
 ) -> AgentCaps {
     let layout = layout_of(env);
     let home = PathBuf::from(&env[0].1);
@@ -786,7 +799,7 @@ fn started_agent_reads(hide: bool) -> String {
         layout,
         places,
         Box::new(HostProjects(state_root.clone())),
-        Box::new(HostAccounts(state_root.clone())),
+        Box::new(HostAccounts(state_root.clone(), Box::new(NoKeys))),
     )
     .expect("the provider");
     let dispatch = Dispatch::new(

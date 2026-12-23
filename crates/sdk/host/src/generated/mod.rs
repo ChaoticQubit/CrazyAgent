@@ -227,6 +227,31 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn repository(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Repository, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn create_repository(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _commit: alloc::vec::Vec<alloc::string::String>,
+        _left_out: alloc::vec::Vec<alloc::string::String>,
+        _digest: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn commit_owner_files(
         &self,
         _host: &dyn sdk::Host,
@@ -1058,6 +1083,17 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn end_move(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _finish: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn move_home(
         &self,
         _host: &dyn sdk::Host,
@@ -1721,6 +1757,64 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.repository (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Repository, Refusal> {
+        self.caller.serve(
+            &agent_desk::REPOSITORY,
+            project,
+            |project| agent_desk::check_repository_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .repository(&host, self.caller.plugin(), project)
+            },
+            agent_desk::check_repository_output,
+        )
+    }
+
+    /// Calls agent_desk.create_repository (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        self.caller.serve(
+            &agent_desk::CREATE_REPOSITORY,
+            (project, commit, left_out, digest),
+            |(project, commit, left_out, digest)| {
+                agent_desk::check_create_repository_input(project, commit, left_out, digest)
+            },
+            |provider, (project, commit, left_out, digest)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.agent_desk.create_repository(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    commit,
+                    left_out,
+                    digest,
+                )
+            },
+            agent_desk::check_create_repository_output,
+        )
+    }
+
     /// Calls agent_desk.commit_owner_files (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_commit_owner_files(
@@ -2113,6 +2207,53 @@ impl sdk::Host for Bound<'_, '_> {
                     .branches(self.caller.plugin(), project)
             },
             agents::check_branches_output,
+        )
+    }
+
+    /// Calls agents.repository (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Repository, Refusal> {
+        self.caller.call(
+            &agents::REPOSITORY,
+            project,
+            |project| agents::check_repository_input(project),
+            |project| {
+                self.providers
+                    .agents
+                    .repository(self.caller.plugin(), project)
+            },
+            agents::check_repository_output,
+        )
+    }
+
+    /// Calls agents.create_repository (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        self.caller.call(
+            &agents::CREATE_REPOSITORY,
+            (project, commit, left_out, digest),
+            |(project, commit, left_out, digest)| {
+                agents::check_create_repository_input(project, commit, left_out, digest)
+            },
+            |(project, commit, left_out, digest)| {
+                self.providers.agents.create_repository(
+                    self.caller.plugin(),
+                    project,
+                    commit,
+                    left_out,
+                    digest,
+                )
+            },
+            agents::check_create_repository_output,
         )
     }
 
@@ -2905,6 +3046,22 @@ impl sdk::Host for Bound<'_, '_> {
             fs::check_move_home_input,
             |target| self.providers.fs.move_home(self.caller.plugin(), target),
             fs::check_move_home_output,
+        )
+    }
+
+    /// Calls fs.end_home_move (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &fs::END_HOME_MOVE,
+            finish,
+            fs::check_end_home_move_input,
+            |finish| {
+                self.providers
+                    .fs
+                    .end_home_move(self.caller.plugin(), finish)
+            },
+            fs::check_end_home_move_output,
         )
     }
 
@@ -4634,6 +4791,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.choices (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_choices(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::PolicyChoices, Refusal> {
+        self.caller.call(
+            &project_policy::CHOICES,
+            project,
+            |project| project_policy::check_choices_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .choices(self.caller.plugin(), project)
+            },
+            project_policy::check_choices_output,
+        )
+    }
+
     /// Calls project_policy.get (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_get(
@@ -4964,6 +5140,27 @@ impl sdk::Host for Bound<'_, '_> {
                     .move_project(&host, self.caller.plugin(), project, name)
             },
             projects::check_move_project_output,
+        )
+    }
+
+    /// Calls projects.end_move (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_end_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::END_MOVE,
+            finish,
+            projects::check_end_move_input,
+            |provider, finish| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .end_move(&host, self.caller.plugin(), finish)
+            },
+            projects::check_end_move_output,
         )
     }
 

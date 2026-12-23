@@ -355,6 +355,16 @@ function moveProject(
   return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
 }
 
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
 const MOVE_HOME             = {
   name: "projects.move_home",
   tier: "t1",
@@ -519,7 +529,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -557,9 +567,11 @@ const SENTENCES                                   = {
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
   home_move_unreadable: "Your projects folder can't be read. Check its permissions.",
   home_move_too_many: "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved.",
-  home_move_in_progress: "An earlier move stopped part way. Quit CrazyAgent and open it again to finish it, then try again.",
+  home_move_in_progress: "An earlier move stopped part way. Finish or undo it in Settings, under Projects folder.",
   move_project_in_progress: "A project is being moved. Try again when it is done.",
-  home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
+  home_move_partial: "Some projects were moved and couldn't be moved back. Finish or undo the move in Settings, under Projects folder.",
+  home_move_folder_missing: "A project folder is in neither place. Put it back into one of the two folders, then try again.",
+  home_copy_unverified: "Two copies of a project differ. Keep the one you want, then try again. Nothing was removed.",
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
 };
 
@@ -578,7 +590,16 @@ async function draw(host      )                {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable } = status.value;
+  const { set, readable, unfinished } = status.value;
+  if (unfinished) {
+    return stack(
+      head,
+      ...noted(note),
+      text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
+      button("Finish moving", "home:finish"),
+      button("Undo the move", "home:undo"),
+    );
+  }
   return stack(
     head,
     ...noted(note),
@@ -599,10 +620,17 @@ async function change(host      , move         )                {
     : problem("Couldn't move your projects folder.", answer.refused);
 }
 
+async function end(host      , finish         )                {
+  const answer = await host.call("projects.end_move", { finish });
+  note = "ok" in answer
+    ? { tone: "success", text: finish ? "Your projects moved to the new folder." : "The move was undone." }
+    : problem(finish ? "Couldn't finish the move." : "Couldn't undo the move.", answer.refused);
+}
+
 function forget()       {
   note = null;
 }
-return { chooseFolder, draw, change, forget };
+return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m5 = (() => {
@@ -1072,9 +1100,9 @@ return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, 
 
 const __m13 = (() => {
 const { checkUpdate, setChannel } = __m5;
-const { settings: readUpdates } = __m12;
-const { button, clean, el, stack, text } = __m0;
-const { failed, noted, top, unread } = __m3;
+const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m12;
+const { button, clean, el, heading, stack, text } = __m0;
+const { codeOf, failed, noted, top, unread } = __m3;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
 const SENTENCES                                   = {
   update_check_failed: "Couldn't reach the update server. Check your connection and try again.",
@@ -1082,38 +1110,119 @@ const SENTENCES                                   = {
   update_dev_not_published: "No dev release is published yet.",
   update_channel_invalid: "The saved update channel isn't valid. Choose Stable or Dev again.",
   update_io: "CrazyAgent couldn't save the update setting. Check that its data folder can be written.",
+  update_no_data_root: "CrazyAgent can't find its data folder on this computer.",
+  update_key_missing: "This build has no release signing key, so it can't update itself. Install it from the release page.",
+  update_not_newer: "That version is no longer newer than the one you have. Check again.",
+  update_version_changed: "A different version was published since the check. Check again.",
+  update_download_failed: "The download didn't finish. Nothing changed. Try again.",
+  update_too_large: "The download was larger than any CrazyAgent release, so it was stopped. Nothing changed.",
+  update_signature_invalid: "The download didn't match CrazyAgent's release signature, so nothing was installed.",
+  update_signed_version_mismatch: "The download was signed for a different version, so nothing was installed.",
+  update_signature_unversioned: "The release signature names no version, so nothing was installed.",
+  update_install_failed: "The update couldn't be installed. CrazyAgent is still on its current version.",
+  update_restart_pending: "An update is already installed. Restart to finish it.",
+  update_not_installed: "No installed update is waiting for a restart.",
+  update_link_cli_failed: "Couldn't install the command line tool. Try again.",
+  update_link_cli_unserved: "The command line tool can't be installed from this copy of CrazyAgent.",
   busy: "Another update step is still running. Wait for it to finish.",
 };
+const STALE                    = ["update_not_newer", "update_version_changed"];
+const UNANSWERED                    = ["owner_declined", "confirm_refused"];
+const UNAVAILABLE                 = { stage: "unavailable", version: null, downloaded: 0n, total: null, failure: null };
+const MEGABYTE = 1024 * 1024;
 
 let checked                                                = null;
 let note       = null;
+let terminal       = null;
 
-function found()         {
+async function progressOf(host      )                          {
+  const read = await readProgress(host);
+  return read.ok ? read.value : UNAVAILABLE;
+}
+
+function refusedNote(before      , what        , refusal         )       {
+  return UNANSWERED.includes(codeOf(refusal)) ? before : failed(what, refusal, SENTENCES);
+}
+
+const why = (code        )         =>
+  Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : clean(`Something went wrong with the update. (${code})`);
+
+const megabytes = (bytes        )         => `${(Number(bytes) / MEGABYTE).toFixed(1)} MB`;
+
+function downloadLine({ downloaded, total }                )         {
+  if (total === null || total === 0n) return `Downloading ${megabytes(downloaded)}`;
+  const percent = Math.min(100, Number((downloaded * 100n) / total));
+  return `Downloading ${megabytes(downloaded)} of ${megabytes(total)} (${percent}%)`;
+}
+
+function found(installs         )         {
   if (checked === null) return [button("Check now", "updates:check")];
   if (checked.found === null) return [text("CrazyAgent is up to date."), button("Check now", "updates:check")];
   const { version, current_version, notes } = checked.found;
   return [
     text(clean(`CrazyAgent ${version} is available. You have ${current_version}.`)),
     ...(notes === null ? [] : [text(clean(notes), "muted")]),
+    ...(installs ? [
+      text("CrazyAgent keeps running while it installs. Finish what is running before you restart, since a restart can stop it.", "muted"),
+      button("Download and install", "updates:install"),
+    ] : []),
     button("Check again", "updates:check"),
   ];
 }
+
+function failedInstall({ failure }                )         {
+  const code = failure ?? "unknown";
+  const reason = el({ kind: "notice", text: why(code), tone: "danger" });
+  if (!STALE.includes(code)) return [reason, button("Try again", "updates:install")];
+  if (checked?.found != null) return found(true);
+  const current = checked !== null && checked.found === null ? [text("CrazyAgent is up to date.")] : [];
+  return [reason, ...current, button("Try again", "updates:check")];
+}
+
+function status(progress                )         {
+  const named = clean(`CrazyAgent ${progress.version ?? ""}`);
+  switch (progress.stage) {
+    case "unavailable": return found(false);
+    case "idle": return found(true);
+    case "downloading": return [text(`Installing ${named}.`), text(downloadLine(progress), "muted")];
+    case "installing": return [text(`Installing ${named}.`), text("Installing...", "muted")];
+    case "installed": return [
+      text(`${named} is installed. Restart to finish.`),
+      text("Finish what is running first, since a restart can stop it.", "muted"),
+      button("Restart now", "updates:restart"),
+    ];
+    case "failed": return failedInstall(progress);
+  }
+}
+
+const busy = (progress                )          =>
+  progress.stage === "downloading" || progress.stage === "installing" || progress.stage === "installed";
 
 async function draw(host      )                {
   const title = top("Updates", "Which CrazyAgent you run and how it gets new versions.");
   const read = await readUpdates(host);
   if (!read.ok) return stack(title, unread("Couldn't load the update settings."));
   const { current_version, channel } = read.value;
+  const progress = await progressOf(host);
+  const switcher = busy(progress)
+    ? [text(`Channel: ${channel === "dev" ? "Dev" : "Stable"}`)]
+    : [
+      el({ kind: "segmented", id: "channel", label: "Update channel",
+        choices: CHANNELS.map(([value, label]) => ({ value, label })),
+        selected: channel === "dev" ? 1 : 0 }),
+      text("Stable gets tested releases. Dev gets every change as soon as it's merged.", "muted"),
+      button("Change channel", "updates:channel", ["channel"]),
+    ];
   return stack(
     title,
     text(clean(`CrazyAgent ${current_version}`)),
-    el({ kind: "segmented", id: "channel", label: "Update channel",
-      choices: CHANNELS.map(([value, label]) => ({ value, label })),
-      selected: channel === "dev" ? 1 : 0 }),
-    text("Stable gets tested releases. Dev gets every change as soon as it's merged.", "muted"),
-    button("Change channel", "updates:channel", ["channel"]),
-    ...found(),
+    ...switcher,
+    ...status(progress),
     ...noted(note),
+    heading("Command line tool"),
+    text("Use crazyagent in Terminal to open this app's terminal screens.", "muted"),
+    button("Install command line tool", "updates:cli"),
+    ...noted(terminal),
   );
 }
 
@@ -1124,6 +1233,26 @@ async function check(host      )                {
   if (!answer.ok) note = failed("Couldn't check for updates.", answer.refusal, SENTENCES);
 }
 
+async function install(host      )                {
+  const version = checked?.found?.version ?? (await progressOf(host)).version;
+  if (version === null) return;
+  const done = await installVersion(host, version);
+  if (done.ok) checked = null;
+  note = done.ok ? null : refusedNote(note, "Couldn't install the update.", done.refusal);
+}
+
+async function restart(host      )                {
+  const done = await restartApp(host);
+  note = done.ok ? null : refusedNote(note, "Couldn't restart.", done.refusal);
+}
+
+async function linkTerminal(host      )                {
+  const done = await linkCli(host);
+  terminal = done.ok
+    ? { tone: "success", text: "The command line tool is installed. Open a new Terminal window to use it." }
+    : refusedNote(terminal, "Couldn't install the command line tool.", done.refusal);
+}
+
 async function change(host      , inputs                                  )                {
   const channel = CHANNELS.find(([value]) => value === inputs.channel)?.[0];
   const read = await readUpdates(host);
@@ -1132,27 +1261,28 @@ async function change(host      , inputs                                  )     
   if (saved.ok) checked = null;
   note = saved.ok
     ? { tone: "success", text: "Update channel changed." }
-    : failed("Couldn't change the update channel.", saved.refusal, SENTENCES);
+    : refusedNote(note, "Couldn't change the update channel.", saved.refusal);
 }
 
 function forget()       {
   note = null;
+  terminal = null;
 }
-return { draw, check, change, forget };
+return { draw, check, install, restart, linkTerminal, change, forget };
 })();
 
 const { reply } = __m0;
-const { change: changeHome, draw: drawHome, forget: forgetHome } = __m4;
+const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m4;
 const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m7;
 const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m9;
 const { draw: drawService, fix: repairService, forget: forgetService } = __m11;
-const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates } = __m13;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m13;
 
 const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome }         ;
 
 async function render(host      , input             )                       {
   const page = Object.hasOwn(PAGES, input.page) ? PAGES[input.page                      ] : drawQuitting;
-  return reply(await page(host));
+  return reply(await page(host), page === drawUpdates ? ["update.progress"] : []);
 }
 
 async function act(host      , action                                                                            )                {
@@ -1160,9 +1290,14 @@ async function act(host      , action                                           
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
+  else if (action.id === "updates:install") await installUpdate(host);
+  else if (action.id === "updates:restart") await restartApp(host);
+  else if (action.id === "updates:cli") await linkTerminal(host);
   else if (action.id === "service:repair") await repairService(host);
   else if (action.id === "home:set") await changeHome(host, false);
   else if (action.id === "home:move") await changeHome(host, true);
+  else if (action.id === "home:finish") await endMove(host, true);
+  else if (action.id === "home:undo") await endMove(host, false);
   else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
 }
 

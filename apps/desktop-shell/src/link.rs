@@ -370,6 +370,18 @@ pub(crate) mod tests {
             .block_on(work)
     }
 
+    /// Cargo's target folder, the one above this test binary that holds `CACHEDIR.TAG`.
+    fn target_root() -> PathBuf {
+        std::env::current_exe()
+            .unwrap()
+            .ancestors()
+            .find(|folder| folder.join("CACHEDIR.TAG").is_file())
+            .expect("the test binary lies under cargo's target folder")
+            .to_path_buf()
+    }
+
+    /// The real host binary, built once per process into a target folder of its own, so the
+    /// build never replaces a binary another test of the same run is starting.
     pub(crate) fn host_binary() -> &'static Path {
         static BUILT: OnceLock<PathBuf> = OnceLock::new();
         BUILT.get_or_init(|| {
@@ -383,7 +395,9 @@ pub(crate) mod tests {
                     "crazyagent-host",
                     "--locked",
                     "--message-format=json-render-diagnostics",
+                    "--target-dir",
                 ])
+                .arg(target_root().join("host-under-test"))
                 .stderr(Stdio::inherit())
                 .output()
                 .unwrap();
@@ -626,6 +640,16 @@ pub(crate) mod tests {
             assert!(answer["reply"]["refused"].is_object(), "{answer}");
             assert_eq!(session.state(), State::Connected);
         });
+    }
+
+    #[test]
+    fn the_host_helper_builds_apart_from_the_binaries_under_test() {
+        let shared = target_root().join("debug");
+        assert!(
+            !host_binary().starts_with(shared),
+            "{}",
+            host_binary().display()
+        );
     }
 
     #[test]

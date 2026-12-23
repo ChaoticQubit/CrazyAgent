@@ -4,6 +4,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { waitUntil } from "./wait.mjs";
 
 /** The live driver: builds the real shell and host, and runs them on a throwaway home without
  * taking focus. macOS only, from a logged-in session. */
@@ -22,15 +23,7 @@ const library = join(home, "drive.dylib");
 run("clang", ["-dynamiclib", "-fobjc-arc", join(HERE, "drive.m"), "-framework", "AppKit", "-framework", "WebKit", "-o", library]);
 
 /** Reads until the answer is truthy. Inputs: what is awaited and the read. Output: the answer. */
-export async function until(what, read) {
-  const deadline = Date.now() + STEP_MS;
-  for (;;) {
-    const found = await read();
-    if (found) return found;
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((done) => setTimeout(done, 50));
-  }
-}
+export const until = (what, read) => waitUntil(what, read, Boolean, STEP_MS);
 
 /** The one keychain of the throwaway home, so a typed key never reaches the owner's. */
 function keychain() {

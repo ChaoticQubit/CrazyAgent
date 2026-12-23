@@ -602,10 +602,11 @@ fn only_the_installers_plugin_holds_process_install() {
     assert_eq!(holders, ["installers"]);
 }
 
-/// The bundled agent-quit plugin calling `process.install` is refused by the gateway and
+/// A bundled plugin without the grant calling `process.install` is refused by the gateway and
 /// logged once, and the provider is never reached.
 #[test]
-fn agent_quit_calling_process_install_is_refused_and_logs_one_call_refused() {
+fn a_bundled_plugin_without_the_grant_calling_process_install_is_refused_and_logs_one_call_refused()
+{
     let refusals = HostRefusals::new();
     let gateway = Gateway::new(bundled_grants(), &refusals, &AllOn);
     let provider = InstallCaps::with(never_run);
@@ -673,6 +674,39 @@ fn an_empty_engine_set_keeps_a_one_byte_tail_through_the_provider() {
         Ok(InstallResult {
             code: 0,
             output: b"done".to_vec(),
+        })
+    );
+}
+
+static COUNTS: std::sync::OnceLock<Installs> = std::sync::OnceLock::new();
+
+fn seen_running(recipe: &Recipe) -> Result<Ran, &'static str> {
+    assert_eq!(COUNTS.get().expect("set").running(), 1);
+    answered(recipe)
+}
+
+#[test]
+fn a_running_install_is_counted_and_none_starts_once_the_host_stops() {
+    let installs = COUNTS.get_or_init(Installs::default);
+    let caps = Counted(InstallCaps::with(seen_running), installs);
+    let recipe = every_installer().remove(0);
+    process::Provide::install(&caps, "installers", recipe.clone()).expect("ran");
+    assert_eq!(installs.running(), 0);
+    let held = installs.begin().expect("open");
+    let refuse = |running| match running {
+        0 => Ok(()),
+        _ => Err(Refusal::Failed {
+            code: "agents_running".into(),
+        }),
+    };
+    installs.close(refuse).expect_err("one runs");
+    assert!(!installs.closing());
+    drop(held);
+    installs.close(refuse).expect("closed");
+    assert_eq!(
+        process::Provide::install(&caps, "installers", recipe),
+        Err(Refusal::Failed {
+            code: "install_host_stopping".into()
         })
     );
 }

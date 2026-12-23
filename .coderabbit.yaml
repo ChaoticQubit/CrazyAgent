@@ -53,20 +53,16 @@ reviews:
         Flag unwrap or expect on values that come from user input, files, IPC or the network.
         Flag blocking calls inside async code and locks held across await points.
         Process spawning, filesystem paths and environment variables are trust boundaries.
-        With rusqlite, a fixed statement run on every save uses prepare_cached, and the connection's statement cache capacity (crazyagent state_log::initialize) must cover it; a statement run once per call uses prepare. Only crazyagent-kernel-storage and crazyagent build rusqlite's cache feature.
-    - path: "apps/desktop/src-tauri/**"
+    - path: "apps/desktop-shell/**"
       instructions: |
-        Tauri host side. Every command exposed to the webview is a trust boundary. Check that it validates its arguments and does not widen filesystem, shell or network access.
-    - path: "apps/desktop/src/**/*.{ts,tsx}"
-      instructions: |
-        React desktop UI on Tauri. Flag missing effect cleanup, state updates after unmount, unhandled promise rejections from IPC calls, and accessibility regressions such as missing labels, keyboard access or focus handling.
+        Tauri host side and its plain JavaScript frontend. Every command exposed to the webview is a trust boundary. Check that it validates its arguments and does not widen filesystem, shell or network access. Flag text from plugins, agents or files that reaches the page as markup, and accessibility regressions such as missing labels, keyboard access or focus handling.
     - path: "**/*.{sh,bash}"
       instructions: |
         Shell scripts run on macOS and Linux. Flag unquoted expansions, unchecked failures and GNU-only flags that break on macOS.
     - path: "**/*.py"
       instructions: |
         Python helper scripts. Flag shell=True with untrusted input, unchecked subprocess return codes and network calls without timeouts.
-    - path: "apps/desktop/test/**"
+    - path: "apps/**/test/**"
       instructions: |
         Tests. Integration and end-to-end tests use real systems with no mocks. Mocks are allowed only in unit tests, as a last resort.
     - path: "crates/**/tests/**"

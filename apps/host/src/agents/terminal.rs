@@ -9,6 +9,10 @@ use serde::Deserialize;
 
 use super::{AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected};
 use crate::layout::project_shell;
+use kernel_sandbox::model_proxy::{self, ModelProxy};
+use kernel_sandbox::policy::AgentAccess;
+
+use super::reach;
 
 /// A read in hex, with its fields, fits one reply.
 const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
@@ -80,7 +84,16 @@ pub(crate) enum Answer {
 }
 
 /// The open project shells by terminal id.
-pub(super) type Shells = std::collections::BTreeMap<String, (Owner, RunId)>;
+pub(super) type Shells = std::collections::BTreeMap<String, Shell>;
+
+/// One open project shell: its run, and the proxy that carries its traffic and closes with
+/// it.
+pub(super) struct Shell {
+    pub(super) project: String,
+    pub(super) access: AgentAccess,
+    pub(super) run: (Owner, RunId),
+    _proxy: Option<ModelProxy>,
+}
 
 /// Claude Code's settings word takes this so its own screen does not ask the owner to
 /// accept the permission mode every launch already runs in.
@@ -302,8 +315,8 @@ impl AgentCaps {
             }
             Action::Close { id } => {
                 let mut held = self.held();
-                if let Some((owner, run)) = held.shells.remove(&id) {
-                    let _ = self.runs.stop(owner, run);
+                if let Some(Shell { run, .. }) = held.shells.remove(&id) {
+                    let _ = self.runs.stop(run.0, run.1);
                 } else {
                     self.opened(&held, &id)?;
                     self.halt(&mut held, &id)?;
@@ -318,7 +331,7 @@ impl AgentCaps {
     fn opened(&self, held: &Held, id: &str) -> Result<(Owner, RunId), Refusal> {
         held.shells
             .get(id)
-            .copied()
+            .map(|shell| shell.run)
             .or_else(|| {
                 held.live
                     .get(id)
@@ -391,10 +404,11 @@ impl AgentCaps {
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
         let root = self.project_root(project)?;
-        if self.projects.launch_paths(project)?.hides() {
-            return Err(rejected("terminal_shell_hidden_folders"));
-        }
+        let paths = self.projects.launch_paths(project)?;
         let mut held = self.held();
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));
         }
@@ -402,12 +416,22 @@ impl AgentCaps {
             .map(PathBuf::from)
             .filter(|shell| shell.is_absolute())
             .unwrap_or_else(|| DEFAULT_SHELL.into());
-        let command = project_shell(&self.layout, project, &root, &shell).map_err(|error| {
-            eprintln!("terminal_shell_refused {error}");
-            failed("terminal_shell_refused")
-        })?;
         held.owners += 1;
         let owner = Owner(held.owners);
+        let choice = paths.policy().network;
+        let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
+        let access = paths.policy().access;
+        let reach = reach::reach(choice, run, &[]).map_err(failed)?;
+        let mut command =
+            project_shell(&self.layout, project, &root, &shell, &paths, reach.network).map_err(
+                |error| {
+                    eprintln!("terminal_shell_refused {error}");
+                    failed("terminal_shell_refused")
+                },
+            )?;
+        if let Some(proxy) = &reach.proxy {
+            command.envs(model_proxy::variables(proxy.port()));
+        }
         let mut command = on_terminal(&command);
         let launcher = PathBuf::from(command.get_program());
         let run = self
@@ -415,7 +439,13 @@ impl AgentCaps {
             .start_terminal(owner, &mut command, &launcher, true, size)
             .map_err(failed)?;
         let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
-        held.shells.insert(id.clone(), (owner, run));
+        let shell = Shell {
+            project: project.to_owned(),
+            access,
+            run: (owner, run),
+            _proxy: reach.proxy,
+        };
+        held.shells.insert(id.clone(), shell);
         Ok(Answer::Opened(id))
     }
 }

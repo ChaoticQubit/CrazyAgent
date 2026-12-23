@@ -246,7 +246,7 @@ fn the_host_records_a_sign_in_on_a_subscription_account_of_the_harness_alone() {
            VALUES ('local','url','Here','http://127.0.0.1:1','m',0,1);",
     )
     .expect("two accounts");
-    let accounts = HostAccounts(root.path().to_path_buf());
+    let accounts = HostAccounts(root.path().to_path_buf(), Box::new(super::NoKeys));
     let flags = || -> Vec<bool> {
         db.prepare("SELECT signed_in FROM model_accounts ORDER BY seq")
             .expect("a read")
@@ -335,4 +335,21 @@ fn a_screen_signs_in_through_the_harness_plugin_only_with_the_owner_confirming()
     assert!(shown, "no code reached the screen");
     let cancelled = call("harness.sign_in_cancel", read, None);
     assert!(cancelled.get("output").is_some(), "{cancelled}");
+}
+
+#[test]
+fn an_open_sign_in_is_running_work_a_stop_needs_the_owners_word_for() {
+    let case = Case::new();
+    case.fake("codex", CODEX);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect("started");
+    waits(&case, "codex", SignInState::Waiting);
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    case.caps.close(false).expect_err("a sign-in waits");
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect_err("closed");
 }

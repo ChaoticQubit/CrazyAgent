@@ -7,10 +7,11 @@ use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::installer::{self, Ended, Serve as _};
+use sdk::process;
 use sdk_host::{Bound, Providers};
 
-use super::InstallCaps;
 use super::programs::HostPrograms;
+use super::{Counted, InstallCaps, Installs};
 use crate::gateway::host_refusals;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -40,7 +41,7 @@ pub struct Drain<'d> {
     pub grants: &'d Grants,
     pub switches: &'d dyn Switches,
     pub serving: &'d Arc<Serving>,
-    pub process: &'d InstallCaps,
+    pub process: &'d dyn process::Provide,
     pub programs: &'d dyn sdk::generated::programs::Provide,
 }
 
@@ -77,8 +78,9 @@ pub fn drain_once(
 }
 
 /// The drain as a job of the host tick: each run installs at most one queued item through
-/// the pinned executor. Inputs: the store's writer, its state root, the grants, the
-/// switches, the serving flag and the program search. Output: the job.
+/// the pinned executor, and none once the host is stopping. Inputs: the store's writer, its
+/// state root, the grants, the switches, the serving flag, the program search and the count
+/// of running installs. Output: the job.
 pub fn job(
     writer: Arc<Mutex<Connection>>,
     state_root: PathBuf,
@@ -86,15 +88,19 @@ pub fn job(
     switches: HostSwitches,
     serving: Arc<Serving>,
     programs: HostPrograms,
+    installs: Arc<Installs>,
 ) -> Job {
     Job::new("installer_drain", move || {
+        if installs.closing() {
+            return Ok(());
+        }
         let drain = Drain {
             writer: &writer,
             state_root: &state_root,
             grants,
             switches: &switches,
             serving: &serving,
-            process: &InstallCaps::HOST,
+            process: &Counted(InstallCaps::HOST, &installs),
             programs: &programs,
         };
         drain_once(&drain, || Clock::System.now_ms()).map(|_| ())

@@ -84,11 +84,17 @@ pub const HARNESS_BASE_OWNED: [&str; 12] = [
 
 /// The harness launch names the launch kind sets itself, from kernel constants, the agent home
 /// or checked values, in launch order.
-pub const HARNESS_KIND_OWNED: [&str; 18] = [
+pub const HARNESS_KIND_OWNED: [&str; 24] = [
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_TMPDIR",
@@ -143,6 +149,17 @@ pub struct HarnessValues<'a> {
     pub tools: bool,
     pub identity_name: &'a str,
     pub identity_email: &'a str,
+    /// The proxy the harness and its tools send their traffic through, none when the
+    /// sandbox reaches no proxy.
+    pub proxy: Option<Proxy>,
+}
+
+/// The proxy of one launch on this computer: its port, and whether programs reach this
+/// computer's own names without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proxy {
+    pub port: u16,
+    pub direct_loopback: bool,
 }
 
 /// A harness command wrapped to start inside an installed boundary, and the boundary's
@@ -202,7 +219,7 @@ pub fn confined_git(
 }
 
 /// Wraps a harness command as [`confined`] does, with the same checks in the same order, then
-/// refuses any of the 30 harness names the caller sets, then sets the kind's own pairs from
+/// refuses any of the 36 harness names the caller sets, then sets the kind's own pairs from
 /// [`harness_pairs`] on a copy after the caller's variables. The boundary's base keeps
 /// [`HARNESS_BASE_OWNED`]. Inputs: the installed boundary, the caller's granted folder, the
 /// harness command and its values. Output: the launch, or the refusal code.
@@ -255,6 +272,21 @@ fn harness_pairs(
         fixed(("GIT_COMMITTER_NAME", values.identity_name)),
         fixed(("GIT_COMMITTER_EMAIL", values.identity_email)),
     ];
+    if let Some(proxy) = values.proxy {
+        let exempt = if proxy.direct_loopback {
+            "localhost,127.0.0.1,::1"
+        } else {
+            ""
+        };
+        for (name, value) in kernel_sandbox::model_proxy::variables(proxy.port) {
+            let value = if value.is_empty() {
+                exempt.to_owned()
+            } else {
+                value
+            };
+            pairs.push((name, value.into()));
+        }
+    }
     let home = home.as_os_str();
     match values.harness {
         Harness::Codex => pairs.push(("CODEX_HOME", home.to_owned())),
@@ -511,7 +543,7 @@ pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId,
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[path = "../../../crazyagent/tests/poll_support/mod.rs"]
+#[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
 
 #[cfg(test)]

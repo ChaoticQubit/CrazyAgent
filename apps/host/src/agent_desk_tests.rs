@@ -62,6 +62,28 @@ fn absent() -> Refusal {
 }
 
 impl agents::Provide for Seen {
+    fn repository(
+        &self,
+        _: &'static str,
+        p: String,
+    ) -> Result<sdk::generated::agents::Repository, Refusal> {
+        self.note(format!("repository {p}"));
+        Err(absent())
+    }
+    fn create_repository(
+        &self,
+        _: &'static str,
+        p: String,
+        commit: Vec<String>,
+        left_out: Vec<String>,
+        digest: String,
+    ) -> Result<Accepted, Refusal> {
+        self.commit(format!(
+            "create_repository {p} {} {} {digest}",
+            commit.len(),
+            left_out.len()
+        ))
+    }
     fn start(&self, _: &'static str, p: String, h: String, t: String) -> Result<Agent, Refusal> {
         self.agent(format!("start {p} {h} {t}"))
     }
@@ -262,6 +284,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         assert_eq!(saved.days, 3);
         let _ = agent_desk::save_cleanup(h, saved);
         let _ = agent_desk::leftovers(h, p(), 5);
+        let _ = agent_desk::repository(h, p());
     });
     assert_eq!(
         seen.taken(),
@@ -284,6 +307,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "cleanup",
             "save_cleanup Manual 3",
             "leftovers p1 5",
+            "repository p1",
         ]
     );
 }
@@ -293,6 +317,10 @@ fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
         "agent_desk.discard" => agent_desk::discard(h, text("ag-1")),
         "agent_desk.remove" => agent_desk::remove(h, text("ag-1")),
         "agent_desk.remove_leftover" => agent_desk::remove_leftover(h, text("p1"), text("ag-2")),
+        "agent_desk.create_repository" => {
+            agent_desk::create_repository(h, text("p1"), vec![text("a")], vec![], text("d"))
+                .map(drop)
+        }
         "agent_desk.commit_owner_files" => {
             agent_desk::commit_owner_files(h, text("p1"), text("wip")).map(drop)
         }
@@ -307,6 +335,7 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
         ("agent_desk.discard", "discard ag-1"),
         ("agent_desk.remove", "remove ag-1"),
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
+        ("agent_desk.create_repository", "create_repository p1 1 0 d"),
         ("agent_desk.commit_owner_files", "commit_owner_files p1 wip"),
     ];
     for (name, reached) in rows {

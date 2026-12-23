@@ -219,19 +219,29 @@ fn a_project_shell_writes_the_project_and_not_the_host_state() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn a_project_with_hidden_folders_gets_no_shell() {
+fn a_project_shell_cannot_read_a_hidden_folder_and_reaches_only_its_proxy() {
     let mut case = Case::new();
     let root = case.caps.projects.root("p1").expect("the project");
+    std::fs::create_dir(root.join("private")).expect("a folder");
+    std::fs::write(root.join("private/note"), "hidden-value").expect("a file");
     case.caps.projects = Box::new(Hiding(root));
-    refused(
-        case.caps.terminal(Action::Shell {
-            project: "p1".into(),
-            rows: 24,
-            cols: 80,
-        }),
-        "terminal_shell_hidden_folders",
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, shell);
+    typed(
+        &case,
+        &id,
+        "cat private/note; echo \"proxy=$HTTPS_PROXY\"; echo done-$((1+1))\r",
     );
+    let all = shown(&case, &id, "done-2");
+    assert!(!all.contains("hidden-value"), "{all}");
+    assert!(all.contains("proxy=http://127.0.0.1:"), "{all}");
+    case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
 struct Hiding(PathBuf);
@@ -242,7 +252,8 @@ impl Projects for Hiding {
     }
 
     fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
-        Ok(LaunchPaths::hiding("private"))
+        let folder = self.0.join("private");
+        Ok(LaunchPaths::hiding(folder.to_str().expect("a text path")))
     }
 }
 
@@ -289,4 +300,25 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
         ),
         words(&["-x"])
     );
+}
+
+#[test]
+fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
+    let case = Case::new();
+    let shell = || Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, shell());
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    case.caps.close(false).expect_err("a shell runs");
+    assert_eq!(case.caps.running().expect("untouched"), 1);
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    refused(
+        case.caps.terminal(Action::Read { id, from: 0 }),
+        "terminal_unknown",
+    );
+    refused(case.caps.terminal(shell()), "agents_host_stopping");
 }

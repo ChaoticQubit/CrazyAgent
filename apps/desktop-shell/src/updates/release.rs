@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kernel_processes::update::{self as feeds, Channel};
@@ -106,6 +107,7 @@ pub async fn download(
 ) -> Result<Vec<u8>, &'static str> {
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     let too_large = Notify::new();
+    let over = AtomicBool::new(false);
     let mut downloaded: u64 = 0;
     let fetch = update.download(
         |chunk, total| {
@@ -113,6 +115,7 @@ pub async fn download(
             if downloaded > feeds::DOWNLOAD_BYTES_MAX
                 || total.is_some_and(|total| total > feeds::DOWNLOAD_BYTES_MAX)
             {
+                over.store(true, Ordering::Relaxed);
                 too_large.notify_one();
             } else {
                 progress(downloaded, total);
@@ -123,7 +126,10 @@ pub async fn download(
     tokio::select! {
         biased;
         () = too_large.notified() => Err("update_too_large"),
-        result = fetch => result.map_err(|error| code_of(&error)),
+        result = fetch => match result {
+            _ if over.load(Ordering::Relaxed) => Err("update_too_large"),
+            other => other.map_err(|error| code_of(&error)),
+        },
     }
 }
 

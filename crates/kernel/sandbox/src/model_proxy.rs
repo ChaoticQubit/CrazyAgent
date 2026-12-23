@@ -1,3 +1,5 @@
+mod web;
+
 use crate::ports::PROXY_PORTS;
 use kernel_processes::fd_wait::{self, Wake};
 use kernel_processes::spawn_gate;
@@ -7,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+pub use web::{WEB_TUNNELS_MAX, Web, public_address};
 
 /// The most bytes a CONNECT request head may take before the proxy refuses it.
 pub const HEADER_BYTES_MAX: usize = 8 * 1024;
@@ -53,6 +56,14 @@ impl ModelHost {
     pub fn new(name: &str, port: u16) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         (port != 0 && dns_name(&name)).then_some(Self { name, port })
+    }
+
+    /// The host of one https endpoint, none for another scheme or a host that is not a
+    /// plain DNS name. Input: the URL. Output: the host and its port.
+    pub fn for_https(endpoint: &str) -> Option<Self> {
+        let url = url::Url::parse(endpoint).ok()?;
+        let name = url.host_str().filter(|_| url.scheme() == "https")?;
+        Self::new(name, url.port_or_known_default()?)
     }
 
     /// The host's DNS name, in lower case.
@@ -131,11 +142,19 @@ struct Shared {
     totaled: AtomicU64,
     started: Instant,
     any_address: bool,
+    web: Option<web::Rule>,
     #[cfg(test)]
     serve_passes: AtomicU64,
 }
 
 impl Shared {
+    fn tunnels_max(&self) -> usize {
+        match self.web {
+            Some(_) => WEB_TUNNELS_MAX,
+            None => TUNNELS_MAX,
+        }
+    }
+
     /// Counts one refusal and logs its line while the proxy has logged fewer than `REFUSALS_SHOWN`,
     /// after that a total at most once per `REFUSAL_TOTAL_EVERY`, so a client refused in a loop
     /// cannot fill the engine log. Input: the line, which names no client secret. Output: none.
@@ -202,7 +221,23 @@ impl ModelProxy {
         port: Option<u16>,
         kept: &[u16],
     ) -> io::Result<Self> {
-        Self::start(agent, hosts, port, kept, false)
+        Self::start(agent, hosts, port, kept, false, None)
+    }
+
+    /// A proxy an agent reaches the web through: its model hosts as [`ModelProxy::bind`] treats
+    /// them, and any other host on the ports `web` names whose addresses are all
+    /// [`public_address`]. Inputs: the agent id, its model hosts (at most `HOSTS_MAX`, none for
+    /// a model on this computer), the ports and the owner's model ports. Output: the running
+    /// proxy, or the bind error.
+    pub fn bind_web(agent: i64, hosts: Vec<ModelHost>, web: Web, kept: &[u16]) -> io::Result<Self> {
+        Self::start(
+            agent,
+            hosts,
+            None,
+            kept,
+            false,
+            Some(web::Rule::public(web)),
+        )
     }
 
     /// The same proxy, except that its tunnels may also dial addresses on this machine, so a
@@ -214,7 +249,7 @@ impl ModelProxy {
         port: Option<u16>,
         kept: &[u16],
     ) -> io::Result<Self> {
-        Self::start(agent, hosts, port, kept, true)
+        Self::start(agent, hosts, port, kept, true, None)
     }
 
     /// How many refusals the proxy has counted. Output: the count.
@@ -238,8 +273,9 @@ impl ModelProxy {
         port: Option<u16>,
         kept: &[u16],
         any_address: bool,
+        web: Option<web::Rule>,
     ) -> io::Result<Self> {
-        assert!(!hosts.is_empty() && hosts.len() <= HOSTS_MAX);
+        assert!((!hosts.is_empty() || web.is_some()) && hosts.len() <= HOSTS_MAX);
         let listeners = loopback_pair(port, kept)?;
         let bound = listeners[0].local_addr()?.port();
         assert!(bound != 0 && port.is_none_or(|port| port == bound));
@@ -259,6 +295,7 @@ impl ModelProxy {
             totaled: AtomicU64::new(0),
             started: Instant::now(),
             any_address,
+            web,
             #[cfg(test)]
             serve_passes: AtomicU64::new(0),
         });
@@ -374,7 +411,7 @@ struct Held(Arc<Shared>);
 impl Drop for Held {
     fn drop(&mut self) {
         let before = self.0.open.fetch_sub(1, Ordering::SeqCst);
-        assert!((1..=TUNNELS_MAX).contains(&before));
+        assert!((1..=self.0.tunnels_max()).contains(&before));
     }
 }
 
@@ -413,7 +450,7 @@ fn admit(client: TcpStream, shared: &Arc<Shared>) {
     let admitted = shared
         .open
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-            (count < TUNNELS_MAX).then_some(count + 1)
+            (count < shared.tunnels_max()).then_some(count + 1)
         });
     if admitted.is_err() {
         refuse(
@@ -528,7 +565,16 @@ fn tunnel(client: TcpStream, shared: &Shared) {
         return;
     };
     let first = head.lines().next().unwrap_or_default();
-    let Some(host) = connect_target(first).filter(|target| shared.hosts.contains(target)) else {
+    let target = connect_target(first);
+    if let Some(rule) = &shared.web
+        && let Some(host) = target
+            .as_ref()
+            .filter(|host| !shared.hosts.contains(host) && rule.admits(host.port()))
+    {
+        web::carry(client, &rest, host, rule, shared, deadline);
+        return;
+    }
+    let Some(host) = target.filter(|target| shared.hosts.contains(target)) else {
         refuse(
             shared,
             &client,
