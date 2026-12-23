@@ -125,10 +125,27 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
     }
 }
 
+static NSString *const AWAKE = @"window.requestAnimationFrame = (run) => setTimeout(() => run(performance.now()), 16);"
+    "Object.defineProperty(document, 'hidden', { get: () => false });"
+    "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });";
+
+/** A window that is never shown reports itself hidden and gets no animation frame, so the page
+ * is loaded once more with both answered as they are for a window the owner sees. */
+static BOOL woke(WKWebView *web) {
+    static BOOL done = NO;
+    if (done) return !web.loading;
+    if (web.loading || !web.URL) return NO;
+    done = YES;
+    [web.configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:AWAKE
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    [web reload];
+    return NO;
+}
+
 static void poll(NSString *folder) {
     WKWebView *web = nil;
     for (NSWindow *window in NSApp.windows) web = web ?: webviewIn(window.contentView);
-    if (web) {
+    if (web && woke(web)) {
         SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
         if ([web respondsToSelector:occlusion])
             ((void (*)(id, SEL, BOOL))[web methodForSelector:occlusion])(web, occlusion, NO);
