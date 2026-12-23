@@ -312,7 +312,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" {
-            &["./view-inputs.js", "./view-rich.js"]
+            &["./view-chart.js", "./view-inputs.js", "./view-rich.js"]
+        } else if name == "view-chart.js" {
+            &["./icons.js", "./view-inputs.js"]
+        } else if name == "go.js" {
+            &["./route.js"]
         } else if name == "mount.js" {
             &["./icons.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
@@ -329,15 +333,18 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "places.js"
             || name == "route.js"
             || name == "keys.js"
+            || name == "settings.js"
         {
             &[]
         } else if name == "frame.js" {
             &[
+                "./go.js",
                 "./keys.js",
                 "./mount.js",
                 "./plugin.js",
                 "./places.js",
                 "./route.js",
+                "./settings.js",
                 "./view.js",
             ]
         } else {
