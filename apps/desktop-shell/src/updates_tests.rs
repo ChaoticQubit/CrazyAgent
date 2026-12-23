@@ -107,7 +107,7 @@ fn progress_answers_with_the_apps_stage_and_redraws_a_watching_page_once() {
     updates.tracker.downloading(600_000, Some(900_000));
     assert_eq!(
         read(&updates),
-        json!({"stage":"downloading","version":"9.0.0","downloaded":600_000,"total":900_000,"failure":null})
+        json!({"stage":"downloading","version":"9.0.0","downloaded":"600000","total":"900000","failure":null})
     );
     let (watches, watching) =
         Updates::watched(json!([{ "plugin": "a", "kinds": ["update.progress", "x.y"] }]));

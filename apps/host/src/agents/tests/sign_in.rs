@@ -336,3 +336,20 @@ fn a_screen_signs_in_through_the_harness_plugin_only_with_the_owner_confirming()
     let cancelled = call("harness.sign_in_cancel", read, None);
     assert!(cancelled.get("output").is_some(), "{cancelled}");
 }
+
+#[test]
+fn an_open_sign_in_is_running_work_a_stop_needs_the_owners_word_for() {
+    let case = Case::new();
+    case.fake("codex", CODEX);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect("started");
+    waits(&case, "codex", SignInState::Waiting);
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    case.caps.close(false).expect_err("a sign-in waits");
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect_err("closed");
+}

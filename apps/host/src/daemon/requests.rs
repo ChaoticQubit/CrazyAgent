@@ -86,9 +86,9 @@ struct Lenient {
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
 /// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
-/// acts on a folder or name the owner chose; `terminal`
-/// is the owner's own use of a terminal, which no capability reaches. `version` answers the host's version, build and
-/// running agents with no session, and `stop` ends the host for the owner, so an app can
+/// acts on a folder or name the owner chose; `terminal` is the owner's own use of a
+/// terminal, which no capability reaches. `version` answers the host's version, build and
+/// running work with no session, and `stop` ends the host for the owner, so an app can
 /// replace a host of another build.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -263,7 +263,7 @@ impl Requests {
             Request::Version {} => format!(
                 r#"{{"version":"{VERSION}","build":"{}","agents":{}}}"#,
                 commit(),
-                self.dispatch.running_agents()
+                self.dispatch.running_work()
             )
             .into_bytes(),
             Request::Stop { packet, agents } => self.stop(packet, agents),
@@ -411,7 +411,7 @@ impl Requests {
     /// Inputs: the packet in hex, the plugin id and the time. Output: the token, or a refusal
     /// whose code says nothing about why the packet failed.
     /// Ends the host for an app of another build: it takes the owner packet, and stops running
-    /// agents only when `agents` says the owner agreed.
+    /// work only when `agents` says the owner agreed.
     fn stop(&self, packet: &str, agents: bool) -> Vec<u8> {
         let mut bytes = owner_packet_buffer();
         if !hex_into(packet.as_bytes(), &mut **bytes)
@@ -425,7 +425,7 @@ impl Requests {
         let Some(end) = &self.on_stop else {
             return refused("host_stop_unserved");
         };
-        match self.dispatch.close_agents(agents) {
+        match self.dispatch.close_work(agents) {
             Ok(()) => {
                 end();
                 br#"{"stopping":true}"#.to_vec()

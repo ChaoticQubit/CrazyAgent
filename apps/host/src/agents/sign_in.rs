@@ -243,6 +243,16 @@ struct Watch {
     done: Done,
 }
 
+impl SignIns {
+    /// How many sign-ins are still waiting on the vendor or the owner.
+    pub(super) fn open(&self) -> usize {
+        self.flows
+            .values()
+            .filter(|flow| locked(&flow.view).open())
+            .count()
+    }
+}
+
 /// Starts the vendor's sign-in and the thread that follows it.
 fn flow(
     runs: Arc<Runs>,
@@ -608,14 +618,11 @@ impl AgentCaps {
         self.subscribed(harness, account)?;
         let (id, cli) = self.cli(harness, account)?;
         let mut held = self.held();
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
         held.sign_ins.flows.remove(&(id, account));
-        let open = held
-            .sign_ins
-            .flows
-            .values()
-            .filter(|flow| locked(&flow.view).open())
-            .count();
-        if open >= FLOWS_MAX {
+        if held.sign_ins.open() >= FLOWS_MAX {
             return Err(failed("agents_sign_ins_full"));
         }
         #[cfg(target_os = "macos")]

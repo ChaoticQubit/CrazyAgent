@@ -124,8 +124,8 @@ impl Tracker {
         json!({
             "stage": state.stage.word(),
             "version": state.version,
-            "downloaded": state.downloaded,
-            "total": state.total,
+            "downloaded": state.downloaded.to_string(),
+            "total": state.total.map(|total| total.to_string()),
             "failure": state.failure,
         })
     }
@@ -228,7 +228,8 @@ impl Updates {
     }
 
     /// The updates of a running app: an install runs in the background and a restart ends
-    /// the app, its host and the agents under it, then starts the installed app.
+    /// the app and starts the installed one, which asks before it stops a host of the old
+    /// build that still runs work.
     pub fn over<R: Runtime>(app: AppHandle<R>) -> Self {
         Self::new(Box::new(move |order, tracker| match order {
             Order::Restart => app.request_restart(),

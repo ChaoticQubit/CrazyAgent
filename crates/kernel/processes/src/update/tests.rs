@@ -910,3 +910,19 @@ fn a_mounted_host_is_kept_as_a_private_copy_with_the_terminal_app() {
         b"crazyagent-tui"
     );
 }
+
+#[test]
+fn with_nothing_saved_the_channel_follows_the_build_and_a_saved_choice_wins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let followed = |version| read_channel_for(root, version).unwrap();
+    assert_eq!(followed("2.5.0-dev.202612230101"), Channel::Dev);
+    assert_eq!(followed("2.5.0"), Channel::Stable);
+    std::fs::write(root.join("update.toml"), "")?;
+    assert_eq!(followed("2.5.0-dev.202612230101"), Channel::Dev);
+    write_channel(root, Channel::Stable).unwrap();
+    assert_eq!(followed("2.5.0-dev.202612230101"), Channel::Stable);
+    write_channel(root, Channel::Dev).unwrap();
+    assert_eq!(followed("2.5.0"), Channel::Dev);
+    Ok(())
+}

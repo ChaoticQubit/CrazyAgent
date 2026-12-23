@@ -23,8 +23,8 @@ use crate::layout::{self, HostLayout};
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
-use crate::sdk_install::drain;
 use crate::sdk_install::programs::HostPrograms;
+use crate::sdk_install::{Installs, drain};
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -213,6 +213,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(agents) => dispatch.with_agents(Arc::clone(agents)),
             None => dispatch,
         };
+        let installs = dispatch.installs();
         let (asked, stop_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
         let requests =
@@ -244,7 +245,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             resumed,
             Arc::clone(&running),
         ));
-        let jobs = match drain_job(layout, &running) {
+        let jobs = match drain_job(layout, &running, installs) {
             Ok(job) => jobs.with(job),
             Err(error) => {
                 unlink(&root, &created);
@@ -349,9 +350,13 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
 }
 
 /// The tick's job that installs what the installer queue holds, over a writer of its own.
-/// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
-/// the error opening the store.
-fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
+/// Inputs: the layout, the serving flag its writes are fenced by and the count of running
+/// installs. Output: the job, or the error opening the store.
+fn drain_job(
+    layout: &HostLayout,
+    serving: &Arc<Serving>,
+    installs: Arc<Installs>,
+) -> Result<tick::Job, StorageError> {
     let writer = store::open(layout.state_root())?;
     let switches = HostSwitches::load(&writer);
     Ok(drain::job(
@@ -361,6 +366,7 @@ fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, S
         switches,
         Arc::clone(serving),
         HostPrograms::new(layout.clone()),
+        installs,
     ))
 }
 

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "crazyagent-tui"
 
 [lib]
 path = "src/lib.rs"
@@ -11,6 +12,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "crazyagent-tui"
 path = "src/main.rs"
+
+[[bin]]
+name = "crazyagent-cli"
+path = "src/compat.rs"
 
 [features]
 test-support = []

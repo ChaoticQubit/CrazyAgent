@@ -7,6 +7,7 @@ use crate::serving::Serving;
 use crate::session::{self, SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
+use crazyagent_plugin_workflow::{Delta, encode_delta, serve};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_storage::StorageError;
 use kernel_storage::namespace::PLUGINS;
@@ -109,6 +110,14 @@ impl Rig {
     fn capability(&self) -> String {
         let token = fs::read(self.owners_path.join(KEYS[1])).unwrap();
         Self::packet(b"CAO1", 1, &token)
+    }
+
+    /// The same rig whose host `stop` can end. Input: what ending it does. Output: the rig.
+    fn ending(self, end: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            requests: self.requests.stopping_with(Box::new(end)),
+            ..self
+        }
     }
 
     /// Sends one JSON request and parses the reply. Input: the request. Output: the reply
@@ -416,24 +425,7 @@ fn stop_takes_the_owner_packet_before_it_ends_the_host() {
         "host_stop_unserved"
     );
     let flag = Arc::clone(&ends);
-    let Rig {
-        _state,
-        _owners,
-        _created,
-        owners_path,
-        writer,
-        unchanged,
-        requests,
-    } = rig;
-    let rig = Rig {
-        requests: requests.stopping_with(Box::new(move || flag.store(true, Ordering::SeqCst))),
-        _state,
-        _owners,
-        _created,
-        owners_path,
-        writer,
-        unchanged,
-    };
+    let rig = rig.ending(move || flag.store(true, Ordering::SeqCst));
     assert_eq!(rig.ask(&stop(&wrong))["refused"], HELLO_REFUSED);
     assert!(!ends.load(Ordering::SeqCst));
     assert_eq!(rig.ask(&stop(&rig.capability())), json!({"stopping":true}));
@@ -648,4 +640,27 @@ fn a_terminal_request_needs_a_session_and_is_no_capability() {
             .iter()
             .all(|known| !known.name.starts_with("terminal."))
     );
+}
+
+#[test]
+fn a_running_workflow_is_running_work_a_stop_needs_the_owners_word_for() {
+    let mut rig = rig();
+    assert_eq!(rig.ask(&json!({"op":"version"}))["agents"], 0);
+    let switches = HostSwitches::load(&rig.writer);
+    crate::workflow_host::write(
+        &mut rig.writer,
+        &switches,
+        &Arc::new(Serving::new()),
+        &sdk::generated::workflow::START,
+        |host| {
+            let input = encode_delta(&Delta { sets: Vec::new() });
+            serve::start(host, "p".to_owned(), "planning".to_owned(), input)
+        },
+    )
+    .expect("the run starts");
+    assert_eq!(rig.ask(&json!({"op":"version"}))["agents"], 1);
+    let rig = rig.ending(|| {});
+    let stop = |agents: bool| json!({"op":"stop","packet":rig.capability(),"agents":agents});
+    assert_eq!(rig.ask(&stop(false))["refused"], "agents_running");
+    assert_eq!(rig.ask(&stop(true)), json!({"stopping":true}));
 }

@@ -1,3 +1,4 @@
+use crate::version::{VERSION, channel_of};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
@@ -170,16 +171,29 @@ fn invalid_channel(path: &Path) -> UpdateError {
 }
 
 /// Reads the saved update channel from `<root>/update.toml`.
-/// Input: the data folder. Output: the channel, stable when the file or key is missing,
-/// `update_channel_invalid` for an unreadable, oversized or unknown value.
+/// Input: the data folder. Output: the saved channel, else the one this build belongs to when
+/// the file or key is missing, `update_channel_invalid` for an unreadable, oversized or
+/// unknown value.
 pub fn read_channel(root: &Path) -> Result<Channel, UpdateError> {
+    read_channel_for(root, VERSION)
+}
+
+/// [`read_channel`] for a build of a given version, so a `-dev.` build with nothing saved
+/// keeps following dev and any other follows stable.
+fn read_channel_for(root: &Path, version: &str) -> Result<Channel, UpdateError> {
+    let default = Channel::parse(channel_of(version)).ok_or_else(|| {
+        fail(
+            "update_channel_invalid",
+            "This build names no release channel.",
+        )
+    })?;
     #[derive(Deserialize)]
     struct UpdateFile {
         channel: Option<String>,
     }
     let path = root.join("update.toml");
     let metadata = match std::fs::metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Channel::Stable),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(default),
         Err(_) => return Err(invalid_channel(&path)),
         Ok(metadata) => metadata,
     };
@@ -189,7 +203,7 @@ pub fn read_channel(root: &Path) -> Result<Channel, UpdateError> {
     let text = std::fs::read_to_string(&path).map_err(|_| invalid_channel(&path))?;
     let file: UpdateFile = toml::from_str(&text).map_err(|_| invalid_channel(&path))?;
     match file.channel {
-        None => Ok(Channel::Stable),
+        None => Ok(default),
         Some(word) => Channel::parse(&word).ok_or_else(|| invalid_channel(&path)),
     }
 }
