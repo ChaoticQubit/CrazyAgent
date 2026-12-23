@@ -95,6 +95,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
                 more: false,
                 readable: first.readable,
                 repositories,
+                unfinished: first.unfinished,
             });
         }
     }

@@ -534,6 +534,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<fs::MoveHomeInput>(input)?.into_parts();
             crate::wire::call_output(host.fs_move_home(p0).map(fs::MoveHomeOutput::from))
         }
+        "fs.end_home_move" => {
+            let (p0,) = crate::wire::call_input::<fs::EndHomeMoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.fs_end_home_move(p0).map(fs::EndHomeMoveOutput::from))
+        }
         "harness.list" => {
             crate::wire::call_input::<harness::ListInput>(input)?.into_parts();
             crate::wire::call_output(host.harness_list().map(harness::ListOutput::from))
@@ -1446,6 +1450,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "fs.watch_home" => Some(&super::fs::WATCH_HOME),
         "fs.move_project" => Some(&super::fs::MOVE_PROJECT),
         "fs.move_home" => Some(&super::fs::MOVE_HOME),
+        "fs.end_home_move" => Some(&super::fs::END_HOME_MOVE),
         "harness.list" => Some(&super::harness::LIST),
         "harness.versions" => Some(&super::harness::VERSIONS),
         "harness.find" => Some(&super::harness::FIND),

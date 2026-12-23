@@ -288,6 +288,10 @@ impl fs::Provide for Absent {
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
         Err(absent())
     }
+
+    fn end_home_move(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
 
 impl message_rows::Provide for Absent {

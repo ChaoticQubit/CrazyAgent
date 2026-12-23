@@ -1,7 +1,7 @@
 use kernel_storage::fs_home::held::{self, Held};
 use kernel_storage::fs_home::home::{self, MoveMode};
 use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
-use kernel_storage::fs_home::move_home::{self, Ran, Settled};
+use kernel_storage::fs_home::move_home::{self, Ran, Settled, Way};
 use kernel_storage::fs_home::pick::{PickKind, Picks};
 use kernel_storage::fs_home::{ticket::Tickets, watch};
 use rusqlite::Connection;
@@ -125,7 +125,10 @@ impl fs::Provide for FsCaps<'_> {
             .filter(|name| saved.join(name).join(".git").symlink_metadata().is_ok())
             .cloned()
             .collect();
+        let unfinished = move_home::unfinished(self.state)
+            .map_err(|_| move_refusal(false, "fs_watch_failed"))?;
         Ok(HomeFolders {
+            unfinished,
             repositories,
             generation,
             folders,
@@ -178,6 +181,18 @@ impl fs::Provide for FsCaps<'_> {
                 Err(move_refusal(false, "fs_move_failed"))
             }
         }
+    }
+
+    /// Ends the unfinished home move the way the owner chose, on a connection with no
+    /// transaction open. Inputs: the caller and whether to finish it. Output: Ok, also with
+    /// no move on record, or the refusal, with the move still on record.
+    fn end_home_move(&self, _: &'static str, finish: bool) -> Result<(), Refusal> {
+        let Some((_, state_root)) = self.home_move else {
+            return Err(move_refusal(true, "fs_scope"));
+        };
+        let way = if finish { Way::Finish } else { Way::Undo };
+        move_home::finish_or_undo(self.state, state_root, way)
+            .map_err(|refusal| move_refusal(false, &refusal.0))
     }
 
     /// Moves the projects home by the pending home move the pick was minted for: holds both

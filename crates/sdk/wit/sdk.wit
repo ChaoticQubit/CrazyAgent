@@ -647,6 +647,7 @@ interface fs-types {
     more: bool,
     readable: bool,
     repositories: list<string>,
+    unfinished: bool,
   }
 }
 
@@ -659,6 +660,8 @@ interface fs {
   move-project: func(project: string, name: string) -> result<moved, refusal>;
 
   move-home: func(target: pick) -> result<home-moved, refusal>;
+
+  end-home-move: func(finish: bool) -> result<_, refusal>;
 }
 
 interface harness-types {

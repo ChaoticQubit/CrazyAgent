@@ -145,6 +145,7 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
+  fs.END_HOME_MOVE,
   harness.LIST,
   harness.VERSIONS,
   harness.FIND,

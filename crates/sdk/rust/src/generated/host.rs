@@ -412,6 +412,9 @@ pub trait Host {
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
 
+    /// Calls fs.end_home_move (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal>;
+
     /// Calls harness.list (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_list(&self) -> Result<alloc::vec::Vec<harness::HarnessRow>, Refusal>;
 

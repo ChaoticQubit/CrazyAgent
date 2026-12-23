@@ -2908,6 +2908,22 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls fs.end_home_move (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &fs::END_HOME_MOVE,
+            finish,
+            fs::check_end_home_move_input,
+            |finish| {
+                self.providers
+                    .fs
+                    .end_home_move(self.caller.plugin(), finish)
+            },
+            fs::check_end_home_move_output,
+        )
+    }
+
     /// Calls harness.list (harness.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_list(

@@ -341,6 +341,10 @@ impl fs::Provide for Unprovided {
     ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
         Err(unprovided())
     }
+
+    fn end_home_move(&self, _caller: &'static str, _finish: bool) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl landing::Provide for Unprovided {
