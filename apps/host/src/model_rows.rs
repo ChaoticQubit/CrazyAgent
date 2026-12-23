@@ -1,0 +1,345 @@
+use kernel_storage::StorageError;
+use rusqlite::{Connection, OptionalExtension, params};
+use sdk::Refusal;
+use sdk::generated::model_rows::{
+    self, AccountRow, AccountRowPage, CandidateRow, ChoiceRows, Limits, Pin, Strategy, UsageSums,
+    Window,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The plugin the `model_rows.*` calls answer; every other caller is refused.
+pub const PLUGIN: &str = "model-access";
+
+/// The page sizes `model_rows.accounts` takes.
+pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
+
+/// The most candidates one choice read answers.
+pub const CANDIDATES_MAX: usize = 64;
+
+/// The model access tables: accounts, their limit windows, pools with their ordered members
+/// and projects, strategy and plan settings and hourly usage sums.
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS model_accounts (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    method TEXT NOT NULL,
+    name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 384),
+    url TEXT,
+    model TEXT NOT NULL,
+    keyed INTEGER NOT NULL CHECK(keyed IN (0,1)),
+    signed_in INTEGER NOT NULL DEFAULT 0 CHECK(signed_in IN (0,1)),
+    rank INTEGER CHECK(rank BETWEEN 0 AND 65535),
+    reserve_percent INTEGER NOT NULL DEFAULT 0 CHECK(reserve_percent BETWEEN 0 AND 100),
+    pin TEXT CHECK(pin IN ('use_last','never_use')),
+    five_used REAL, five_resets INTEGER,
+    week_used REAL, week_resets INTEGER,
+    five_reset_override INTEGER, week_reset_override INTEGER
+);
+CREATE TABLE IF NOT EXISTS model_pools (
+    id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),
+    name TEXT NOT NULL,
+    strategy TEXT,
+    fallback INTEGER NOT NULL DEFAULT 0 CHECK(fallback IN (0,1)),
+    quota TEXT NOT NULL DEFAULT 'bounded_attempt'
+);
+CREATE TABLE IF NOT EXISTS model_pool_members (
+    pool TEXT NOT NULL, position INTEGER NOT NULL, account INTEGER NOT NULL,
+    PRIMARY KEY(pool, position), UNIQUE(pool, account)
+);
+CREATE TABLE IF NOT EXISTS model_pool_projects (
+    pool TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(pool, project)
+);
+CREATE TABLE IF NOT EXISTS model_project_strategy (
+    project TEXT PRIMARY KEY, strategy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS model_usage (
+    account INTEGER NOT NULL, hour_ms INTEGER NOT NULL, project TEXT NOT NULL, model TEXT NOT NULL,
+    input INTEGER NOT NULL, output INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_nanos INTEGER NOT NULL,
+    PRIMARY KEY(account, hour_ms, project, model)
+);";
+
+/// Makes the model access tables in the host store when it has none. Input: the store's
+/// writer.
+///
+/// # Errors
+///
+/// `host_store_schema` when a table cannot be made.
+pub fn initialize(db: &Connection) -> Result<(), StorageError> {
+    db.execute_batch(SCHEMA)
+        .map_err(|_| StorageError("host_store_schema".to_owned()))
+}
+
+/// A refusal of the call itself with `code`. Input: the code. Output: the refusal.
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected { code: code.into() }
+}
+
+/// A store failure with a fixed code, so no SQLite text reaches a plugin. Output: it.
+fn failed(_: rusqlite::Error) -> Refusal {
+    Refusal::Failed {
+        code: "model_rows_store".into(),
+    }
+}
+
+/// A stored integer as an unsigned one, 0 for a negative value. Input: it. Output: it.
+fn unsigned(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// A caller's id as a stored integer. Input: it. Output: it, or `model_rows_reading`.
+fn signed(value: u64) -> Result<i64, Refusal> {
+    i64::try_from(value).map_err(|_| rejected("model_rows_reading"))
+}
+
+/// The pin a stored word names. Input: the word. Output: the pin, or none.
+fn pin(word: Option<String>) -> Option<Pin> {
+    match word.as_deref() {
+        Some("use_last") => Some(Pin::UseLast),
+        Some("never_use") => Some(Pin::NeverUse),
+        _ => None,
+    }
+}
+
+/// The strategy a stored word names, use-it-or-lose-it for any other. Input: the word.
+/// Output: the strategy.
+fn strategy(word: Option<&str>) -> Strategy {
+    match word {
+        Some("manual_rank") => Strategy::ManualRank,
+        Some("balanced") => Strategy::Balanced,
+        _ => Strategy::UseItOrLoseIt,
+    }
+}
+
+/// Whether work of a harness can run on an account of a provider and sign-in method.
+/// Inputs: the harness, the provider and the method. Output: the answer.
+fn fits(harness: &str, provider: &str, method: &str) -> bool {
+    let native = method == "subscription";
+    match harness {
+        "claude-code" => matches!(provider, "claude" | "anthropic_api"),
+        "codex" => matches!(provider, "chatgpt" | "openai_api"),
+        "gemini-cli" => provider == "gemini",
+        "rcli" => !native && provider != "gemini",
+        _ => false,
+    }
+}
+
+/// The limit windows of one account row read from column 5 on, none when it holds none.
+/// Input: the row. Output: the limits.
+fn limits(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Limits>> {
+    let window = |used: usize, resets: usize| -> rusqlite::Result<Option<Window>> {
+        let percent: Option<f64> = row.get(used)?;
+        let resets_at: Option<i64> = row.get(resets)?;
+        Ok(percent
+            .filter(|percent| percent.is_finite())
+            .map(|percent| Window {
+                used_percent_bits: percent.to_bits(),
+                resets_at_ms: resets_at.map(unsigned),
+            }))
+    };
+    let five_hour = window(5, 6)?;
+    let weekly = window(7, 8)?;
+    let five_over: Option<i64> = row.get(9)?;
+    let week_over: Option<i64> = row.get(10)?;
+    let held = five_hour.is_some() || weekly.is_some();
+    Ok(
+        (held || five_over.is_some() || week_over.is_some()).then(|| Limits {
+            five_hour,
+            weekly,
+            polled_five_hour: None,
+            polled_weekly: None,
+            five_hour_reset_override_ms: five_over.map(unsigned),
+            weekly_reset_override_ms: week_over.map(unsigned),
+        }),
+    )
+}
+
+/// The columns of `model_accounts` the reads share: what [`limits`] reads starts at 5.
+const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
+    a.five_used, a.five_resets, a.week_used, a.week_resets,
+    a.five_reset_override, a.week_reset_override, a.name, a.signed_in, a.keyed, a.model, a.rank";
+
+/// The model access rows of one host call over its transaction and the wall clock.
+pub struct ModelRows<'t> {
+    db: &'t Connection,
+    now_ms: u64,
+}
+
+impl<'t> ModelRows<'t> {
+    /// The rows over a call's transaction. Inputs: the connection the call's transaction
+    /// is open on and the time now in milliseconds. Output: the provider.
+    pub fn new(db: &'t Connection, now_ms: u64) -> Self {
+        Self { db, now_ms }
+    }
+
+    /// Refuses every plugin but model access. Input: the caller. Output: nothing, or
+    /// `model_rows_caller`.
+    fn admit(caller: &str) -> Result<(), Refusal> {
+        match caller == PLUGIN {
+            true => Ok(()),
+            false => Err(rejected("model_rows_caller")),
+        }
+    }
+
+    /// One stored setting. Input: its key. Output: its value, or none.
+    fn setting(&self, key: &str) -> Result<Option<String>, Refusal> {
+        self.db
+            .query_row(
+                "SELECT value FROM model_settings WHERE key=?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)
+    }
+}
+
+impl model_rows::Provide for ModelRows<'_> {
+    fn accounts(
+        &self,
+        caller: &'static str,
+        after: Option<u64>,
+        limit: u16,
+    ) -> Result<AccountRowPage, Refusal> {
+        Self::admit(caller)?;
+        if !LIMITS.contains(&limit) {
+            return Err(rejected("model_rows_limit"));
+        }
+        let after = signed(after.unwrap_or(0))?;
+        let sql = format!(
+            "SELECT {COLUMNS} FROM model_accounts a WHERE a.seq > ?1 ORDER BY a.seq LIMIT ?2"
+        );
+        let mut statement = self.db.prepare(&sql).map_err(failed)?;
+        let mut rows = statement
+            .query_map(params![after, i64::from(limit) + 1], |row| {
+                let seq = unsigned(row.get(0)?);
+                Ok(AccountRow {
+                    seq,
+                    id: seq.to_string(),
+                    provider: row.get(1)?,
+                    name: row.get(11)?,
+                    signed_in: row.get::<_, bool>(12)? || row.get::<_, bool>(13)?,
+                    reserve_percent: row.get(3)?,
+                    pin: pin(row.get(4)?),
+                    limits: limits(row)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        let more = rows.len() > usize::from(limit);
+        rows.truncate(usize::from(limit));
+        Ok(AccountRowPage {
+            rows,
+            more,
+            now_ms: self.now_ms,
+        })
+    }
+
+    fn choice(
+        &self,
+        caller: &'static str,
+        harness: String,
+        project: Option<String>,
+    ) -> Result<ChoiceRows, Refusal> {
+        Self::admit(caller)?;
+        let project = project.ok_or_else(|| rejected("model_rows_project"))?;
+        if !["claude-code", "codex", "gemini-cli", "rcli"].contains(&harness.as_str()) {
+            return Err(rejected("model_rows_harness"));
+        }
+        let pooled: Option<Option<String>> = self
+            .db
+            .query_row(
+                "SELECT p.strategy FROM model_pools p JOIN model_pool_projects j ON j.pool=p.id
+                 WHERE j.project=?1 ORDER BY p.strategy IS NULL, p.id LIMIT 1",
+                [&project],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        let pool_strategy = pooled.ok_or_else(|| rejected("model_rows_pool"))?;
+        let own: Option<String> = self
+            .db
+            .query_row(
+                "SELECT strategy FROM model_project_strategy WHERE project=?1",
+                [&project],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        let chosen = match own.or(pool_strategy) {
+            Some(word) => Some(word),
+            None => self.setting("app_strategy")?,
+        };
+        let sql = format!(
+            "SELECT {COLUMNS} FROM model_pool_projects j
+             JOIN model_pool_members m ON m.pool=j.pool
+             JOIN model_accounts a ON a.seq=m.account
+             WHERE j.project=?1 ORDER BY j.pool, m.position"
+        );
+        let mut statement = self.db.prepare(&sql).map_err(failed)?;
+        let mut found = statement.query([&project]).map_err(failed)?;
+        let mut candidates: Vec<CandidateRow> = Vec::new();
+        while let Some(row) = found.next().map_err(failed)? {
+            let seq = unsigned(row.get(0).map_err(failed)?);
+            let provider: String = row.get(1).map_err(failed)?;
+            let method: String = row.get(2).map_err(failed)?;
+            let usable = row.get::<_, bool>(12).map_err(failed)?
+                || row.get::<_, bool>(13).map_err(failed)?
+                || method == "url";
+            if !usable
+                || !fits(&harness, &provider, &method)
+                || candidates.iter().any(|known| known.seq == seq)
+            {
+                continue;
+            }
+            if candidates.len() == CANDIDATES_MAX {
+                return Err(rejected("model_rows_candidates"));
+            }
+            candidates.push(CandidateRow {
+                seq,
+                model: row.get(14).map_err(failed)?,
+                rank: row.get(15).map_err(failed)?,
+                reserve_percent: row.get(3).map_err(failed)?,
+                pin: pin(row.get(4).map_err(failed)?),
+                limits: limits(row).map_err(failed)?,
+                paused: false,
+            });
+        }
+        Ok(ChoiceRows {
+            strategy: strategy(chosen.as_deref()),
+            now_ms: self.now_ms,
+            candidates,
+        })
+    }
+
+    fn usage(
+        &self,
+        caller: &'static str,
+        account: u64,
+        since_ms: u64,
+    ) -> Result<UsageSums, Refusal> {
+        Self::admit(caller)?;
+        self.db
+            .query_row(
+                "SELECT COALESCE(SUM(input),0), COALESCE(SUM(output),0),
+                        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0),
+                        COALESCE(SUM(cost_nanos),0)
+                 FROM model_usage WHERE account=?1 AND hour_ms>=?2",
+                params![signed(account)?, signed(since_ms)?],
+                |row| {
+                    Ok(UsageSums {
+                        input: unsigned(row.get(0)?),
+                        output: unsigned(row.get(1)?),
+                        cache_read: unsigned(row.get(2)?),
+                        cache_write: unsigned(row.get(3)?),
+                        cost_nanos: unsigned(row.get(4)?),
+                    })
+                },
+            )
+            .map_err(failed)
+    }
+}

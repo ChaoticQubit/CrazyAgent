@@ -58,6 +58,7 @@ pub fn open(state_root: &Path) -> Result<Connection, StorageError> {
     plugin_emits::initialize(&db)?;
     subscriptions::initialize(&db)?;
     home::initialize(&db)?;
+    crate::model_rows::initialize(&db)?;
     kernel_plugin_host::store::initialize(&db).map_err(|_| refused(SCHEMA))?;
     Ok(db)
 }

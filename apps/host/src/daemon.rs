@@ -17,7 +17,7 @@ use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 
-mod dispatch;
+pub(crate) mod dispatch;
 mod requests;
 
 use dispatch::Dispatch;

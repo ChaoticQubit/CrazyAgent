@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::model_rows::ModelRows;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::session::STORE_FAILED;
@@ -101,7 +102,9 @@ impl Dispatch {
         let log = HostLog::reading(&tx);
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
+        let models = ModelRows::new(&tx, now_ms());
         let providers = Providers {
+            model_rows: &models,
             storage: &storage,
             fs: &fs,
             ..Providers::NONE
