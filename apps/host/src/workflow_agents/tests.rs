@@ -425,6 +425,31 @@ fn an_end_saved_before_a_restart_finishes_the_step_once() {
 }
 
 #[test]
+fn cancel_stops_the_agents_and_leaves_no_overview_wanted() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    let run = rig.start("research", &["market_research", "design_research"]);
+    let mut runner = rig.runner(fake.clone());
+    runner.pass(&rig.store()).expect("a pass");
+    rig.store()
+        .projects(&projects::OVERVIEW_SAVE, |host| {
+            let report = "found".to_owned();
+            crazyagent_plugin_projects::report_save(host, PROJECT, "market_research", report)
+        })
+        .expect("a report");
+    rig.store()
+        .write(&workflow::CANCEL, |host| {
+            crazyagent_plugin_workflow::recovery::cancel(host, run)
+        })
+        .expect("cancelled");
+    runner.pass(&rig.store()).expect("a pass");
+    runner.pass(&rig.store()).expect("a pass");
+    assert_eq!(fake.ended.load(Ordering::SeqCst), 2);
+    assert_eq!(fake.started.load(Ordering::SeqCst), 2);
+    assert_eq!((rig.live(), rig.bindings().all().count()), (0, 0));
+}
+
+#[test]
 fn the_spawned_runner_works_until_the_host_stops() {
     let rig = Rig::new();
     let fake = Arc::new(Fake::default());

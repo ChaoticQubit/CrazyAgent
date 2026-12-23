@@ -99,6 +99,11 @@ pub(crate) enum Reply {
     Roadmap(String),
 }
 
+/// Whether a role has a prompt and a reply shape. A step of another role waits.
+pub(crate) fn known(role: &str) -> bool {
+    matches!(role, "researcher" | "overview" | "planner")
+}
+
 /// Whether a research kind is one a project can ask for.
 pub(crate) fn known_kind(kind: &str) -> bool {
     KINDS.iter().any(|(known, _, _)| *known == kind)

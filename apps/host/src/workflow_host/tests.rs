@@ -289,3 +289,56 @@ fn a_busy_store_is_left_for_the_next_tick() {
     holder.execute_batch("ROLLBACK").unwrap();
     assert_eq!(announced(&db).len(), 1);
 }
+
+/// The questions of a project still waiting for the owner.
+fn pending(db: &mut Connection) -> u32 {
+    let tx = db.transaction().expect("a read");
+    kernel_storage::questions::pending_count(&tx, "p1").expect("the count")
+}
+
+#[test]
+fn cancel_ends_the_run_and_withdraws_its_open_question() {
+    let (_root, mut db, serving) = rig();
+    let run = start(
+        &mut db,
+        &serving,
+        "team",
+        encode_delta(&Delta { sets: Vec::new() }),
+    );
+    let master = announced(&db).pop().expect("the master block");
+    let asked = encode_delta(&Delta {
+        sets: vec![(1, Value::Bool(true)), (3, Value::Bool(true))],
+    });
+    write(&mut db, &AllOn, &serving, &workflow::BLOCK_DONE, |host| {
+        let block = master.block.clone();
+        let done = Outcome::Done;
+        serve::block_done(
+            host,
+            run,
+            master.step,
+            block,
+            None,
+            done,
+            asked,
+            Caller::Plugin,
+        )
+    })
+    .expect("the master finishes");
+    assert_eq!(pending(&mut db), 1);
+    let cancel = |db: &mut Connection| {
+        write(db, &AllOn, &serving, &workflow::CANCEL, |host| {
+            crazyagent_plugin_workflow::recovery::cancel(host, run)
+        })
+    };
+    cancel(&mut db).expect("cancelled");
+    assert_eq!(pending(&mut db), 0);
+    let ended: Vec<WorkflowRunEndedStored> = events(&db, "plugin.workflow.WorkflowRunEnded");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].reason, "workflow_cancelled");
+    assert_eq!(
+        cancel(&mut db),
+        Err(sdk::Refusal::Rejected {
+            code: "workflow_run_unknown".to_owned()
+        })
+    );
+}

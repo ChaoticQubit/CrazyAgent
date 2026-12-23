@@ -174,8 +174,8 @@ impl Runner {
         if !store.switches.is_on(WORKFLOW_PLUGIN) {
             return Ok(());
         }
-        self.refresh(store)?;
-        let steps = store.write(&workflow::RESUME, |host| agent_steps(host))?;
+        let mut steps = store.write(&workflow::RESUME, |host| agent_steps(host))?;
+        steps.retain(|step| roles::known(&step.role));
         let waiting: BTreeSet<Key> = steps
             .iter()
             .map(|step| (step.run, step.step, step.item))
@@ -187,8 +187,10 @@ impl Runner {
             .cloned()
             .collect();
         for binding in stale {
+            self.unwish(store, &binding)?;
             self.release(&binding)?;
         }
+        self.refresh(store)?;
         for step in &steps {
             match self.bindings.get((step.run, step.step, step.item)).cloned() {
                 None => self.launch(store, step)?,
@@ -230,6 +232,21 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Takes back the wish for an overview that a cancelled research run had left: its
+    /// researcher was still at work and the run is gone.
+    fn unwish(&mut self, store: &Store<'_>, binding: &Binding) -> Result<(), Refusal> {
+        if binding.role != "researcher" || binding.end.is_some() {
+            return Ok(());
+        }
+        match store.write(&workflow::RESUME, |host| serve::status(host, binding.run)) {
+            Err(Refusal::Rejected { code }) if code == "workflow_run_unknown" => {}
+            other => return other.map(drop),
+        }
+        store.projects(&projects::OVERVIEW_SAVE, |host| {
+            crazyagent_plugin_projects::refresh_started(host, &binding.project)
+        })
     }
 
     fn launch(&mut self, store: &Store<'_>, step: &AgentStep) -> Result<(), Refusal> {

@@ -6,7 +6,7 @@ use crate::head::{
     EndReason, Head, PROJECT_BYTES_MAX, Pending, decode_head, encode_head, head_identity,
     pause_encoded,
 };
-use crate::recovery::{self, recovery_banner, recovery_dismiss, recovery_retry};
+use crate::recovery::{self, cancel, recovery_banner, recovery_dismiss, recovery_retry};
 use crate::transit::{self, Caller, Event, NOT_LIVE, UNKNOWN};
 use alloc::format;
 use alloc::string::String;
@@ -543,17 +543,12 @@ pub fn runs(host: &dyn sdk::Host, after: Option<u64>, limit: u16) -> Result<RunP
     Err(failed("workflow_runs_pages"))
 }
 
-/// The workflow plugin's server for the `workflow` stem. `cancel` stays unserved; the
-/// gateway admits `start` and `retry` only with the owner's confirmation.
+/// The workflow plugin's server for the `workflow` stem. The gateway admits `start`,
+/// `cancel` and `retry` only with the owner's confirmation.
 pub struct Workflow;
 
 /// The served provider the engine's generated `served()` names for the `workflow` stem.
 pub static WORKFLOW: Workflow = Workflow;
-
-/// The refusal of a capability the stem declares but does not serve yet.
-fn unserved() -> Refusal {
-    failed("capability_unserved")
-}
 
 impl workflow::Serve for Workflow {
     fn start(
@@ -609,13 +604,8 @@ impl workflow::Serve for Workflow {
         )
     }
 
-    fn cancel(
-        &self,
-        _host: &dyn sdk::Host,
-        _caller: &'static str,
-        _run: u64,
-    ) -> Result<(), Refusal> {
-        Err(unserved())
+    fn cancel(&self, host: &dyn sdk::Host, _caller: &'static str, run: u64) -> Result<(), Refusal> {
+        cancel(host, run)
     }
 
     fn resume(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<u32, Refusal> {
