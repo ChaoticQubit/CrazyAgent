@@ -5,6 +5,7 @@ use crate::engine::owner::AccountSecret;
 use crate::engine::owner::native_auth::NativeAuthPhase;
 use crate::protocol::{CredentialRef, encode_frame};
 use crate::storage::account_keys::{AccountKeys, blocking};
+use crate::storage::accounts::saved_key::key_present;
 use crate::storage::accounts::{Command, Listed, ResultValue};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -604,7 +605,7 @@ async fn saved_keys(
         let keys = AccountKeys::open(&at);
         let mut saved = Vec::with_capacity(credentials.len());
         for credential in credentials {
-            if keys.get(&credential)?.is_some() {
+            if key_present(&keys, &credential)? {
                 saved.push(credential);
             }
         }
@@ -828,3 +829,6 @@ async fn check(
         Ok((_, models)) => (view(&listed, base), models),
     })
 }
+
+#[cfg(test)]
+mod saved_key_tests;

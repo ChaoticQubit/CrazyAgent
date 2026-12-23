@@ -25,9 +25,9 @@ pub(crate) const ACCOUNT_NAME_BYTES: usize = 1 + NAME_HEX_DIGITS;
 /// root's namespace, with the owner-only key file read only while one still exists.
 /// Nothing here writes a key file. Built by [`AccountKeys::open`], or with a given store.
 pub(crate) struct AccountKeys {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     service: String,
-    store: Option<Arc<dyn Store>>,
+    pub(super) store: Option<Arc<dyn Store>>,
 }
 
 impl AccountKeys {
@@ -232,7 +232,7 @@ impl AccountKeys {
 
     /// The store item of one credential reference. Input: the reference. Output: the
     /// item's reference.
-    fn item(
+    pub(super) fn item(
         &self,
         credential: &CredentialRef,
     ) -> Result<kernel_security::store::SecretRef, EngineError> {

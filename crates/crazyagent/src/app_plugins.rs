@@ -13,7 +13,7 @@ use crate::config::EffectiveConfig;
 use crate::engine::EngineError;
 use crate::protocol::CredentialRef;
 use crate::storage::account_keys::AccountKeys;
-use crate::storage::accounts::{self, ACCOUNT_KEYS, PLUGIN_KEYS};
+use crate::storage::accounts::{self, ACCOUNT_KEYS, PLUGIN_KEYS, saved_key::key_present};
 
 pub mod log;
 pub mod yaml;
@@ -36,7 +36,7 @@ fn credential(reference: &KeyRef) -> CredentialRef {
 
 fn saved(root: &Path, key_folder: KeyFolder, reference: &KeyRef) -> Result<bool, ()> {
     if key_folder == KeyFolder::Account {
-        return read(root, key_folder, reference).map(|key| key.is_some());
+        return key_present(&AccountKeys::open(root), &credential(reference)).map_err(|_| ());
     }
     accounts::key_saved_in(root, folder(key_folder), &credential(reference)).map_err(|_| ())
 }

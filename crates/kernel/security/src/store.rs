@@ -50,6 +50,19 @@ pub trait Store: Send + Sync {
     /// `credential_missing` when no item exists.
     fn get(&self, reference: &SecretRef) -> Result<SecretString, StoreError>;
 
+    /// Tells whether an item exists, without handing its secret to the caller. Input: a
+    /// reference from `put`. Output: true when the item exists, false on
+    /// `credential_missing`, or the store's other failure. The default reads through
+    /// [`Store::get`] and drops the value; every OS store overrides it with a check that
+    /// does not return the value.
+    fn exists(&self, reference: &SecretRef) -> Result<bool, StoreError> {
+        match self.get(reference) {
+            Ok(_) => Ok(true),
+            Err(missing) if missing.0 == "credential_missing" => Ok(false),
+            Err(failed) => Err(failed),
+        }
+    }
+
     /// Deletes one secret. Input: a reference from `put`. Output: Ok also when it was gone.
     fn delete(&self, reference: &SecretRef) -> Result<(), StoreError>;
 
