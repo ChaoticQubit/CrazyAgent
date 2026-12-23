@@ -222,7 +222,7 @@ impl Dispatch {
         turn: &Turn,
     ) -> Vec<u8> {
         if Self::moves_home(phase, capability) {
-            let reply = self.move_home(plugin, input, confirmed);
+            let reply = self.move_home(plugin, capability, input, confirmed);
             self.log_refusals();
             return reply;
         }

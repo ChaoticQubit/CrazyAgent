@@ -42,10 +42,8 @@ test("one warning names the agent and at most three settings files, once per hea
   assert.notEqual(model.warningKey(set()), model.warningKey(set({ head: "c".repeat(40) })));
 });
 
-test("the decoration words match the desktop's and the engine's mark name", () => {
-  const desktop = readFileSync(new URL("../../desktop/src/screens/changes/model.ts", import.meta.url), "utf8");
-  assert.ok(desktop.includes(`  ${model.IDE_CONFIG}: "${model.IDE_CONFIG_NOTE}",`));
-  const tui = readFileSync(new URL("../../../crates/crazyagent/src/tui/screens/changes.rs", import.meta.url), "utf8");
-  assert.ok(tui.includes(`FileMark::IdeConfig => "${model.IDE_CONFIG_NOTE}",`));
+test("the decoration words are pinned and match the source control mark name", () => {
+  assert.equal(model.IDE_CONFIG, "ide_config");
+  assert.equal(model.IDE_CONFIG_NOTE, "IDE settings: changes how the IDE behaves in this project");
   assert.equal(model.IDE_CONFIG, scm.IDE_CONFIG);
 });

@@ -399,9 +399,11 @@
     }
   },
   "scripts": {
-    "build": "node ../desktop/node_modules/typescript/bin/tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@types/vscode": "1.140.0"
+    "@types/node": "26.6.5",
+    "@types/vscode": "1.140.0",
+    "typescript": "7.0.2"
   }
 }

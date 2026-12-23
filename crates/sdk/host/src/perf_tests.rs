@@ -159,6 +159,10 @@ impl fs::Provide for Noop {
         unreachable!("no perf row calls an fs capability")
     }
 
+    fn end_home_move(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        unreachable!("no perf row calls an fs capability")
+    }
+
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
         unreachable!("no perf row calls an fs capability")
     }

@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const extension = fileURLToPath(new URL("..", import.meta.url));
-const tsc = fileURLToPath(new URL("../../desktop/node_modules/typescript/bin/tsc", import.meta.url));
+const tsc = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url));
 
 function files(folder) {
   return readdirSync(folder, { recursive: true, withFileTypes: true })

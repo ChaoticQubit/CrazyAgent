@@ -231,7 +231,7 @@ fn an_essential_plugin_cannot_be_turned_off_while_locked() {
         code(set_enabled(
             &case.db,
             &case.engine(),
-            "agent-quit",
+            "app-settings",
             code_off(false)
         )),
         "app_plugin_essential"
@@ -245,17 +245,22 @@ fn an_essential_plugin_cannot_be_turned_off_while_locked() {
 #[test]
 fn an_unlocked_essential_plugin_turns_off_and_back_on() {
     let case = case();
-    set_enabled(&case.db, &case.engine(), "agent-quit", code_off(true)).unwrap();
+    set_enabled(&case.db, &case.engine(), "app-settings", code_off(true)).unwrap();
     assert_eq!(
         off_code_plugins(&case.db)
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
-        ["agent-quit"]
+        ["app-settings"]
     );
     let listing = list(&case.db, &case.engine()).unwrap();
-    assert!(listing.plugins.iter().all(|view| view.name != "agent-quit"));
-    set_enabled(&case.db, &case.engine(), "agent-quit", Switch::On).unwrap();
+    assert!(
+        listing
+            .plugins
+            .iter()
+            .all(|view| view.name != "app-settings")
+    );
+    set_enabled(&case.db, &case.engine(), "app-settings", Switch::On).unwrap();
     assert!(off_code_plugins(&case.db).unwrap().is_empty());
 }
 
@@ -268,14 +273,14 @@ fn an_old_drop_in_off_row_does_not_turn_off_a_code_plugin() {
     let case = case();
     case.db
         .execute(
-            "INSERT INTO app_plugin_state (name, enabled) VALUES ('agent-quit', 0)",
+            "INSERT INTO app_plugin_state (name, enabled) VALUES ('app-settings', 0)",
             [],
         )
         .unwrap();
     let left = |case: &Case| -> i64 {
         case.db
             .query_row(
-                "SELECT COUNT(*) FROM app_plugin_state WHERE name='agent-quit'",
+                "SELECT COUNT(*) FROM app_plugin_state WHERE name='app-settings'",
                 [],
                 |row| row.get(0),
             )
@@ -286,20 +291,20 @@ fn an_old_drop_in_off_row_does_not_turn_off_a_code_plugin() {
     let grants = crate::grants::list(&case.db, &case.engine()).unwrap();
     let quit = grants
         .iter()
-        .find(|grant| grant.plugin == "agent-quit")
+        .find(|grant| grant.plugin == "app-settings")
         .unwrap();
     assert_eq!(quit.state, crate::grants::GrantState::On);
     list(&case.db, &case.engine()).unwrap();
     assert_eq!(left(&case), 0);
     assert!(off_code_plugins(&case.db).unwrap().is_empty());
 
-    set_enabled(&case.db, &case.engine(), "agent-quit", code_off(true)).unwrap();
+    set_enabled(&case.db, &case.engine(), "app-settings", code_off(true)).unwrap();
     assert_eq!(
         off_code_plugins(&case.db)
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
-        ["agent-quit"]
+        ["app-settings"]
     );
     assert_eq!(left(&case), 0, "the owner's switch is not a bare row");
     list(&case.db, &case.engine()).unwrap();
@@ -316,16 +321,16 @@ fn an_old_drop_in_off_row_does_not_turn_off_a_code_plugin() {
 #[test]
 fn a_user_plugin_named_like_a_code_plugin_is_refused() {
     let case = case();
-    let named = ACME.replace("plugin = \"acme\"", "plugin = \"agent-quit\"");
+    let named = ACME.replace("plugin = \"acme\"", "plugin = \"app-settings\"");
     assert_ne!(named, ACME);
     assert_eq!(
         code(add_text(&case, &named, false, 1)),
         "app_plugin_name_taken"
     );
-    drop_in(&case, "agent-quit", &named);
+    drop_in(&case, "app-settings", &named);
     let listing = list(&case.db, &case.engine()).unwrap();
     assert_eq!(
-        refused_code(plugin(&listing, "agent-quit")),
+        refused_code(plugin(&listing, "app-settings")),
         "app_plugin_name_taken"
     );
     assert!(off_code_plugins(&case.db).unwrap().is_empty());

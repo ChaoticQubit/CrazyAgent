@@ -100,6 +100,10 @@ impl sdk::generated::fs::Provide for UnusedFs {
         panic!("the fs provider was reached by {caller}");
     }
 
+    fn end_home_move(&self, caller: &'static str, _: bool) -> Result<(), Refusal> {
+        panic!("the fs provider was reached by {caller}");
+    }
+
     fn move_home(
         &self,
         caller: &'static str,

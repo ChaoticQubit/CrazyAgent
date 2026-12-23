@@ -1,5 +1,4 @@
 * text=auto eol=lf
-apps/desktop/src-tauri/e2e_bridge/routes.rs linguist-generated
 crates/sdk/rust/src/generated/** linguist-generated
 crates/sdk/host/src/generated/** linguist-generated
 crates/sdk/ts/src/generated/** linguist-generated

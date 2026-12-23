@@ -34,19 +34,16 @@ struct Provider {
 impl Provider {
     fn start(mut answer: impl FnMut(&Incoming, &mut TcpStream) + Send + 'static) -> Self {
         let listener = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (recorded, stopping) = (Arc::clone(&seen), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
-            while !stopping.load(Ordering::Acquire) {
-                let Ok((mut stream, _)) = kernel_processes::spawn_gate::accept_tcp_std(&listener)
-                else {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                };
-                stream.set_nonblocking(false).unwrap();
+            while let Ok((mut stream, _)) = kernel_processes::spawn_gate::accept_tcp_std(&listener)
+            {
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let incoming = read_request(&mut reader).unwrap();
@@ -88,6 +85,7 @@ impl Provider {
 impl Drop for Provider {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -953,7 +951,11 @@ fn upstream_config_bytes_stay_the_same() {
 #[test]
 fn dropping_an_idle_relay_stops_its_accept_thread_at_once() {
     let relay = Relay::start("http://127.0.0.1:9/v1", Arc::new(key())).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    let (status, _, _) = send(
+        relay.port(),
+        &post("/v1/messages", "x-api-key: wrong", "{}"),
+    );
+    assert_eq!(status, 401);
     let started = Instant::now();
     drop(relay);
     let took = started.elapsed();

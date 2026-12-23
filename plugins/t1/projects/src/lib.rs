@@ -95,6 +95,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
                 more: false,
                 readable: first.readable,
                 repositories,
+                unfinished: first.unfinished,
             });
         }
     }
@@ -128,6 +129,13 @@ pub fn move_project(
 /// the pick. Output: the folders moved, or the kernel's refusal.
 pub fn move_home(host: &dyn sdk::Host, target: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
     fs::move_home(host, target)
+}
+
+/// Finishes or undoes an unfinished move of the projects folder through `fs.end_home_move`.
+/// Inputs: the host the kernel bound to this plugin and whether to finish it. Output: Ok,
+/// or the kernel's refusal, with the move still on record.
+pub fn end_move(host: &dyn sdk::Host, finish: bool) -> Result<(), Refusal> {
+    fs::end_home_move(host, finish)
 }
 
 /// Whether `name` is one plain folder name: not empty, at most 255 bytes, no separator,
@@ -282,6 +290,16 @@ impl Serve for Projects {
     ) -> Result<ProjectMoved, Refusal> {
         let moved = move_project(host, project, name)?;
         told(host, Ok(ProjectMoved { name: moved.name }))
+    }
+
+    /// Serves `end_move`.
+    fn end_move(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        finish: bool,
+    ) -> Result<(), Refusal> {
+        told(host, end_move(host, finish))
     }
 
     /// Serves `move_home`: the target is the pick the kernel minted for this plugin, which

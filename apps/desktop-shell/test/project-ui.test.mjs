@@ -13,8 +13,10 @@ const overviewOf = (tabs, refresh = "after_landing") => ok({
 const SETUP = ok({ about: "A shop.", tech_stack: ["Rust", "React"], platforms: ["cli", "website"], research: [], pool: null });
 const LIST = ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false });
 
+const roadmapOf = (extra = {}) => ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0", ...extra });
+
 const open = (fixtures = {}) => loadPlugin("project-ui", {
-  "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), ...fixtures,
+  "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), ...fixtures,
 });
 const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);
 const field = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "field");
@@ -221,4 +223,40 @@ test("full access is offered with its warning and is never preselected", async (
   assert.deepEqual(access.choices.map((choice) => choice.value), ["sandboxed", "own_branch", "full"]);
   assert.equal(access.selected, 1);
   assert.ok(texts(desktop.page).some((line) => line.includes("they can read your keys and change any file")));
+});
+
+test("waiting proposals are listed first and the roadmap review accepts what it drew", async () => {
+  let roadmapProposal = wireBytes("# New plan");
+  const plugin = await open({
+    "projects.overview": overviewOf({ features: tab("features", { proposal: wireBytes("new"), proposal_version: "2" }) }),
+    "projects.roadmap": () => roadmapOf({ text: wireBytes("# Old plan"), version: "3", proposal: roadmapProposal, proposal_version: "7" }),
+    "projects.roadmap_accept": ok("4"), "projects.roadmap_reject": ok(null),
+  });
+  const first = (await plugin.render(AT)).page;
+  assert.ok(texts(first).includes("Proposals waiting for you"));
+  for (const id of ["waiting:features", "waiting:roadmap", "roadmap:review"]) assert.ok(actions(first).includes(id), id);
+  assert.ok(!actions(first).includes("roadmap:accept"));
+  await plugin.act("waiting:roadmap");
+  const review = (await plugin.render(AT)).page;
+  assert.deepEqual(markdown(review).filter((each) => each.includes("plan")), ["# Old plan", "# New plan"]);
+  await plugin.act("roadmap:accept");
+  assert.deepEqual(plugin.calls.at(-1), ["projects.roadmap_accept", { project: "p1", version: "3", proposal_version: "7" }]);
+  await plugin.act("roadmap:reject");
+  assert.deepEqual(plugin.calls.at(-1), ["projects.roadmap_reject", { project: "p1" }]);
+  await plugin.act("waiting:features");
+  assert.ok(actions((await plugin.render(AT)).page).includes("accept"));
+});
+
+test("a roadmap proposal replaced under the review is said, and a refused read offers another try", async () => {
+  const stale = await open({
+    "projects.roadmap": roadmapOf({ proposal: wireBytes("x"), proposal_version: "7" }),
+    "projects.roadmap_accept": refused("overview_proposal_changed"),
+  });
+  await stale.render(AT);
+  await stale.act("roadmap:review");
+  await stale.render(AT);
+  await stale.act("roadmap:accept");
+  assert.ok(texts((await stale.render(AT)).page).includes("A newer proposal replaced the one you opened. Look it over and choose again."));
+  const down = await open({ "projects.roadmap": refused("offline") });
+  assert.ok(texts((await down.render(AT)).page).includes("Couldn't load the roadmap. (offline)"));
 });

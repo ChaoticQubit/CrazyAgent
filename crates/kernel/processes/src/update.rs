@@ -31,12 +31,11 @@ const KEY_PLACEHOLDER: &str = "REPLACE_WITH_LEADER_PUBKEY";
 const DESKTOP_CONFIG: &str = include_str!("../../../../apps/desktop-shell/tauri.conf.json");
 /// The release executables `crazyagent update` swaps and the engine service checks beside
 /// its own program, without the platform suffix.
-pub const BINARIES: [&str; 8] = [
+pub const BINARIES: [&str; 7] = [
     "crazyagent",
     "crazyagent-host",
     "crazyagent-tui",
     "crazyagent-rcli",
-    "crazyagent-runner",
     "crazyagent-tmux",
     "crazyagent-landlock",
     "crazyagent-win-boundary",

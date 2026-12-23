@@ -64,6 +64,9 @@ const creation = (more = {}) => ({
   "owner.new_project_folder": ok({}),
   "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
   "projects.save_setup": ok(null),
+  "workflow.runs": ok({ runs: [], more: false }),
+  "workflow.recovery": ok({ runs: [] }),
+  "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: ["market_research"], pool: null }),
   ...more,
 });
 const FILLED = {
@@ -87,7 +90,7 @@ test("New project makes the folder, adds it, saves its setup and offers its Over
   } }]);
   const done = (await plugin.render({ page: "projects" })).page;
   assert.ok(texts(done).includes("Created site"));
-  assert.deepEqual(actions(done), ["go:project:overview:site-1", "new:cancel"]);
+  assert.deepEqual(actions(done), ["run:research:site-1", "run:planning:site-1", "go:project:overview:site-1", "new:cancel"]);
 });
 
 test("a create that failed after the folder goes on without making it again", async () => {
@@ -127,10 +130,12 @@ test("without a projects folder New project says to choose one", async () => {
 const view = (run, project, workflow, paused = null) => ({
   run: String(run), project, workflow, block: null, step: 0, state: "", paused, gaps: 0,
 });
+const setup = (research) => ({ about: "", tech_stack: [], platforms: [], research, pool: null });
 const workflows = (more = {}) => ({
   "workflow.runs": ok({ runs: [{ run: "1", gaps: 0 }, { run: "2", gaps: 0 }, { run: "3", gaps: 0 }], more: false }),
   "workflow.status": ({ run }) => ok(view(run, run === "2" ? "other" : "p1", run === "3" ? "planning" : "research", run === "3" ? "x" : null)),
   "workflow.recovery": ok({ runs: [] }),
+  "projects.setup": ok(setup(["market_research", "design_research"])),
   ...more,
 });
 const RUNS = { page: "runs", target: { kind: "project", id: "p1" } };
@@ -142,18 +147,21 @@ test("a project's Overview shows its own open runs and the failed ones", async (
     const lines = texts(drawn.page);
     for (const line of ["Research and planning", "Research", "Running", "Roadmap planning", "Paused"]) assert.ok(lines.includes(line), line);
     assert.equal(lines.filter((line) => line === "Research").length, 1);
-    assert.deepEqual(actions(drawn.page), []);
+    assert.deepEqual(actions(drawn.page), ["run:cancel:1", "run:cancel:3"]);
   }
   const failed = await loadPlugin("projects-ui", workflows({
     "workflow.recovery": ok({ runs: [{ run: "1", project: "p1", workflow: "research", block: "researcher", reason: "agent_failed", retry: true }] }),
   }));
   const lines = texts((await failed.render(RUNS)).page);
   assert.ok(lines.includes("Failed") && lines.includes("agent_failed") && !lines.includes("Running"));
+  assert.deepEqual(actions((await failed.render(RUNS)).page), ["run:cancel:3", "run:retry:1", "run:dismiss:1"]);
 });
 
-test("with no open run the section is empty, and a refused read says so", async () => {
+test("with no open run the section offers to start, and a refused read says so", async () => {
   const none = await loadPlugin("projects-ui", workflows({ "workflow.runs": ok({ runs: [], more: false }) }));
-  assert.equal((await none.render(RUNS)).page.nodes.length, 1);
+  assert.deepEqual(actions((await none.render(RUNS)).page), ["run:research:p1", "run:planning:p1"]);
+  const unpicked = await loadPlugin("projects-ui", workflows({ "workflow.runs": ok({ runs: [], more: false }), "projects.setup": ok(setup([])) }));
+  assert.deepEqual(actions((await unpicked.render(RUNS)).page), ["run:planning:p1"]);
   const down = await loadPlugin("projects-ui", workflows({ "workflow.runs": refused() }));
   assert.ok(texts((await down.render(RUNS)).page).includes("Couldn't read this project's research and planning."));
 });
@@ -167,4 +175,47 @@ test("the runs section is drawn again when a run starts, moves or ends", async (
     "workflow.WorkflowStepped",
     "workflow.WorkflowRunEnded",
   ]);
+});
+
+const TWO_KINDS = "\x01\0\0\0\0\x03\x02\0\0\0\x0f\0\0\0market_research\x0f\0\0\0design_research";
+
+test("Start research and Plan roadmap now send the workflow's own start input", async () => {
+  const plugin = await loadPlugin("projects-ui", workflows({
+    "workflow.runs": ok({ runs: [], more: false }), "workflow.start": ok("4"),
+  }));
+  await plugin.render(RUNS);
+  const sent = () => {
+    const [capability, input] = plugin.calls.at(-1);
+    return [capability, input.project, input.workflow, Buffer.from(input.input, "base64").toString("latin1")];
+  };
+  await plugin.act("run:research:p1");
+  assert.deepEqual(sent(), ["workflow.start", "p1", "research", TWO_KINDS]);
+  await plugin.act("run:planning:p1");
+  assert.deepEqual(sent(), ["workflow.start", "p1", "planning", "\0\0\0\0"]);
+});
+
+test("Cancel, Retry and Dismiss name their run, and a refusal is said unless the owner declined", async () => {
+  const plugin = await loadPlugin("projects-ui", workflows({
+    "workflow.cancel": ok(null), "workflow.retry": refused("workflow_recovery_not_retryable"), "workflow.dismiss": refused("owner_declined"),
+  }));
+  await plugin.render(RUNS);
+  await plugin.act("run:cancel:1");
+  assert.deepEqual(plugin.calls.at(-1), ["workflow.cancel", { run: "1" }]);
+  await plugin.act("run:retry:1");
+  assert.ok(texts((await plugin.render(RUNS)).page).includes("That run can't be tried again. Dismiss it instead."));
+  await plugin.act("run:dismiss:1");
+  assert.deepEqual(plugin.calls.at(-1), ["workflow.dismiss", { run: "1" }]);
+  assert.ok(!texts((await plugin.render(RUNS)).page).some((line) => line.startsWith("That run can't")));
+  const before = plugin.calls.length;
+  await plugin.act("run:cancel:x");
+  assert.equal(plugin.calls.length, before);
+});
+
+test("the page after New project offers to start the new project's research", async () => {
+  const plugin = await loadPlugin("projects-ui", { ...creation(), ...workflows({ "workflow.runs": ok({ runs: [], more: false }), "workflow.start": ok("4") }) });
+  await plugin.act("new:open");
+  await plugin.act("new:create", FILLED);
+  const { page, kinds } = await plugin.render({ page: "projects" });
+  assert.ok(actions(page).some((id) => id.startsWith("run:research:")));
+  assert.ok(kinds.includes("workflow.WorkflowRunStarted"));
 });

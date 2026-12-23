@@ -4,7 +4,7 @@ use crate::terminal::tmux::test_seams::{test_confinement, test_hooks};
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
-#[path = "../../../../../crazyagent/tests/pgid_support/mod.rs"]
+#[path = "../../../../../test_support/pgid_support/mod.rs"]
 mod pgid_support;
 
 /// Typed bytes go to tmux as `send-keys -H` commands of at most

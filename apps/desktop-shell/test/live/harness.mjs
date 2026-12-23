@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { waitUntil } from "../../../desktop/test/native/golden-run.mjs";
+import { waitUntil } from "./wait.mjs";
 
 /** The live driver: builds the real shell and host, and runs them on a throwaway home without
  * taking focus. macOS only, from a logged-in session. */

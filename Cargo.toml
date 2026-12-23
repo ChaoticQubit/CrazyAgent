@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "crates/crazyagent",
     "crates/crazyagent-linux-supervisor",
     "crates/crazyagent-macos-fs",
     "crates/crazyagent-win-sandbox",
@@ -28,17 +27,15 @@ members = [
     "plugins/t1/model-access",
     "plugins/t1/projects",
     "plugins/t1/workflow",
-    "plugins/t2/agent-quit",
     "plugins/t2/agents",
     "plugins/t2/app-settings",
     "plugins/t2/harnesses",
     "plugins/t2/installers",
     "apps/host",
-    "apps/desktop/src-tauri",
     "apps/desktop-shell",
     "apps/tui",
 ]
-default-members = ["crates/crazyagent"]
+default-members = ["apps/host", "apps/tui", "apps/desktop-shell"]
 exclude = ["crates/sdk/plugin_check/tests/fixtures"]
 resolver = "3"
 

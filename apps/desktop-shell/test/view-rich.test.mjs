@@ -245,7 +245,7 @@ test("a navigating tag or attribute is a broken belief, never a node", () => {
 });
 
 const { ICONS, SVG_NS, iconShapes } = await import(new URL("icons.js", FRONTEND).href);
-const ICON_DIR = new URL("../../desktop/src/assets/icons/", import.meta.url);
+const ICON_DIR = new URL("../lucide/", import.meta.url);
 const NAMES = ["circle-alert", "circle-check", "file", "inbox", "info", "triangle-alert"];
 const SVG_SHAPES = ["path", "circle", "line", "polyline"];
 

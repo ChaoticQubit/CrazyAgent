@@ -582,7 +582,7 @@ pub fn start(runs: &Runs, owner: Owner, launch: ConfinedLaunch) -> Result<RunId,
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[path = "../../../crazyagent/tests/poll_support/mod.rs"]
+#[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;
 
 #[cfg(test)]

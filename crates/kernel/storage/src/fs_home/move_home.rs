@@ -21,6 +21,11 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_PUT_BACK: super::walk::TestStep = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
     static BETWEEN_SETTLE_TXS: SettleStep = const { std::cell::RefCell::new(None) };
 }
 
@@ -32,6 +37,22 @@ pub struct Settled {
     pub target: PathBuf,
     pub arrived: Vec<String>,
     pub refused: Option<StorageError>,
+}
+
+/// How the disk work of a pending home move ended: it never ran, it ran and every folder it
+/// moved is back in the old home, or it ran and folders may be in either home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    Not,
+    RolledBack,
+    Through,
+}
+
+/// Which way the owner ends an unfinished home move: at the new home or back at the old.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Finish,
+    Undo,
 }
 
 /// How one folder of a home move went: renamed between the held homes, or copied.
@@ -73,6 +94,8 @@ pub fn move_folders(
         assert_eq!(moved.len(), folders.len());
         return Ok(());
     };
+    #[cfg(test)]
+    super::walk::run_step(&BEFORE_PUT_BACK);
     for (back, went) in moved.into_iter().rev() {
         if put_back(from, to, back, went, &staging).is_err() {
             return Err(refused("home_move_partial"));
@@ -83,10 +106,12 @@ pub fn move_folders(
 
 /// Finishes the pending home move from what is on disk: records its new home when every
 /// planned folder arrived and the checks pass, puts back claimed entries of the folders that
-/// did not arrive and sweeps the move's staging from both homes, then clears the pending row,
-/// so a stop between the two writes settles again at the next start. Callers pass
+/// did not arrive and sweeps the move's staging from both homes. The pending row is cleared
+/// only once the new home is saved, the move's work left every folder in the old home, or it
+/// never ran; else it stays for [`finish_or_undo`]. A stop between the two writes settles
+/// again at the next start. Callers pass
 /// `std::fs::canonicalize` paths. Inputs: the store with no open transaction, the state root,
-/// the exchange the move must belong to (None at start), whether its disk work ran and the
+/// the exchange the move must belong to (None at start), how its disk work ended and the
 /// held homes (None at start). Output: None when no such move is pending or its work never
 /// ran, else how it settled. A not-arrived folder in the new home that is not the move's own,
 /// holding folders named like claim folders, has their entries moved up one level, never
@@ -96,7 +121,7 @@ pub fn settle(
     db: &Connection,
     state_root: &Path,
     exchange: Option<u64>,
-    ran: bool,
+    ran: Ran,
     held: Option<(&Held, &Held)>,
 ) -> Result<Option<Settled>, StorageError> {
     assert!(
@@ -110,7 +135,7 @@ pub fn settle(
     if exchange.is_some_and(|exchange| exchange != pending.exchange) {
         return Ok(None);
     }
-    if !ran {
+    if ran == Ran::Not {
         home::clear_pending(&tx, pending.exchange)?;
         tx.commit().map_err(store)?;
         return Ok(None);
@@ -133,6 +158,9 @@ pub fn settle(
     if refusal.is_none() {
         home::set_home(&tx, &pending.target)?;
     }
+    let over = ran == Ran::RolledBack
+        || names.len() != pending.folders.len()
+        || home::home(&tx)?.as_ref() == Some(&pending.target);
     assert!(home::pending(&tx)?.is_some());
     tx.commit().map_err(store)?;
     #[cfg(test)]
@@ -140,10 +168,12 @@ pub fn settle(
         step();
     }
     clean_up(&pending, &names, &arrived, held);
-    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
-    home::clear_pending(&tx, pending.exchange)?;
-    assert!(home::pending(&tx)?.is_none_or(|left| left.exchange != pending.exchange));
-    tx.commit().map_err(store)?;
+    if over {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(store)?;
+        home::clear_pending(&tx, pending.exchange)?;
+        assert!(home::pending(&tx)?.is_none_or(|left| left.exchange != pending.exchange));
+        tx.commit().map_err(store)?;
+    }
     Ok(Some(Settled {
         exchange: pending.exchange,
         target: pending.target,
@@ -159,12 +189,52 @@ pub fn settle(
 /// Inputs: the store, with no transaction open, and the state root. Output: Ok, also with no
 /// move pending, or the code; then the record stays for another try.
 pub fn recover(db: &Connection, state_root: &Path) -> Result<(), StorageError> {
+    converge(db, state_root, None)
+}
+
+/// Ends an unfinished home move the way the owner chose: [`Way::Finish`] moves the folders
+/// still in the old home on and saves the new one, [`Way::Undo`] moves every folder back.
+/// A move already saved ends saved. Inputs, output and file safety as [`recover`];
+/// `home_move_folder_missing` when a planned folder is in neither home.
+pub fn finish_or_undo(db: &Connection, state_root: &Path, way: Way) -> Result<(), StorageError> {
+    converge(db, state_root, Some(way))
+}
+
+/// Whether a home move on record has a folder away from the old home. Input: the store.
+/// Output: false with no move or one that has moved nothing.
+pub fn unfinished(db: &Connection) -> Result<bool, StorageError> {
+    Ok(home::pending(db)?.is_some_and(|pending| {
+        pending
+            .folders
+            .iter()
+            .filter(|name| super::watch::plain_name(name))
+            .any(|name| {
+                !is_folder(&pending.origin.join(name)) || is_folder(&pending.target.join(name))
+            })
+    }))
+}
+
+/// Forgets a planned home move that moved nothing; one that did stays on record. No folder is
+/// touched. Inputs: the store, with no transaction open, and the state root. Output: Ok.
+pub fn drop_unstarted(db: &Connection, state_root: &Path) -> Result<(), StorageError> {
+    let Some(pending) = home::pending(db)? else {
+        return Ok(());
+    };
+    if unfinished(db)? {
+        return Ok(());
+    }
+    settle(db, state_root, Some(pending.exchange), Ran::Not, None).map(drop)
+}
+
+/// The body of [`recover`] and [`finish_or_undo`]; with no way chosen a move whose folders
+/// all arrived is finished and any other undone.
+fn converge(db: &Connection, state_root: &Path, way: Option<Way>) -> Result<(), StorageError> {
     let Some(pending) = home::pending(db)? else {
         return Ok(());
     };
     let exchange = Some(pending.exchange);
     if home::home(db)?.as_ref() == Some(&pending.target) {
-        return settle(db, state_root, exchange, true, None).map(drop);
+        return settle(db, state_root, exchange, Ran::Through, None).map(drop);
     }
     if !pending
         .folders
@@ -175,23 +245,48 @@ pub fn recover(db: &Connection, state_root: &Path) -> Result<(), StorageError> {
     }
     let from = held::hold(&pending.origin)?;
     let to = held::hold(&pending.target)?;
-    held::check_scope(&from, &to, state_root)?;
+    if way == Some(Way::Undo) {
+        held::check_apart(&from, &to)?;
+        held::check_target(&from, state_root)?;
+    } else {
+        held::check_scope(&from, &to, state_root)?;
+    }
     for name in &pending.folders {
         keep_one_copy(&from, &to, name)?;
     }
     sweep_target(&from, pending.exchange);
     sweep_target(&to, pending.exchange);
-    let there = arrived(&pending.origin, &pending.target, &pending.folders).len();
-    if there > 0 && there == pending.folders.len() {
-        return settle(db, state_root, exchange, true, Some((&from, &to))).map(drop);
-    }
+    let there = || arrived(&pending.origin, &pending.target, &pending.folders).len();
+    let all = pending.folders.len();
+    let finish = way.map_or(all > 0 && there() == all, |way| way == Way::Finish);
     let staging = home_staging(pending.exchange);
+    if finish {
+        for name in &pending.folders {
+            if is_folder(&pending.origin.join(name)) {
+                move_one(&from, &to, name, &staging)?;
+            }
+        }
+        if there() != all {
+            return Err(refused("home_move_folder_missing"));
+        }
+        let settled = settle(db, state_root, exchange, Ran::Through, Some((&from, &to)))?;
+        return settled
+            .and_then(|settled| settled.refused)
+            .map_or(Ok(()), Err);
+    }
     for name in &pending.folders {
         if is_folder(&pending.target.join(name)) {
             move_one(&to, &from, name, &staging)?;
         }
     }
-    settle(db, state_root, exchange, false, None).map(drop)
+    if !pending
+        .folders
+        .iter()
+        .all(|name| is_folder(&pending.origin.join(name)))
+    {
+        return Err(refused("home_move_folder_missing"));
+    }
+    settle(db, state_root, exchange, Ran::Not, None).map(drop)
 }
 
 fn is_folder(path: &Path) -> bool {

@@ -4,7 +4,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
-import { runsSection } from "./runs.ts";
+import { runAct, runsSection } from "./runs.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [
@@ -109,13 +109,14 @@ async function nav(host: Host): Promise<Tree> {
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "nav") return reply(await nav(host), KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  return reply(creating() ? await createPage(host) : await grid(host), KINDS);
+  return creating() ? reply(await createPage(host), [...KINDS, ...RUN_KINDS]) : reply(await grid(host), KINDS);
 }
 
 /** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
  * reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;
   else if (action.id.startsWith("more:")) after = action.id.slice("more:".length);
 }

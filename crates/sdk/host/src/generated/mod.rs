@@ -1083,6 +1083,17 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn end_move(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _finish: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn move_home(
         &self,
         _host: &dyn sdk::Host,
@@ -3035,6 +3046,22 @@ impl sdk::Host for Bound<'_, '_> {
             fs::check_move_home_input,
             |target| self.providers.fs.move_home(self.caller.plugin(), target),
             fs::check_move_home_output,
+        )
+    }
+
+    /// Calls fs.end_home_move (fs.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &fs::END_HOME_MOVE,
+            finish,
+            fs::check_end_home_move_input,
+            |finish| {
+                self.providers
+                    .fs
+                    .end_home_move(self.caller.plugin(), finish)
+            },
+            fs::check_end_home_move_output,
         )
     }
 
@@ -5152,6 +5179,27 @@ impl sdk::Host for Bound<'_, '_> {
                     .move_project(&host, self.caller.plugin(), project, name)
             },
             projects::check_move_project_output,
+        )
+    }
+
+    /// Calls projects.end_move (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_end_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::END_MOVE,
+            finish,
+            projects::check_end_move_input,
+            |provider, finish| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .end_move(&host, self.caller.plugin(), finish)
+            },
+            projects::check_end_move_output,
         )
     }
 
