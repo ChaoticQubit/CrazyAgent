@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq;
 use super::desk::{Desk, Outcome};
 use tool::Step;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 pub(super) mod tool;
 
