@@ -707,7 +707,21 @@ function save(
     decodeU64,
   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save };
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
 })();
 
 const __m6 = (() => {

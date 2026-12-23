@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 const START_WAIT: Duration = Duration::from_secs(30);
 
 /// The host argument that ends it when its stdin closes.
+#[cfg(any(test, not(unix)))]
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
 
 /// Why a sidecar did not come up.
@@ -30,6 +31,11 @@ impl fmt::Display for LinkError {
         }
     }
 }
+
+/// The host argument that starts it to outlive the shell, so agents keep running when the
+/// window closes.
+#[cfg(unix)]
+const BACKGROUND: &str = "--background";
 
 /// The host program's path beside the running shell executable.
 /// Input: the shell executable. Output: the host's file next to it.
@@ -90,6 +96,13 @@ fn path_of_hex(text: &str) -> Option<PathBuf> {
 
 const MALFORMED: &str = "host_serving_record_malformed";
 
+/// The endpoint of a host that already serves, from the line a second host prints before it
+/// gives way. Input: one stderr line. Output: as [`endpoint_of`].
+pub fn running_of(line: &str) -> Option<Result<PathBuf, &'static str>> {
+    let token = line.strip_prefix("host_running endpoint_hex=")?;
+    Some(path_of_hex(token).ok_or(MALFORMED))
+}
+
 /// The endpoint a `host_serving` line names, read from its first token `endpoint_hex=` (the
 /// path's platform bytes, or UTF-16 units of four digits on Windows, in lowercase hex). A second
 /// token `engine_root_hex=` is checked the same way; the lossy tokens after are never read.
@@ -136,10 +149,17 @@ impl Drop for Pending {
     }
 }
 
+/// Where a host serves: the one this start made, or one that already ran.
+#[derive(Debug, PartialEq, Eq)]
+enum Served {
+    Here(PathBuf),
+    Elsewhere(PathBuf),
+}
+
 /// Reads host stderr lines from `heard` until one names the serving endpoint.
 /// Input: the lines and the one deadline; a line received at or after it is not accepted.
 /// Output: the absolute endpoint, or the refusal, or a timeout.
-fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<PathBuf, LinkError> {
+fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Served, LinkError> {
     let mut said = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -147,19 +167,25 @@ fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Pa
             Ok(_) if Instant::now() >= deadline => {
                 return Err(LinkError::TimedOut(said.join("\n")));
             }
-            Ok(line) => match endpoint_of(&line) {
-                Some(Ok(endpoint)) if endpoint.is_absolute() => return Ok(endpoint),
-                Some(Ok(endpoint)) => {
-                    return Err(LinkError::Refused(format!(
-                        "host_endpoint_not_absolute {}",
-                        endpoint.display()
-                    )));
+            Ok(line) => {
+                let (found, served): (_, fn(PathBuf) -> Served) = match endpoint_of(&line) {
+                    Some(found) => (Some(found), Served::Here),
+                    None => (running_of(&line), Served::Elsewhere),
+                };
+                match found {
+                    Some(Ok(endpoint)) if endpoint.is_absolute() => return Ok(served(endpoint)),
+                    Some(Ok(endpoint)) => {
+                        return Err(LinkError::Refused(format!(
+                            "host_endpoint_not_absolute {}",
+                            endpoint.display()
+                        )));
+                    }
+                    Some(Err(reason)) => {
+                        return Err(LinkError::Refused(format!("{reason} {line}")));
+                    }
+                    None => said.push(line),
                 }
-                Some(Err(reason)) => {
-                    return Err(LinkError::Refused(format!("{reason} {line}")));
-                }
-                None => said.push(line),
-            },
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(LinkError::Refused(said.join("\n")));
             }
@@ -170,22 +196,42 @@ fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Pa
     }
 }
 
-/// A running host daemon owned by the shell, which holds its stdin open.
+/// The host the shell reaches: one it started, or one that already ran.
 pub struct Sidecar {
-    child: Child,
+    child: Option<Child>,
     endpoint: PathBuf,
+    outlives: bool,
 }
 
 impl Sidecar {
-    /// Starts the host at `program` with the shell's own environment, to stop when the shell
-    /// does: the host ends once the stdin the sidecar holds closes, which the OS does for a
-    /// shell that dies.
-    /// Input: the host program. Output: the sidecar once the host serves, or why it did not.
+    /// Starts the host at `program` with the shell's own environment, or reaches the one that
+    /// already serves, such as the login service's. On Unix the host started here outlives the
+    /// shell, so agents keep running when the window closes; elsewhere it stops with the
+    /// shell.
+    /// Input: the host program. Output: the sidecar once a host serves, or why none does.
     pub fn start(program: &Path) -> Result<Self, LinkError> {
-        Self::launch(Self::owned(program))
+        #[cfg(unix)]
+        let (command, outlives) = (Self::background(program), true);
+        #[cfg(not(unix))]
+        let (command, outlives) = (Self::owned(program), false);
+        let mut sidecar = Self::launch(command)?;
+        sidecar.outlives = outlives;
+        Ok(sidecar)
     }
 
-    /// The command that starts an owned host. Input: the host program. Output: the command.
+    /// The command that starts a host of its own process group, which no signal to the shell's
+    /// group reaches. Input: the host program. Output: the command.
+    #[cfg(unix)]
+    fn background(program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.arg(BACKGROUND);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command
+    }
+
+    /// The command that starts a host that stops when its stdin closes. Input: the host
+    /// program. Output: the command.
+    #[cfg(any(test, not(unix)))]
     fn owned(program: &Path) -> Command {
         let mut command = Command::new(program);
         command.arg(STOP_WITH_STDIN);
@@ -232,16 +278,23 @@ impl Sidecar {
                 }
             })
             .map_err(LinkError::Spawn)?;
-        let endpoint = await_serving(&heard, Instant::now() + wait)?;
+        let served = await_serving(&heard, Instant::now() + wait)?;
+        let (child, endpoint) = match served {
+            Served::Here(endpoint) => (Some(pending.release()), endpoint),
+            Served::Elsewhere(endpoint) => (None, endpoint),
+        };
         Ok(Self {
-            child: pending.release(),
+            child,
             endpoint,
+            outlives: false,
         })
     }
 
     /// Whether the started host has since ended.
     pub fn exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
     }
 
     /// Where the host serves. Output: the endpoint path.
@@ -294,7 +347,9 @@ pub fn open(exe: io::Result<PathBuf>) -> (Option<Sidecar>, Link) {
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        stop(&mut self.child);
+        if let Some(child) = self.child.as_mut().filter(|_| !self.outlives) {
+            stop(child);
+        }
     }
 }
 
@@ -302,7 +357,7 @@ impl Drop for Sidecar {
 pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::session::{Phase, Session, State, Timing};
+    use host_client::session::{Phase, Session, State, Timing};
     use std::collections::BTreeMap;
     use std::process::Command;
     use std::sync::OnceLock;
@@ -454,7 +509,7 @@ pub(crate) mod tests {
     #[test]
     fn the_sidecar_keeps_draining_the_hosts_stderr_for_its_life() {
         let mut sidecar = Sidecar::launch(stand_in("drain")).unwrap();
-        let status = sidecar.child.wait().unwrap();
+        let status = sidecar.child.as_mut().unwrap().wait().unwrap();
         assert_eq!(
             status.code(),
             Some(0),
@@ -582,8 +637,9 @@ pub(crate) mod tests {
         let capability = orphan.endpoint().with_file_name("owner-desktop.cap");
         assert!(capability.is_file());
         assert!(!orphan.exited(), "a held stdin keeps the host running");
-        drop(orphan.child.stdin.take().expect("the sidecar pipes stdin"));
-        let status = orphan.child.wait().unwrap();
+        let child = orphan.child.as_mut().unwrap();
+        drop(child.stdin.take().expect("the sidecar pipes stdin"));
+        let status = child.wait().unwrap();
         assert_eq!(
             status.code(),
             Some(1),
@@ -596,13 +652,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_second_sidecar_on_one_state_root_is_refused() {
+    fn a_second_sidecar_reaches_the_host_that_already_runs() {
         let base = tempfile::tempdir().unwrap();
-        let _first = Sidecar::launch(host_over(base.path())).unwrap();
-        let Err(LinkError::Refused(text)) = Sidecar::launch(host_over(base.path())) else {
-            panic!("a second host on one state root must be refused");
-        };
-        assert!(text.contains("host_already_running"), "{text}");
+        let first = Sidecar::launch(host_over(base.path())).unwrap();
+        let mut second = Sidecar::launch(host_over(base.path())).unwrap();
+        assert_eq!(second.endpoint(), first.endpoint());
+        assert!(second.child.is_none() && !second.exited());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_host_outlives_its_sidecar_and_logs_to_its_state_root() {
+        let base = tempfile::tempdir().unwrap();
+        let mut command = Sidecar::background(host_binary());
+        command.envs(fixture_env(base.path()));
+        let mut first = Sidecar::launch(command).unwrap();
+        first.outlives = true;
+        let pid = first.child.as_ref().unwrap().id().to_string();
+        let endpoint = first.endpoint().to_path_buf();
+        drop(first);
+        let again = Sidecar::launch(host_over(base.path())).unwrap();
+        let reached = again.child.is_none() && again.endpoint() == endpoint;
+        let log = endpoint.parent().unwrap().join("host.log");
+        let logged = log.is_file();
+        let ended = Command::new("kill").arg(&pid).status().unwrap();
+        assert!(ended.success() && reached && logged, "{reached} {logged}");
     }
 
     #[cfg(unix)]

@@ -1,3 +1,4 @@
+import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { hashForAction } from "./go.js";
 import { createMount } from "./mount.js";
@@ -5,6 +6,7 @@ import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
+import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
@@ -32,7 +34,9 @@ function invariant(condition, message) {
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
+  const settings = [...places, { route: `settings/${THEME_AREA}`, slot: "main" }];
   const doc = env.document;
+  applyTheme(doc, readTheme(env.storage));
   const mac = env.modifier === "Cmd";
   const table = keyTable(mac);
   const keys = keyHints(table, env.modifier);
@@ -40,6 +44,7 @@ export function createFrame(env) {
   const plugins = new Map();
   const overlays = [];
   let route = parseRoute("");
+  let theme = null;
 
   function el(tag, cls = "", text = null) {
     const node = doc.createElement(tag);
@@ -67,6 +72,26 @@ export function createFrame(env) {
   body.append(tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
+  const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
+
+  /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
+   * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
+   * shell's first answer and hold, which stops the call's clock while one prompt is open.
+   * Output: the last answer. */
+  async function answered(plugin, first, hold) {
+    let answer = await first;
+    while (answer.ask !== undefined) {
+      const { ticket } = answer.ask;
+      const resume = hold();
+      let choice = { approve: false };
+      if (resume !== null) {
+        choice = await ask.open(answer.ask, plugin, () => env.session.choose(ticket));
+        resume();
+      }
+      answer = await env.session.settle(ticket, choice.approve, choice.key);
+    }
+    return answer;
+  }
 
   function drawEntry(entry, state) {
     try {
@@ -126,7 +151,8 @@ export function createFrame(env) {
 
   function show(plugin, state) {
     plugin.last = state;
-    if (state.kind === "stopped" && !sibling(plugin)) env.session?.close(plugin.name, false);
+    if (state.kind === "stopped") ask.drop(plugin);
+    if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind !== "drawn") return;
@@ -167,12 +193,13 @@ export function createFrame(env) {
         plugin.dirty ||= !plugin.stale;
         flush(plugin);
       },
-      answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
+      answer: env.session && ((phase, call, hold) => answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
       uncertain: () => unconfirmed(plugin),
     }, keys);
   }
 
   function reopen(plugin) {
+    ask.drop(plugin);
     plugin.handle?.close();
     plugin.handle = null;
     start(plugin);
@@ -213,6 +240,7 @@ export function createFrame(env) {
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
+    ask.drop(plugin);
     if (!sibling(plugin)) env.session?.close(plugin.name, true);
   }
 
@@ -319,7 +347,7 @@ export function createFrame(env) {
       anchor.className = "settings-nav-item";
       return anchor;
     };
-    for (const [at, group] of shownGroups(places).entries()) {
+    for (const [at, group] of shownGroups(settings).entries()) {
       const box = el("div");
       const title = el("p", "settings-nav-title", group.title);
       title.setAttribute("id", `settings-group-${at}`);
@@ -335,9 +363,15 @@ export function createFrame(env) {
     if (route.name !== "settings" || route.area !== LATER_AREA) return;
     later.textContent = "";
     const list = el("ul", "settings-later-list");
-    list.append(...laterNames(places).map((name) => el("li", "", name)));
+    list.append(...laterNames(settings).map((name) => el("li", "", name)));
     later.append(el("h2", "", LATER_TITLE), list);
     main.append(later);
+  }
+
+  function drawTheme() {
+    if (route.name !== "settings" || route.area !== THEME_AREA) return;
+    theme = themeSection(doc, env.storage, mac);
+    main.append(theme);
   }
 
   function saveLastProject() {
@@ -359,7 +393,7 @@ export function createFrame(env) {
     const inside = within(held, shell);
     const redrawn = [links, tabs, areas].some((region) => within(held, region));
     route = parseRoute(hash);
-    if (route.name === "settings") route = { name: "settings", area: openArea(places, route.area) };
+    if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();
@@ -368,16 +402,19 @@ export function createFrame(env) {
     drawAreas();
     syncRegion("nav", navPages);
     if (later.parentNode === main) main.removeChild(later);
+    if (theme !== null && theme.parentNode === main) main.removeChild(theme);
     syncRegion("main", main);
     drawLater();
+    drawTheme();
     if (redrawn || (inside && !within(held, shell))) main.focus();
   }
 
   function refreshInert() {
-    if (overlays.length > 0) shell.setAttribute("inert", "");
+    const asking = ask.active();
+    if (overlays.length > 0 || asking) shell.setAttribute("inert", "");
     else shell.removeAttribute("inert");
     overlays.forEach((overlay, at) => {
-      if (at === overlays.length - 1) overlay.backdrop.removeAttribute("inert");
+      if (at === overlays.length - 1 && !asking) overlay.backdrop.removeAttribute("inert");
       else overlay.backdrop.setAttribute("inert", "");
     });
   }
@@ -425,6 +462,7 @@ export function createFrame(env) {
   }
 
   function key(event) {
+    if (ask.active()) return false;
     return dispatch(table, event, (action) => (action === "keys-help" ? open(KEYS_HELP.plugin, KEYS_HELP.page) : closeTop()));
   }
 

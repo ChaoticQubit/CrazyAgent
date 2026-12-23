@@ -1,7 +1,6 @@
 use super::home;
 use crate::StorageError;
 use rusqlite::Connection;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -46,11 +45,18 @@ struct Entry {
     used: bool,
 }
 
-/// The held picks and each plugin's last id.
+/// The held picks.
 #[derive(Debug)]
 struct Table {
     entries: Vec<Entry>,
-    last: BTreeMap<&'static str, u64>,
+}
+
+/// A pick id drawn from the OS, so no caller can guess another's. Output: the id, never 0, or
+/// none when the OS gives no random bytes.
+fn fresh_id() -> Option<u64> {
+    let mut bytes = [0; 8];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes).max(1))
 }
 
 /// The owner picks the kernel holds for plugins: a plugin gets only an id, and the path
@@ -72,7 +78,6 @@ impl Picks {
     pub const fn new() -> Self {
         Self(Mutex::new(Table {
             entries: Vec::new(),
-            last: BTreeMap::new(),
         }))
     }
 
@@ -95,10 +100,7 @@ impl Picks {
         if table.entries.len() >= PICKS_MAX {
             return Err(PickRefusal::Full);
         }
-        let last = table.last.entry(plugin).or_insert(0);
-        *last = last.checked_add(1).ok_or(PickRefusal::Full)?;
-        let id = *last;
-        assert!(id > 0);
+        let id = fresh_id().ok_or(PickRefusal::Refused)?;
         table.entries.push(Entry {
             plugin,
             id,

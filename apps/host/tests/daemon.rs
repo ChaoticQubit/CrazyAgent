@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
+mod poll_support;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -577,9 +581,12 @@ fn as_installers<T>(
     capability: &'static sdk::Capability,
     call: impl FnOnce(&dyn sdk::Host) -> Result<T, sdk::Refusal>,
 ) -> T {
-    let mut db = host::store::open(root).unwrap();
+    let mut db = rusqlite::Connection::open(root.join(ENGINE_DATABASE)).unwrap();
+    db.busy_timeout(WAIT).unwrap();
     let switches = host::switches::HostSwitches::load(&db);
-    let tx = db.transaction().unwrap();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
     let serving = std::sync::Arc::new(host::serving::Serving::new());
     let answer = {
         let log = host::serving::writing(&tx, &serving);
@@ -632,18 +639,17 @@ fn a_queued_install_is_run_by_the_hosts_tick() {
 
     let mut second = Host::start(&base);
     second.serving();
-    let until = std::time::Instant::now() + WAIT;
-    let ended = loop {
-        let last = as_installers(&root, &installer::LAST, |host| {
+    let mut ended = None;
+    let ran = poll_support::poll_until(std::time::Instant::now() + WAIT, || {
+        ended = as_installers(&root, &installer::LAST, |host| {
             INSTALLER.last(host, "host", "codex".to_owned())
         });
-        match last {
-            Some(ended) => break ended,
-            None => assert!(std::time::Instant::now() < until, "the queue never ran"),
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+        ended.is_some()
+    });
+    assert!(ran, "the queue never ran");
+    let ended = ended.unwrap();
     let output = String::from_utf8_lossy(&ended.output).into_owned();
     assert!(ended.ok, "{:?} {output}", ended.code);
     assert!(output.contains("fake npm install"), "{output}");
+    assert!(output.contains("--ignore-scripts"), "{output}");
 }

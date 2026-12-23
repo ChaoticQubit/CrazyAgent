@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const PAGE = { page: "harnesses" };
+const RULES = { mode: "check_and_update", when: "on_button", online: "off", install: "on" };
+const ended = (id, at, extra = {}) => ({ id, ok: true, code: null, output: "", ended_ms: String(at), ...extra });
+const harness = (id, name, path = null) => ({ id, name, path, version: path === null ? null : "1.2.0", chosen: false });
+const tool = (id, path = null, installable = true) => ({ id, path, version: path === null ? null : "3", installable });
+
+/** A fake host with a fake installer queue: an asked install waits until the test runs it. */
+function world(change = {}) {
+  const state = { queue: [], ends: {}, rows: [harness("claude-code", "Claude Code", "/bin/claude"), harness("codex", "Codex")], ...change };
+  const queue = (...ids) => {
+    state.queue.push(...ids);
+    return ok(null);
+  };
+  return {
+    state,
+    fixtures: {
+      "harness.list": () => ok(state.rows),
+      "harness.versions": ({ id }) => ok({ id, installed: state.rows.find((row) => row.id === id).version, latest: null }),
+      "harness.find": ({ id }) => ok({ id, candidates: state.candidates?.[id] ?? [], path: state.candidates?.[id]?.[0] ?? null, chosen: false }),
+      "harness.choose_path": ({ id }) => ok({ id, candidates: [], path: null, chosen: true }),
+      "installer.settings": ok(state.rules ?? RULES),
+      "installer.save_settings": ok(null),
+      "installer.queued": () => ok(state.queue),
+      "installer.last": ({ id }) => ok(state.ends[id] ?? null),
+      "installer.install": ({ id }) => queue(id),
+      "installer.update": ({ id }) => queue(id),
+      "installer.install_many": ({ ids }) => queue(...ids),
+      "setup.status": ok([tool("uv", "/bin/uv"), tool("node"), tool("git", null, false)]),
+      "setup.run": ({ id }) => queue(id),
+    },
+  };
+}
+
+async function open(change, extra = {}) {
+  const { state, fixtures } = world(change);
+  const plugin = await loadPlugin("installers-ui", { ...fixtures, ...extra });
+  const draw = async () => (await plugin.renderBoth(PAGE)).desktop.page;
+  return { plugin, state, draw };
+}
+
+test("lists each harness and tool without inventing a latest version", async () => {
+  const { draw } = await open();
+  const page = await draw();
+  const seen = texts(page);
+  for (const line of ["Claude Code", "Version 1.2.0.", "Found at /bin/claude", "Latest version: not checked.", "Node.js", "git", "Install git yourself."]) {
+    assert.ok(seen.includes(line), line);
+  }
+  assert.ok(!seen.some((line) => /up to date/iu.test(line)));
+  const ids = actions(page);
+  for (const id of ["update:claude-code", "install:codex", "tool:node", "save", "check"]) assert.ok(ids.includes(id), id);
+  assert.ok(!ids.includes("tool:git") && !ids.includes("install:claude-code") && !ids.includes("install-many"));
+});
+
+test("an install shows waiting, then installing, then how it ended", async () => {
+  const { plugin, state, draw } = await open();
+  await plugin.act("install:codex");
+  assert.ok(plugin.calls.some(([name, input]) => name === "installer.install" && input.id === "codex"));
+  assert.ok(texts(await draw()).includes("Waiting to install."));
+  state.queue = [];
+  assert.ok(texts(await draw()).includes("Installing now."));
+  state.ends.codex = ended("codex", 5, { ok: false, code: "installer_exit_1", output: Buffer.from("npm ERR! offline").toString("base64") });
+  const seen = texts(await draw());
+  assert.ok(seen.includes("npm ERR! offline"));
+  assert.ok(seen.some((line) => line.includes("installer_exit_1")));
+  assert.ok(actions(await draw()).includes("install:codex"));
+});
+
+test("update and tool install call their own verbs", async () => {
+  const { plugin } = await open();
+  await plugin.act("update:claude-code");
+  assert.deepEqual(plugin.calls.at(-1), ["installer.update", { id: "claude-code" }]);
+  await plugin.act("tool:node");
+  assert.deepEqual(plugin.calls.at(-1), ["setup.run", { id: "node" }]);
+});
+
+test("installs several picked harnesses and skips one already waiting", async () => {
+  const rows = [harness("claude-code", "Claude Code"), harness("codex", "Codex")];
+  const { plugin, state, draw } = await open({ rows });
+  assert.ok(actions(await draw()).includes("install-many"));
+  await plugin.act("install-many", { "pick-claude-code": "true", "pick-codex": "false" });
+  assert.deepEqual(plugin.calls.at(-1), ["installer.install_many", { ids: ["claude-code"] }]);
+  state.queue = ["codex"];
+  const before = plugin.calls.length;
+  await plugin.act("install-many", { "pick-codex": "true" });
+  assert.ok(!plugin.calls.slice(before).some(([name]) => name === "installer.install_many"));
+});
+
+test("settings that forbid install or update hide the buttons and save sends all four", async () => {
+  const { plugin, draw } = await open({ rules: { ...RULES, mode: "check_only", install: "off" } });
+  const ids = actions(await draw());
+  assert.ok(!ids.includes("install:codex") && !ids.includes("update:claude-code"));
+  await plugin.act("save", RULES);
+  assert.deepEqual(plugin.calls.at(-1), ["installer.save_settings", { settings: RULES }]);
+  const count = plugin.calls.length;
+  await plugin.act("save", { ...RULES, mode: "sometimes" });
+  assert.equal(plugin.calls.length, count);
+});
+
+test("a chosen file is one the search still offers", async () => {
+  const { plugin, draw } = await open({ candidates: { "claude-code": ["/a/claude", "/b/claude"] } });
+  assert.ok(actions(await draw()).includes("path:claude-code"));
+  await plugin.act("path:claude-code", { "path-claude-code": "1" });
+  assert.deepEqual(plugin.calls.at(-1), ["harness.choose_path", { id: "claude-code", path: "/b/claude" }]);
+  await plugin.act("path:claude-code", { "path-claude-code": "7" });
+  assert.equal(plugin.calls.at(-1)[0], "harness.find");
+  await plugin.act("forget:claude-code");
+  assert.deepEqual(plugin.calls.at(-1), ["harness.choose_path", { id: "claude-code", path: null }]);
+});
+
+test("a refused read says so and a refused write explains", async () => {
+  const { plugin, draw } = await open({}, {
+    "harness.list": refused(), "setup.status": refused(), "installer.settings": refused(),
+  });
+  const seen = texts(await draw());
+  for (const line of ["Couldn't check harnesses.", "Couldn't check tools.", "Couldn't read the update settings."]) {
+    assert.ok(seen.includes(line), line);
+  }
+  const second = await open({}, { "installer.install": refused("installer_queued") });
+  await second.plugin.act("install:codex");
+  assert.ok(texts(await second.draw()).includes("An install of this one is already waiting or running."));
+  assert.equal(plugin.calls.filter(([name]) => name.startsWith("installer.install")).length, 0);
+});
+
+test("no harnesses and no tools draws the page with only its own controls", async () => {
+  const { draw } = await open({ rows: [] }, { "setup.status": ok([]) });
+  assert.deepEqual(actions(await draw()).sort(), ["check", "save"]);
+});
