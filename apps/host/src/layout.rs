@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::project_policy::LaunchPaths;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::{FindingHooks, FindingSeed};
 use kernel_processes::host_root::{
@@ -555,6 +556,7 @@ pub(crate) fn agent_sandbox(
     profile: &Path,
     calls: LinuxSupervisor,
     strict: LinuxStrict,
+    paths: &LaunchPaths,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -575,6 +577,7 @@ pub(crate) fn agent_sandbox(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let sandbox = paths.applied(&HOST_ACCESS, sandbox, project_root, &layout.state_root)?;
     InstalledSandbox::install(sandbox, profile, calls, strict)
 }
 
@@ -854,8 +857,8 @@ fn host_sandboxed_git() -> &'static Path {
 }
 
 /// The host's project access hooks.
-static HOST_ACCESS: AccessHooks = AccessHooks {
-    owner_git: |_| Err(()),
+pub(crate) static HOST_ACCESS: AccessHooks = AccessHooks {
+    owner_git: crate::project_policy::tracked_git,
     harness_folders,
     state_folder,
     untracked: |_| None,

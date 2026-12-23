@@ -29,6 +29,8 @@ pub mod owner_auth;
 #[cfg(test)]
 #[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;
+/// The `project_policy.*` provider and the folders a launch takes from a saved policy.
+pub mod project_policy;
 #[cfg(test)]
 mod projects_ns_tests;
 /// The periodic prune of plugin events, and the floor an emit's prune stops under.

@@ -11,6 +11,7 @@ use crate::gateway::HostRefusals;
 use crate::layout::SANDBOXED_GIT;
 use crate::layout::{HOST_HOOKS, HostLayout, LayoutScope, host_finding_seed};
 use crate::poll_support::poll_until;
+use crate::project_policy::LaunchPaths;
 use bus_gateway::{AllOn, Gateway, Grants};
 use kernel_common::names::ENGINE_DATABASE;
 #[cfg(target_os = "macos")]
@@ -139,6 +140,7 @@ impl Case {
             RunBinding {
                 project_root: project.to_path_buf(),
                 worktree: worktree.to_path_buf(),
+                paths: LaunchPaths::default(),
             },
         );
     }

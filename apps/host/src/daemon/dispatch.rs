@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::project_policy::PolicyCaps;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::session::STORE_FAILED;
@@ -103,8 +104,13 @@ impl Dispatch {
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
         let context_rows = ContextRows(&storage);
+        let policy = PolicyCaps {
+            storage: &storage,
+            state_root: &self.state_root,
+        };
         let providers = Providers {
             context_rows: &context_rows,
+            project_policy: &policy,
             storage: &storage,
             fs: &fs,
             ..Providers::NONE
