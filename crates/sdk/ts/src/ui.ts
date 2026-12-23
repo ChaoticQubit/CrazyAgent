@@ -122,7 +122,7 @@ export type Component =
   | { readonly kind: "empty" | "loading" | "load_error"; readonly text: string }
   | { readonly kind: "icon"; readonly name: string }
   | { readonly kind: "desktop_only"; readonly feature: "chart" | "terminal" | "graph";
-      readonly title: string }
+      readonly title: string; readonly handle?: string }
   | { readonly kind: "split"; readonly direction: "row" | "column"; readonly ratio: number }
   | { readonly kind: "table"; readonly columns: readonly Column[];
       readonly rows: readonly TableRow[] }
@@ -252,7 +252,11 @@ function component(value: Component, at: number): void {
     case "stack": case "list": return;
     case "heading": case "text": case "status_chip": case "notice": case "empty":
     case "loading": case "load_error": return text(value.text, at);
-    case "dialog": case "drawer": case "desktop_only": return text(value.title, at);
+    case "dialog": case "drawer": return text(value.title, at);
+    case "desktop_only":
+      text(value.title, at);
+      if (value.handle !== undefined) id(value.handle, at);
+      return;
     case "icon": return id(value.name, at);
     case "button":
       text(value.label, at);

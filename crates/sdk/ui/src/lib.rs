@@ -384,6 +384,9 @@ pub enum Component {
     DesktopOnly {
         feature: Feature,
         title: String,
+        /// The run a terminal node shows, by its id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<String>,
     },
     Split {
         direction: Direction,
