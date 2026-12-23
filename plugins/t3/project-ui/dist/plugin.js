@@ -1027,7 +1027,7 @@ async function choicesSection(host      , project        )                {
     ...NETWORKS.map((each) => text(each.means, "muted")),
     text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
     text("Full access runs agents without a sandbox, so the network choice and the folders below do not apply to it.", "muted"),
-    text("Lowering the level stops the agents and shells running above it. An agent with its own branch can't restart once the project is Sandboxed. Programs a Full access agent started outside its terminal may live on.", "muted"),
+    text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed. Programs a Full access agent started outside its terminal may live on.", "muted"),
     text("Toolchains agents may use", "muted"),
     ...read.value.toolchains.map((row) =>
       el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
