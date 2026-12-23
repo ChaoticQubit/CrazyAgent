@@ -10,13 +10,12 @@ type Options<Value extends string> = readonly (readonly [Value, string, string])
 
 const SOCKETS: Options<LinuxSockets> = [
   ["tcp_only", "TCP only, names looked up over TCP (recommended)",
-    "Only TCP to the model's ports; names are looked up over TCP. A harness whose resolver ignores RES_OPTIONS, such as a musl build, cannot look names up, so it does not start."],
+    "Only TCP to the model's ports; names are looked up over TCP. A harness whose resolver ignores RES_OPTIONS, such as a musl build, cannot look names up, so it does not start. Wrappers are judged by their first file, a script by its interpreter, so one that starts a musl program still starts, then cannot look names up."],
   ["refuse", "Do not start limited-network agents",
     "No agent limited to its model starts on Linux, so the master is unavailable there."],
   ["tcp_ports", "TCP ports only",
     "Only the model's TCP ports are limited. Hosts and UDP are not limited: UDP, ping and other sockets reach any host."],
 ];
-const SOCKETS_MORE = "Wrappers are judged by their first file, a script by its interpreter, so one that starts a musl program still starts, then cannot look names up.";
 const SUPERVISOR: Options<LinuxSupervisor> = [
   ["on", "On (recommended)",
     "CrazyAgent checks some calls agents make and makes them for them, so ports on this computer, git repositories and signals stay within what you allow. Run as root, it starts none."],
@@ -57,7 +56,6 @@ export async function draw(host: Host): Promise<Tree> {
     title,
     ...choice("linux_sockets", "Linux limited-network sockets",
       "How an agent limited to its model reaches the network when CrazyAgent runs on Linux. Landlock limits TCP by port only.", SOCKETS, now.linux_sockets),
-    text(SOCKETS_MORE, "muted"),
     ...choice("linux_supervisor", "Linux call supervisor",
       "Whether CrazyAgent checks the calls Landlock can't limit by itself when agents make them, when CrazyAgent runs on Linux.", SUPERVISOR, now.linux_supervisor),
     ...choice("linux_strict", "Refuse agents without the full Linux sandbox",

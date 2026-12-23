@@ -154,7 +154,7 @@ fn the_handshake_flags_are_unchanged() {
 /// Every plugin id the owner read of plugin grants lists, in its order: the bundled code
 /// and UI plugins and the engine's data plugins.
 #[rustfmt::skip]
-const BUNDLED_IDS: [&str; 12] = ["agent-quit", "app-settings", "comms", "context", "harnesses", "keys-help", "model-access", "ollama", "openai", "projects", "voyage", "workflow"];
+const BUNDLED_IDS: [&str; 13] = ["agent-quit", "app-settings", "comms", "context", "harnesses", "keys-help", "model-access", "ollama", "openai", "projects", "settings-ui", "voyage", "workflow"];
 
 /// The owner read of plugin grants lists the plugins of the engine root its database sits
 /// in: the bundled code plugin with its granted capability, the bundled data plugins off.
