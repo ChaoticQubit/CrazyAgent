@@ -18,7 +18,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
 
-mod dispatch;
+pub(crate) mod dispatch;
 mod requests;
 
 use dispatch::Dispatch;

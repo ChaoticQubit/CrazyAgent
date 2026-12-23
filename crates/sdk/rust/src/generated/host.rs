@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, questions, sandbox, secrets, service,
-    settings, storage, update, workflow, workflow_graphs,
+    model_rows, model_store, net, process, project_rows, projects, questions, sandbox, secrets,
+    service, settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -222,6 +222,82 @@ pub trait Host {
     /// Calls model.usage (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_usage(&self, account: u64, since_ms: u64) -> Result<model::Usage, Refusal>;
 
+    /// Calls model.catalog (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_catalog(&self) -> Result<model::Catalog, Refusal>;
+
+    /// Calls model.profile (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_profile(&self, account: u64) -> Result<model::AccountProfile, Refusal>;
+
+    /// Calls model.add (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_add(&self, draft: model::AccountDraft) -> Result<u64, Refusal>;
+
+    /// Calls model.rename (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_rename(&self, account: u64, name: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.remove (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_remove(&self, account: u64) -> Result<(), Refusal>;
+
+    /// Calls model.check (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check(&self, account: u64) -> Result<model::CheckResult, Refusal>;
+
+    /// Calls model.local_models (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_local_models(&self, url: alloc::string::String) -> Result<model::ModelNames, Refusal>;
+
+    /// Calls model.pools (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_pools(&self) -> Result<model::PoolList, Refusal>;
+
+    /// Calls model.save_pool (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_save_pool(&self, pool: model::Pool) -> Result<(), Refusal>;
+
+    /// Calls model.remove_pool (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_remove_pool(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.schedule (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_schedule(&self) -> Result<model::ScheduleView, Refusal>;
+
+    /// Calls model.set_strategy (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_strategy(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        strategy: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model.set_live_master (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_live_master(&self, choice: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.set_plan (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_plan(&self, plan: model::AccountPlan) -> Result<(), Refusal>;
+
+    /// Calls model.ranking (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_ranking(&self) -> Result<model::Rankings, Refusal>;
+
+    /// Calls model.provider_retry (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_provider_retry(&self) -> Result<alloc::string::String, Refusal>;
+
+    /// Calls model.set_provider_retry (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_provider_retry(&self, choice: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.money (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_money(&self) -> Result<model::MoneySettings, Refusal>;
+
+    /// Calls model.set_money (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_money(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model.usage_table (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_usage_table(&self, since_ms: u64) -> Result<model::UsageTable, Refusal>;
+
+    /// Calls model.set_reset (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -242,6 +318,67 @@ pub trait Host {
         account: u64,
         since_ms: u64,
     ) -> Result<model_rows::UsageSums, Refusal>;
+
+    /// Calls model_store.account (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_account(
+        &self,
+        account: u64,
+    ) -> Result<core::option::Option<model_store::StoredAccount>, Refusal>;
+
+    /// Calls model_store.insert (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_insert(&self, account: model_store::NewAccount) -> Result<u64, Refusal>;
+
+    /// Calls model_store.rename (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_rename(
+        &self,
+        account: u64,
+        name: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
+    /// Calls model_store.discard (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_discard(&self, account: u64) -> Result<bool, Refusal>;
+
+    /// Calls model_store.probe_local (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_probe_local(
+        &self,
+        url: alloc::string::String,
+    ) -> Result<model_store::LocalReply, Refusal>;
+
+    /// Calls model_store.pools (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_pools(&self) -> Result<model_store::PoolRows, Refusal>;
+
+    /// Calls model_store.save_pool (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_save_pool(&self, pool: model_store::PoolRow) -> Result<(), Refusal>;
+
+    /// Calls model_store.discard_pool (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_discard_pool(&self, id: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls model_store.settings (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_settings(&self) -> Result<model_store::Settings, Refusal>;
+
+    /// Calls model_store.set_setting (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_setting(
+        &self,
+        key: alloc::string::String,
+        value: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model_store.set_plan (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_plan(&self, plan: model_store::PlanRow) -> Result<bool, Refusal>;
+
+    /// Calls model_store.plans (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_plans(&self) -> Result<model_store::PlanRows, Refusal>;
+
+    /// Calls model_store.usage_table (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_usage_table(&self, since_ms: u64) -> Result<model_store::ModelSumRows, Refusal>;
+
+    /// Calls model_store.set_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<bool, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

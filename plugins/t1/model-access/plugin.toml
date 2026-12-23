@@ -2,6 +2,8 @@ plugin = "model-access"
 tier = "t1"
 kind = "model"
 version = 1
-permissions = ["model_rows.read"]
+permissions = ["model_rows.probe", "model_rows.read", "model_rows.write", "net.request", "secrets.find", "secrets.forget", "secrets.put"]
 essential = true
 capabilities = ["model"]
+[net]
+hosts = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"]

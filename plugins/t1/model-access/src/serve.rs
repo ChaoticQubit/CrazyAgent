@@ -1,10 +1,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
-use sdk::generated::model::{Account, AccountPage, Pick, Serve, Usage};
+use sdk::generated::model::{
+    Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
+    ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve, Usage,
+    UsageTable,
+};
 use sdk::generated::model_rows::{self, CandidateRow};
 
-use crate::order;
+use crate::{accounts, catalog, money, order, schedule};
 
 /// The page sizes `model.accounts` takes, the bound of the engine's projects page.
 pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -33,7 +37,7 @@ fn window(row: model_rows::Window) -> order::Window {
 }
 
 /// One account's limits as the order reads them. Input: the row limits. Output: them.
-fn limits(row: &model_rows::Limits) -> order::Limits {
+pub(crate) fn limits(row: &model_rows::Limits) -> order::Limits {
     order::Limits {
         five_hour: row.five_hour.map(window),
         weekly: row.weekly.map(window),
@@ -46,7 +50,11 @@ fn limits(row: &model_rows::Limits) -> order::Limits {
 
 /// The owner's plan for one account as the order reads it. Inputs: the rank, the weekly
 /// percent kept back, 0 to 100, and the pin. Output: the plan.
-fn plan(rank: Option<u16>, reserve_percent: u16, pin: Option<model_rows::Pin>) -> order::Plan {
+pub(crate) fn plan(
+    rank: Option<u16>,
+    reserve_percent: u16,
+    pin: Option<model_rows::Pin>,
+) -> order::Plan {
     assert!(reserve_percent <= 100);
     order::Plan {
         rank,
@@ -64,6 +72,16 @@ fn strategy(strategy: model_rows::Strategy) -> order::Strategy {
         model_rows::Strategy::UseItOrLoseIt => order::Strategy::UseItOrLoseIt,
         model_rows::Strategy::ManualRank => order::Strategy::ManualRank,
         model_rows::Strategy::Balanced => order::Strategy::Balanced,
+    }
+}
+
+/// The order's strategy for a stored word, use-it-or-lose-it for any other. Input: the
+/// word. Output: the strategy.
+pub(crate) fn named(word: &str) -> order::Strategy {
+    match word {
+        "manual_rank" => order::Strategy::ManualRank,
+        "balanced" => order::Strategy::Balanced,
+        _ => order::Strategy::UseItOrLoseIt,
     }
 }
 
@@ -220,5 +238,181 @@ impl Serve for Model {
         assert!(hour <= since_ms && since_ms - hour < HOUR_MS);
         let sums = model_rows::usage(host, account, hour)?;
         Ok(usage(account, &sums))
+    }
+
+    fn catalog(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<Catalog, Refusal> {
+        Ok(Catalog {
+            providers: catalog::catalog(),
+        })
+    }
+
+    fn profile(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<AccountProfile, Refusal> {
+        accounts::profile(host, account)
+    }
+
+    fn add(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        draft: AccountDraft,
+    ) -> Result<u64, Refusal> {
+        accounts::add(host, draft)
+    }
+
+    fn rename(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+        name: String,
+    ) -> Result<(), Refusal> {
+        accounts::rename(host, account, &name)
+    }
+
+    fn remove(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        accounts::remove(host, account)
+    }
+
+    fn check(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<CheckResult, Refusal> {
+        accounts::check(host, account)
+    }
+
+    fn local_models(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        url: String,
+    ) -> Result<ModelNames, Refusal> {
+        Ok(ModelNames {
+            models: accounts::local_models(host, &url)?,
+        })
+    }
+
+    fn pools(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<PoolList, Refusal> {
+        schedule::pools(host)
+    }
+
+    fn save_pool(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        pool: Pool,
+    ) -> Result<(), Refusal> {
+        schedule::save_pool(host, pool)
+    }
+
+    fn remove_pool(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        schedule::remove_pool(host, id)
+    }
+
+    fn schedule(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<ScheduleView, Refusal> {
+        schedule::schedule(host)
+    }
+
+    fn set_strategy(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: Option<String>,
+        strategy: Option<String>,
+    ) -> Result<(), Refusal> {
+        schedule::set_strategy(host, project, strategy)
+    }
+
+    fn set_live_master(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        choice: String,
+    ) -> Result<(), Refusal> {
+        schedule::set_live_master(host, choice)
+    }
+
+    fn set_plan(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        plan: AccountPlan,
+    ) -> Result<(), Refusal> {
+        schedule::set_plan(host, plan)
+    }
+
+    fn ranking(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Rankings, Refusal> {
+        schedule::ranking(host)
+    }
+
+    fn provider_retry(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<String, Refusal> {
+        schedule::provider_retry(host)
+    }
+
+    fn set_provider_retry(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        choice: String,
+    ) -> Result<(), Refusal> {
+        schedule::set_provider_retry(host, choice)
+    }
+
+    fn money(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<MoneySettings, Refusal> {
+        money::money(host)
+    }
+
+    fn set_money(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        field: String,
+        value: String,
+    ) -> Result<(), Refusal> {
+        money::set_money(host, field, value)
+    }
+
+    fn usage_table(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        since_ms: u64,
+    ) -> Result<UsageTable, Refusal> {
+        money::usage_table(host, since_ms)
+    }
+
+    fn set_reset(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+        window: String,
+        at_ms: Option<u64>,
+    ) -> Result<(), Refusal> {
+        money::set_reset(host, account, window, at_ms)
     }
 }

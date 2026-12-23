@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::model_rows::ModelRows;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
@@ -44,9 +45,15 @@ mod tests;
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
-/// The namespaces whose write capabilities touch programs, the credential store or the
+/// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 3] = ["exec.", "net.", "secrets."];
+const OUTSIDE_THE_STORE: [&str; 5] = [
+    "exec.",
+    "model.check",
+    "model.local_models",
+    "net.",
+    "secrets.",
+];
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -223,8 +230,11 @@ impl Dispatch {
             graphs: &Absent,
         };
         let questions = QuestionsCaps::new(log, at_ms, runs);
+        let models = ModelRows::new(log.tx(), at_ms);
         let providers = Providers {
             questions: &questions,
+            model_rows: &models,
+            model_store: &models,
             storage: &storage,
             fs: &fs,
             settings: &settings,
