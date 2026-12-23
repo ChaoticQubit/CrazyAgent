@@ -292,6 +292,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn:disabled:hover { background: var(--surface); }
 .btn.primary:disabled:hover { background: var(--primary); }
 .ui-column > .btn, .frame-view > .btn { align-self: flex-start; }
+.ui-row > .badge { align-self: center; }
 .ui-card > .btn, .ui-grid > .btn, .ui-tabs > .btn, .dialog-body > .btn { justify-self: start; }
 .ui-form > .field, .ui-column > .field { width: 100%; max-width: 560px; }
 .ui-card { align-content: start; min-width: 0; }
