@@ -20,6 +20,9 @@ use crate::workflow_host;
 mod bindings;
 mod reading;
 #[cfg(test)]
+mod role_tests;
+mod roles;
+#[cfg(test)]
 mod tests;
 
 use bindings::{Binding, Bindings, End, Key};

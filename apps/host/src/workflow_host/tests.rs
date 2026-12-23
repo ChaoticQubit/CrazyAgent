@@ -110,7 +110,7 @@ fn research_runs_to_its_end_through_the_host() {
 #[test]
 fn every_other_bundled_workflow_starts_through_the_host() {
     let (_root, mut db, serving) = rig();
-    for name in ["planning", "team", "fix"] {
+    for name in ["overview", "planning", "team", "fix"] {
         let run = start(
             &mut db,
             &serving,
