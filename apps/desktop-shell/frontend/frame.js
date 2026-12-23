@@ -1,4 +1,5 @@
 import { dispatch, keyHints, keyTable } from "./keys.js";
+import { hashForAction } from "./go.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
@@ -85,6 +86,8 @@ export function createFrame(env) {
       title: plugin.title,
       modifier: env.modifier,
       name: plugin.name,
+      page: plugin.page,
+      target: plugin.target,
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
@@ -102,18 +105,22 @@ export function createFrame(env) {
     try {
       start(plugin);
     } catch (error) {
-      plugins.delete(plugin.name);
+      plugins.delete(plugin.key);
       throw error;
     }
   }
 
   function acquire(entry) {
-    const name = entry.place.plugin;
-    let plugin = plugins.get(name);
+    const { plugin: name, page } = entry.place;
+    const key = `${name}|${page}|${entry.target.id ?? ""}`;
+    let plugin = plugins.get(key);
     const first = plugin === undefined;
     if (first) {
-      plugin = { name, title: entry.place.label, handle: null, users: new Set(), last: null, kinds: [], dirty: false };
-      plugins.set(name, plugin);
+      plugin = {
+        key, name, page, target: entry.target, title: entry.place.label,
+        handle: null, users: new Set(), last: null, kinds: [], dirty: false,
+      };
+      plugins.set(key, plugin);
     }
     plugin.users.add(entry);
     entry.plugin = plugin;
@@ -126,7 +133,18 @@ export function createFrame(env) {
     plugin.users.delete(entry);
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
-    plugins.delete(plugin.name);
+    plugins.delete(plugin.key);
+  }
+
+  function targetOf(place) {
+    return place.target === "id" && route.name === "project"
+      ? Object.freeze({ kind: "project", id: route.id })
+      : Object.freeze({ kind: "none" });
+  }
+
+  function idOf(index) {
+    const { id } = targetOf(places[index]);
+    return id === undefined ? `p${index}` : `p${index}:${id}`;
   }
 
   function entryFor(index, parent) {
@@ -135,10 +153,16 @@ export function createFrame(env) {
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
-    const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
+    const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
       act: (id, inputs) => {
+        const hash = hashForAction(id);
+        if (hash !== null) {
+          while (closeTop());
+          env.location.hash = hash;
+          return true;
+        }
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (!started) flush(entry.plugin);
         return started;
@@ -159,7 +183,7 @@ export function createFrame(env) {
 
   function syncRegion(slot, region) {
     const indexes = wanted(slot);
-    const ids = new Set(indexes.map((index) => `p${index}`));
+    const ids = new Set(indexes.map(idOf));
     for (const [id, entry] of placed) {
       if (entry.place.slot !== slot || ids.has(id)) continue;
       release(entry);
@@ -167,11 +191,11 @@ export function createFrame(env) {
       placed.delete(id);
     }
     for (const index of indexes) {
-      if (!placed.has(`p${index}`)) placed.set(`p${index}`, entryFor(index, region));
+      if (!placed.has(idOf(index))) placed.set(idOf(index), entryFor(index, region));
     }
     let ref = null;
     for (let at = indexes.length - 1; at >= 0; at -= 1) {
-      const entry = placed.get(`p${indexes[at]}`);
+      const entry = placed.get(idOf(indexes[at]));
       if (entry.wrap.parentNode !== region || entry.wrap.nextSibling !== ref) region.insertBefore(entry.wrap, ref);
       ref = entry.wrap;
     }
@@ -245,7 +269,7 @@ export function createFrame(env) {
     const index = places.findIndex((place) => place.slot === "overlay" && place.plugin === plugin
       && place.page === page && matches(place.route, route));
     if (index < 0) return false;
-    const held = overlays.find((overlay) => overlay.entry.id === `p${index}`);
+    const held = overlays.find((overlay) => overlay.entry.id === idOf(index));
     if (held !== undefined) {
       held.close.focus();
       return true;

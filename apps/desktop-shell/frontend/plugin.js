@@ -114,8 +114,8 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers, show, and optionally settled, run when an act ends, and an answer to
- * host calls) and the keys. Output: the
+ * name, start, timers, show, and optionally page, target, settled, run when an act ends,
+ * and an answer to host calls) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
@@ -167,7 +167,7 @@ class Running {
   render(keys) {
     const input = {
       client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
-      page: PAGE_MAIN, target: NO_TARGET,
+      page: this.opening.page ?? PAGE_MAIN, target: this.opening.target ?? NO_TARGET,
     };
     const refused = checkInput(input);
     if (refused !== null) {
