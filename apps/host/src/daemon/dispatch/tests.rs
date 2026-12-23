@@ -6,6 +6,7 @@ use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::Tier;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
 /// seed, run on the store's writer first. Output: the folder that holds the store, the writer
@@ -172,4 +173,36 @@ fn a_served_read_call_answers_its_output_under_a_test_grant() {
         r#"{"after":null,"limit":10}"#,
     );
     assert!(reply["output"].is_object(), "{reply}");
+}
+
+/// The installer and setup reads are served to a plugin that holds them, and the program
+/// search is absent while no host layout is recorded.
+#[test]
+fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("screen", Tier::T3, &["installer.read", "setup.read"]),
+                (
+                    "installers",
+                    Tier::T2,
+                    &["storage.read", "storage.write", "programs.find"],
+                ),
+            ],
+            &[("installer", "installers"), ("setup", "installers")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let (root, writer, _dispatch) = rig();
+    let dispatch = Dispatch::new(
+        root.path().to_path_buf(),
+        grants,
+        HostSwitches::load(&writer),
+    );
+    let queued = call(&dispatch, "screen", Phase::Render, "installer.queued", "{}");
+    assert_eq!(queued["output"], json!([]), "{queued}");
+    let tools = call(&dispatch, "screen", Phase::Render, "setup.status", "{}");
+    assert_eq!(tools["refusal"]["code"], "cap_provider_absent", "{tools}");
 }

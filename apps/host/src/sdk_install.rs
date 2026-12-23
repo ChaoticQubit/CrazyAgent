@@ -254,10 +254,10 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
 #[cfg(unix)]
 mod archive;
 pub mod drain;
-pub mod programs;
 #[cfg(unix)]
 mod native;
 mod pinned;
+pub mod programs;
 
 #[cfg(test)]
 mod tests;

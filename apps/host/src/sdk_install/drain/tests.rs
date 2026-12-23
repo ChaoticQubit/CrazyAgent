@@ -1,7 +1,9 @@
 use super::*;
 use crate::gateway::bundled_grants;
+use crate::layout::HostLayout;
 use crate::sdk_install::{Ran, Recipe};
 use crate::switches::HostSwitches;
+use crate::tick::{Tick, prune_job};
 use sdk::generated::programs;
 use sdk::generated::setup::Serve as _;
 use std::cell::RefCell;
@@ -204,4 +206,36 @@ fn the_installer_table_matches_the_harness_catalog_and_the_pins() {
         }
     }
     assert!(pinned >= 4, "{pinned}");
+}
+
+/// The tick job over an empty queue runs beside the prune and reports no failure.
+#[test]
+fn the_drain_job_on_an_empty_queue_reports_nothing() {
+    let rig = Rig::new();
+    let base = kernel_sandbox::paths::canonical(rig.root.path()).expect("the temp folder");
+    let layout = HostLayout::from_env(&move |name: &str| match name {
+        "HOME" | "LOCALAPPDATA" => Some(base.clone().into_os_string()),
+        _ => None,
+    })
+    .expect("a layout");
+    let writer = Arc::new(Mutex::new(store::open(rig.root.path()).expect("a writer")));
+    let drain = job(
+        writer,
+        rig.root.path().to_path_buf(),
+        bundled_grants(),
+        HostSwitches::load(&rig.writer.lock().expect("the writer")),
+        Arc::clone(&rig.serving),
+        HostPrograms::new(layout),
+    );
+    let tick = Tick::new(prune_job(
+        store::open(rig.root.path()).expect("a prune writer"),
+    ))
+    .with(drain);
+    assert_eq!(tick.names(), ["prune", "installer_drain"]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let mut failed = Vec::new();
+    runtime.block_on(tick.once(|name, code| failed.push(format!("{name} {code}"))));
+    assert_eq!(failed, Vec::<String>::new());
 }

@@ -1,19 +1,23 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bus_gateway::{Gateway, Grants, Switches};
 use kernel_storage::StorageError;
+use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::installer::{self, Ended, Serve as _};
 use sdk_host::{Bound, Providers};
 
 use super::InstallCaps;
+use super::programs::HostPrograms;
 use crate::gateway::host_refusals;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::store;
+use crate::switches::HostSwitches;
+use crate::tick::Job;
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -70,6 +74,31 @@ pub fn drain_once(
         crazyagent_plugin_installers::INSTALLER.finish(host, HOST_CALLER, recorded)
     })?;
     Ok(Some(ended))
+}
+
+/// The drain as a job of the host tick: each run installs at most one queued item through
+/// the pinned executor. Inputs: the store's writer, its state root, the grants, the
+/// switches, the serving flag and the program search. Output: the job.
+pub fn job(
+    writer: Arc<Mutex<Connection>>,
+    state_root: PathBuf,
+    grants: &'static Grants,
+    switches: HostSwitches,
+    serving: Arc<Serving>,
+    programs: HostPrograms,
+) -> Job {
+    Job::new("installer_drain", move || {
+        let drain = Drain {
+            writer: &writer,
+            state_root: &state_root,
+            grants,
+            switches: &switches,
+            serving: &serving,
+            process: &InstallCaps::HOST,
+            programs: &programs,
+        };
+        drain_once(&drain, || Clock::System.now_ms()).map(|_| ())
+    })
 }
 
 fn write<T>(
