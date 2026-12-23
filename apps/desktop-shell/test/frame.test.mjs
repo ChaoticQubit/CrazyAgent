@@ -42,10 +42,11 @@ test("an unknown hash goes Home and the address is rewritten to the Home hash", 
 test("the frame draws Home and Settings links, marks the current route and keeps links as hashes", () => {
   const { root } = setup({ places: place({}), hash: "#/home" });
   const links = where(root, (node) => node.tag === "a");
-  assert.deepEqual(links.map((node) => node.own), ["Home", "Settings"]);
-  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/settings/accounts"]);
+  assert.deepEqual(links.map((node) => node.own), ["Home", "Metrics", "Settings"]);
+  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/metrics", "#/settings/accounts"]);
   assert.equal(links[0].attrs.get("aria-current"), "page");
   assert.equal(links[1].attrs.has("aria-current"), false);
+  assert.equal(links[2].attrs.has("aria-current"), false);
 });
 
 test("placed pages go to their slots in table order, one worker per placed page", () => {
