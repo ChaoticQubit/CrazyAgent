@@ -85,7 +85,8 @@ test("a proposal is accepted or rejected with the versions that were shown", asy
 
 const SETTINGS = { page: "settings", target: { kind: "project", id: "p1" } };
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
-const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, ...fixtures });
+const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [] });
+const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES, ...fixtures });
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
 const fieldId = (page, prefix) => page.nodes.map((node) => node.component.id).find((id) => id?.startsWith(prefix));
 
