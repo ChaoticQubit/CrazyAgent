@@ -68,9 +68,10 @@ export function picker(
   kind: "select" | "segmented",
   id: string,
   label: string,
-  choices: readonly Choice[],
+  offered: readonly Choice[],
   value: string,
 ): Tree {
+  const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
   const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
   return el({ kind, id, label, choices, selected });
 }

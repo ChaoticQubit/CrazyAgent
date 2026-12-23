@@ -840,9 +840,10 @@ function picker(
   kind                        ,
   id        ,
   label        ,
-  choices                   ,
+  offered                   ,
   value        ,
 )       {
+  const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
   const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
   return el({ kind, id, label, choices, selected });
 }
@@ -1264,18 +1265,474 @@ async function accountsAct(host      , id        , inputs                       
 return { accountsPage, accountsAct };
 })();
 
+const __m6 = (() => {
+const { setLiveMaster, setPlan, setStrategy } = __m2;
+const { el, heading, stack } = __m0;
+const { field, form, hint, picker, why } = __m3;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const STRATEGIES = [
+  { value: "use_it_or_lose_it", label: "Use it or lose it", hint: "The account whose weekly limit resets soonest goes first, then your rank." },
+  { value: "manual_rank", label: "Manual rank", hint: "Accounts go in the order you rank them." },
+  { value: "balanced", label: "Balanced", hint: "The account with the least weekly use goes first." },
+];
+
+const LIVE_MASTER = [
+  { value: "keep", label: "Keep start account", hint: "A live master stays on the account it started on until it restarts." },
+  { value: "move_when_idle", label: "Move when idle", hint: "An idle live master moves to its pool's top account once that account is clearly first (under Balanced: at least 5 points less weekly use), at most once every 15 minutes. The conversation carries over, as a summary unless both accounts are subscriptions." },
+];
+
+const PINS = [
+  { value: "none", label: "None" },
+  { value: "use_last", label: "Use last" },
+  { value: "never_use", label: "Never use" },
+];
+
+const strategyLabel = (word        )         =>
+  STRATEGIES.find((item) => item.value === word)?.label ?? word;
+
+const planOf = (view              , account        )              =>
+  view.accounts.find((plan) => plan.account === account) ?? { account, rank: null, reserve_percent: 0, pin: null };
+
+function planLine(plan             )         {
+  if (plan.pin === "never_use") return "Never used";
+  const parts = [
+    plan.rank === null ? "No rank" : `Rank ${plan.rank}`,
+    plan.reserve_percent === 0 ? "used to 100%" : `keeps ${plan.reserve_percent}% of its week`,
+  ];
+  if (plan.pin === "use_last") parts.push("used last");
+  return parts.join(", ");
+}
+
+const atText = (ms        )         => {
+  const at = new Date(Number(ms));
+  const two = (value        )         => String(value).padStart(2, "0");
+  return `${WEEKDAYS[at.getDay()]} ${two(at.getHours())}:${two(at.getMinutes())}`;
+};
+
+function heldLine(held      , reserve        )         {
+  const until = held.resets_at_ms === null ? null : atText(held.resets_at_ms);
+  if (held.reason === "never_use") return "Never use. You pinned it.";
+  if (held.reason === "five_hour_cap") return until === null ? "5-hour cap reached" : `5-hour cap until ${until}`;
+  if (reserve > 0) return `Reserve reached (${reserve}%)`;
+  return until === null ? "Weekly limit used up" : `Weekly limit used up until ${until}`;
+}
+
+function appChoices(view              )       {
+  const strategy = STRATEGIES.find((item) => item.value === view.strategy);
+  const master = LIVE_MASTER.find((item) => item.value === view.live_master);
+  return stack(
+    heading("How every pool picks an account"),
+    form("form-app", "Save for every pool", "app-strategy", ["app-strategy"],
+      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy)),
+    hint(strategy?.hint ?? ""),
+    heading("Live master account"),
+    form("form-master", "Save for live masters", "live-master", ["live-master"],
+      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master)),
+    hint(master?.hint ?? ""),
+  );
+}
+
+function planPanel(view              , account        , name        )       {
+  const plan = planOf(view, account);
+  const rank = `rank-${account}`;
+  const reserve = `reserve-${account}`;
+  const pin = `pin-${account}`;
+  return el(
+    { kind: "card", action: null },
+    heading(`Schedule for ${name}`),
+    hint(`${planLine(plan)}. Applies in every pool this account is in.`),
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve, pin],
+      field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
+      field(reserve, "Reserve %", String(plan.reserve_percent)),
+      picker("segmented", pin, `Pin for ${name}`, PINS, plan.pin ?? "none")),
+  );
+}
+
+async function savePlan(host      , account        , inputs        )                                                            {
+  const rankText = (inputs[`rank-${account}`] ?? "").trim();
+  const reserveText = (inputs[`reserve-${account}`] ?? "").trim().replace(/%$/u, "").trim();
+  const pin = inputs[`pin-${account}`] ?? "none";
+  if (rankText !== "" && !(/^\d{1,3}$/u.test(rankText) && Number(rankText) >= 1)) {
+    return { ok: false, words: "Use a rank from 1 to 999, or leave it empty." };
+  }
+  if (reserveText !== "" && !/^\d{1,2}$/u.test(reserveText)) {
+    return { ok: false, words: "Use a reserve from 0 to 99 percent." };
+  }
+  const saved = await setPlan(host, {
+    account,
+    rank: rankText === "" ? null : Number(rankText),
+    reserve_percent: Number(reserveText),
+    pin: pin === "none" ? null : pin,
+  });
+  return saved.ok ? { ok: true, words: "Schedule saved." } : { ok: false, words: why(saved.refusal) };
+}
+
+async function saveChoice(host      , id        , inputs        )                                                            {
+  const saved = id === "app-strategy"
+    ? await setStrategy(host, null, inputs["app-strategy"] ?? "")
+    : await setLiveMaster(host, inputs["live-master"] ?? "");
+  if (!saved.ok) return { ok: false, words: why(saved.refusal) };
+  return { ok: true, words: id === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved." };
+}
+return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
+})();
+
+const __m7 = (() => {
+const { providerRetry, setProviderRetry } = __m2;
+const { heading, stack } = __m0;
+const { failed, form, hint, picker, why } = __m3;
+const CHOICES = [
+  { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
+  { value: "retry_briefly", label: "Retry briefly", summary: "Harnesses keep their own retries, but none waits for the network without end." },
+  { value: "harness_default", label: "Harness default", summary: "CrazyAgent sets nothing, so each harness does what it does on its own." },
+];
+
+async function retrySection(host      )                {
+  const read = await providerRetry(host);
+  if (!read.ok) return failed("Couldn't load the setting for model providers that can't be reached.");
+  return stack(
+    heading("When a model provider can't be reached"),
+    form("form-retry", "Save changes", "retry-save", ["provider-retry"],
+      picker("segmented", "provider-retry", "What harnesses do", CHOICES.map(({ value, label }) => ({ value, label })), read.value)),
+    ...CHOICES.map((choice) => hint(`${choice.label}: ${choice.summary}`)),
+    hint("New runs take the choice; runs already going keep theirs."),
+  );
+}
+
+async function saveRetry(host      , choice        )                                                            {
+  const saved = await setProviderRetry(host, choice);
+  return saved.ok ? { ok: true, words: "Model provider setting saved." } : { ok: false, words: why(saved.refusal) };
+}
+return { retrySection, saveRetry };
+})();
+
+const __m8 = (() => {
+const { pools, ranking, removePool, savePool, schedule } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m6;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m3;
+const { retrySection, saveRetry } = __m7;
+const MEMBERS_MAX = 15;
+const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
+
+let selected                = null;
+let creating = false;
+let confirming = false;
+let scheduling                = null;
+let message = "";
+let problem = "";
+
+const names = (accounts                    )                              =>
+  new Map(accounts.map((account) => [account.id, clean(account.label)]));
+
+const used = (count        )         =>
+  count === 0 ? "Not used" : count === 1 ? "Used by 1 project" : `Used by ${count} projects`;
+
+const size = (count        )         =>
+  count === 0 ? "No accounts" : `${count} ${count === 1 ? "account" : "accounts"}`;
+
+function newPool(accounts                    )       {
+  if (accounts.length === 0) {
+    return stack(
+      text("Add an account first, then put it in a pool."),
+      row(button("Add account", "go:settings:accounts"), button("Cancel", "new-cancel")),
+    );
+  }
+  return stack(
+    heading("New pool"),
+    hint("This pool is created with its first account."),
+    form("form-new", "Create pool", "new-save", ["new-name", "new-first"],
+      field("new-name", "Pool name", "New pool"),
+      picker("select", "new-first", "First account",
+        accounts.map((account) => ({ value: String(account.id), label: clean(account.label) })), "")),
+    button("Cancel", "new-cancel"),
+  );
+}
+
+function orderLine(view              , pool      )         {
+  const word = pool.strategy ?? view.strategy;
+  const choice = STRATEGIES.find((item) => item.value === word);
+  if (choice === undefined) return "";
+  const from = pool.strategy === null ? "the default for every pool" : "this pool";
+  const own = view.projects.filter((project) => pool.projects.includes(project.project)).length;
+  const line = `Order comes from ${choice.label}, ${from}: ${choice.hint}`;
+  if (own === 0) return line;
+  return `${line} ${own === 1 ? "1 project using this pool sets its own order." : `${own} projects using this pool set their own order.`}`;
+}
+
+function place(account        , ranked                         , view                     )         {
+  if (ranked === undefined) return "";
+  const at = ranked.ready.indexOf(account);
+  if (at >= 0) return `Position ${at + 1}`;
+  const held = ranked.held.find((each) => each.account === account);
+  return held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent);
+}
+
+function member(
+  pool      ,
+  account        ,
+  at        ,
+  name        ,
+  ranked                         ,
+  view                     ,
+)       {
+  const moves         = [];
+  if (at > 0) moves.push(button(`Move up ${name}`, `up:${account}`));
+  if (at < pool.members.length - 1) moves.push(button(`Move down ${name}`, `down:${account}`));
+  return stack(
+    text(name),
+    hint(place(account, ranked, view)),
+    row(
+      ...moves,
+      ...(view === null ? [] : [button(`Schedule for ${name}`, `plan:${account}`)]),
+      button(`Remove ${name}`, `drop:${account}`),
+    ),
+  );
+}
+
+function additions(pool      , accounts                    )                  {
+  if (pool.members.length >= MEMBERS_MAX) return [hint(FULL)];
+  const open = accounts.filter((account) => !pool.members.includes(account.id));
+  if (open.length === 0) return [];
+  return [
+    heading("Add account"),
+    el({
+      kind: "table",
+      columns: [{ label: "Account" }, { label: "Provider" }],
+      rows: open.map((account) => ({
+        cells: [clean(account.label), clean(account.provider)],
+        action: { id: `join:${account.id}` },
+      })),
+    }),
+  ];
+}
+
+function confirmDelete(pool      )       {
+  const count = pool.projects.length;
+  const name = clean(pool.name);
+  const projects = `${count} ${count === 1 ? "project" : "projects"}`;
+  return el(
+    { kind: "dialog", title: `Delete ${name}?` },
+    stack(
+      text(count === 0 ? "Its accounts stay in your list. Only the pool goes away."
+        : `Used by ${projects}. ${count === 1 ? "It" : "They"} will have no pool until you pick one. Its accounts stay in your list.`),
+      row(button(count === 0 ? "Delete pool" : "Unassign and delete", "delete-yes"), button("Cancel", "delete-no")),
+    ),
+  );
+}
+
+function detail(
+  pool      ,
+  accounts                    ,
+  view                     ,
+  ranked                         ,
+)       {
+  const known = names(accounts);
+  const name = (account        )         => known.get(account) ?? `Account ${account}`;
+  const strategy = `strategy-${pool.id}`;
+  const rename = `name-${pool.id}`;
+  const none = ranked !== undefined && pool.members.length > 0 && ranked.ready.length === 0;
+  const order         = view === null ? [] : [
+    form("form-order", "Save order", "order-save", [strategy],
+      picker("segmented", strategy, "Account order", [
+        { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
+        ...STRATEGIES,
+      ], pool.strategy ?? "default")),
+    hint(orderLine(view, pool)),
+  ];
+  const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
+    ? [planPanel(view, scheduling, name(scheduling))] : [];
+  return stack(
+    heading(clean(pool.name)),
+    hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
+    ...(confirming ? [confirmDelete(pool)] : []),
+    form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
+    ...order,
+    ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
+    ...(none ? [text("No account can take work now.")] : []),
+    ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
+    ...scheduled,
+    ...additions(pool, accounts),
+    row(button("Delete pool", "delete")),
+  );
+}
+
+async function poolsPage(host      )                {
+  const read = await pools(host);
+  if (!read.ok) return failed("Couldn't load pools.");
+  const list = read.value.pools.filter((pool) => actionable(pool.id));
+  const accounts = await allAccounts(host, null);
+  const scheduled = await schedule(host);
+  const view = scheduled.ok ? scheduled.value : null;
+  const ranked = await ranking(host);
+  const current = list.find((pool) => pool.id === selected) ?? list[0];
+  const items = accounts.ok ? accounts.value.items : [];
+  const body         = [];
+  if (!accounts.ok) body.push(failed("Couldn't load accounts."));
+  if (creating) body.push(newPool(items));
+  if (list.length === 0) {
+    if (!creating) {
+      body.push(
+        el({ kind: "empty", text: "No pools yet" }),
+        hint("A pool groups up to 15 accounts for your projects to use."),
+        button("New pool", "new"),
+      );
+    }
+  } else {
+    body.push(
+      row(heading("Your pools"), button("New pool", "new")),
+      ...list.map((pool) => el(
+        { kind: "card", action: { id: `pool:${pool.id}` } },
+        text(`${clean(pool.name)}${pool.id === current?.id ? " (open)" : ""}`),
+        hint(`${size(pool.members.length)}. ${used(pool.projects.length)}.`),
+      )),
+    );
+  }
+  if (current !== undefined) {
+    const order = ranked.ok ? ranked.value.pools.find((each) => each.pool === current.id) : undefined;
+    if (!ranked.ok) body.push(hint("Couldn't load the account order."));
+    body.push(detail(current, items, view, order));
+  }
+  return stack(
+    heading("Pools"),
+    hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
+    ...note(problem, "danger"),
+    ...note(message, "success"),
+    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
+    ...body,
+    await retrySection(host),
+  );
+}
+
+function said(outcome                                                  )       {
+  if (outcome.ok) message = outcome.words;
+  else problem = outcome.words;
+}
+
+async function held(host      )                                  {
+  const read = await pools(host);
+  if (read.ok) return read.value.pools;
+  problem = why(read.refusal);
+  return null;
+}
+
+async function store(host      , pool      , done        )                   {
+  const saved = await savePool(host, pool);
+  said(saved.ok ? { ok: true, words: done } : { ok: false, words: why(saved.refusal) });
+  return saved.ok;
+}
+
+async function create(host      , inputs        )                {
+  const list = await held(host);
+  if (list === null) return;
+  const name = (inputs["new-name"] ?? "").trim();
+  const first = inputs["new-first"] ?? "";
+  if (name === "" || !/^\d+$/u.test(first)) {
+    problem = "Name the pool and pick its first account.";
+    return;
+  }
+  let index = 1;
+  while (list.some((pool) => pool.id === `pool-${index}`)) index += 1;
+  const id = `pool-${index}`;
+  const made = await store(host, {
+    id, name, members: [BigInt(first)], projects: [], strategy: null, fallback_allowed: false,
+  }, `${name} created.`);
+  if (made) {
+    creating = false;
+    selected = id;
+  }
+}
+
+function moved(members                   , account        , by        )                    {
+  const from = members.indexOf(account);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= members.length) return members;
+  const next = [...members];
+  next.splice(from, 1);
+  next.splice(to, 0, account);
+  return next;
+}
+
+function changed(pool      , id        , inputs        )                                                        {
+  const [verb, word] = id.split(":");
+  if (id === "rename-save") {
+    const name = (inputs[`name-${pool.id}`] ?? "").trim();
+    return { pool: { ...pool, name }, done: "Pool name saved." };
+  }
+  if (id === "order-save") {
+    const value = inputs[`strategy-${pool.id}`] ?? "default";
+    return { pool: { ...pool, strategy: value === "default" ? null : value }, done: "Account order saved." };
+  }
+  if (word === undefined || !/^\d+$/u.test(word)) return null;
+  const account = BigInt(word);
+  if (verb === "up" || verb === "down") {
+    return { pool: { ...pool, members: moved(pool.members, account, verb === "up" ? -1 : 1) }, done: "Order saved." };
+  }
+  if (verb === "drop") {
+    return { pool: { ...pool, members: pool.members.filter((each) => each !== account) }, done: "Removed. It stays in your list." };
+  }
+  if (verb !== "join" || pool.members.includes(account)) return null;
+  return { pool: { ...pool, members: [...pool.members, account] }, done: "Added." };
+}
+
+async function onPool(host      , id        , inputs        )                {
+  const list = await held(host);
+  if (list === null) return;
+  const pool = list.find((each) => each.id === selected) ?? list[0];
+  if (pool === undefined) return;
+  selected = pool.id;
+  if (id === "delete-yes" && confirming) {
+    const removed = await removePool(host, pool.id);
+    confirming = false;
+    said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
+    if (removed.ok) selected = null;
+    return;
+  }
+  const next = changed(pool, id, inputs);
+  if (next !== null) await store(host, next.pool, next.done);
+}
+
+async function poolsAct(host      , id        , inputs        )                {
+  message = "";
+  problem = "";
+  if (id === "new") creating = true;
+  else if (id === "new-cancel") creating = false;
+  else if (id === "new-save") await create(host, inputs);
+  else if (id.startsWith("pool:")) {
+    selected = id.slice("pool:".length);
+    confirming = false;
+    scheduling = null;
+  } else if (id === "delete") confirming = true;
+  else if (id === "delete-no") confirming = false;
+  else if (id.startsWith("plan:")) {
+    const account = BigInt(id.slice("plan:".length));
+    scheduling = scheduling === account ? null : account;
+  } else if (id === "plan-save") {
+    if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
+  } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
+  else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
+  else if (id !== "retry") await onPool(host, id, inputs);
+}
+return { poolsPage, poolsAct };
+})();
+
 const { reply } = __m0;
 const { accountsAct, accountsPage } = __m5;
+const { poolsAct, poolsPage } = __m8;
 
-async function render(host      , _input             )                       {
-  return reply(await accountsPage(host));
+let page = "accounts";
+
+async function render(host      , input             )                       {
+  page = input.page;
+  return reply(page === "pools" ? await poolsPage(host) : await accountsPage(host));
 }
 
 async function act(
   host      ,
   action                                                                             ,
 )                {
-  await accountsAct(host, action.id, action.inputs);
+  await (page === "pools" ? poolsAct : accountsAct)(host, action.id, action.inputs);
 }
 
 export { render, act };
