@@ -4,6 +4,7 @@ import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
+import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
@@ -49,11 +50,15 @@ export function createFrame(env) {
   const body = el("div", "frame-body");
   const tabs = el("nav", "frame-tabs");
   tabs.setAttribute("aria-label", "Sections");
+  const areas = el("nav", "settings-nav");
+  areas.setAttribute("aria-label", "Settings sections");
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
   nav.append(links, navPages);
-  body.append(tabs, main);
+  const later = el("section", "settings-later");
+  later.setAttribute("aria-label", LATER_TITLE);
+  body.append(tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
 
@@ -216,7 +221,7 @@ export function createFrame(env) {
 
   function drawTabs() {
     tabs.textContent = "";
-    if (route.name === "home") return;
+    if (route.name !== "project") return;
     const seen = new Set();
     for (const place of places) {
       const [family, segment] = place.route.split("/");
@@ -227,6 +232,36 @@ export function createFrame(env) {
       const current = matches(place.route, route);
       tabs.append(link(place.label, withSegment(route, segment), current));
     }
+  }
+
+  function drawAreas() {
+    areas.textContent = "";
+    body.className = route.name === "settings" ? "frame-body with-areas" : "frame-body";
+    if (route.name !== "settings") return;
+    const item = (id, label) => {
+      const anchor = link(label, { name: "settings", area: id }, route.area === id);
+      anchor.className = "settings-nav-item";
+      return anchor;
+    };
+    for (const [at, group] of shownGroups(places).entries()) {
+      const box = el("div");
+      const title = el("p", "settings-nav-title", group.title);
+      title.setAttribute("id", `settings-group-${at}`);
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-labelledby", `settings-group-${at}`);
+      box.append(title, ...group.areas.map(({ id, label }) => item(id, label)));
+      areas.append(box);
+    }
+    areas.append(item(LATER_AREA, LATER_TITLE));
+  }
+
+  function drawLater() {
+    if (route.name !== "settings" || route.area !== LATER_AREA) return;
+    later.textContent = "";
+    const list = el("ul", "settings-later-list");
+    list.append(...laterNames(places).map((name) => el("li", "", name)));
+    later.append(el("h2", "", LATER_TITLE), list);
+    main.append(later);
   }
 
   function saveLastProject() {
@@ -244,15 +279,19 @@ export function createFrame(env) {
   }
 
   function go(hash) {
-    const lost = within(doc.activeElement, links) || within(doc.activeElement, tabs);
+    const lost = [links, tabs, areas].some((region) => within(doc.activeElement, region));
     route = parseRoute(hash);
+    if (route.name === "settings") route = { name: "settings", area: openArea(places, route.area) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();
     drawLinks();
     drawTabs();
+    drawAreas();
     syncRegion("nav", navPages);
+    if (later.parentNode === main) main.removeChild(later);
     syncRegion("main", main);
+    drawLater();
     if (lost) main.focus();
   }
 

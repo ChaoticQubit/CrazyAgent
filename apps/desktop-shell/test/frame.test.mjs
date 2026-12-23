@@ -517,3 +517,24 @@ test("a go action changes the address without calling the plugin", () => {
   assert.equal(location.hash, "#/project/p1/overview");
   assert.deepEqual(workers[0].posted.map((message) => message.type), ["render"]);
 });
+
+test("Settings draws its sections as links and the later list when nothing is placed", () => {
+  const { root, location, target } = setup({ places: place({}), hash: "#/settings/accounts" });
+  const [sections] = withClass(root, "settings-nav");
+  assert.equal(sections.attrs.get("aria-label"), "Settings sections");
+  assert.deepEqual(texts(sections), ["Coming in later builds"]);
+  assert.ok(texts(root).includes("Master"));
+  location.hash = "#/home";
+  target.emit("hashchange", {});
+  assert.deepEqual(texts(sections), []);
+  assert.ok(!texts(root).includes("Master"));
+});
+
+test("a placed Settings area is a current link with its page beside it", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const { root, workers, calls } = setup({ places, hash: "#/settings/accounts" });
+  assert.deepEqual(calls.replaced, ["#/settings/quit"]);
+  assert.deepEqual(workers.map((worker) => worker.name), ["beta"]);
+  const [current] = where(root, (node) => node.attrs.get("aria-current") === "page" && node.className === "settings-nav-item");
+  assert.equal(current.own, "Quitting");
+});
