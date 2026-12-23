@@ -31,6 +31,8 @@ export const SPLIT_RATIO_MIN = 10;
 export const SPLIT_RATIO_MAX = 90;
 /** The most columns one grid may set its children in. */
 export const GRID_COLUMNS_MAX = 4;
+/** The most series one chart may stack. */
+export const CHART_SERIES_MAX = 3;
 /** The most UTF-8 bytes one Markdown document may hold. */
 export const MARKDOWN_BYTES_MAX = 1_048_576;
 /** The most UTF-8 bytes all the line texts of one diff may hold together. */
@@ -85,11 +87,19 @@ export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 /** One diff line: its kind, its text after the kind's mark, and whether the text was cut. */
 
 
+/** One bar of a chart: its axis label, one height per series, stacked, and each height's
+ * words as the owner reads it. */
+
+
+
+
 /** The components a page is built from, mirroring the Rust `ui::Component`. Containers are
  * stack, list, list_row, card, dialog, drawer, tabs, split, grid and form. `owner_confirmation`
  * is reserved for the clients and refused in any page. A split holds exactly two children; a
  * grid sets its children in rows of 1 to GRID_COLUMNS_MAX cells; a form submits every input
  * under it, in drawing order. A message is one author, tone, plain text and optional time. */
+
+
 
 
 
@@ -271,6 +281,7 @@ function component(value           , at        )       {
       if (value.ratio < SPLIT_RATIO_MIN || value.ratio > SPLIT_RATIO_MAX) refuse("ui_bad_ratio", at);
       return;
     case "table": return table(value.columns, value.rows, at);
+    case "chart": return chart(value.title, value.series, value.bars, at);
     case "kv":
       if (value.rows.length > ITEMS_MAX) refuse("ui_too_many_items", at);
       return value.rows.forEach((row) => { text(row.key, at); text(row.value, at); });
@@ -319,6 +330,22 @@ function table(columns                   , rows                     , at        
     if (row.cells.length !== columns.length) refuse("ui_table_cells", at);
     row.cells.forEach((cell) => text(cell, at));
     if (row.action !== undefined && row.action !== null) action(row.action, at);
+  }
+}
+
+/** Checks a chart, in the Rust checker's order: the title, the series, then each bar's one
+ * height and one text per series, label and texts. Inputs: the title, series, bars and node. */
+function chart(title        , series                   , bars                     , at        )       {
+  text(title, at);
+  if (series.length === 0) refuse("ui_no_columns", at);
+  if (series.length > CHART_SERIES_MAX || bars.length > ITEMS_MAX) refuse("ui_too_many_items", at);
+  series.forEach((name) => text(name, at));
+  for (const bar of bars) {
+    if (bar.values.length !== series.length || bar.texts.length !== series.length) {
+      refuse("ui_table_cells", at);
+    }
+    text(bar.label, at);
+    bar.texts.forEach((value) => text(value, at));
   }
 }
 

@@ -1,8 +1,10 @@
 import { dispatch, keyHints, keyTable } from "./keys.js";
+import { hashForAction } from "./go.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
+import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
@@ -48,11 +50,15 @@ export function createFrame(env) {
   const body = el("div", "frame-body");
   const tabs = el("nav", "frame-tabs");
   tabs.setAttribute("aria-label", "Sections");
+  const areas = el("nav", "settings-nav");
+  areas.setAttribute("aria-label", "Settings sections");
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
   nav.append(links, navPages);
-  body.append(tabs, main);
+  const later = el("section", "settings-later");
+  later.setAttribute("aria-label", LATER_TITLE);
+  body.append(tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
 
@@ -85,6 +91,8 @@ export function createFrame(env) {
       title: plugin.title,
       modifier: env.modifier,
       name: plugin.name,
+      page: plugin.page,
+      target: plugin.target,
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
@@ -102,18 +110,22 @@ export function createFrame(env) {
     try {
       start(plugin);
     } catch (error) {
-      plugins.delete(plugin.name);
+      plugins.delete(plugin.key);
       throw error;
     }
   }
 
   function acquire(entry) {
-    const name = entry.place.plugin;
-    let plugin = plugins.get(name);
+    const { plugin: name, page } = entry.place;
+    const key = `${name}|${page}|${entry.target.id ?? ""}`;
+    let plugin = plugins.get(key);
     const first = plugin === undefined;
     if (first) {
-      plugin = { name, title: entry.place.label, handle: null, users: new Set(), last: null, kinds: [], dirty: false };
-      plugins.set(name, plugin);
+      plugin = {
+        key, name, page, target: entry.target, title: entry.place.label,
+        handle: null, users: new Set(), last: null, kinds: [], dirty: false,
+      };
+      plugins.set(key, plugin);
     }
     plugin.users.add(entry);
     entry.plugin = plugin;
@@ -126,7 +138,18 @@ export function createFrame(env) {
     plugin.users.delete(entry);
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
-    plugins.delete(plugin.name);
+    plugins.delete(plugin.key);
+  }
+
+  function targetOf(place) {
+    return place.target === "id" && route.name === "project"
+      ? Object.freeze({ kind: "project", id: route.id })
+      : Object.freeze({ kind: "none" });
+  }
+
+  function idOf(index) {
+    const { id } = targetOf(places[index]);
+    return id === undefined ? `p${index}` : `p${index}:${id}`;
   }
 
   function entryFor(index, parent) {
@@ -135,10 +158,16 @@ export function createFrame(env) {
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
-    const entry = { id: `p${index}`, scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
+    const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
       act: (id, inputs) => {
+        const hash = hashForAction(id);
+        if (hash !== null) {
+          while (closeTop());
+          env.location.hash = hash;
+          return true;
+        }
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (!started) flush(entry.plugin);
         return started;
@@ -159,7 +188,7 @@ export function createFrame(env) {
 
   function syncRegion(slot, region) {
     const indexes = wanted(slot);
-    const ids = new Set(indexes.map((index) => `p${index}`));
+    const ids = new Set(indexes.map(idOf));
     for (const [id, entry] of placed) {
       if (entry.place.slot !== slot || ids.has(id)) continue;
       release(entry);
@@ -167,11 +196,11 @@ export function createFrame(env) {
       placed.delete(id);
     }
     for (const index of indexes) {
-      if (!placed.has(`p${index}`)) placed.set(`p${index}`, entryFor(index, region));
+      if (!placed.has(idOf(index))) placed.set(idOf(index), entryFor(index, region));
     }
     let ref = null;
     for (let at = indexes.length - 1; at >= 0; at -= 1) {
-      const entry = placed.get(`p${indexes[at]}`);
+      const entry = placed.get(idOf(indexes[at]));
       if (entry.wrap.parentNode !== region || entry.wrap.nextSibling !== ref) region.insertBefore(entry.wrap, ref);
       ref = entry.wrap;
     }
@@ -192,7 +221,7 @@ export function createFrame(env) {
 
   function drawTabs() {
     tabs.textContent = "";
-    if (route.name === "home") return;
+    if (route.name !== "project") return;
     const seen = new Set();
     for (const place of places) {
       const [family, segment] = place.route.split("/");
@@ -203,6 +232,36 @@ export function createFrame(env) {
       const current = matches(place.route, route);
       tabs.append(link(place.label, withSegment(route, segment), current));
     }
+  }
+
+  function drawAreas() {
+    areas.textContent = "";
+    body.className = route.name === "settings" ? "frame-body with-areas" : "frame-body";
+    if (route.name !== "settings") return;
+    const item = (id, label) => {
+      const anchor = link(label, { name: "settings", area: id }, route.area === id);
+      anchor.className = "settings-nav-item";
+      return anchor;
+    };
+    for (const [at, group] of shownGroups(places).entries()) {
+      const box = el("div");
+      const title = el("p", "settings-nav-title", group.title);
+      title.setAttribute("id", `settings-group-${at}`);
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-labelledby", `settings-group-${at}`);
+      box.append(title, ...group.areas.map(({ id, label }) => item(id, label)));
+      areas.append(box);
+    }
+    areas.append(item(LATER_AREA, LATER_TITLE));
+  }
+
+  function drawLater() {
+    if (route.name !== "settings" || route.area !== LATER_AREA) return;
+    later.textContent = "";
+    const list = el("ul", "settings-later-list");
+    list.append(...laterNames(places).map((name) => el("li", "", name)));
+    later.append(el("h2", "", LATER_TITLE), list);
+    main.append(later);
   }
 
   function saveLastProject() {
@@ -220,16 +279,22 @@ export function createFrame(env) {
   }
 
   function go(hash) {
-    const lost = within(doc.activeElement, links) || within(doc.activeElement, tabs);
+    const held = doc.activeElement;
+    const inside = within(held, shell);
+    const redrawn = [links, tabs, areas].some((region) => within(held, region));
     route = parseRoute(hash);
+    if (route.name === "settings") route = { name: "settings", area: openArea(places, route.area) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();
     drawLinks();
     drawTabs();
+    drawAreas();
     syncRegion("nav", navPages);
+    if (later.parentNode === main) main.removeChild(later);
     syncRegion("main", main);
-    if (lost) main.focus();
+    drawLater();
+    if (redrawn || (inside && !within(held, shell))) main.focus();
   }
 
   function refreshInert() {
@@ -245,7 +310,7 @@ export function createFrame(env) {
     const index = places.findIndex((place) => place.slot === "overlay" && place.plugin === plugin
       && place.page === page && matches(place.route, route));
     if (index < 0) return false;
-    const held = overlays.find((overlay) => overlay.entry.id === `p${index}`);
+    const held = overlays.find((overlay) => overlay.entry.id === idOf(index));
     if (held !== undefined) {
       held.close.focus();
       return true;

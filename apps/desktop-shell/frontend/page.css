@@ -361,3 +361,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .overlay-panel { max-height: calc(100dvh - 32px); overflow: auto; display: flex; flex-direction: column; gap: var(--space-2); }
 .overlay-bar { display: flex; justify-content: flex-end; }
 .overlay-panel .dialog, .overlay-panel .drawer { margin: 0; }
+.chart { display: grid; gap: var(--space-2); margin: 0; min-width: 0; }
+.chart-plot { display: block; width: 100%; height: 220px; }
+.chart-plot .gl { stroke: var(--border); stroke-width: 1; }
+.chart-plot .ax { fill: var(--text-3); font: 11px var(--mono); }
+.chart-plot .s0, .chart-legend i.s0 { fill: var(--accent); background: var(--accent); }
+.chart-plot .s1, .chart-legend i.s1 { fill: var(--warn); background: var(--warn); }
+.chart-plot .s2, .chart-legend i.s2 { fill: var(--text-2); background: var(--text-2); }
+.chart-plot rect:hover { opacity: 0.8; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--text-2); }
+.chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.frame-body.with-areas { display: grid; grid-template-columns: 188px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.settings-nav:empty { display: none; }
+.settings-nav { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-3); overflow: auto; border-right: 1px solid var(--border); }
+.settings-nav-title { font-size: 12px; font-weight: 600; color: var(--text-3); padding: 0 10px 4px; }
+.settings-nav-item { display: block; padding: 6px 10px; border-radius: var(--radius-control); color: var(--text-2); text-decoration: none; }
+.settings-nav-item:hover { background: var(--surface-2); color: var(--text); }
+.settings-nav-item[aria-current="page"] { background: var(--surface-3); color: var(--text); }
+.settings-nav-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.settings-later-list { display: grid; gap: var(--space-2); padding-left: var(--space-4); color: var(--text-2); }

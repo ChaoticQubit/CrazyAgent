@@ -1,0 +1,48 @@
+export const LATER_AREA = "later";
+export const LATER_TITLE = "Coming in later builds";
+
+const area = (id, label) => Object.freeze({ id, label });
+const group = (title, ...areas) => Object.freeze({ title, areas: Object.freeze(areas) });
+
+/** The Settings list in its groups. An area shows once a page is placed on it. */
+export const SETTINGS_GROUPS = Object.freeze([
+  group("Access", area("accounts", "Accounts"), area("pools", "Pools")),
+  group("Agents",
+    area("harnesses", "Harnesses"), area("plugins", "Plugins and skills"), area("process", "Process"),
+    area("pack", "Pack"), area("memory", "Memory"), area("finished", "Finished agents"), area("quit", "Quitting"),
+    area("master", "Master")),
+  group("App",
+    area("sandbox", "Sandbox"), area("alerts", "Team alerts"), area("restore", "Restore 2.4"),
+    area("terminal", "Terminal"), area("app-plugins", "App plugins")),
+  group("You",
+    area("profile", "Profile"), area("updates", "Updates"), area("github", "GitHub"), area("home", "Projects folder")),
+]);
+
+const PROJECT_TABS = Object.freeze([["project/conversation", "Conversation"], ["project/ide", "IDE"]]);
+
+/** Whether the table places a page on a route. */
+const served = (places, route) => places.some((place) => place.slot === "main" && place.route === route);
+
+/** The groups with only the areas a page is placed on, empty groups left out. Input: the
+ * placement table. Output: the groups. */
+export function shownGroups(places) {
+  return SETTINGS_GROUPS
+    .map(({ title, areas }) => ({ title, areas: areas.filter(({ id }) => served(places, `settings/${id}`)) }))
+    .filter(({ areas }) => areas.length > 0);
+}
+
+/** The names of every Settings area and project tab that no page is placed on. Input: the
+ * placement table. Output: the names in list order. */
+export function laterNames(places) {
+  const areas = SETTINGS_GROUPS.flatMap((each) => each.areas)
+    .filter(({ id }) => !served(places, `settings/${id}`)).map(({ label }) => label);
+  return [...areas, ...PROJECT_TABS.filter(([route]) => !served(places, route)).map(([, label]) => label)];
+}
+
+/** The area Settings opens for an asked one: that one when a page is placed on it, else the
+ * first placed one, else the later list. Inputs: the placement table and the asked area.
+ * Output: the area id. */
+export function openArea(places, asked) {
+  if (asked === LATER_AREA || served(places, `settings/${asked}`)) return asked;
+  return shownGroups(places)[0]?.areas[0].id ?? LATER_AREA;
+}

@@ -124,7 +124,9 @@ const page = (title, extra = []) => ({
 
 const field = { kind: "field", id: "name", label: "Name", value: "", multiline: false };
 
-function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) {
+const KEYS_ONLY = Object.freeze(PLACES.filter((entry) => entry.plugin === "keys-help"));
+
+function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = null } = {}) {
   const doc = recording();
   const root = doc.createElement("div");
   doc.body.append(root);
@@ -209,26 +211,27 @@ test("the frame draws Home and Settings links, marks the current route and keeps
   assert.equal(links[1].attrs.has("aria-current"), false);
 });
 
-test("placed pages go to their slots in table order, one worker per plugin", () => {
+test("placed pages go to their slots in table order, one worker per placed page", () => {
   const places = place(
     { slot: "nav", route: "*", plugin: "side", page: "list" },
     { page: "one" }, { plugin: "beta", page: "two" }, { page: "three" },
   );
   const { root, workers } = setup({ places, hash: "#/home" });
-  assert.deepEqual(workers.map((worker) => worker.name), ["side", "alpha", "beta"]);
+  assert.deepEqual(workers.map((worker) => worker.name), ["side", "alpha", "beta", "alpha"]);
   const main = where(root, (node) => node.tag === "main")[0];
   const nav = withClass(root, "frame-nav-pages")[0];
   assert.equal(main.childNodes.length, 3);
   assert.equal(nav.childNodes.length, 1);
   workers[1].reply(page("Alpha"));
   workers[2].reply(page("Beta"));
-  assert.deepEqual(texts(main).filter((text) => text.startsWith("body")), ["body of Alpha", "body of Beta", "body of Alpha"]);
+  workers[3].reply(page("Third"));
+  assert.deepEqual(texts(main).filter((text) => text.startsWith("body")), ["body of Alpha", "body of Beta", "body of Third"]);
 });
 
 test("each placed page draws under its own DOM id scope", () => {
   const places = place({ page: "one" }, { page: "two" });
   const { root, workers } = setup({ places, hash: "#/home" });
-  workers[0].reply(page("Same", [field]));
+  for (const worker of workers) worker.reply(page("Same", [field]));
   const ids = where(root, (node) => node.tag === "input").map((node) => node.attrs.get("id"));
   assert.equal(ids.length, 2);
   assert.notEqual(ids[0], ids[1]);
@@ -488,4 +491,62 @@ test("focus goes to the main region when the opener is gone and when a focused n
   location.hash = "#/home";
   target.emit("hashchange", {});
   assert.equal(doc.activeElement, main);
+});
+
+test("a project page is drawn for its route's project and drawn anew for another", () => {
+  const places = place(
+    { route: "project/overview", plugin: "alpha", page: "over", target: "id" },
+    { plugin: "alpha", page: "home" },
+  );
+  const { workers, frame } = setup({ places, hash: "#/project/p1" });
+  const input = (at) => workers[at].posted[0].input;
+  assert.deepEqual([input(0).page, input(0).target], ["over", { kind: "project", id: "p1" }]);
+  frame.go("#/project/p2/overview");
+  assert.equal(workers[0].ended, 1);
+  assert.deepEqual(input(1).target, { kind: "project", id: "p2" });
+  frame.go("#/home");
+  assert.deepEqual([input(2).page, input(2).target], ["home", { kind: "none" }]);
+});
+
+test("a go action changes the address without calling the plugin", () => {
+  const places = place({});
+  const { root, workers, location } = setup({ places, hash: "#/home" });
+  workers[0].reply(page("Cards", [{ kind: "button", label: "Open", action: { id: "go:project:overview:p1" } }]));
+  const [open] = where(root, (node) => node.own === "Open");
+  open.click();
+  assert.equal(location.hash, "#/project/p1/overview");
+  assert.deepEqual(workers[0].posted.map((message) => message.type), ["render"]);
+});
+
+test("Settings draws its sections as links and the later list when nothing is placed", () => {
+  const { root, location, target } = setup({ places: place({}), hash: "#/settings/accounts" });
+  const [sections] = withClass(root, "settings-nav");
+  assert.equal(sections.attrs.get("aria-label"), "Settings sections");
+  assert.deepEqual(texts(sections), ["Coming in later builds"]);
+  assert.ok(texts(root).includes("Master"));
+  location.hash = "#/home";
+  target.emit("hashchange", {});
+  assert.deepEqual(texts(sections), []);
+  assert.ok(!texts(root).includes("Master"));
+});
+
+test("a placed Settings area is a current link with its page beside it", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const { root, workers, calls } = setup({ places, hash: "#/settings/accounts" });
+  assert.deepEqual(calls.replaced, ["#/settings/quit"]);
+  assert.deepEqual(workers.map((worker) => worker.name), ["beta"]);
+  const [current] = where(root, (node) => node.attrs.get("aria-current") === "page" && node.className === "settings-nav-item");
+  assert.equal(current.own, "Quitting");
+});
+
+test("after a go action swaps the page, focus moves to the main column", () => {
+  const places = place({}, { route: "project/overview", plugin: "beta", page: "over", target: "id" });
+  const { doc, root, workers, location, target } = setup({ places, hash: "#/home" });
+  workers[0].reply(page("Cards", [{ kind: "button", label: "Open", action: { id: "go:project:overview:p1" } }]));
+  const [open] = where(root, (node) => node.own === "Open");
+  open.focus();
+  open.click();
+  target.emit("hashchange", {});
+  assert.equal(location.hash, "#/project/p1/overview");
+  assert.equal(doc.activeElement, where(root, (node) => node.tag === "main")[0]);
 });

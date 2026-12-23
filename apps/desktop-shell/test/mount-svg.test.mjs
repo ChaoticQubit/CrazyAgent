@@ -185,7 +185,7 @@ test("an SVG node refuses style, handler, link and image attributes and any tag 
   for (const attrs of [{ style: "x" }, { onload: "x" }, { onclick: "x" }, { href: "x" }, { "xlink:href": "x" }, { src: "x" }]) {
     assert.throws(() => mount.update(raw({ attrs })), /mount invariant/, JSON.stringify(attrs));
   }
-  for (const tag of ["use", "foreignObject", "image", "script", "a", "style", "animate", "set", "text", "g"]) {
+  for (const tag of ["use", "foreignObject", "image", "script", "a", "style", "animate", "set", "switch", "textPath"]) {
     assert.throws(() => mount.update(raw({ tag })), /mount invariant/, tag);
   }
   assert.throws(() => mount.update(raw({ ns: "http://www.w3.org/1999/xhtml" })), /mount invariant/);
